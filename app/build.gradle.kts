@@ -20,8 +20,8 @@ android {
         applicationId = if (solPublicEdition) "ai.sol.next" else "com.wangzan101.mika.dev"
         minSdk = 29
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.2.0-beta"
+        versionCode = 21
+        versionName = "0.2.0"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()

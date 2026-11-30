@@ -1,13 +1,19 @@
 cff-version: 1.2.0
-message: "If Sol Next is helpful in your research or work, please consider citing it."
-title: "Sol Next: A Fast, Token-Efficient Native Rust + Kotlin Android AI Agent"
+message: "If you reference Sol Next in research or engineering work, please cite it as below. Note: any secondary/derivative development or commercial use requires prior written consent from the author."
+type: software
+title: "Sol Next: Native Rust 2024 + Kotlin Android AI Agent with Clean-Room On-Device Engines"
 authors:
-  - alias: "重阳 (Chongyang)"
-    name-particle: ""
-    family-names: "Chongyang"
-version: "0.1.0-beta"
-date-released: "2026-11-28"
-license: Apache-2.0
+  - alias: "Chongyang (重阳)"
+    email: "chongyangzhang92@gmail.com"
 repository-code: "https://github.com/chongyangzhang92-hub/Sol-Next"
 url: "https://chongyangzhang92-hub.github.io/Sol-Next/"
-abstract: "Sol Next is a fully open-source native Rust 2024 + Kotlin Android AI agent (Android 10-16) focused on daily-driver execution speed, minimal Token consumption, isolated background virtual-display execution, offline voice interaction, fail-closed human safety confirmation, and zero embedded API keys."
+license-url: "https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE"
+version: "0.2.0"
+date-released: "2026-11-29"
+keywords:
+  - android-ai-agent
+  - mobile-agent
+  - rust-2024
+  - kotlin
+  - on-device-ai
+  - source-available

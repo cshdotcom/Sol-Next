@@ -21,8 +21,10 @@
    ```bash
    ./target/release/sol-cli install --verify-sha256 --grant-permissions --json
    ```
-   - ARM64 预期 SHA-256：`e6a2c8d69909275dd2b255dcdb68fd75107bd471986af52404c9215879e2283c`
-   - 安装包名：`ai.sol.next`（公开版不含任何明文模型 Key）
+   - `v0.2.0` ARM64 预期 SHA-256：`d07b7f1707dfdbe1d71e4b7c9fdcc695563411c5dd7ee10334f857587f558dba`（`Sol-Next-v0.2.0-arm64.apk`，`43,624,801` bytes）
+   - `v0.2.0` Universal 预期 SHA-256：`52dc3fd512eae671473d1d1057119b01eeff370bc8c4a5717096009be84eace1`（`Sol-Next-v0.2.0-universal.apk`，`76,479,129` bytes）
+   - 官方签名证书 SHA-256：`d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478`
+   - 安装包名：`ai.sol.next`（公开版不含任何内置 API 密钥、零广告、零追踪）
 
 3. **启动 `uid=2000` 1:1 后台虚拟屏助手**
    ```bash

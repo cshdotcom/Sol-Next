@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Apache-2.0)
+# Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Source-Available License v1.0 — Prior Written Consent Required for Derivative Works)
 # Optional helper to fetch open-source on-device neural voice weights (~295 MB total)
 # into app/src/main/assets/sol_neural_voice/ for full offline voice builds.
 # Note: Sol Next compiles & runs cleanly WITHOUT running this script (voice gracefully falls back).

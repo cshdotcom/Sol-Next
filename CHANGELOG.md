@@ -1,47 +1,39 @@
 # Changelog
 
-## v0.2.0-beta — 2026
+## v0.2.0 (Build 21) — 2026
 
-面向 **Android 10–16（API 29–36）** 的全链路自研端侧内核与多智能体任务能力升级版（当前不支持鸿蒙系统；保持零内置 API Key / BYOK 原则，Apache-2.0 完全开源）。
+面向 **Android 10–16（API 29–36）** 的正式版本发布（当前不支持鸿蒙系统与 iOS；坚持**用户至上、用户隐私至上**与**尊重世界各国法律法规**，保持零内置 API Key / 零广告 / 零追踪，遵循 **Sol Next Source-Available License v1.0** 公开源码——个人免费下载体验与源码/安全学习免费，任何二次开发、修改再分发或商业使用必须事先取得原作者 `重阳 (Chongyang)` 书面同意，联系 `chongyangzhang92@gmail.com`）。
 
-### 任务处理与系统能力跃升（较 `v0.1.0-beta`）
-- **无上限并行多智能体任务（Unbounded Parallel Multi-Agent）**：多条跨应用与本地任务并行执行、互不阻塞，保留后台独立虚拟屏与高危操作人工确认护栏。
-- **知识转技能编译器（Knowledge-to-Skill Compiler）**：将用户知识库、SOP 与操作范式自动编译为可复用低 Token 技能。
-- **E2EE 端到端加密远程桌面编程桥接**：在移动端安全联动远程桌面开发环境与代码工作流。
-- **54 项纯 JVM 零 Token 离线核心工具 + 32 套原创模板**：本地确定性任务消耗 0 云端 Token，断网可用。
-- **安装包显著瘦身（-57 MB）**：借助自研 Rust 声学前端、按需加载 SenseVoice-Small Pro 与零体积占用内置 Android 默认 TTS，**ARM64 APK 从 99 MB 降至 42 MB**。
-- **工程验证全绿**：Rust / `sol-core` / Android `app` **459 / 459 自动化测试全部通过**，**0 Lint 告警**。
+### 产品级全面升级（较 `v0.1.0-beta`）
+- **安装包极致瘦身**：ARM64 APK 从 `v0.1.0-beta` 的约 **352 MB** 大幅瘦身至 **41.6 MB**（Universal 从 393 MB 降至 **72.9 MB**），端侧离线语音模型支持按需断点下载，默认采用零体积系统 TTS。
+- **核心端侧模块原生自主研发**：涵盖音频、端侧语音、离线地图、二维码、原创光学主题、办公套件、3D 伴侣与硬件监测，常用日常功能全部在本地轻量化可控运行。
+- **全新空间 3D 液态玻璃界面与 3D 活体伴侣**：推出 **12 套原创高对比度护眼光学主题**、**120 Hz** 顺滑空间动效、**4 款 3D 活体伴侣**（`灵狐·朔 / 云豚·悠 / 玄猫·墨 / 浮光水母·汐`）、可一键关闭的**3D 漫步灵动岛**与悬浮窗，以及**双层视差 3D 科研灵狐**桌面图标。
+- **多任务并发、稳定性与远程协作升级**：显著增强多任务并发处理能力与长时间运行稳定性；新增**安全远程桌面协作**能力，并完善高危操作人工审批护栏与目标管理。
+- **原生本地日常套件与 54 项零 Token 离线工具**：涵盖 **54 项本地离线核心工具 + 32 套原创模板**，常用任务零云端 Token、断网可用。
+- **自动化验证全绿**：**459 / 459 自动化测试全部通过**，**0 Lint 错误**。
 
-### 全链路自研端侧引擎与实测指标（Clean-Room Self-Developed Engines）
-> 工程边界说明：保留标准 AndroidX / Jetpack Compose / OkHttp / ML Kit / ONNX Runtime 作为平台运行时底座；彻底零 ZXing、零 `sherpa-onnx`、零 Leaflet、零第三方调色板。
+### 洁净室自研端侧核心模块与实测结果
+> 工程边界说明：保留标准 AndroidX / Jetpack Compose / OkHttp / ML Kit / ONNX Runtime 作为平台运行时底座；底层技术原理与学术研究均归档于 **AES-256-GCM 加密配套论文**（[paper.html](https://chongyangzhang92-hub.github.io/Sol-Next/paper.html)，联系 `chongyangzhang92@gmail.com` 获取密码）。
 
-- **Rust 2024 零依赖 64-bit Hi-Res 音频引擎（`hires_audio_dsp.rs` + `SolHiResAudioPipeline`）**：
-  - 零第三方 Rust crate，覆盖 `MediaCodec` → 64-bit Double 10 段 RBJ 参量 EQ + BS2B 耳机交叉声场 + M/S 声场宽度 + ITU-R BS.1770-4 LUFS 响度计量 + 4× Cubic Hermite 真峰值限幅器 + 24-bit TPDF 抖动 + 1024 点基-2 FFT + WSOLA → `AudioTrack(ENCODING_PCM_FLOAT)` 与 **Android 14+ Bit-Perfect USB-C DAC 协商**。
-  - 实测性能：**`0.084 ms / 1024-frame @ 192 kHz`**（**63× 实时**），平直 EQ **THD+N < -100 dB**。
-- **自研 Rust 声学前端 + SenseVoice-Small Pro 端侧强化 ASR（彻底移除 `sherpa-onnx`）**：
-  - 零依赖 Rust 2024 Kaldi 80-bin Log-Mel Fbank + LFR(7,6) + CMVN（10 秒音频 **`1.491 ms`**，**>6,700× 实时**）+ 自适应 Boll 谱减法 VAD（**`1.47 µs/帧`**）。
-  - 通过标准 ONNX Runtime 按需驱动阿里 SenseVoice-Small INT8，叠加 5 项增强（75 Hz 低频滤波/AGC、XNNPACK 多核加速、650 ms 伪流式中间结果、自定义热词纠错、多模态情绪同步 3D 伴侣）。
-  - ARM64 真机实测 **`155 ms`**（`RTF = 0.019`，**52.6× 实时**）；同时提供 **6 家 BYOK 云端 ASR**、Android 系统 ASR 回退与内置 Android 默认 TTS。
-- **纯 Compose Canvas 四叉树离线地图引擎（彻底零 WebView / 零 Leaflet）**：
-  - 原生 GPU 瓦片渲染，L1 16 MB 内存 + L2 100 MB 磁盘 LRU 缓存、`z-1..z-3` 父级瓦片兜底、拖动速度预取、**156 个离线地标**、WGS-84 ↔ GCJ-02 坐标转换、Vincenty 椭球测距、Douglas-Peucker 轨迹抽稀与硬件 `ColorMatrix` 夜间导航。
-- **零依赖 ISO/IEC 18004 二维码编解码引擎（`SolQrEngine`，彻底移除 ZXing）**：
-  - 完整支持 Versions 1–40、GF(256) Reed-Solomon、8 掩码 N1–N4 罚分优化、Berlekamp-Massey / Chien / Forney 解码链（**160 / 160 矩阵经 OpenCV 交叉验证逐字节一致**），并内置圆角/中心徽标样式渲染。
-- **OKLCH + APCA (WCAG 3.0) 光学主题引擎 + AGSL 120Hz GPU 着色器 + Spatial 3D 液态玻璃 UI**：
-  - **12 套 Sol Next 原创主题**，全部 **96 组色板**通过 **APCA `|Lc| ≥ 75`** 与 **WCAG AAA ≥ 7:1** 校验；线性光 **2700K–6500K 普朗克黑体暖色温**护眼曲线；Android 13+ `RuntimeShader` AGSL 液态极光与谐波着色器；引入 **3D 科研灵狐**品牌视觉。
-- **DAG 拓扑计算图办公套件（`SolOpenOfficeEngine` · 零外部 Jar · 双向互通 WPS）**：
-  - Kahn 拓扑排序 + Kosaraju SCC 环检测（`#CIRC!`）、**48 个真实 Excel/WPS 函数**（`XLOOKUP`、`INDEX`/`MATCH`、`IRR`、`NPV`、`SUMIF`、`VLOOKUP`、`PMT`、`STDEV` 等）、3 类原生矢量图表（柱状/折线/饼图）及 PDF 矢量图表导出、5 套原创 PPT 主题、Markdown 表格/代码块/水印支持。
-- **3D 活体伴侣与漫步灵动岛（`灵狐·朔 / 云豚·悠 / 玄猫·墨 / 浮光水母·汐`）**：
-  - **8 张零白边 3D 触感渲染**（总计 **341 KB**）、**±22°** 实时 3D 透视触摸倾斜、Pixar 挤压拉伸物理弹簧；可点击展开/一键关闭的 3D 漫步灵动岛与伴侣同步悬浮窗；Muse 风格目标管理与人工审批护栏。
-- **硬件诊断与车机互联**：
-  - **电化学 1D 卡尔曼滤波**电池内阻与健康诊断、**蓝牙 LDAC / LHDC / aptX 真编码实时监测**、多协议车机投屏。
+- **自研 64-bit 高解析音频引擎**：零第三方音频处理依赖，支持 10 段均衡与 **Android 14+ USB-C DAC 高解析直通**，**192 kHz 实测 `0.084 ms` / 帧块**、**THD+N < -100 dB**。
+- **自研端侧语音前处理与离线语音体验**：原生轻量化端侧方案，支持离线识别实机 **155 ms** 响应、热词纠偏、3D 伴侣表情联动、按需断点下载与 6 家 BYOK 云端/系统多路回退，零体积系统 TTS 默认。
+- **自研原生离线地图引擎**：纯原生绘制渲染、流畅缩放、内置 **156 处离线地标**与夜间护眼模式，断网照常查看。
+- **自研原生二维码编解码引擎**：原生自研覆盖 ISO/IEC 18004 **V1–40** 完整编解码，**160 / 160 交叉校验通过**，并支持圆角与中心徽标样式。
+- **自研原创光学主题与 3D 液态玻璃界面**：**12 套原创高对比度护眼配色**、自然暖色温护眼调节、**120 Hz** 顺滑空间动效、3D 活体伴侣与可一键关闭的漫步灵动岛、双层视差 3D 科研灵狐桌面图标。
+- **自研原生办公套件**：纯原生轻量化实现，支持 **48 个常用表格函数**、循环引用保护、**3 类原生图表与 PDF 导出**、**5 套原创演示主题**，支持 Markdown 表格/代码块/水印，一键双向互通 WPS。
+- **自研硬件状态监测与车机互联**：**电池健康度与内阻评估模块**、**蓝牙高清编码（LDAC / LHDC / aptX / AAC / SBC）实时状态监控**与**多协议车机互联**。
+
+### 隐私保护与全球合法合规承诺
+- **用户至上，用户隐私至上**：高频日常能力全部本机离线完成；零内置 API Key、零广告 SDK、零埋点与行为追踪、零后台静默采集；高危操作默认人工确认，悬浮窗/灵动岛/语音唤醒/各项权限均可一键关闭；绝不收集、出售或共享用户聊天记录、联系人、位置或文档；源码公开透明接受安全审计。
+- **尊重世界各国法律法规**：严格尊重中国及世界各国、各地区的法律法规、个人隐私与数据保护制度、网络安全、数据主权与知识产权保护规则，严格定位于合法合规的个人效率与无障碍辅助工具，坚决反对并禁止任何违法违规、侵犯隐私、绕过安全机制或扰乱平台秩序的使用行为。
 
 ---
 
 ## v0.1.0-beta (First Public Beta) — 2026
 
-- 首个面向公众的完全开源测试版发布，支持 **Android 10–16（API 29–36）**（当前不支持鸿蒙系统）。
-- 聚焦“快”与“极省 Token”的真机体验，附 26.2 秒一镜到底 20 步真实跨应用交互实录（含 2 次人工安全确认）。
+- 首个面向公众的测试版发布，支持 **Android 10–16（API 29–36）**（当前不支持鸿蒙系统与 iOS）。
+- 聚焦“快”与“省 Token”的真机体验，附 26.2 秒一镜到底 20 步真实跨应用交互实录（含 2 次人工安全确认）。
 - 零内置 API Key，支持 BYOK 与本地 Ollama；推荐直连 DeepSeek 官方 API（`https://api.deepseek.com/v1`），输入 Key 后点击「拉取模型」，优先选 Flash（无 Flash 选 Chat），思考强度设为最低。
 - 独立后台虚拟屏执行、离线低延迟语音与通知播报（按一次音量键立刻静音）、敏感操作默认失败关闭人工确认。
-- 同步提供零依赖 Rust 2024 桌面 CLI（`sol-cli`）、标准 `stdio` MCP Server（`sol-mcp`）以及开放扩展接口 `SolExtensionSdk`，欢迎社区二次开发。
-- 以 [Apache License 2.0](LICENSE) 完全开源（请保留原作者 `重阳 (Chongyang)` 署名，联系邮箱 `chongyangzhang92@gmail.com`）；配套研究论文采用 AES-256-GCM 加密归档，欢迎联系原作者获取阅读密码。
+- 同步提供零依赖 Rust 2024 桌面 CLI（`sol-cli`）与标准 `stdio` MCP Server（`sol-mcp`）。
+- 遵循 [Sol Next Source-Available License v1.0](LICENSE) 公开源码（个人非商用下载与源码学习免费；任何二次开发、修改再分发或商业使用均须事先取得原作者 `重阳 (Chongyang)` 书面授权同意，联系邮箱 `chongyangzhang92@gmail.com`）；配套研究论文采用 AES-256-GCM 加密归档，欢迎联系原作者获取阅读密码。

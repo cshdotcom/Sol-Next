@@ -1,8 +1,8 @@
 ## Summary
-<!-- Briefly describe what this PR changes and why. -->
+Describe the bug fix or upstream improvement clearly.
 
-## Verification Checklist
-- [ ] `./gradlew :sol-core:test :app:testDebugUnitTest --no-daemon` passes
-- [ ] `cargo test` passes
-- [ ] Zero API keys, tokens, keystores, or private endpoints added
-- [ ] Apache-2.0 authorship headers preserved
+## Checklist
+- [ ] Upstream contribution only (derivative/downstream projects require prior written consent per `LICENSE`)
+- [ ] Original authorship headers (`重阳 (Chongyang)`) and `NOTICE` preserved
+- [ ] Zero secrets, API keys, or private credentials included
+- [ ] Automated unit tests pass (`:sol-core:test` / `:app:testReleaseUnitTest`)

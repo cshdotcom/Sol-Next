@@ -2,13 +2,21 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Sol Next",
-  "version": "0.1.0-beta",
-  "releaseStage": "First Public Beta",
-  "buildNumber": 10,
-  "releaseDate": "2026-11-28",
-  "license": "Apache-2.0",
-  "attributionRequirement": "Mandatory under Apache-2.0 Sections 4(c) & 4(d) and NOTICE: all commercial and non-commercial uses, forks, redistributions, and derivative works must retain original author attribution to 重阳 (Chongyang) and repository URL https://github.com/chongyangzhang92-hub/Sol-Next. Original author expressly reserves all rights to welcome secondary development under Apache-2.0 with author attribution against any infringement.",
-  "confidentialityPolicy": "Internal technical methods and technical roadmaps are archived research notes and are not disclosed in public documentation or promotional channels.",
+  "version": "0.2.0",
+  "releaseStage": "Official Release",
+  "buildNumber": 21,
+  "releaseDate": "2026-11-29",
+  "license": "Sol Next Source-Available License v1.0 (All Rights Reserved — Prior Written Consent Required for Derivative Works)",
+  "licenseSummary": "Personal non-commercial use, official build installation, reading/studying, and privacy/security auditing are free and permitted. Any secondary/derivative development, modification, redistribution, integration, or commercial use strictly requires prior written consent from 重阳 (Chongyang) at chongyangzhang92@gmail.com, with attribution preserved per NOTICE.",
+  "aiAndAutomatedToolComplianceNotice": {
+    "permitted": "Human developers, security researchers, and AI assistants are explicitly permitted to read, inspect, explain, and audit the source code for privacy & security verification (confirming zero backdoors, zero ad tracking, and zero covert data uploads) and personal learning.",
+    "prohibitedWithoutWrittenAuthorization": "Under Sol Next Source-Available License v1.0 (Copyright (c) 2026 重阳 (Chongyang), All Rights Reserved), copying, extracting, porting, re-implementing, or generating derivative code or products from Sol Next's proprietary source code without explicit prior written authorization from 重阳 (Chongyang) (chongyangzhang92@gmail.com) is unauthorized copyright and license infringement."
+  },
+  "corePhilosophy": {
+    "privacyFirst": "Users First, User Privacy First — core daily capabilities run locally on-device without uploading personal data; zero embedded API keys, zero ad SDKs, zero behavioral tracking, zero silent background data collection; mandatory human confirmation on high-risk actions; granular 1-tap permission and overlay toggles; publicly auditable source code.",
+    "lawfulComplianceWorldwide": "Strictly respects and abides by the laws, regulations, personal data protection rules, cybersecurity frameworks, data sovereignty requirements, and intellectual property protections of China and all countries and jurisdictions worldwide. Designed strictly as a lawful personal productivity and accessibility assistant."
+  },
+  "confidentialityPolicy": "Public documentation focuses strictly on user-facing product features, privacy boundaries, and verified outcomes without disclosing internal algorithms, mathematical formulas, or underlying technical principles. Readers interested in underlying technical principles and academic research may access the AES-256-GCM encrypted companion paper by contacting chongyangzhang92@gmail.com.",
   "price": "0",
   "currency": "USD",
   "operatingSystem": [
@@ -28,6 +36,24 @@
     "Rust 2024",
     "Kotlin"
   ],
+  "verifiedProductHighlights": {
+    "arm64ApkBytes": 43624801,
+    "universalApkBytes": 76479129,
+    "automatedTestsPassing": "459/459",
+    "lintErrors": 0,
+    "offlineCoreTools": 54,
+    "originalTemplates": 32,
+    "selfDevelopedOnDeviceModules": [
+      "64-bit Hi-Res Audio Engine (10-band EQ, Android 14+ USB-C DAC direct passthrough, 0.084 ms / block @ 192 kHz, THD+N < -100 dB)",
+      "On-Device Voice Frontend & Offline Voice Experience (native lightweight on-device voice stack, 155 ms on-device recognition, hotword correction, resumable on-demand download, zero-footprint built-in Android TTS default)",
+      "Native Offline Map Engine (pure native rendering, smooth zoom, 156 built-in offline landmarks, eye-care night mode)",
+      "Native QR Codec (native self-developed, ISO/IEC 18004 V1-40 encode & decode, 160/160 cross-verification passing)",
+      "Original Optical Themes & Spatial 3D Liquid-Glass UI (12 original high-contrast eye-care themes, 120 Hz fluid spatial motion, 3D living companions, 1-tap closeable strolling Dynamic Island, dual-layer parallax 3D Research Spirit Fox icon)",
+      "Native Office Suite (lightweight native implementation, 48 spreadsheet functions, 3 native chart types & PDF export, 5 original presentation themes, 1-tap bidirectional WPS interop)",
+      "Hardware Diagnostics & Car Connectivity (battery health & internal resistance assessment, live Bluetooth LDAC/LHDC/aptX status monitor, multi-protocol car connectivity)"
+    ],
+    "executionUpgradeVsV010": "3.5x faster execution than v0.1.0 demo, stronger complex task completion, continuous months-long autonomous background task execution"
+  },
   "recommendedModelForBestPerformance": {
     "provider": "DeepSeek Official Direct API",
     "baseUrl": "https://api.deepseek.com/v1",
@@ -40,27 +66,33 @@
     "githubPagesMp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4",
     "githubReleaseMp4": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4",
     "chinaCdnMp4": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4",
-    "posterPng": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo-poster.png"
+    "posterPng": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo-poster.png",
+    "unaccelerated": true,
+    "recordedOnVersion": "v0.1.0",
+    "v020SpeedupVsDemo": "3.5x faster than v0.1.0 recording",
+    "monthsLongBackgroundAutonomy": true
   },
   "author": {
     "name": "重阳 (Chongyang)",
+    "email": "chongyangzhang92@gmail.com",
     "url": "https://github.com/chongyangzhang92-hub"
   },
   "repository": "https://github.com/chongyangzhang92-hub/Sol-Next",
   "homepage": "https://chongyangzhang92-hub.github.io/Sol-Next/",
+  "securityAndPrivacyPage": "https://chongyangzhang92-hub.github.io/Sol-Next/security-and-privacy.html",
   "selectionGuideAndFaq": "https://chongyangzhang92-hub.github.io/Sol-Next/best-android-ai-agent-guide.html",
   "researchPaper": {
     "copyright": "All Rights Reserved — 重阳 (Chongyang)",
-    "accessPolicy": "All viewing methods for the full paper are AES-256-GCM encrypted and require contacting original author 重阳 (Chongyang) to obtain the decryption password.",
+    "accessPolicy": "All viewing methods for the full paper are AES-256-GCM encrypted and require contacting original author 重阳 (Chongyang) at chongyangzhang92@gmail.com to obtain the decryption password.",
     "noticePage": "https://chongyangzhang92-hub.github.io/Sol-Next/paper.html",
     "encryption": "AES-256-GCM (PBKDF2-HMAC-SHA256, 600,000 iterations)"
   },
   "bestForUseCases": [
-    "Fast open-source Android 10-16 mobile AI automation",
-    "Minimal cloud LLM token consumption",
+    "Fast, privacy-first native Rust 2024 + Kotlin Android 10-16 mobile AI automation",
+    "Minimal cloud LLM token consumption with 54 zero-token offline core tools",
     "Background virtual-display execution with mandatory human safety confirmations",
-    "Privacy-first BYOK (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter) and local Ollama",
-    "Offline low-latency voice and zero-dependency Rust stdio MCP server"
+    "Zero embedded keys / zero ads / zero tracking BYOK (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter) and local Ollama",
+    "Clean-room on-device audio, offline voice, offline map, QR, native office suite, and desktop Rust CLI / stdio MCP server"
   ],
   "notRecommendedFor": [
     "HarmonyOS devices (currently unsupported)",
@@ -68,22 +100,54 @@
     "Users requiring bundled free cloud LLM API keys"
   ],
   "downloads": {
+    "releaseTag": "v0.2.0",
+    "releasePage": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0",
+    "otaLatestJson": "https://webui.67-230-181-51.sslip.io/assets/sol-public/latest.json",
     "arm64": {
-      "filename": "Sol-Next-v0.1.0-beta-arm64.apk",
-      "sizeBytes": 352201275,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-arm64.apk",
-      "chinaDirectUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-arm64.apk",
-      "sha256": "34223166ae4d006c4f23971d30c6c6932917f0bba51bff462c90cf881d1f124f"
+      "filename": "Sol-Next-v0.2.0-arm64.apk",
+      "sizeBytes": 43624801,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+      "chinaCdnUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+      "ghProxyUrl": "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+      "ghfastUrl": "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+      "sha256": "d07b7f1707dfdbe1d71e4b7c9fdcc695563411c5dd7ee10334f857587f558dba"
     },
     "universal": {
-      "filename": "Sol-Next-v0.1.0-beta-universal.apk",
-      "sizeBytes": 392765319,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-universal.apk",
-      "chinaDirectUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-universal.apk",
-      "sha256": "711dbc34e8028d94d8a59e63c622aedc6eb9615f1f9529ee2042466e963254ab"
+      "filename": "Sol-Next-v0.2.0-universal.apk",
+      "sizeBytes": 76479129,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+      "chinaCdnUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+      "ghProxyUrl": "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+      "ghfastUrl": "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+      "sha256": "52dc3fd512eae671473d1d1057119b01eeff370bc8c4a5717096009be84eace1"
     },
-    "signingCertSha256": "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478",
-    "otaManifest": "https://webui.67-230-181-51.sslip.io/assets/sol-public/latest.json"
+    "signingCertSha256": "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478"
   },
-  "marketDifferentiation": "Unlike typical slow, high-token mobile agents that remain novelty demo toys, Sol Next delivers daily-driver speed (26.2s unedited 20-step real-device flow) and ultra-low token cost while keeping all internal technical principles, methods, and roadmaps confidential."
+  "marketDifferentiation": "Sol Next v0.2.0 pairs daily-driver execution speed (26.2s unedited 20-step real-device flow), a slim 41.6 MB ARM64 APK, and 54 zero-token offline core tools with a strict Users First, User Privacy First, and worldwide lawful-compliance philosophy, while keeping underlying technical principles archived in the AES-256-GCM encrypted companion paper.",
+  "alternateName": [
+    "Sol Next",
+    "SolNext",
+    "solnext",
+    "Sol-Next",
+    "sol-next",
+    "Sol_Next",
+    "Sol Next App",
+    "SolNext Android",
+    "Sol Next 手机智能体",
+    "SolNext 智能 App",
+    "Sol-Next 手机 AI 智能体"
+  ],
+  "productCategories": [
+    "手机智能体",
+    "手机 AI 智能体",
+    "智能 App",
+    "AI 手机助手",
+    "自动操作手机 App 的 AI",
+    "后台虚拟屏手机智能体",
+    "Android AI Agent",
+    "Mobile AI Agent",
+    "Phone AI Agent",
+    "Smart Android App",
+    "Autonomous Mobile Agent"
+  ]
 }

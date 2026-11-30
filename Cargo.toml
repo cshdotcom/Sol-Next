@@ -1,10 +1,10 @@
 [package]
 name = "sol-next-tools"
-version = "0.1.0-beta.1"
+version = "0.2.0"
 edition = "2024"
 authors = ["Chongyang <chongyangzhang92-hub>"]
-license = "Apache-2.0"
-description = "Sol Next Open-Source Edition — Zero-dependency Rust 2024 non-interactive CLI (sol-cli) and stdio MCP Server (sol-mcp) for Android 10–16 & HarmonyOS."
+license-file = "LICENSE"
+description = "Sol Next Official Release — Zero-dependency Rust 2024 non-interactive CLI (sol-cli) and stdio MCP Server (sol-mcp) for Android 10–16."
 repository = "https://github.com/chongyangzhang92-hub/Sol-Next"
 
 [lib]

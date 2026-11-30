@@ -44,4 +44,4 @@ Sol Next 公开版（包名 `ai.sol.next`）**不包含任何内置 API Key，�
 - **为什么提示 HTTP 404？**
   请确认 Base URL 以 `/v1`（或服务商要求的兼容路径，如通义千问 `/compatible-mode/v1`）结尾，不要额外多写 `/chat/completions`。
 - **想看屏识别纯图片/图标界面怎么选模型？**
-  填入支持视觉多模态（Vision / `image_url`）的模型 ID（例如 `gpt-4o-mini`、`qwen-vl-max`、`gemini-2.5-flash` 等）即可获得最佳视觉看屏效果；即便使用纯文本模型，Sol Next 端侧也内置 **ML Kit 中文 OCR + 二维码扫描 + Rust 控件树剪枝**，依然可流畅操作绝大多数 App！
+  填入支持视觉多模态（Vision / `image_url`）的模型 ID（例如 `gpt-4o-mini`、`qwen-vl-max`、`gemini-2.5-flash` 等）即可获得最佳视觉看屏效果；即便使用纯文本模型，Sol Next 端侧也内置本地文字与二维码识别能力，依然可顺畅操作绝大多数 App！

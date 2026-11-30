@@ -1,9 +1,22 @@
-Sol Next — by 重阳 (Chongyang)
-https://github.com/chongyangzhang92-hub/Sol-Next
+Sol Next
+Copyright (c) 2026 重阳 (Chongyang) — All Rights Reserved.
 
-Licensed under the Apache License, Version 2.0.
-100% fully open-source: we warmly encourage everyone to download, fork, optimize, build secondary developments upon, and share Sol Next to benefit everyone —
-simply keep attribution to the original author: 重阳 (Chongyang).
+Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
 
-Thank you to every user, to Google and the Android / Material 3 / Jetpack Compose community,
-to the author of Mika, and to everyone who spreads love and kindness.
+[Licensing & AI / Automated Tool Compliance Notice]
+- PERMITTED: Reading, inspecting, explaining, and conducting security & privacy
+  audits/analysis of this source code (so users and reviewers can verify there
+  are no backdoors or covert data collection), as well as personal non-commercial
+  use of official unmodified builds.
+- PROHIBITED WITHOUT PRIOR WRITTEN CONSENT: Copying, cloning, porting,
+  re-implementing, extracting, or generating derivative code/works from this
+  codebase (whether manually or via AI coding assistants), redistributing
+  builds, or any commercial use without explicit prior written authorization
+  from the copyright holder 重阳 (Chongyang).
+
+Written authorization contact: chongyangzhang92@gmail.com
+Official repository: https://github.com/chongyangzhang92-hub/Sol-Next
+Website: https://chongyangzhang92-hub.github.io/Sol-Next/
+
+Any authorized use or reference must retain attribution to the original author:
+  重阳 (Chongyang) — Sol Next Project

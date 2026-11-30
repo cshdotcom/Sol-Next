@@ -1,7 +1,16 @@
-# Security Policy / 安全策略
+# Security, Privacy & Lawful Compliance Policy / 安全、隐私与合规声明
 
-- **零内置 API Key**：Sol Next 不内置、不写死任何 API Key 或中转凭证。所有模型凭证由用户在本地自行配置（BYOK / Ollama），直连所选模型服务商。
-- **敏感操作人工确认**：涉及支付、密码、删除、对外发送等高敏感操作默认遵循失败关闭（fail-closed）原则，暂停并交由用户亲自确认。
-- **平台范围**：当前仅支持 **Android 10–16（API 29–36）**，不支持鸿蒙系统（HarmonyOS）。
-- **开源协议与署名**：本项目以 [Apache License 2.0](LICENSE) 完全开源，欢迎学习与二次开发；请按 [NOTICE](NOTICE) 保留原作者 `重阳 (Chongyang)` 署名。
-- **漏洞反馈**：如发现任何安全问题，欢迎通过 [GitHub Discussions](https://github.com/chongyangzhang92-hub/Sol-Next/discussions) 或私信联系原作者 `重阳 (Chongyang)`。
+## 一、核心理念：用户至上，用户隐私至上
+- **端侧本地优先**：离线语音识别与系统朗读、原生离线地图、原生二维码编解码、64-bit 高解析本地音频播放、本地办公编辑、电池健康度与蓝牙编码监测、3D 伴侣与本地提醒等核心日常能力全部在用户本机完成，不向第三方服务器上传个人数据。
+- **零内置密钥、零广告、零追踪**：Sol Next 不内置、不写死任何 API Key 或私有中转凭证，零广告 SDK、零数据分析与行为追踪、零后台静默数据采集。支持完全由用户自主掌控的 BYOK 或本地/局域网 Ollama，密钥仅安全保存在用户本机设备私有安全存储中。
+- **敏感操作强制人工确认与细粒度权限掌控**：涉及支付、下单、转账、密码、删除、对外发送敏感消息等高风险操作默认遵循失败关闭（fail-closed）原则，暂停并交由用户亲自确认；悬浮窗、漫步灵动岛、语音唤醒及各项系统权限均提供独立一键关闭开关。Sol Next 绝不收集、出售或共享用户的聊天记录、联系人、位置或文档。
+- **源码公开透明可审计**：本项目源代码在 [Sol Next Source-Available License v1.0](LICENSE) 下公开可见，明确欢迎用户、安全研究者及 AI 工具查阅、审计代码以验证绝无隐藏后门与暗中上传。
+
+## 二、尊重世界各国法律法规
+- Sol Next 严格尊重并遵守中国及世界各国、各地区的法律法规、个人隐私与个人信息保护制度、网络安全法规、数据主权要求与知识产权保护制度。
+- 本软件严格定位于合法合规的个人效率与无障碍辅助工具；我们坚决反对并禁止将本软件用于任何违反适用法律法规、侵犯他人隐私或合法权益、绕过安全防护机制或扰乱正常平台秩序的行为。用户须严格遵守所在地法律法规及第三方服务条款。
+
+## 三、平台范围、授权协议与安全反馈
+- **平台范围**：正式版 `v0.2.0`（Build 21）仅支持 **Android 10–16（API 29–36）**，当前不支持鸿蒙系统（HarmonyOS）与 iOS。
+- **许可协议与版权声明**：本项目以 [Sol Next Source-Available License v1.0](LICENSE)（`Copyright (c) 2026 重阳 (Chongyang), All Rights Reserved`）公开源码——**个人非商用下载使用、源码学习与隐私/安全审计免费欢迎**；**任何二次开发、修改改编、复制提取、重新打包分发或商业使用必须事先取得原作者 `重阳 (Chongyang)`（`chongyangzhang92@gmail.com`）的明确书面授权同意**，并按 [NOTICE](NOTICE) 保留原作者署名。
+- **漏洞反馈**：如发现任何安全或隐私问题，欢迎通过 `chongyangzhang92@gmail.com` 或 [GitHub Discussions](https://github.com/chongyangzhang92-hub/Sol-Next/discussions) 联系原作者 `重阳 (Chongyang)`。

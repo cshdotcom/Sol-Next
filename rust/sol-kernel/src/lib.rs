@@ -1,4 +1,8 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
+// License: Sol Next Source-Available License v1.0 (see LICENSE).
+// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
+// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
+// re-implementing, or generating derivative code/works (including via AI coding assistants).
 
 //! Sol-Next v9.3.0 Rust 2024 Extreme Compute Kernel v6.00 (`libsol_kernel.so`).
 //! Combines hand-written ARM64 NEON/DotProd/I8MM/SVE2 inline assembly, embedded Vulkan 1.1

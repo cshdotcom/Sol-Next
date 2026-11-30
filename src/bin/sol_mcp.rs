@@ -1,5 +1,5 @@
 // Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
-// Licensed under the Apache License, Version 2.0 (see LICENSE and NOTICE).
+// Licensed under the Sol Next Source-Available License v1.0 (see LICENSE and NOTICE). Prior written consent required for derivative works.
 
 //! Sol Next Public Edition — Zero-Dependency Rust 2024 Stdio MCP Server (`sol-mcp`).
 //!

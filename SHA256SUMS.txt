@@ -1,8 +1,4 @@
-# Sol Next v0.1.0-beta (First Public Beta · versionCode 10 · Apache-2.0 · Android 10-16 only; HarmonyOS not supported)
-# Author: 重阳 (Chongyang)
+# Sol Next v0.2.0 (Official Release · versionCode 21 · Sol Next Source-Available License v1.0 · Android 10-16 only; HarmonyOS not supported)
 # Signing Cert SHA-256: d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478
-
-34223166ae4d006c4f23971d30c6c6932917f0bba51bff462c90cf881d1f124f  Sol-Next-v0.1.0-beta-arm64.apk
-711dbc34e8028d94d8a59e63c622aedc6eb9615f1f9529ee2042466e963254ab  Sol-Next-v0.1.0-beta-universal.apk
-2549e5156b411c572b84699874b16511441353a1d7487e7a9d2c23f31e2a8519  System0_Autonomous_Mobile_Agents_Chongyang_2026.pdf
-410c91235e10b69a89eeb4663d9790d1f57604bbc22e6c634359085699d39841  System0_Autonomous_Mobile_Agents_Chongyang_2026_ZH.pdf
+d07b7f1707dfdbe1d71e4b7c9fdcc695563411c5dd7ee10334f857587f558dba  Sol-Next-v0.2.0-arm64.apk
+52dc3fd512eae671473d1d1057119b01eeff370bc8c4a5717096009be84eace1  Sol-Next-v0.2.0-universal.apk

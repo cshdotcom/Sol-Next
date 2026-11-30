@@ -1,5 +1,5 @@
 // Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
-// Licensed under the Apache License, Version 2.0 (see LICENSE and NOTICE).
+// Licensed under the Sol Next Source-Available License v1.0 (see LICENSE and NOTICE). Prior written consent required for derivative works.
 
 //! Sol Next Public Edition — Zero-Dependency Rust 2024 Non-Interactive CLI (`sol-cli`).
 
@@ -17,7 +17,7 @@ fn print_help() {
            sol-cli [--serial <id>] [--json] <COMMAND> [OPTIONS]\n\n\
          COMMANDS:\n\
            status                               Inspect ADB devices, Sol Next install state, and display specs\n\
-           install [--abi arm64|universal] [--mirror github|china|ghfast] [--apk <path>] [--grant-permissions]\n\
+           install [--abi arm64|universal] [--mirror github|china|ghproxy|ghfast] [--apk <path>] [--grant-permissions]\n\
            launch [--tab chat|personal_twin|brain_cockpit|control] [--open-calls] [--open-virtual-phone]\n\
            start-helper                         Start uid=2000 1:1 Background VirtualDisplay shell helper\n\
            run --intent <text>                  Dispatch a natural-language task intent to Sol Next\n\

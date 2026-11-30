@@ -1,5 +1,5 @@
 // Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
-// Licensed under the Apache License, Version 2.0 (see LICENSE and NOTICE).
+// Licensed under the Sol Next Source-Available License v1.0 (see LICENSE and NOTICE). Prior written consent required for derivative works.
 
 //! Sol Next Public Edition (`ai.sol.next`) — Zero-Dependency Rust 2024 CLI & Stdio MCP Core.
 //!
@@ -16,8 +16,8 @@ use std::process::Command;
 
 pub const PACKAGE_ID: &str = "ai.sol.next";
 pub const MAIN_ACTIVITY: &str = "ai.sol.next/ai.sol.next.canvas.SolCanvasActivity";
-pub const RELEASE_TAG: &str = "v0.1.0-beta";
-pub const SERVER_VERSION: &str = "0.1.0-beta";
+pub const RELEASE_TAG: &str = "v0.2.0";
+pub const SERVER_VERSION: &str = "0.2.0";
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub struct ArtifactSpec {
@@ -26,25 +26,28 @@ pub struct ArtifactSpec {
     pub github_url: &'static str,
     pub china_url: &'static str,
     pub ghfast_url: &'static str,
+    pub ghproxy_url: &'static str,
     pub sha256: &'static str,
 }
 
 pub const ARTIFACTS: &[ArtifactSpec] = &[
     ArtifactSpec {
         abi: "arm64",
-        filename: "Sol-Next-v0.1.0-beta-arm64.apk",
-        github_url: "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-arm64.apk",
-        china_url: "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-arm64.apk",
-        ghfast_url: "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-arm64.apk",
-        sha256: "34223166ae4d006c4f23971d30c6c6932917f0bba51bff462c90cf881d1f124f",
+        filename: "Sol-Next-v0.2.0-arm64.apk",
+        github_url: "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+        china_url: "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+        ghfast_url: "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+        ghproxy_url: "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
+        sha256: "d07b7f1707dfdbe1d71e4b7c9fdcc695563411c5dd7ee10334f857587f558dba",
     },
     ArtifactSpec {
         abi: "universal",
-        filename: "Sol-Next-v0.1.0-beta-universal.apk",
-        github_url: "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-universal.apk",
-        china_url: "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-universal.apk",
-        ghfast_url: "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-universal.apk",
-        sha256: "711dbc34e8028d94d8a59e63c622aedc6eb9615f1f9529ee2042466e963254ab",
+        filename: "Sol-Next-v0.2.0-universal.apk",
+        github_url: "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+        china_url: "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+        ghfast_url: "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+        ghproxy_url: "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
+        sha256: "52dc3fd512eae671473d1d1057119b01eeff370bc8c4a5717096009be84eace1",
     },
 ];
 
@@ -879,6 +882,7 @@ pub fn cmd_install(opts: &InstallOptions) -> Result<JsonValue, String> {
             let dl_url = match opts.mirror.as_str() {
                 "china" => spec.china_url,
                 "ghfast" => spec.ghfast_url,
+                "ghproxy" => spec.ghproxy_url,
                 _ => spec.github_url,
             };
             let status = Command::new("curl")
@@ -940,7 +944,7 @@ pub fn cmd_install(opts: &InstallOptions) -> Result<JsonValue, String> {
         ("permissionsGrantedCount", JsonValue::Int(granted_count)),
         (
             "nextStep",
-            JsonValue::Str("Open Sol Next v0.1.0-beta -> sign in or configure your Sub2API / New API / OpenAI / DeepSeek / Ollama provider in Model Studio.".to_string()),
+            JsonValue::Str("Open Sol Next v0.2.0 -> sign in or configure your DeepSeek / OpenAI / Sub2API / New API / Ollama provider in Model Studio.".to_string()),
         ),
     ]))
 }
@@ -1044,7 +1048,7 @@ pub fn mcp_tools_schema() -> JsonValue {
         ]),
         JsonValue::obj(vec![
             ("name", JsonValue::Str("sol_install_public_apk".to_string())),
-            ("description", JsonValue::Str("Download the official Sol Next v0.1.0-beta APK from GitHub Releases or China direct mirror, verify SHA-256, install via ADB, and optionally grant runtime permissions.".to_string())),
+            ("description", JsonValue::Str("Download the official Sol Next v0.2.0 APK from GitHub Releases, China direct CDN, gh-proxy, or ghfast mirror, verify SHA-256, install via ADB, and optionally grant runtime permissions.".to_string())),
             ("inputSchema", JsonValue::obj(vec![
                 ("type", JsonValue::Str("object".to_string())),
                 ("properties", JsonValue::obj(vec![
@@ -1059,7 +1063,7 @@ pub fn mcp_tools_schema() -> JsonValue {
                     ])),
                     ("mirror", JsonValue::obj(vec![
                         ("type", JsonValue::Str("string".to_string())),
-                        ("enum", JsonValue::Array(vec![JsonValue::Str("github".to_string()), JsonValue::Str("china".to_string()), JsonValue::Str("ghfast".to_string())])),
+                        ("enum", JsonValue::Array(vec![JsonValue::Str("github".to_string()), JsonValue::Str("china".to_string()), JsonValue::Str("ghproxy".to_string()), JsonValue::Str("ghfast".to_string())])),
                         ("default", JsonValue::Str("github".to_string())),
                     ])),
                     ("grant_permissions", JsonValue::obj(vec![
