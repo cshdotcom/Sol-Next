@@ -32,6 +32,7 @@ jobs:
         run: |
           git remote add upstream https://github.com/chongyangzhang92-hub/Sol-Next.git
           git fetch upstream main --tags
+          git push origin --tags || echo 'tag 转发跳过（同名 tag 冲突等，详见上方日志）'
           if git merge-base --is-ancestor upstream/main main; then
             echo "No new upstream commits. Skip."
             exit 0
