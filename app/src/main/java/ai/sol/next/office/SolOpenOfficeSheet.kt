@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Self-Developed Office Suite UI)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.office
@@ -13,6 +10,7 @@ import ai.sol.next.canvas.orbit.OrbitPalette
 import ai.sol.next.canvas.orbit.rememberOrbitPalette
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
@@ -50,6 +48,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,12 +99,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -121,8 +130,15 @@ private val DEFAULT_DOC_BODY = """
 | 拓扑表格 | DAG 拓扑增量计算、#CIRC! 环检测与多图表可视化 | 已就绪 |
 | 演示文稿 | 5 套 16:9 视觉主题与实时画布预览 | 已就绪 |
 
-> 提示：支持标题、表格、引用与代码块语法，导出后可一键使用 WPS 精修。
+> 提示：支持标题、表格、引用与代码块语法，导出后可随时同步回流至文档工坊继续精修。
 """.trimIndent()
+
+private fun blankSpreadsheetGrid(rows: Int = 4, cols: Int = 4): List<List<String>> =
+    List(rows.coerceAtLeast(1)) { List(cols.coerceAtLeast(1)) { "" } }
+
+private fun blankSlides(): List<SlideItem> = listOf(
+    SlideItem(title = "", bullets = emptyList(), notes = ""),
+)
 
 private fun defaultSpreadsheetGrid(): List<List<String>> = listOf(
     listOf("项目", "1月预算", "2月预算", "双月合计"),
@@ -139,7 +155,7 @@ private fun defaultSlides(): List<SlideItem> = listOf(
         bullets = listOf(
             "纯自研零体积原生引擎，离线构建标准 OOXML 与矢量 PDF",
             "DAG 拓扑公式内核支持 46+ 函数与柱状、折线、饼图实时可视化",
-            "5 套 16:9 宽屏视觉主题，支持与 WPS 双向精修回流",
+            "5 套 16:9 宽屏视觉主题，支持通用办公格式双向编辑回流",
         ),
         notes = "介绍自研原生架构与离线创作优势。",
     ),
@@ -184,62 +200,313 @@ private data class FeedbackToast(
     val onAction: (() -> Unit)? = null,
 )
 
-private class SafePdfViewerHandle(file: File) {
-    private val lock = Any()
-    private var pfd: ParcelFileDescriptor? = null
-    private var renderer: PdfRenderer? = null
-    private var closed = false
-    val pageCount: Int
-    val openError: String?
+private data class OfficeDraftSnapshot(
+    val docTitle: String,
+    val docBody: String,
+    val pdfWatermarkEnabled: Boolean,
+    val pdfWatermarkText: String,
+    val sheetName: String,
+    val sheetGrid: List<List<String>>,
+    val deckTitle: String,
+    val slides: List<SlideItem>,
+    val pptTheme: PptThemeStyle,
+)
 
-    init {
-        var openedPfd: ParcelFileDescriptor? = null
-        var openedRenderer: PdfRenderer? = null
-        var err: String? = null
-        try {
-            openedPfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            openedRenderer = PdfRenderer(openedPfd)
-        } catch (t: Throwable) {
-            err = t.message ?: "无法打开 PDF 文件"
-            runCatching { openedRenderer?.close() }
-            runCatching { openedPfd?.close() }
-            openedRenderer = null
-            openedPfd = null
-        }
-        pfd = openedPfd
-        renderer = openedRenderer
-        pageCount = openedRenderer?.pageCount ?: 0
-        openError = err
-    }
+private object SolOfficeDraftStore {
+    private const val PREF_NAME = "sol_office_drafts"
+    private const val KEY_HAS_DRAFT = "has_draft_v1"
+    private const val KEY_DOC_TITLE = "doc_title"
+    private const val KEY_DOC_BODY = "doc_body"
+    private const val KEY_PDF_WM_ENABLED = "pdf_wm_enabled"
+    private const val KEY_PDF_WM_TEXT = "pdf_wm_text"
+    private const val KEY_SHEET_NAME = "sheet_name"
+    private const val KEY_SHEET_GRID = "sheet_grid_json"
+    private const val KEY_DECK_TITLE = "deck_title"
+    private const val KEY_SLIDES = "slides_json"
+    private const val KEY_PPT_THEME = "ppt_theme"
 
-    fun renderPage(pageIndex: Int, targetWidthPx: Int = 1080): Bitmap? = synchronized(lock) {
-        if (closed) return null
-        val r = renderer ?: return null
-        if (pageIndex !in 0 until r.pageCount) return null
+    fun load(context: Context): OfficeDraftSnapshot {
+        val defaults = OfficeDraftSnapshot(
+            docTitle = DEFAULT_DOC_TITLE,
+            docBody = DEFAULT_DOC_BODY,
+            pdfWatermarkEnabled = false,
+            pdfWatermarkText = "Sol Next 内部机密",
+            sheetName = "月度预算表",
+            sheetGrid = defaultSpreadsheetGrid(),
+            deckTitle = "Sol Next 项目汇报",
+            slides = defaultSlides(),
+            pptTheme = PptThemeStyle.BUSINESS_BLUE,
+        )
         return runCatching {
-            val page = r.openPage(pageIndex)
-            try {
-                val srcW = page.width.coerceAtLeast(1)
-                val srcH = page.height.coerceAtLeast(1)
-                val outW = targetWidthPx.coerceIn(360, 1440)
-                val outH = ((srcH.toFloat() / srcW.toFloat()) * outW).toInt().coerceIn(360, 2200)
-                val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                AndroidCanvas(bmp).drawColor(AndroidColor.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bmp
-            } finally {
-                runCatching { page.close() }
-            }
-        }.getOrNull()
+            val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_HAS_DRAFT, false)) return defaults
+            val grid = decodeGrid(prefs.getString(KEY_SHEET_GRID, null)).takeIf { it.isNotEmpty() }
+                ?: defaults.sheetGrid
+            val slides = decodeSlides(prefs.getString(KEY_SLIDES, null)).takeIf { it.isNotEmpty() }
+                ?: defaults.slides
+            val themeName = prefs.getString(KEY_PPT_THEME, null).orEmpty()
+            val theme = PptThemeStyle.entries.firstOrNull {
+                it.name == themeName || it.id == themeName
+            } ?: defaults.pptTheme
+            OfficeDraftSnapshot(
+                docTitle = prefs.getString(KEY_DOC_TITLE, defaults.docTitle) ?: defaults.docTitle,
+                docBody = prefs.getString(KEY_DOC_BODY, defaults.docBody) ?: defaults.docBody,
+                pdfWatermarkEnabled = prefs.getBoolean(KEY_PDF_WM_ENABLED, defaults.pdfWatermarkEnabled),
+                pdfWatermarkText = prefs.getString(KEY_PDF_WM_TEXT, defaults.pdfWatermarkText) ?: defaults.pdfWatermarkText,
+                sheetName = prefs.getString(KEY_SHEET_NAME, defaults.sheetName) ?: defaults.sheetName,
+                sheetGrid = grid,
+                deckTitle = prefs.getString(KEY_DECK_TITLE, defaults.deckTitle) ?: defaults.deckTitle,
+                slides = slides,
+                pptTheme = theme,
+            )
+        }.getOrDefault(defaults)
     }
 
-    fun close() = synchronized(lock) {
+    fun save(context: Context, draft: OfficeDraftSnapshot) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean(KEY_HAS_DRAFT, true)
+                .putString(KEY_DOC_TITLE, draft.docTitle)
+                .putString(KEY_DOC_BODY, draft.docBody)
+                .putBoolean(KEY_PDF_WM_ENABLED, draft.pdfWatermarkEnabled)
+                .putString(KEY_PDF_WM_TEXT, draft.pdfWatermarkText)
+                .putString(KEY_SHEET_NAME, draft.sheetName)
+                .putString(KEY_SHEET_GRID, encodeGrid(draft.sheetGrid))
+                .putString(KEY_DECK_TITLE, draft.deckTitle)
+                .putString(KEY_SLIDES, encodeSlides(draft.slides))
+                .putString(KEY_PPT_THEME, draft.pptTheme.name)
+                .apply()
+        }
+    }
+
+    fun clear(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        }
+    }
+
+    private fun encodeGrid(grid: List<List<String>>): String {
+        val outer = JSONArray()
+        grid.forEach { row ->
+            val inner = JSONArray()
+            row.forEach { cell -> inner.put(cell) }
+            outer.put(inner)
+        }
+        return outer.toString()
+    }
+
+    private fun decodeGrid(raw: String?): List<List<String>> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val outer = JSONArray(raw)
+            List(outer.length()) { r ->
+                val inner = outer.optJSONArray(r) ?: JSONArray()
+                List(inner.length()) { c -> inner.optString(c, "") }
+            }.filter { it.isNotEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeSlides(slides: List<SlideItem>): String {
+        val arr = JSONArray()
+        slides.forEach { s ->
+            val obj = JSONObject()
+            obj.put("title", s.title)
+            obj.put("notes", s.notes)
+            val bullets = JSONArray()
+            s.bullets.forEach { bullets.put(it) }
+            obj.put("bullets", bullets)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeSlides(raw: String?): List<SlideItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val obj = arr.optJSONObject(i) ?: JSONObject()
+                val bulletsArr = obj.optJSONArray("bullets") ?: JSONArray()
+                val bullets = List(bulletsArr.length()) { j -> bulletsArr.optString(j, "") }
+                SlideItem(
+                    title = obj.optString("title", ""),
+                    bullets = bullets,
+                    notes = obj.optString("notes", ""),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
+// Dedicated single-thread IO dispatcher serializing all PdfRenderer open/render/close off the Main thread.
+private val pdfRendererDispatcher = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "sol-pdf-renderer").apply { isDaemon = true }
+}.asCoroutineDispatcher()
+
+private class SafePdfViewerHandle private constructor(
+    private var pfd: ParcelFileDescriptor?,
+    private var renderer: PdfRenderer?,
+    val pageCount: Int,
+    val openError: String?,
+) {
+    private val lock = Any()
+    private var closed = false
+
+    suspend fun renderPage(pageIndex: Int, targetWidthPx: Int = 1080): Bitmap? = withContext(pdfRendererDispatcher) {
+        synchronized(lock) {
+            if (closed) return@synchronized null
+            val r = renderer ?: return@synchronized null
+            if (pageIndex !in 0 until r.pageCount) return@synchronized null
+            runCatching {
+                val page = r.openPage(pageIndex)
+                try {
+                    val srcW = page.width.coerceAtLeast(1)
+                    val srcH = page.height.coerceAtLeast(1)
+                    val outW = targetWidthPx.coerceIn(360, 1440)
+                    val outH = ((srcH.toFloat() / srcW.toFloat()) * outW).toInt().coerceIn(360, 2200)
+                    val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                    AndroidCanvas(bmp).drawColor(AndroidColor.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bmp
+                } finally {
+                    runCatching { page.close() }
+                }
+            }.getOrNull()
+        }
+    }
+
+    suspend fun close() = withContext(NonCancellable + pdfRendererDispatcher) {
+        closeOnWorkerThread()
+    }
+
+    fun closeOnWorkerThread() = synchronized(lock) {
         if (closed) return
         closed = true
         runCatching { renderer?.close() }
         runCatching { pfd?.close() }
         renderer = null
         pfd = null
+    }
+
+    companion object {
+        suspend fun open(file: File): SafePdfViewerHandle = withContext(pdfRendererDispatcher) {
+            openOnWorkerThread(file)
+        }
+
+        fun openOnWorkerThread(file: File): SafePdfViewerHandle {
+            var openedPfd: ParcelFileDescriptor? = null
+            var openedRenderer: PdfRenderer? = null
+            var err: String? = null
+            try {
+                openedPfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                openedRenderer = PdfRenderer(openedPfd)
+            } catch (t: Throwable) {
+                err = t.message ?: "无法打开 PDF 文件"
+                runCatching { openedRenderer?.close() }
+                runCatching { openedPfd?.close() }
+                openedRenderer = null
+                openedPfd = null
+            }
+            return SafePdfViewerHandle(
+                pfd = openedPfd,
+                renderer = openedRenderer,
+                pageCount = openedRenderer?.pageCount ?: 0,
+                openError = err,
+            )
+        }
+    }
+}
+
+private fun formatCompactAxisNumber(v: Double): String {
+    val av = abs(v)
+    return when {
+        av >= 1_000_000.0 -> String.format(Locale.US, "%.1fM", v / 1_000_000.0)
+        av >= 10_000.0 -> String.format(Locale.US, "%.1f万", v / 10_000.0)
+        av >= 1_000.0 -> String.format(Locale.US, "%.1fk", v / 1_000.0)
+        abs(v - round(v)) < 1e-6 -> String.format(Locale.US, "%.0f", v)
+        else -> String.format(Locale.US, "%.1f", v)
+    }
+}
+
+/**
+ * Computes an adjacent non-self formula range `(rangeStr, singleCellRef)` for quick formula presets
+ * so selecting B2 (default cell) NEVER produces a circular self-reference like `=SUM(B2:B2)` -> `#CIRC!`.
+ */
+private fun computeNonSelfFormulaRange(
+    grid: List<List<String>>,
+    selectedRow: Int,
+    selectedCol: Int,
+    engine: SolOpenOfficeEngine,
+): Pair<String, String> {
+    val rows = grid.size.coerceAtLeast(2)
+    val cols = (grid.firstOrNull()?.size ?: 2).coerceAtLeast(2)
+    val curRow1 = selectedRow + 1
+    val colLetter = engine.colIndexToLetters(selectedCol)
+
+    // 1. Prefer rows strictly ABOVE the selected cell in the same column (rows 2 .. curRow1 - 1)
+    if (selectedRow >= 2) {
+        val endRow1 = curRow1 - 1
+        return "${colLetter}2:${colLetter}$endRow1" to "${colLetter}2"
+    }
+    // 2. If on row 1 or row 2, prefer rows strictly BELOW the selected cell in the same column
+    if (curRow1 < rows) {
+        val startRow1 = curRow1 + 1
+        val endRow1 = rows.coerceAtLeast(startRow1)
+        return "${colLetter}$startRow1:${colLetter}$endRow1" to "${colLetter}$startRow1"
+    }
+    // 3. Fallback to an adjacent column (never containing selectedCol)
+    val adjCol = if (selectedCol > 1) selectedCol - 1 else (selectedCol + 1).coerceAtMost(cols - 1)
+    val adjLetter = engine.colIndexToLetters(adjCol)
+    val endRow1 = rows.coerceAtLeast(2)
+    return "${adjLetter}2:${adjLetter}$endRow1" to "${adjLetter}2"
+}
+
+/**
+ * Extracts actual text / visual content from the active PDF page via `PdfRenderer` + on-device ML Kit OCR
+ * (falling back to Omni-Bridge visual distillation when the page is mainly charts/diagrams).
+ */
+private suspend fun extractPdfPageTextOrVisualSummary(
+    app: SolNextApp,
+    pdfFile: File,
+    pageIndex: Int,
+): String {
+    val handle = SafePdfViewerHandle.open(pdfFile)
+    val pageBmp = try {
+        handle.renderPage(pageIndex, targetWidthPx = 1280)
+    } finally {
+        handle.close()
+    }
+    if (pageBmp == null) return ""
+    return try {
+        val ocrBoxes = runCatching {
+            ai.sol.next.vision.SolVisionEngine.analyzeOcrBoxes(pageBmp, maxSide = 1280).first
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
+        val ocrText = ocrBoxes
+            .sortedWith(compareBy<ai.sol.next.vision.OcrBox>({ it.yNorm / 25 }, { it.xNorm }))
+            .map { it.text.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n")
+            .take(3_200)
+        if (ocrText.length >= 20) {
+            ocrText
+        } else {
+            val jpegB64 = java.io.ByteArrayOutputStream(64 * 1024).use { bos ->
+                pageBmp.compress(Bitmap.CompressFormat.JPEG, 82, bos)
+                android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
+            }
+            val distilled = runCatching {
+                app.omniBridge.distillImageForTextModel(
+                    imageBase64 = jpegB64,
+                    mime = "image/jpeg",
+                    userQuestion = "总结 PDF 文档《${pdfFile.name}》第 ${pageIndex + 1} 页内容",
+                )
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault("")
+            distilled.ifBlank { ocrText }.take(3_200)
+        }
+    } finally {
+        if (!pageBmp.isRecycled) runCatching { pageBmp.recycle() }
     }
 }
 
@@ -278,16 +545,18 @@ fun SolOpenOfficeSheet(
     var feedbackToast by remember { mutableStateOf<FeedbackToast?>(null) }
     var busyAction by remember { mutableStateOf(false) }
 
+    val initialDraft = remember(app) { SolOfficeDraftStore.load(app) }
+
     // Tab 0: Writer (.docx / .pdf) state
-    var docTitle by remember { mutableStateOf(DEFAULT_DOC_TITLE) }
-    var docBody by remember { mutableStateOf(DEFAULT_DOC_BODY) }
+    var docTitle by remember { mutableStateOf(initialDraft.docTitle) }
+    var docBody by remember { mutableStateOf(initialDraft.docBody) }
     var activeDocFile by remember { mutableStateOf<File?>(null) }
-    var pdfWatermarkEnabled by remember { mutableStateOf(false) }
-    var pdfWatermarkText by remember { mutableStateOf("Sol Next 内部机密") }
+    var pdfWatermarkEnabled by remember { mutableStateOf(initialDraft.pdfWatermarkEnabled) }
+    var pdfWatermarkText by remember { mutableStateOf(initialDraft.pdfWatermarkText) }
 
     // Tab 1: Spreadsheet (.xlsx / .csv + DAG Engine) state
-    var sheetName by remember { mutableStateOf("月度预算表") }
-    var sheetGrid by remember { mutableStateOf(defaultSpreadsheetGrid()) }
+    var sheetName by remember { mutableStateOf(initialDraft.sheetName) }
+    var sheetGrid by remember { mutableStateOf(initialDraft.sheetGrid) }
     var dagEval by remember { mutableStateOf(engine.evaluateSheetDag(sheetGrid)) }
     var selectedRow by remember { mutableIntStateOf(1) }
     var selectedCol by remember { mutableIntStateOf(1) }
@@ -296,11 +565,48 @@ fun SolOpenOfficeSheet(
     var activeChartType by remember { mutableStateOf(SheetChartType.BAR) }
 
     // Tab 2: Slides (.pptx) state
-    var deckTitle by remember { mutableStateOf("Sol Next 项目汇报") }
-    var slides by remember { mutableStateOf(defaultSlides()) }
+    var deckTitle by remember { mutableStateOf(initialDraft.deckTitle) }
+    var slides by remember { mutableStateOf(initialDraft.slides) }
     var activeSlideIdx by remember { mutableIntStateOf(0) }
     var activePptFile by remember { mutableStateOf<File?>(null) }
-    var selectedPptTheme by remember { mutableStateOf(PptThemeStyle.BUSINESS_BLUE) }
+    var selectedPptTheme by remember { mutableStateOf(initialDraft.pptTheme) }
+
+    val latestDraftSnapshot by rememberUpdatedState(
+        OfficeDraftSnapshot(
+            docTitle = docTitle,
+            docBody = docBody,
+            pdfWatermarkEnabled = pdfWatermarkEnabled,
+            pdfWatermarkText = pdfWatermarkText,
+            sheetName = sheetName,
+            sheetGrid = sheetGrid,
+            deckTitle = deckTitle,
+            slides = slides,
+            pptTheme = selectedPptTheme,
+        ),
+    )
+
+    // Auto-persist drafts with light debounce + immediate flush on dismiss so edits are NEVER lost.
+    LaunchedEffect(
+        docTitle,
+        docBody,
+        pdfWatermarkEnabled,
+        pdfWatermarkText,
+        sheetName,
+        sheetGrid,
+        deckTitle,
+        slides,
+        selectedPptTheme,
+    ) {
+        delay(300L)
+        withContext(Dispatchers.IO) {
+            SolOfficeDraftStore.save(app, latestDraftSnapshot)
+        }
+    }
+    DisposableEffect(app) {
+        onDispose {
+            SolOfficeDraftStore.save(app, latestDraftSnapshot)
+        }
+    }
 
     // PDF Preview / Library overlay state
     var selectedPdfFile by remember { mutableStateOf<File?>(null) }
@@ -334,7 +640,7 @@ fun SolOpenOfficeSheet(
             }
             OfficeDocKind.XLSX, OfficeDocKind.CSV -> {
                 sheetName = loadedTitle.ifBlank { file.nameWithoutExtension }
-                val normalized = loadedGrid?.takeIf { it.isNotEmpty() } ?: defaultSpreadsheetGrid()
+                val normalized = loadedGrid?.takeIf { it.isNotEmpty() } ?: blankSpreadsheetGrid()
                 sheetGrid = normalized
                 dagEval = engine.evaluateSheetDag(normalized)
                 selectedRow = 0
@@ -345,7 +651,7 @@ fun SolOpenOfficeSheet(
             }
             OfficeDocKind.PPTX -> {
                 deckTitle = loadedTitle.ifBlank { file.nameWithoutExtension }
-                slides = loadedSlides?.takeIf { it.isNotEmpty() } ?: defaultSlides()
+                slides = loadedSlides?.takeIf { it.isNotEmpty() } ?: blankSlides()
                 activeSlideIdx = 0
                 activePptFile = file
                 showLibraryOverlay = false
@@ -366,7 +672,7 @@ fun SolOpenOfficeSheet(
             else -> activePptFile
         }
         if (target == null) {
-            postToast(true, "已连接 ${wpsStatus.labelZh}，导出或用 WPS 打开后可随时点此回流修改")
+            postToast(true, "通用办公格式互通已就绪，导出或用外部应用打开后可随时点此回流修改")
             return
         }
         scope.launch {
@@ -387,9 +693,9 @@ fun SolOpenOfficeSheet(
                     postToast(
                         true,
                         if (reloaded.updatedFromWps) {
-                            "已同步 WPS 保存的最新修改（${target.name}）"
+                            "已同步外部办公应用保存的最新修改（${target.name}）"
                         } else {
-                            "已重新加载「${target.name}」（如需回流请先在 WPS 中保存）"
+                            "已重新加载「${target.name}」（如需回流请先在外部办公应用中保存）"
                         },
                     )
                 },
@@ -447,8 +753,6 @@ fun SolOpenOfficeSheet(
                 "text/comma-separated-values",
                 SolOpenOfficeEngine.MIME_MD,
                 SolOpenOfficeEngine.MIME_TXT,
-                "application/octet-stream",
-                "*/*",
             ),
         )
     }
@@ -477,14 +781,15 @@ fun SolOpenOfficeSheet(
                 Text(
                     text = "Sol 办公套件",
                     style = SolType.LargeTitle.copy(
-                        fontSize = 22.sp,
-                        lineHeight = 28.sp,
+                        fontSize = 21.sp,
+                        lineHeight = 27.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.3).sp,
                     ),
                     color = palette.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
 
                 Row(
@@ -519,7 +824,7 @@ fun SolOpenOfficeSheet(
                         }
                     }
 
-                    // Minimalist WPS Action
+                    // Minimalist System Office App Sync Action
                     Surface(
                         onClick = {
                             if (busyAction) return@Surface
@@ -528,12 +833,8 @@ fun SolOpenOfficeSheet(
                             if (fresh.installed) {
                                 syncCurrentTabFromWps()
                             } else {
-                                scope.launch {
-                                    val msg = withContext(Dispatchers.IO) {
-                                        app.universalInstaller.openStoreToInstall("WPS Office", "cn.wps.moffice_eng")
-                                    }
-                                    postToast(true, msg)
-                                }
+                                showLibraryOverlay = true
+                                postToast(true, "文档工坊支持通用办公格式（DOCX / XLSX / PPTX / PDF）离线导出与互通")
                             }
                         },
                         shape = SolShapes.Pill,
@@ -549,10 +850,10 @@ fun SolOpenOfficeSheet(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (wpsStatus.installed) palette.green else palette.amber),
+                                    .background(if (wpsStatus.installed) palette.green else palette.blue),
                             )
                             Text(
-                                text = "WPS",
+                                text = "系统文档应用",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.ink,
@@ -666,10 +967,23 @@ fun SolOpenOfficeSheet(
                         },
                         onChangePdfPage = { page -> pdfCurrentPage = page },
                         onAskAiSummarizePdf = { pdfFile, pageIdx, totalPages ->
-                            onDismiss()
-                            onAskSolAi(
-                                "我正在阅读 PDF 文档《${pdfFile.name}》第 ${pageIdx + 1}/$totalPages 页，请帮我提炼阅读重点并给出结构化总结思路。",
-                            )
+                            if (!busyAction) {
+                                scope.launch {
+                                    busyAction = true
+                                    postToast(true, "正在提取第 ${pageIdx + 1} 页文字与画面内容…")
+                                    val pageExcerpt = withContext(Dispatchers.IO) {
+                                        extractPdfPageTextOrVisualSummary(app, pdfFile, pageIdx)
+                                    }
+                                    busyAction = false
+                                    val prompt = if (pageExcerpt.isNotBlank()) {
+                                        "请根据以下 PDF 文档《${pdfFile.name}》第 ${pageIdx + 1}/$totalPages 页的实际页面内容，提炼核心要点并给出结构化总结：\n\n$pageExcerpt"
+                                    } else {
+                                        "我正在阅读 PDF 文档《${pdfFile.name}》第 ${pageIdx + 1}/$totalPages 页（该页可能为空白页或无法提取文字），请告诉我如何进一步分析。"
+                                    }
+                                    onDismiss()
+                                    onAskSolAi(prompt)
+                                }
+                            }
                         },
                         onOpenDocLocally = { doc ->
                             scope.launch {
@@ -695,8 +1009,10 @@ fun SolOpenOfficeSheet(
                         },
                         onOpenDocInWps = { doc ->
                             engine.openFileInWps(doc.file, readOnly = false).fold(
-                                onSuccess = { postToast(true, it) },
-                                onFailure = { postToast(false, "WPS 打开失败：${it.message}") },
+                                onSuccess = {
+                                    postToast(true, "✓ 已通过系统文档应用打开「${doc.name}」")
+                                },
+                                onFailure = { postToast(false, "外部打开失败：${it.message}") },
                             )
                         },
                         onDeleteDoc = { doc ->
@@ -709,6 +1025,28 @@ fun SolOpenOfficeSheet(
                             if (activePptFile?.absolutePath == doc.file.absolutePath) activePptFile = null
                             engine.deleteDoc(doc.file)
                             postToast(true, "已删除「${doc.name}」")
+                        },
+                        onResetDrafts = {
+                            SolOfficeDraftStore.clear(app)
+                            docTitle = DEFAULT_DOC_TITLE
+                            docBody = DEFAULT_DOC_BODY
+                            activeDocFile = null
+                            pdfWatermarkEnabled = false
+                            pdfWatermarkText = "Sol Next 内部机密"
+                            sheetName = "月度预算表"
+                            val freshGrid = defaultSpreadsheetGrid()
+                            sheetGrid = freshGrid
+                            dagEval = engine.evaluateSheetDag(freshGrid)
+                            selectedRow = 1
+                            selectedCol = 1
+                            activeSheetFile = null
+                            deckTitle = "Sol Next 项目汇报"
+                            slides = defaultSlides()
+                            activeSlideIdx = 0
+                            activePptFile = null
+                            selectedPptTheme = PptThemeStyle.BUSINESS_BLUE
+                            showLibraryOverlay = false
+                            postToast(true, "已重置文档、表格与演示草稿为默认模板")
                         },
                     )
                     Spacer(Modifier.height(12.dp))
@@ -934,12 +1272,12 @@ fun SolOpenOfficeSheet(
                                     onSuccess = {
                                         postToast(
                                             ok = true,
-                                            msg = it,
+                                            msg = "✓ 已通过系统文档应用打开，保存后可点击「同步回流」更新内容",
                                             actionLabel = "同步回流",
                                             onAction = { syncCurrentTabFromWps() },
                                         )
                                     },
-                                    onFailure = { postToast(false, "WPS 打开失败：${it.message}") },
+                                    onFailure = { postToast(false, "外部打开失败：${it.message}") },
                                 )
                             }
                         },
@@ -981,12 +1319,12 @@ fun SolOpenOfficeSheet(
                                     onSuccess = {
                                         postToast(
                                             ok = true,
-                                            msg = it,
+                                            msg = "✓ 已通过系统文档应用打开，保存后可点击「同步回流」更新内容",
                                             actionLabel = "同步回流",
                                             onAction = { syncCurrentTabFromWps() },
                                         )
                                     },
-                                    onFailure = { postToast(false, "WPS 打开失败：${it.message}") },
+                                    onFailure = { postToast(false, "外部打开失败：${it.message}") },
                                 )
                             }
                         },
@@ -1028,12 +1366,12 @@ fun SolOpenOfficeSheet(
                                     onSuccess = {
                                         postToast(
                                             ok = true,
-                                            msg = it,
+                                            msg = "✓ 已通过系统文档应用打开，保存后可点击「同步回流」更新内容",
                                             actionLabel = "同步回流",
                                             onAction = { syncCurrentTabFromWps() },
                                         )
                                     },
-                                    onFailure = { postToast(false, "WPS 打开失败：${it.message}") },
+                                    onFailure = { postToast(false, "外部打开失败：${it.message}") },
                                 )
                             }
                         },
@@ -1156,16 +1494,17 @@ private fun TonalPillButton(
         modifier = modifier.height(44.dp),
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (enabled) palette.ink else palette.ink3,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1527,12 +1866,13 @@ private fun WriterStickyActionBar(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "用 WPS 打开",
-                fontSize = 13.5.sp,
+                text = "用外部文档应用打开",
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (busy) palette.ink3 else palette.blue,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1736,20 +2076,24 @@ private fun SpreadsheetTabCanvas(
         enter = expandVertically(tween(180)) + fadeIn(tween(180)),
         exit = shrinkVertically(tween(160)) + fadeOut(tween(160)),
     ) {
-        val colLetter = engine.colIndexToLetters(selectedCol)
-        val rangeEnd = selectedRow.coerceAtLeast(2)
+        val (safeRange, safeSingleRef) = remember(grid, selectedRow, selectedCol) {
+            computeNonSelfFormulaRange(grid, selectedRow, selectedCol, engine)
+        }
+        val safeLookupKey = if (selectedRow == 1 && selectedCol == 0) "A3" else "A2"
+        val safeLookupCol = if (selectedCol == 1) "C" else "B"
+        val safeLookupEnd = grid.size.coerceAtLeast(3)
         val presets = listOf(
-            "=SUM" to "=SUM(${colLetter}2:${colLetter}$rangeEnd)",
-            "=AVERAGE" to "=AVERAGE(${colLetter}2:${colLetter}$rangeEnd)",
-            "=XLOOKUP" to "=XLOOKUP(A2,A2:A5,B2:B5,\"未找到\")",
-            "=INDEX" to "=INDEX(B2:D5,1,1)",
-            "=MATCH" to "=MATCH(A2,A2:A5,0)",
-            "=NPV" to "=NPV(0.08,${colLetter}2:${colLetter}$rangeEnd)",
-            "=IRR" to "=IRR(${colLetter}2:${colLetter}$rangeEnd)",
-            "=PERCENTILE" to "=PERCENTILE(${colLetter}2:${colLetter}$rangeEnd,0.9)",
-            "=RANK" to "=RANK(${colLetter}2,${colLetter}2:${colLetter}$rangeEnd)",
+            "=SUM" to "=SUM($safeRange)",
+            "=AVERAGE" to "=AVERAGE($safeRange)",
+            "=XLOOKUP" to "=XLOOKUP($safeLookupKey,A2:A$safeLookupEnd,${safeLookupCol}2:${safeLookupCol}$safeLookupEnd,\"未找到\")",
+            "=INDEX" to "=INDEX($safeRange,1,1)",
+            "=MATCH" to "=MATCH($safeLookupKey,A2:A$safeLookupEnd,0)",
+            "=NPV" to "=NPV(0.08,$safeRange)",
+            "=IRR" to "=IRR($safeRange)",
+            "=PERCENTILE" to "=PERCENTILE($safeRange,0.9)",
+            "=RANK" to "=RANK($safeSingleRef,$safeRange)",
             "=DAYS" to "=DAYS(\"2026-12-31\",\"2026-01-01\")",
-            "=IF" to "=IF(${colLetter}2>1000,\"高\",\"正常\")",
+            "=IF" to "=IF($safeSingleRef>1000,\"高\",\"正常\")",
             "清空" to "",
         )
         Row(
@@ -1799,11 +2143,13 @@ private fun SpreadsheetTabCanvas(
         )
     }
 
-    // Spacious Apple-Numbers-Style Spreadsheet Grid (44dp Cell Height)
+    // Spacious Apple-Numbers-Style Spreadsheet Grid (44dp Cell Height) with LazyColumn row virtualization
     val colCount = (grid.firstOrNull()?.size ?: 4).coerceAtLeast(1)
     val cellWidth = 104.dp
     val rowNumWidth = 38.dp
     val cellHeight = 44.dp
+    val totalGridWidth = rowNumWidth + cellWidth * colCount
+    val rowsViewportHeight = (grid.size.coerceIn(1, 10) * 44).dp
     val headerTint = palette.surfaceHigh.copy(alpha = if (isDark) 0.72f else 0.65f)
 
     Surface(
@@ -1817,8 +2163,8 @@ private fun SpreadsheetTabCanvas(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
         ) {
-            // Column Letter Headers (A, B, C...)
-            Row {
+            // Sticky Column Letter Headers (A, B, C...)
+            Row(modifier = Modifier.width(totalGridWidth)) {
                 Box(
                     modifier = Modifier
                         .width(rowNumWidth)
@@ -1853,78 +2199,87 @@ private fun SpreadsheetTabCanvas(
                 }
             }
 
-            // Data Rows
-            grid.forEachIndexed { rIdx, rowCells ->
-                val rowSelected = rIdx == selectedRow
-                Row {
-                    Box(
-                        modifier = Modifier
-                            .width(rowNumWidth)
-                            .height(cellHeight)
-                            .background(if (rowSelected) palette.blueContainer.copy(alpha = 0.65f) else headerTint)
-                            .border(0.5.dp, hairline),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "${rIdx + 1}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (rowSelected) palette.onBlueContainer else palette.ink3,
-                        )
-                    }
-
-                    for (cIdx in 0 until colCount) {
-                        val cellRaw = rowCells.getOrElse(cIdx) { "" }
-                        val cellDisplay = dagEval.valueAt(rIdx, cIdx)
-                        val isSelected = rIdx == selectedRow && cIdx == selectedCol
-                        val cellIsFormula = cellRaw.trim().startsWith("=")
-                        val cellInCycle = (rIdx to cIdx) in dagEval.cycleCells || cellDisplay == "#CIRC!"
-                        val cellIsError = cellDisplay.startsWith("#")
-                        val isNumericDisplay = rIdx > 0 && !cellIsError &&
-                            cellDisplay.trim().replace(",", "").removeSuffix("%").toDoubleOrNull() != null
-
-                        val cellBg = when {
-                            cellInCycle -> palette.redSoft.copy(alpha = if (isDark) 0.55f else 0.72f)
-                            isSelected -> palette.blue.copy(alpha = if (isDark) 0.22f else 0.10f)
-                            rIdx == 0 -> headerTint.copy(alpha = 0.55f)
-                            else -> Color.Transparent
-                        }
-                        val cellBorderColor = when {
-                            isSelected -> palette.blue
-                            cellInCycle -> palette.red.copy(alpha = 0.5f)
-                            else -> hairline
-                        }
-
+            // Virtualized Data Rows (keeps large imported XLSX/CSV sheets responsive at 60fps)
+            LazyColumn(
+                modifier = Modifier
+                    .width(totalGridWidth)
+                    .height(rowsViewportHeight),
+            ) {
+                itemsIndexed(
+                    items = grid,
+                    key = { rIdx, _ -> rIdx },
+                ) { rIdx, rowCells ->
+                    val rowSelected = rIdx == selectedRow
+                    Row(modifier = Modifier.width(totalGridWidth)) {
                         Box(
                             modifier = Modifier
-                                .width(cellWidth)
+                                .width(rowNumWidth)
                                 .height(cellHeight)
-                                .background(cellBg)
-                                .border(
-                                    width = if (isSelected) 1.5.dp else 0.5.dp,
-                                    color = cellBorderColor,
-                                )
-                                .clickable { onSelectCell(rIdx, cIdx) }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = if (isNumericDisplay) Alignment.CenterEnd else Alignment.CenterStart,
+                                .background(if (rowSelected) palette.blueContainer.copy(alpha = 0.65f) else headerTint)
+                                .border(0.5.dp, hairline),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = cellDisplay,
-                                fontSize = 13.5.sp,
-                                fontWeight = when {
-                                    rIdx == 0 -> FontWeight.SemiBold
-                                    cellInCycle || cellIsError -> FontWeight.SemiBold
-                                    cellIsFormula -> FontWeight.Medium
-                                    else -> FontWeight.Normal
-                                },
-                                color = when {
-                                    cellInCycle || cellIsError -> palette.red
-                                    cellIsFormula -> palette.blue
-                                    else -> palette.ink
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "${rIdx + 1}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (rowSelected) palette.onBlueContainer else palette.ink3,
                             )
+                        }
+
+                        for (cIdx in 0 until colCount) {
+                            val cellRaw = rowCells.getOrElse(cIdx) { "" }
+                            val cellDisplay = dagEval.valueAt(rIdx, cIdx)
+                            val isSelected = rIdx == selectedRow && cIdx == selectedCol
+                            val cellIsFormula = cellRaw.trim().startsWith("=")
+                            val cellInCycle = (rIdx to cIdx) in dagEval.cycleCells || cellDisplay == "#CIRC!"
+                            val cellIsError = cellDisplay.startsWith("#")
+                            val isNumericDisplay = rIdx > 0 && !cellIsError &&
+                                cellDisplay.trim().replace(",", "").removeSuffix("%").toDoubleOrNull() != null
+
+                            val cellBg = when {
+                                cellInCycle -> palette.redSoft.copy(alpha = if (isDark) 0.55f else 0.72f)
+                                isSelected -> palette.blue.copy(alpha = if (isDark) 0.22f else 0.10f)
+                                rIdx == 0 -> headerTint.copy(alpha = 0.55f)
+                                else -> Color.Transparent
+                            }
+                            val cellBorderColor = when {
+                                isSelected -> palette.blue
+                                cellInCycle -> palette.red.copy(alpha = 0.5f)
+                                else -> hairline
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(cellWidth)
+                                    .height(cellHeight)
+                                    .background(cellBg)
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 0.5.dp,
+                                        color = cellBorderColor,
+                                    )
+                                    .clickable { onSelectCell(rIdx, cIdx) }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = if (isNumericDisplay) Alignment.CenterEnd else Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = cellDisplay,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = when {
+                                        rIdx == 0 -> FontWeight.SemiBold
+                                        cellInCycle || cellIsError -> FontWeight.SemiBold
+                                        cellIsFormula -> FontWeight.Medium
+                                        else -> FontWeight.Normal
+                                    },
+                                    color = when {
+                                        cellInCycle || cellIsError -> palette.red
+                                        cellIsFormula -> palette.blue
+                                        else -> palette.ink
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -1958,7 +2313,7 @@ private fun SpreadsheetStickyActionBar(
             modifier = Modifier.weight(1.1f),
         )
         TonalPillButton(
-            label = "用 WPS 打开",
+            label = "用外部文档应用打开",
             enabled = !busy,
             palette = palette,
             hairline = hairline,
@@ -2226,54 +2581,102 @@ private fun BarChartCanvasView(
     val span = (chartMax - chartMin).coerceAtLeast(1e-9)
     val baselineColor = palette.ink3.copy(alpha = 0.4f)
 
+    val midVal = (chartMax + chartMin) / 2.0
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Canvas(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(164.dp),
+                .height(168.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val topPad = 10.dp.toPx()
-            val bottomPad = 6.dp.toPx()
-            val drawH = (size.height - topPad - bottomPad).coerceAtLeast(24f)
-            val zeroY = topPad + drawH * (chartMax / span).toFloat()
-            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-
-            for (step in 0..2) {
-                val y = topPad + drawH * (step / 2f)
-                drawLine(hairline, Offset(0f, y), Offset(size.width, y), 1f, pathEffect = dash)
+            Column(
+                modifier = Modifier
+                    .width(44.dp)
+                    .fillMaxHeight()
+                    .padding(top = 6.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
+                Text(formatCompactAxisNumber(chartMax), fontSize = 10.sp, color = palette.ink3, maxLines = 1, softWrap = false)
+                Text(formatCompactAxisNumber(midVal), fontSize = 10.sp, color = palette.ink3, maxLines = 1, softWrap = false)
+                Text(formatCompactAxisNumber(chartMin), fontSize = 10.sp, color = palette.ink3, maxLines = 1, softWrap = false)
             }
-            drawLine(baselineColor, Offset(0f, zeroY), Offset(size.width, zeroY), 1.2f)
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                val topPad = 10.dp.toPx()
+                val bottomPad = 6.dp.toPx()
+                val drawH = (size.height - topPad - bottomPad).coerceAtLeast(24f)
+                val zeroY = topPad + drawH * (chartMax / span).toFloat()
+                val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
 
-            val catCount = model.categories.size.coerceAtLeast(1)
-            val slotW = size.width / catCount.toFloat()
-            val nSeries = activeSeries.size.coerceAtLeast(1)
-            val groupPad = (slotW * 0.16f).coerceIn(4.dp.toPx(), 14.dp.toPx())
-            val availW = (slotW - groupPad * 2f).coerceAtLeast(8f)
-            val gap = if (nSeries > 1) 3.dp.toPx() else 0f
-            val barW = ((availW - gap * (nSeries - 1)) / nSeries.toFloat()).coerceIn(6.dp.toPx(), 32.dp.toPx())
-            val groupW = barW * nSeries + gap * (nSeries - 1)
-            val radiusPx = 5.dp.toPx()
+                for (step in 0..2) {
+                    val y = topPad + drawH * (step / 2f)
+                    drawLine(hairline, Offset(0f, y), Offset(size.width, y), 1f, pathEffect = dash)
+                }
+                drawLine(baselineColor, Offset(0f, zeroY), Offset(size.width, zeroY), 1.2f)
 
-            for (catIdx in 0 until catCount) {
-                val startX = catIdx * slotW + (slotW - groupW) / 2f
-                activeSeries.forEachIndexed { localIdx, (origIdx, ser) ->
-                    val v = ser.values.getOrElse(catIdx) { 0.0 }
-                    val barY = topPad + drawH * ((chartMax - v) / span).toFloat()
-                    val rectTop = min(zeroY, barY)
-                    val rectH = if (abs(v) > 1e-12) max(abs(barY - zeroY), 3.dp.toPx()) else 0f
-                    if (rectH > 0f) {
-                        drawRoundRect(
-                            color = CHART_SERIES_COLORS[origIdx % CHART_SERIES_COLORS.size],
-                            topLeft = Offset(startX + localIdx * (barW + gap), rectTop),
-                            size = Size(barW, rectH),
-                            cornerRadius = CornerRadius(radiusPx, radiusPx),
-                        )
+                val catCount = model.categories.size.coerceAtLeast(1)
+                val slotW = size.width / catCount.toFloat()
+                val nSeries = activeSeries.size.coerceAtLeast(1)
+                val groupPad = (slotW * 0.16f).coerceIn(4.dp.toPx(), 14.dp.toPx())
+                val availW = (slotW - groupPad * 2f).coerceAtLeast(8f)
+                val gap = if (nSeries > 1) 3.dp.toPx() else 0f
+                val barW = ((availW - gap * (nSeries - 1)) / nSeries.toFloat()).coerceIn(6.dp.toPx(), 32.dp.toPx())
+                val groupW = barW * nSeries + gap * (nSeries - 1)
+                val radiusPx = 5.dp.toPx()
+
+                for (catIdx in 0 until catCount) {
+                    val startX = catIdx * slotW + (slotW - groupW) / 2f
+                    activeSeries.forEachIndexed { localIdx, (origIdx, ser) ->
+                        val v = ser.values.getOrElse(catIdx) { 0.0 }
+                        val barY = topPad + drawH * ((chartMax - v) / span).toFloat()
+                        val rectTop = min(zeroY, barY)
+                        val rectH = if (abs(v) > 1e-12) max(abs(barY - zeroY), 3.dp.toPx()) else 0f
+                        if (rectH > 0f) {
+                            drawRoundRect(
+                                color = CHART_SERIES_COLORS[origIdx % CHART_SERIES_COLORS.size],
+                                topLeft = Offset(startX + localIdx * (barW + gap), rectTop),
+                                size = Size(barW, rectH),
+                                cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        ChartCategoryAxisStrip(categories = model.categories, palette = palette)
+        // Value readout strip aligned with categories when single series or compact
+        if (activeSeries.size == 1) {
+            val vals = activeSeries.first().second.values
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 50.dp),
+            ) {
+                model.categories.indices.forEach { idx ->
+                    val v = vals.getOrElse(idx) { 0.0 }
+                    Text(
+                        text = formatCompactAxisNumber(v),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.ink2,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth().padding(start = 50.dp)) {
+            ChartCategoryAxisStrip(categories = model.categories, palette = palette)
+        }
     }
 }
 
@@ -2297,74 +2700,120 @@ private fun LineChartCanvasView(
     val span = (chartMax - chartMin).coerceAtLeast(1e-9)
     val baselineColor = palette.ink3.copy(alpha = 0.4f)
     val nodeCoreColor = palette.surface
+    val midVal = (chartMax + chartMin) / 2.0
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Canvas(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(164.dp),
+                .height(168.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val topPad = 12.dp.toPx()
-            val bottomPad = 8.dp.toPx()
-            val drawH = (size.height - topPad - bottomPad).coerceAtLeast(24f)
-            val zeroY = topPad + drawH * (chartMax / span).toFloat()
-            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-
-            for (step in 0..2) {
-                val y = topPad + drawH * (step / 2f)
-                drawLine(hairline, Offset(0f, y), Offset(size.width, y), 1f, pathEffect = dash)
+            Column(
+                modifier = Modifier
+                    .width(44.dp)
+                    .fillMaxHeight()
+                    .padding(top = 6.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
+                Text(formatCompactAxisNumber(chartMax), fontSize = 10.sp, color = palette.ink3, maxLines = 1, softWrap = false)
+                Text(formatCompactAxisNumber(midVal), fontSize = 10.sp, color = palette.ink3, maxLines = 1, softWrap = false)
+                Text(formatCompactAxisNumber(chartMin), fontSize = 10.sp, color = palette.ink3, maxLines = 1, softWrap = false)
             }
-            drawLine(baselineColor, Offset(0f, zeroY), Offset(size.width, zeroY), 1.2f)
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                val topPad = 12.dp.toPx()
+                val bottomPad = 8.dp.toPx()
+                val drawH = (size.height - topPad - bottomPad).coerceAtLeast(24f)
+                val zeroY = topPad + drawH * (chartMax / span).toFloat()
+                val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
 
-            val catCount = model.categories.size.coerceAtLeast(1)
-            val slotW = size.width / catCount.toFloat()
-            val lineStroke = Stroke(
-                width = 2.4.dp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            )
-            val nodeRadius = 4.dp.toPx()
-            val nodeStroke = Stroke(width = 2.dp.toPx())
-
-            activeSeries.forEach { (origIdx, ser) ->
-                val color = CHART_SERIES_COLORS[origIdx % CHART_SERIES_COLORS.size]
-                val pts = (0 until catCount).map { catIdx ->
-                    val v = ser.values.getOrElse(catIdx) { 0.0 }
-                    val x = catIdx * slotW + slotW / 2f
-                    val y = topPad + drawH * ((chartMax - v) / span).toFloat()
-                    Offset(x, y)
+                for (step in 0..2) {
+                    val y = topPad + drawH * (step / 2f)
+                    drawLine(hairline, Offset(0f, y), Offset(size.width, y), 1f, pathEffect = dash)
                 }
-                if (pts.isNotEmpty()) {
-                    val linePath = Path().apply {
-                        moveTo(pts.first().x, pts.first().y)
-                        for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+                drawLine(baselineColor, Offset(0f, zeroY), Offset(size.width, zeroY), 1.2f)
+
+                val catCount = model.categories.size.coerceAtLeast(1)
+                val slotW = size.width / catCount.toFloat()
+                val lineStroke = Stroke(
+                    width = 2.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                val nodeRadius = 4.dp.toPx()
+                val nodeStroke = Stroke(width = 2.dp.toPx())
+
+                activeSeries.forEach { (origIdx, ser) ->
+                    val color = CHART_SERIES_COLORS[origIdx % CHART_SERIES_COLORS.size]
+                    val pts = (0 until catCount).map { catIdx ->
+                        val v = ser.values.getOrElse(catIdx) { 0.0 }
+                        val x = catIdx * slotW + slotW / 2f
+                        val y = topPad + drawH * ((chartMax - v) / span).toFloat()
+                        Offset(x, y)
                     }
-                    if (activeSeries.size == 1 && pts.size >= 2) {
-                        val areaPath = Path().apply {
-                            moveTo(pts.first().x, zeroY)
-                            pts.forEach { pt -> lineTo(pt.x, pt.y) }
-                            lineTo(pts.last().x, zeroY)
-                            close()
+                    if (pts.isNotEmpty()) {
+                        val linePath = Path().apply {
+                            moveTo(pts.first().x, pts.first().y)
+                            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
                         }
-                        drawPath(
-                            path = areaPath,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(color.copy(alpha = 0.20f), color.copy(alpha = 0.01f)),
-                                startY = topPad,
-                                endY = zeroY,
-                            ),
-                        )
-                    }
-                    drawPath(linePath, color = color, style = lineStroke)
-                    pts.forEach { pt ->
-                        drawCircle(color = nodeCoreColor, radius = nodeRadius, center = pt)
-                        drawCircle(color = color, radius = nodeRadius, center = pt, style = nodeStroke)
+                        if (activeSeries.size == 1 && pts.size >= 2) {
+                            val areaPath = Path().apply {
+                                moveTo(pts.first().x, zeroY)
+                                pts.forEach { pt -> lineTo(pt.x, pt.y) }
+                                lineTo(pts.last().x, zeroY)
+                                close()
+                            }
+                            drawPath(
+                                path = areaPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(color.copy(alpha = 0.20f), color.copy(alpha = 0.01f)),
+                                    startY = topPad,
+                                    endY = zeroY,
+                                ),
+                            )
+                        }
+                        drawPath(linePath, color = color, style = lineStroke)
+                        pts.forEach { pt ->
+                            drawCircle(color = nodeCoreColor, radius = nodeRadius, center = pt)
+                            drawCircle(color = color, radius = nodeRadius, center = pt, style = nodeStroke)
+                        }
                     }
                 }
             }
         }
 
-        ChartCategoryAxisStrip(categories = model.categories, palette = palette)
+        if (activeSeries.size == 1) {
+            val vals = activeSeries.first().second.values
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 50.dp),
+            ) {
+                model.categories.indices.forEach { idx ->
+                    val v = vals.getOrElse(idx) { 0.0 }
+                    Text(
+                        text = formatCompactAxisNumber(v),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.ink2,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth().padding(start = 50.dp)) {
+            ChartCategoryAxisStrip(categories = model.categories, palette = palette)
+        }
     }
 }
 
@@ -2648,25 +3097,32 @@ private fun SlidesTabCanvas(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        activeSlide.bullets.filter { it.isNotBlank() }.take(4).forEach { bullet ->
+                    val nonBlankBullets = activeSlide.bullets.filter { it.isNotBlank() }
+                    val bulletFont = if (nonBlankBullets.size > 4) 10.5.sp else 12.sp
+                    val bulletLineH = if (nonBlankBullets.size > 4) 14.sp else 17.sp
+                    val bulletGap = if (nonBlankBullets.size > 4) 3.dp else 6.dp
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(bulletGap),
+                    ) {
+                        nonBlankBullets.forEach { bullet ->
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .padding(top = 6.dp)
-                                        .size(5.dp)
+                                        .padding(top = if (nonBlankBullets.size > 4) 5.dp else 6.dp)
+                                        .size(if (nonBlankBullets.size > 4) 4.dp else 5.dp)
                                         .clip(CircleShape)
                                         .background(themeAccent),
                                 )
                                 Text(
                                     text = bullet,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
+                                    fontSize = bulletFont,
+                                    lineHeight = bulletLineH,
                                     color = themeBody,
-                                    maxLines = 2,
+                                    maxLines = if (nonBlankBullets.size > 5) 1 else 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -2993,7 +3449,7 @@ private fun SlidesStickyActionBar(
             modifier = Modifier.weight(1.1f),
         )
         TonalPillButton(
-            label = "用 WPS 打开",
+            label = "用外部文档应用打开",
             enabled = !busy,
             palette = palette,
             hairline = hairline,
@@ -3022,33 +3478,60 @@ private fun PdfAndLibraryOverlayContent(
     onOpenDocLocally: (OfficeDocMeta) -> Unit,
     onOpenDocInWps: (OfficeDocMeta) -> Unit,
     onDeleteDoc: (OfficeDocMeta) -> Unit,
+    onResetDrafts: () -> Unit = {},
 ) {
     val pdfDocs = remember(savedDocs) { savedDocs.filter { it.kind == OfficeDocKind.PDF } }
     val activePdf = selectedPdfFile?.takeIf { it.exists() } ?: pdfDocs.firstOrNull()?.file
 
-    val pdfHandle = remember(activePdf?.absolutePath, activePdf?.lastModified()) {
-        activePdf?.let { SafePdfViewerHandle(it) }
+    var pdfHandle by remember(activePdf?.absolutePath, activePdf?.lastModified()) {
+        mutableStateOf<SafePdfViewerHandle?>(null)
     }
-    DisposableEffect(pdfHandle) {
-        onDispose { pdfHandle?.close() }
-    }
-
     var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var renderingPdf by remember { mutableStateOf(false) }
 
-    val pageCount = pdfHandle?.pageCount ?: 0
-    val safePage = if (pageCount > 0) pdfCurrentPage.coerceIn(0, pageCount - 1) else 0
-
-    LaunchedEffect(pdfHandle, safePage) {
-        if (pdfHandle == null || pdfHandle.pageCount <= 0) {
-            renderedBitmap = null
+    // Open & close PdfRenderer strictly on the dedicated single-thread IO dispatcher (zero Main-thread disk I/O).
+    LaunchedEffect(activePdf?.absolutePath, activePdf?.lastModified()) {
+        renderedBitmap = null
+        if (activePdf == null) {
+            pdfHandle = null
             renderingPdf = false
             return@LaunchedEffect
         }
         renderingPdf = true
-        renderedBitmap = withContext(Dispatchers.IO) {
-            pdfHandle.renderPage(safePage, targetWidthPx = 1080)
+        val opened = withContext(NonCancellable + pdfRendererDispatcher) {
+            SafePdfViewerHandle.openOnWorkerThread(activePdf)
         }
+        try {
+            if (!isActive) return@LaunchedEffect
+            pdfHandle = opened
+            if (opened.pageCount <= 0) {
+                renderingPdf = false
+            }
+            awaitCancellation()
+        } finally {
+            if (pdfHandle === opened) {
+                pdfHandle = null
+            }
+            withContext(NonCancellable + pdfRendererDispatcher) {
+                opened.closeOnWorkerThread()
+            }
+        }
+    }
+
+    val currentPdfHandle = pdfHandle
+    val pageCount = currentPdfHandle?.pageCount ?: 0
+    val safePage = if (pageCount > 0) pdfCurrentPage.coerceIn(0, pageCount - 1) else 0
+
+    LaunchedEffect(currentPdfHandle, safePage) {
+        if (currentPdfHandle == null || currentPdfHandle.pageCount <= 0) {
+            renderedBitmap = null
+            if (activePdf == null || currentPdfHandle != null) {
+                renderingPdf = false
+            }
+            return@LaunchedEffect
+        }
+        renderingPdf = true
+        renderedBitmap = currentPdfHandle.renderPage(safePage, targetWidthPx = 1080)
         renderingPdf = false
     }
 
@@ -3074,11 +3557,27 @@ private fun PdfAndLibraryOverlayContent(
                 color = palette.blue,
             )
         }
-        if (activePdf != null && pageCount > 0) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (activePdf != null && pageCount > 0) {
+                Text(
+                    text = "第 ${safePage + 1} / $pageCount 页",
+                    fontSize = 12.5.sp,
+                    color = palette.ink3,
+                )
+            }
             Text(
-                text = "第 ${safePage + 1} / $pageCount 页",
+                text = "重置草稿",
                 fontSize = 12.5.sp,
-                color = palette.ink3,
+                fontWeight = FontWeight.Medium,
+                color = palette.ink2,
+                modifier = Modifier
+                    .clip(SolShapes.Pill)
+                    .background(palette.surfaceHigh)
+                    .clickable(onClick = onResetDrafts)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             )
         }
     }
@@ -3104,9 +3603,10 @@ private fun PdfAndLibraryOverlayContent(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                if (pdfHandle?.openError != null) {
+                val pdfOpenError = currentPdfHandle?.openError
+                if (pdfOpenError != null) {
                     Text(
-                        text = "无法渲染该 PDF：${pdfHandle.openError}",
+                        text = "无法渲染该 PDF：$pdfOpenError",
                         fontSize = 13.sp,
                         color = palette.red,
                     )
@@ -3239,7 +3739,7 @@ private fun PdfAndLibraryOverlayContent(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "WPS",
+                                    text = "文档工坊",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.blue,

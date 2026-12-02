@@ -204,16 +204,21 @@ class SolUniversalAppInstaller(context: Context) {
 
     private fun launchSystemPackageInstaller(apkFile: File): String? {
         return runCatching {
-            val staged = if (apkFile.parentFile?.absolutePath == File(appContext.cacheDir, "sol-updates").absolutePath) {
+            val updatesDir = File(appContext.cacheDir, "sol-updates").apply { mkdirs() }
+            val updatesCanonical = updatesDir.canonicalPath
+            val apkCanonical = runCatching { apkFile.canonicalPath }.getOrDefault(apkFile.absolutePath)
+            val staged = if (apkCanonical.startsWith(updatesCanonical + File.separator)) {
                 apkFile
             } else {
-                val dst = File(File(appContext.cacheDir, "sol-updates").apply { mkdirs() }, apkFile.name)
+                val safeName = apkFile.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "install.apk" }
+                val dst = File(updatesDir, safeName)
                 apkFile.copyTo(dst, overwrite = true)
                 dst
             }
             val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.updatefiles", staged)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = android.content.ClipData.newRawUri("apk", uri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val launcherCtx: Context = SolOsAccessibilityService.instance ?: appContext

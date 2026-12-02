@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -54,6 +51,14 @@ data class SolRoutine(
     val consecutiveFailures: Int = 0,
     /** Timestamp of last successful run for self-healing watchdog recovery. */
     val lastSuccessMs: Long = 0L,
+    /** Creation epoch timestamp so brand-new routines that miss their very first run are detected by watchdog. */
+    val createdAtMs: Long = 0L,
+    /** Persisted next scheduled AlarmManager trigger epoch so watchdog never starves >=6h interval routines. */
+    val nextTriggerAtMs: Long = 0L,
+    /** Timestamp of the most recent attempt (success or transient failure) without clobbering lastRunMs. */
+    val lastAttemptMs: Long = 0L,
+    /** Bounded exponential retry counter for the current missed/failed run (0..3). */
+    val retryCount: Int = 0,
 ) {
     val isGoalMode: Boolean get() = mode == MODE_GOAL
 
@@ -85,8 +90,8 @@ data class SolRoutine(
  * Encrypted on-device store for user-defined Smart Routines (`定时/循环自动任务`).
  *
  * Persisted as hardware-backed Android KeyStore AES-256-GCM ciphertext in
- * `<filesDir>/personal/routines_v1.enc`, ships with 3 tasteful disabled starter templates,
- * and rejects destructive / financial prompts at creation time.
+ * `<filesDir>/personal/routines_v1.enc`, ships with starter templates,
+ * and rejects autonomous payment/checkout/purchase/recharge/withdraw prompts at creation time.
  */
 class SolRoutineStore internal constructor(
     private val file: File,
@@ -141,6 +146,7 @@ class SolRoutineStore internal constructor(
             hour = routine.hour,
             minute = routine.minute,
             lastSummary = SolPrivacyRedactor.redact(routine.lastSummary.trim()).take(160),
+            createdAtMs = if (routine.createdAtMs > 0L) routine.createdAtMs else System.currentTimeMillis(),
         )
 
         val saved = synchronized(lock) {
@@ -212,7 +218,9 @@ class SolRoutineStore internal constructor(
             enabled = nextEnabled,
             lastRunMs = ranAtMs,
             lastSuccessMs = ranAtMs,
+            lastAttemptMs = ranAtMs,
             consecutiveFailures = 0,
+            retryCount = 0,
             lastSummary = cleanSum,
             completedRuns = nextRuns,
             checkpointMemory = nextCheckpoint,
@@ -223,7 +231,21 @@ class SolRoutineStore internal constructor(
         updatedItem
     }
 
-    /** Records a transient run error without ever disabling a continuous multi-year goal. */
+    /** Persists the exact scheduled AlarmManager trigger epoch so 6h watchdog preserves >=6h interval countdowns. */
+    fun updateNextTriggerAt(id: String, triggerAtMs: Long): SolRoutine? = synchronized(lock) {
+        val current = _routines.value
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return@synchronized null
+        val target = current[idx]
+        if (target.nextTriggerAtMs == triggerAtMs) return@synchronized target
+        val updatedItem = target.copy(nextTriggerAtMs = triggerAtMs.coerceAtLeast(0L))
+        val updated = current.toMutableList().apply { this[idx] = updatedItem }
+        persistInternal(updated)
+        _routines.value = updated
+        updatedItem
+    }
+
+    /** Records a transient run error without overwriting `lastRunMs`/`lastSuccessMs` or disabling continuous goals. */
     fun recordTransientFailure(
         id: String,
         reason: String,
@@ -234,9 +256,10 @@ class SolRoutineStore internal constructor(
         if (idx < 0) return@synchronized null
         val target = current[idx]
         val updatedItem = target.copy(
-            lastRunMs = atMs,
+            lastAttemptMs = atMs,
             lastSummary = SolPrivacyRedactor.redact(reason.trim()).take(160),
             consecutiveFailures = target.consecutiveFailures + 1,
+            retryCount = (target.retryCount + 1).coerceAtMost(9),
         )
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
         persistInternal(updated)
@@ -276,6 +299,10 @@ class SolRoutineStore internal constructor(
                             checkpointMemory = (obj["checkpointMemory"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                             consecutiveFailures = ((obj["consecutiveFailures"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),
                             lastSuccessMs = (obj["lastSuccessMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                            createdAtMs = (obj["createdAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                            nextTriggerAtMs = (obj["nextTriggerAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                            lastAttemptMs = (obj["lastAttemptMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                            retryCount = ((obj["retryCount"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),
                         ),
                     )
                 }
@@ -307,6 +334,10 @@ class SolRoutineStore internal constructor(
                             put("checkpointMemory", item.checkpointMemory)
                             put("consecutiveFailures", item.consecutiveFailures)
                             put("lastSuccessMs", item.lastSuccessMs)
+                            put("createdAtMs", item.createdAtMs)
+                            put("nextTriggerAtMs", item.nextTriggerAtMs)
+                            put("lastAttemptMs", item.lastAttemptMs)
+                            put("retryCount", item.retryCount)
                         },
                     )
                 }
@@ -322,18 +353,47 @@ class SolRoutineStore internal constructor(
         private const val DEFAULT_CIPHER_ALIAS = "sol-next-routines-aes"
         private const val MAX_ROUTINES = 120
 
-        private val HIGH_RISK_ROUTINE_REGEX = Regex(
-            """(支付|付款|转账|汇款|打款|发红包|扣款|结账|买单|删库|删除|清空|卸载|格式化|恢复出厂|重置手机|抹掉数据|刷机|销户|注销账号|pay|transfer|delete|uninstall|format|factory\s*reset)""",
+        // Payment-only confirmation policy: allow non-payment delete/clear/cleanup routines while
+        // strictly blocking unattended autonomous payment, checkout, purchase, recharge, and withdrawal routines.
+        private val PAYMENT_KEYWORD_REGEX = Regex(
+            """(支付(?!宝)|付款|转账|汇款|打款|发红包|扣款|结账|结算|买单|下单|立即购买|确认购买|购买|抢购|充值|提现|缴费|续费|代付|还款|\b(?:pay|payment|transfer|checkout|purchase|buy|recharge|top[- ]?up|withdraw|withdrawal|wire\s+money|send\s+money)\b)""",
             RegexOption.IGNORE_CASE,
         )
 
-        /** Rejects high-risk destructive or financial prompts so unattended routines stay strictly safe. */
-        fun isHighRiskPrompt(text: String): Boolean = HIGH_RISK_ROUTINE_REGEX.containsMatchIn(text)
+        private val READ_ONLY_QUERY_REGEX = Regex(
+            """(查看|查询|统计|汇总|总结|对比|查一下|账单明细|账单|明细|流水|余额|价格|比价|行情|进度|状态|\b(?:summarize|check|view|report|review|list|show|track|status|balance)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val EXPLICIT_PAYMENT_EXECUTION_REGEX = Regex(
+            """((?:立即|自动|帮我|给我|替我|去|直接|完成|确认|发起|执行|进行|定时|每天|每日)\s*(?:支付(?!宝)|付款|转账|汇款|打款|发红包|扣款|结账|结算|买单|下单|购买|抢购|充值|提现|缴费|续费|代付|还款)|(?:给|向)[^，。,\s的]{1,12}(?:转账|汇款|打款|付款|发红包|充值)|(?:支付(?!宝)|付款|转账|汇款|打款|发红包|扣款|结账|结算|买单|下单|购买|充值|提现|缴费|还款)\s*\d|\b(?:pay\s+(?:for|now|bill|invoice|\$?\d)|transfer\s+(?:money|funds|\$?\d|to\b)|send\s+money|wire\s+money|auto[- ]?(?:pay|checkout|purchase|buy|recharge|withdraw)|checkout\s+(?:now|cart|order)|purchase\s+\w+|buy\s+\w+|recharge\s+\w+|top[- ]?up\s+\w+|withdraw\s+(?:money|funds|cash|\$?\d))\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private fun findHighRiskTrigger(text: String): String? {
+            if (text.isBlank()) return null
+            // Follow payment-only policy: only block autonomous payment/checkout/purchase/recharge/withdraw routines.
+            val payHit = PAYMENT_KEYWORD_REGEX.find(text) ?: return null
+            // Block whenever an actual payment/checkout/purchase/recharge/withdraw execution is requested
+            // (even alongside read-only verbs).
+            if (EXPLICIT_PAYMENT_EXECUTION_REGEX.containsMatchIn(text)) {
+                return payHit.value
+            }
+            // Exclude read-only query/report prompts (e.g. "查看微信支付账单", "check pay report").
+            if (READ_ONLY_QUERY_REGEX.containsMatchIn(text)) {
+                return null
+            }
+            // Bare payment/checkout/purchase/recharge/withdraw command without read-only query intent.
+            return payHit.value
+        }
+
+        /** Rejects autonomous payment/checkout/purchase/recharge/withdraw prompts so unattended routines stay payment-safe. */
+        fun isHighRiskPrompt(text: String): Boolean = findHighRiskTrigger(text) != null
 
         fun validateSafePrompt(text: String): String? {
             if (text.isBlank()) return null
-            val hit = HIGH_RISK_ROUTINE_REGEX.find(text)?.value ?: return null
-            return "出于安全保护，定时自动任务不支持包含「$hit」的支付或破坏性操作"
+            val hit = findHighRiskTrigger(text) ?: return null
+            return "出于支付安全保护，定时自动任务不支持包含「$hit」的自主付款、下单、购买、充值或提现操作"
         }
 
         fun defaultStarterTemplates(): List<SolRoutine> = listOf(

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.i18n
@@ -22,15 +19,14 @@ import androidx.compose.ui.unit.LayoutDirection
 import java.util.Locale
 
 /**
- * Global 20-language localization engine for Sol Next (`v9.0.4`).
+ * Global 36-language unified localization & voice engine for Sol Next (`v9.5.2`).
  *
  * Design contract:
  *  - Auto-detection (`AUTO_CODE = "auto"`) strictly follows the phone's **system UI language**
  *    (`Configuration.locales` / `Resources.getSystem().configuration.locales` / `Locale.getDefault()`).
  *  - NEVER inspects geographic region, country code, SIM MCC/MNC, timezone, or IP location.
- *    For example: `en-CN` (English language in China) -> English (`EN`), `zh-US` (Chinese language in US) -> Simplified Chinese (`ZH_CN`).
- *  - Instant reactive language switching without restarting the Activity, including automatic
- *    `LayoutDirection.Rtl` mirroring for Arabic (`AR`).
+ *  - Synchronizes ALL layers from one single setting: UI strings + RTL layout mirroring (`AR`/`HE`/`FA`/`UR`),
+ *    LLM conversation & task language directive, Android/Cloud ASR speech recognition locale, and TTS voice synthesis!
  */
 enum class SolLanguage(
     val code: String,
@@ -39,30 +35,50 @@ enum class SolLanguage(
     val bcp47Tag: String,
     val llmName: String,
     val isRtl: Boolean = false,
+    val speechLocaleTag: String = bcp47Tag,
 ) {
-    ZH_CN("zh-CN", "简体中文", "Chinese (Simplified)", "zh-Hans", "Simplified Chinese"),
-    ZH_TW("zh-TW", "繁體中文", "Chinese (Traditional)", "zh-Hant", "Traditional Chinese"),
-    EN("en", "English", "English", "en", "English"),
-    JA("ja", "日本語", "Japanese", "ja", "Japanese"),
-    KO("ko", "한국어", "Korean", "ko", "Korean"),
-    ES("es", "Español", "Spanish", "es", "Spanish"),
-    FR("fr", "Français", "French", "fr", "French"),
-    DE("de", "Deutsch", "German", "de", "German"),
-    PT("pt", "Português", "Portuguese", "pt", "Portuguese"),
-    RU("ru", "Русский", "Russian", "ru", "Russian"),
-    AR("ar", "العربية", "Arabic", "ar", "Arabic", isRtl = true),
-    HI("hi", "हिन्दी", "Hindi", "hi", "Hindi"),
-    ID("id", "Bahasa Indonesia", "Indonesian", "id", "Indonesian"),
-    VI("vi", "Tiếng Việt", "Vietnamese", "vi", "Vietnamese"),
-    TH("th", "ภาษาไทย", "Thai", "th", "Thai"),
-    TR("tr", "Türkçe", "Turkish", "tr", "Turkish"),
-    IT("it", "Italiano", "Italian", "it", "Italian"),
-    NL("nl", "Nederlands", "Dutch", "nl", "Dutch"),
-    PL("pl", "Polski", "Polish", "pl", "Polish"),
-    MS("ms", "Bahasa Melayu", "Malay", "ms", "Malay"),
+    ZH_CN("zh-CN", "简体中文", "Chinese (Simplified)", "zh-Hans", "Simplified Chinese", speechLocaleTag = "zh-CN"),
+    ZH_TW("zh-TW", "繁體中文", "Chinese (Traditional)", "zh-Hant", "Traditional Chinese", speechLocaleTag = "zh-TW"),
+    EN("en", "English", "English", "en", "English", speechLocaleTag = "en-US"),
+    JA("ja", "日本語", "Japanese", "ja", "Japanese", speechLocaleTag = "ja-JP"),
+    KO("ko", "한국어", "Korean", "ko", "Korean", speechLocaleTag = "ko-KR"),
+    ES("es", "Español", "Spanish", "es", "Spanish", speechLocaleTag = "es-ES"),
+    FR("fr", "Français", "French", "fr", "French", speechLocaleTag = "fr-FR"),
+    DE("de", "Deutsch", "German", "de", "German", speechLocaleTag = "de-DE"),
+    PT("pt", "Português", "Portuguese", "pt", "Portuguese", speechLocaleTag = "pt-BR"),
+    RU("ru", "Русский", "Russian", "ru", "Russian", speechLocaleTag = "ru-RU"),
+    AR("ar", "العربية", "Arabic", "ar", "Arabic", isRtl = true, speechLocaleTag = "ar-SA"),
+    HI("hi", "हिन्दी", "Hindi", "hi", "Hindi", speechLocaleTag = "hi-IN"),
+    ID("id", "Bahasa Indonesia", "Indonesian", "id", "Indonesian", speechLocaleTag = "id-ID"),
+    VI("vi", "Tiếng Việt", "Vietnamese", "vi", "Vietnamese", speechLocaleTag = "vi-VN"),
+    TH("th", "ภาษาไทย", "Thai", "th", "Thai", speechLocaleTag = "th-TH"),
+    TR("tr", "Türkçe", "Turkish", "tr", "Turkish", speechLocaleTag = "tr-TR"),
+    IT("it", "Italiano", "Italian", "it", "Italian", speechLocaleTag = "it-IT"),
+    NL("nl", "Nederlands", "Dutch", "nl", "Dutch", speechLocaleTag = "nl-NL"),
+    PL("pl", "Polski", "Polish", "pl", "Polish", speechLocaleTag = "pl-PL"),
+    MS("ms", "Bahasa Melayu", "Malay", "ms", "Malay", speechLocaleTag = "ms-MY"),
+    UK("uk", "Українська", "Ukrainian", "uk", "Ukrainian", speechLocaleTag = "uk-UA"),
+    SV("sv", "Svenska", "Swedish", "sv", "Swedish", speechLocaleTag = "sv-SE"),
+    NB("nb", "Norsk", "Norwegian", "nb", "Norwegian", speechLocaleTag = "nb-NO"),
+    DA("da", "Dansk", "Danish", "da", "Danish", speechLocaleTag = "da-DK"),
+    FI("fi", "Suomi", "Finnish", "fi", "Finnish", speechLocaleTag = "fi-FI"),
+    CS("cs", "Čeština", "Czech", "cs", "Czech", speechLocaleTag = "cs-CZ"),
+    HU("hu", "Magyar", "Hungarian", "hu", "Hungarian", speechLocaleTag = "hu-HU"),
+    RO("ro", "Română", "Romanian", "ro", "Romanian", speechLocaleTag = "ro-RO"),
+    EL("el", "Ελληνικά", "Greek", "el", "Greek", speechLocaleTag = "el-GR"),
+    HE("he", "עברית", "Hebrew", "he", "Hebrew", isRtl = true, speechLocaleTag = "he-IL"),
+    FA("fa", "فارسی", "Persian", "fa", "Persian", isRtl = true, speechLocaleTag = "fa-IR"),
+    UR("ur", "اردو", "Urdu", "ur", "Urdu", isRtl = true, speechLocaleTag = "ur-PK"),
+    BN("bn", "বাংলা", "Bengali", "bn", "Bengali", speechLocaleTag = "bn-BD"),
+    TA("ta", "தமிழ்", "Tamil", "ta", "Tamil", speechLocaleTag = "ta-IN"),
+    TL("tl", "Filipino", "Filipino", "fil", "Filipino", speechLocaleTag = "fil-PH"),
+    SW("sw", "Kiswahili", "Swahili", "sw", "Swahili", speechLocaleTag = "sw-KE"),
     ;
 
     fun toLocale(): Locale = Locale.forLanguageTag(bcp47Tag)
+
+    /** Full BCP-47 speech/TTS locale (e.g. `ja-JP`, `es-ES`, `ar-SA`) for ASR & TextToSpeech engines. */
+    fun toSpeechLocale(): Locale = Locale.forLanguageTag(speechLocaleTag)
 
     companion object {
         const val AUTO_CODE = "auto"
@@ -70,11 +86,14 @@ enum class SolLanguage(
         fun fromCodeOrNull(raw: String?): SolLanguage? {
             val clean = raw?.trim()?.replace('_', '-')?.lowercase(Locale.ROOT) ?: return null
             if (clean.isEmpty() || clean == AUTO_CODE) return null
-            return entries.firstOrNull { it.code.equals(clean, ignoreCase = true) }
+            return entries.firstOrNull { it.code.equals(clean, ignoreCase = true) || it.bcp47Tag.equals(clean, ignoreCase = true) }
                 ?: when (clean) {
                     "zh", "zh-hans", "zh-sg" -> ZH_CN
                     "zh-hant", "zh-hk", "zh-mo" -> ZH_TW
                     "in" -> ID
+                    "iw" -> HE
+                    "no" -> NB
+                    "fil", "fil-ph" -> TL
                     else -> entries.firstOrNull { it.code.substringBefore('-').equals(clean.substringBefore('-'), ignoreCase = true) }
                 }
         }
@@ -87,6 +106,9 @@ enum class SolLanguage(
             val rawLang = locale.language.lowercase(Locale.ROOT)
             val lang = when (rawLang) {
                 "in" -> "id" // Java legacy code for Indonesian
+                "iw" -> "he" // Java legacy code for Hebrew
+                "no" -> "nb"
+                "fil" -> "tl"
                 else -> rawLang
             }
             return when (lang) {
@@ -119,6 +141,22 @@ enum class SolLanguage(
                 "nl" -> NL
                 "pl" -> PL
                 "ms" -> MS
+                "uk" -> UK
+                "sv" -> SV
+                "nb", "nn" -> NB
+                "da" -> DA
+                "fi" -> FI
+                "cs" -> CS
+                "hu" -> HU
+                "ro" -> RO
+                "el" -> EL
+                "he" -> HE
+                "fa" -> FA
+                "ur" -> UR
+                "bn" -> BN
+                "ta" -> TA
+                "tl" -> TL
+                "sw" -> SW
                 else -> null
             }
         }
@@ -359,6 +397,22 @@ object SolI18n {
         SolLanguage.NL -> NL_STRINGS
         SolLanguage.PL -> PL_STRINGS
         SolLanguage.MS -> MS_STRINGS
+        SolLanguage.UK -> UK_STRINGS
+        SolLanguage.SV -> SV_STRINGS
+        SolLanguage.NB -> NB_STRINGS
+        SolLanguage.DA -> DA_STRINGS
+        SolLanguage.FI -> FI_STRINGS
+        SolLanguage.CS -> CS_STRINGS
+        SolLanguage.HU -> HU_STRINGS
+        SolLanguage.RO -> RO_STRINGS
+        SolLanguage.EL -> EL_STRINGS
+        SolLanguage.HE -> HE_STRINGS
+        SolLanguage.FA -> FA_STRINGS
+        SolLanguage.UR -> UR_STRINGS
+        SolLanguage.BN -> BN_STRINGS
+        SolLanguage.TA -> TA_STRINGS
+        SolLanguage.TL -> TL_STRINGS
+        SolLanguage.SW -> SW_STRINGS
     }
 
     fun resolveForContext(context: Context, savedCode: String?): SolLanguage =
@@ -504,9 +558,9 @@ private val ZH_CN_STRINGS = SolStrings(
     providerLabel = "模型提供方",
     apiLabel = "API",
     modelLabel = "模型",
-    providerFreeDeepSeek = "免费内置 DeepSeek（原生加密）",
+    providerFreeDeepSeek = "¥5.00 公益体验额度（原生加密）",
     providerBuiltIn = "内置云端（原生加密就绪）",
-    apiFreeBuiltIn = "已免费内置 · 原生加密 · 可换 BYOK",
+    apiFreeBuiltIn = "可选 ¥5.00 公益额度 · 可换 BYOK",
     apiBuiltIn = "已加密内置 · 可替换 BYOK",
     apiNotConfigured = "未配置（点此填写）",
     sectionLanguage = "语言 / Language",
@@ -663,9 +717,9 @@ private val ZH_TW_STRINGS = ZH_CN_STRINGS.copy(
     sectionModel = "模型設定",
     providerLabel = "模型提供方",
     modelLabel = "模型",
-    providerFreeDeepSeek = "免費內建 DeepSeek（原生加密）",
+    providerFreeDeepSeek = "¥5.00 公益體驗額度（原生加密）",
     providerBuiltIn = "內建雲端（原生加密就緒）",
-    apiFreeBuiltIn = "已免費內建 · 原生加密 · 可換 BYOK",
+    apiFreeBuiltIn = "可選 ¥5.00 公益額度 · 可換 BYOK",
     apiBuiltIn = "已加密內建 · 可替換 BYOK",
     apiNotConfigured = "未設定（點此填寫）",
     sectionLanguage = "語言 / Language",
@@ -833,9 +887,9 @@ private val EN_STRINGS = SolStrings(
     providerLabel = "Provider",
     apiLabel = "API",
     modelLabel = "Model",
-    providerFreeDeepSeek = "Free Built-in DeepSeek (Encrypted)",
+    providerFreeDeepSeek = "¥5.00 Public-Welfare Quota (Encrypted)",
     providerBuiltIn = "Built-in Cloud (Encrypted)",
-    apiFreeBuiltIn = "Free Built-in · Encrypted · BYOK Ready",
+    apiFreeBuiltIn = "Optional ¥5.00 Welfare Quota · BYOK Ready",
     apiBuiltIn = "Encrypted Built-in · BYOK Ready",
     apiNotConfigured = "Not set (Tap to configure)",
     sectionLanguage = "Language",
@@ -1355,4 +1409,164 @@ private val MS_STRINGS = EN_STRINGS.copy(
     otaPopupTitlePrefix = "Versi Baharu v", otaWhatsNew = "Apa yang Baharu", otaLater = "Nanti",
     otaUpdateNow = "Kemas Kini Sekarang", otaInstallNow = "Pasang Sekarang", otaCheckUpdate = "Semak Kemas Kini",
     otaUpToDatePrefix = "Versi terkini", otaStatusLabel = "Status Kemas Kini", otaAcceleratedPrefix = "Pecutan Berbilang Strim",
+)
+
+private val UK_STRINGS = EN_STRINGS.copy(
+    close = "Закрити", cancel = "Скасувати", save = "Зберегти", confirm = "Підтвердити", delete = "Видалити", keep = "Залишити",
+    copy = "Копіювати", speak = "Озвучити", stop = "Стоп", copiedToast = "Скопійовано",
+    heroTagline = "Ваш ШІ-партнер дій", voicePromptIdle = "Промовте команду", inputPlaceholder = "Введіть команду або запитання…",
+    newChat = "Новий чат", tabHome = "Головна · Голос", tabTasks = "Завдання", tabCall = "ШІ-дзвінок", tabSettings = "Налаштування",
+    tasksTitle = "Виконання завдань", callTitle = "ШІ-дзвінок", settingsTitle = "Налаштування",
+    sectionLanguage = "Мова / Language", languageRowLabel = "Мова додатка", languageAutoLabel = "Мова телефону (Авто)",
+    languagePickerTitle = "Виберіть мову", aboutSolNext = "Про Sol Next", permissionsTitle = "Дозволи",
+)
+
+private val SV_STRINGS = EN_STRINGS.copy(
+    close = "Stäng", cancel = "Avbryt", save = "Spara", confirm = "Bekräfta", delete = "Radera", keep = "Behåll",
+    copy = "Kopiera", speak = "Läs upp", stop = "Stopp", copiedToast = "Kopierad",
+    heroTagline = "Din AI-handlingspartner", voicePromptIdle = "Säg ditt kommando", inputPlaceholder = "Skriv ett kommando eller en fråga…",
+    newChat = "Ny chatt", tabHome = "Hem · Röst", tabTasks = "Uppgifter", tabCall = "AI-samtal", tabSettings = "Inställningar",
+    tasksTitle = "Uppgiftskörning", callTitle = "AI-samtal", settingsTitle = "Inställningar",
+    sectionLanguage = "Språk / Language", languageRowLabel = "Appspråk", languageAutoLabel = "Följ telefonspråk (Auto)",
+    languagePickerTitle = "Välj språk", aboutSolNext = "Om Sol Next", permissionsTitle = "Behörigheter",
+)
+
+private val NB_STRINGS = EN_STRINGS.copy(
+    close = "Lukk", cancel = "Avbryt", save = "Lagre", confirm = "Bekreft", delete = "Slett", keep = "Behold",
+    copy = "Kopier", speak = "Les opp", stop = "Stopp", copiedToast = "Kopiert",
+    heroTagline = "Din AI-handlingspartner", voicePromptIdle = "Si kommandoen din", inputPlaceholder = "Skriv en kommando eller et spørsmål…",
+    newChat = "Ny samtale", tabHome = "Hjem · Tale", tabTasks = "Oppgaver", tabCall = "AI-anrop", tabSettings = "Innstillinger",
+    tasksTitle = "Oppgavekjøring", callTitle = "AI-anrop", settingsTitle = "Innstillinger",
+    sectionLanguage = "Språk / Language", languageRowLabel = "Appspråk", languageAutoLabel = "Følg telefonspråk (Auto)",
+    languagePickerTitle = "Velg språk", aboutSolNext = "Om Sol Next", permissionsTitle = "Tillatelser",
+)
+
+private val DA_STRINGS = EN_STRINGS.copy(
+    close = "Luk", cancel = "Annuller", save = "Gem", confirm = "Bekræft", delete = "Slet", keep = "Behold",
+    copy = "Kopiér", speak = "Læs højt", stop = "Stop", copiedToast = "Kopieret",
+    heroTagline = "Din AI-handlingspartner", voicePromptIdle = "Sig din kommando", inputPlaceholder = "Skriv en kommando eller et spørgsmål…",
+    newChat = "Ny chat", tabHome = "Hjem · Stemme", tabTasks = "Opgaver", tabCall = "AI-opkald", tabSettings = "Indstillinger",
+    tasksTitle = "Opgaveudførelse", callTitle = "AI-opkald", settingsTitle = "Indstillinger",
+    sectionLanguage = "Sprog / Language", languageRowLabel = "Appsprog", languageAutoLabel = "Følg telefonsprog (Auto)",
+    languagePickerTitle = "Vælg sprog", aboutSolNext = "Om Sol Next", permissionsTitle = "Tilladelser",
+)
+
+private val FI_STRINGS = EN_STRINGS.copy(
+    close = "Sulje", cancel = "Peruuta", save = "Tallenna", confirm = "Vahvista", delete = "Poista", keep = "Säilytä",
+    copy = "Kopioi", speak = "Lue ääneen", stop = "Lopeta", copiedToast = "Kopioitu",
+    heroTagline = "Tekoälykumppanisi", voicePromptIdle = "Sano komentosi", inputPlaceholder = "Kirjoita komento tai kysymys…",
+    newChat = "Uusi keskustelu", tabHome = "Koti · Ääni", tabTasks = "Tehtävät", tabCall = "AI-puhelu", tabSettings = "Asetukset",
+    tasksTitle = "Tehtävien suoritus", callTitle = "AI-puhelu", settingsTitle = "Asetukset",
+    sectionLanguage = "Kieli / Language", languageRowLabel = "Sovelluksen kieli", languageAutoLabel = "Seuraa puhelimen kieltä (Auto)",
+    languagePickerTitle = "Valitse kieli", aboutSolNext = "Tietoja Sol Nextistä", permissionsTitle = "Käyttöoikeudet",
+)
+
+private val CS_STRINGS = EN_STRINGS.copy(
+    close = "Zavřít", cancel = "Zrušit", save = "Uložit", confirm = "Potvrdit", delete = "Smazat", keep = "Ponechat",
+    copy = "Kopírovat", speak = "Přečíst", stop = "Stop", copiedToast = "Zkopírováno",
+    heroTagline = "Váš AI partner", voicePromptIdle = "Vyslovte příkaz", inputPlaceholder = "Napište příkaz nebo dotaz…",
+    newChat = "Nový chat", tabHome = "Domů · Hlas", tabTasks = "Úkoly", tabCall = "AI hovor", tabSettings = "Nastavení",
+    tasksTitle = "Provádění úkolů", callTitle = "AI hovor", settingsTitle = "Nastavení",
+    sectionLanguage = "Jazyk / Language", languageRowLabel = "Jazyk aplikace", languageAutoLabel = "Jazyk telefonu (Auto)",
+    languagePickerTitle = "Vyberte jazyk", aboutSolNext = "O Sol Next", permissionsTitle = "Oprávnění",
+)
+
+private val HU_STRINGS = EN_STRINGS.copy(
+    close = "Bezárás", cancel = "Mégse", save = "Mentés", confirm = "Megerősítés", delete = "Törlés", keep = "Megtartás",
+    copy = "Másolás", speak = "Felolvasás", stop = "Stop", copiedToast = "Másolva",
+    heroTagline = "Az Ön AI társa", voicePromptIdle = "Mondja ki a parancsot", inputPlaceholder = "Írjon parancsot vagy kérdést…",
+    newChat = "Új csevegés", tabHome = "Főoldal · Hang", tabTasks = "Feladatok", tabCall = "AI hívás", tabSettings = "Beállítások",
+    tasksTitle = "Feladatvégrehajtás", callTitle = "AI hívás", settingsTitle = "Beállítások",
+    sectionLanguage = "Nyelv / Language", languageRowLabel = "Alkalmazás nyelve", languageAutoLabel = "Telefon nyelve (Auto)",
+    languagePickerTitle = "Válasszon nyelvet", aboutSolNext = "A Sol Next névjegye", permissionsTitle = "Engedélyek",
+)
+
+private val RO_STRINGS = EN_STRINGS.copy(
+    close = "Închide", cancel = "Anulează", save = "Salvează", confirm = "Confirmă", delete = "Șterge", keep = "Păstrează",
+    copy = "Copiază", speak = "Citește", stop = "Stop", copiedToast = "Copiat",
+    heroTagline = "Partenerul tău AI", voicePromptIdle = "Spune comanda ta", inputPlaceholder = "Scrie o comandă sau o întrebare…",
+    newChat = "Chat nou", tabHome = "Acasă · Voce", tabTasks = "Sarcini", tabCall = "Apel AI", tabSettings = "Setări",
+    tasksTitle = "Execuție sarcini", callTitle = "Apel AI", settingsTitle = "Setări",
+    sectionLanguage = "Limbă / Language", languageRowLabel = "Limba aplicației", languageAutoLabel = "Limba telefonului (Auto)",
+    languagePickerTitle = "Alege limba", aboutSolNext = "Despre Sol Next", permissionsTitle = "Permisiuni",
+)
+
+private val EL_STRINGS = EN_STRINGS.copy(
+    close = "Κλείσιμο", cancel = "Ακύρωση", save = "Αποθήκευση", confirm = "Επιβεβαίωση", delete = "Διαγραφή", keep = "Διατήρηση",
+    copy = "Αντιγραφή", speak = "Εκφώνηση", stop = "Διακοπή", copiedToast = "Αντιγράφηκε",
+    heroTagline = "Ο συνεργάτης δράσης AI", voicePromptIdle = "Πείτε την εντολή σας", inputPlaceholder = "Πληκτρολογήστε εντολή ή ερώτηση…",
+    newChat = "Νέα συνομιλία", tabHome = "Αρχική · Φωνή", tabTasks = "Εργασίες", tabCall = "Κλήση AI", tabSettings = "Ρυθμίσεις",
+    tasksTitle = "Εκτέλεση εργασιών", callTitle = "Κλήση AI", settingsTitle = "Ρυθμίσεις",
+    sectionLanguage = "Γλώσσα / Language", languageRowLabel = "Γλώσσα εφαρμογής", languageAutoLabel = "Γλώσσα τηλεφώνου (Αυτόματο)",
+    languagePickerTitle = "Επιλογή γλώσσας", aboutSolNext = "Σχετικά με το Sol Next", permissionsTitle = "Δικαιώματα",
+)
+
+private val HE_STRINGS = EN_STRINGS.copy(
+    close = "סגור", cancel = "ביטול", save = "שמור", confirm = "אשר", delete = "מחק", keep = "שמור",
+    copy = "העתק", speak = "הקרא", stop = "עצור", copiedToast = "הועתק ללוח",
+    heroTagline = "שותף הפעולה החכם שלך", voicePromptIdle = "אמור את הפקודה שלך", inputPlaceholder = "הקלד פקודה או שאלה…",
+    newChat = "שיחה חדשה", tabHome = "בית · קול", tabTasks = "משימות", tabCall = "שיחת AI", tabSettings = "הגדרות",
+    tasksTitle = "ביצוע משימות", callTitle = "שיחת AI", settingsTitle = "הגדרות",
+    sectionLanguage = "שפה / Language", languageRowLabel = "שפת האפליקציה", languageAutoLabel = "לפי שפת הטלפון (אוטומטי)",
+    languagePickerTitle = "בחר שפה", aboutSolNext = "אודות Sol Next", permissionsTitle = "הרשאות",
+)
+
+private val FA_STRINGS = EN_STRINGS.copy(
+    close = "بستن", cancel = "لغو", save = "ذخیره", confirm = "تأیید", delete = "حذف", keep = "نگه‌داشتن",
+    copy = "کپی", speak = "خواندن", stop = "توقف", copiedToast = "کپی شد",
+    heroTagline = "همراه هوشمند اجرای کارها", voicePromptIdle = "فرمان خود را بگویید", inputPlaceholder = "فرمان یا پرسش خود را بنویسید…",
+    newChat = "گفت‌وگوی جدید", tabHome = "خانه · صدا", tabTasks = "وظایف", tabCall = "تماس هوشمند", tabSettings = "تنظیمات",
+    tasksTitle = "اجرای وظایف", callTitle = "تماس هوشمند", settingsTitle = "تنظیمات",
+    sectionLanguage = "زبان / Language", languageRowLabel = "زبان برنامه", languageAutoLabel = "زبان گوشی (خودکار)",
+    languagePickerTitle = "انتخاب زبان", aboutSolNext = "درباره Sol Next", permissionsTitle = "مجوزها",
+)
+
+private val UR_STRINGS = EN_STRINGS.copy(
+    close = "بند کریں", cancel = "منسوخ", save = "محفوظ کریں", confirm = "تصدیق", delete = "حذف کریں", keep = "رکھیں",
+    copy = "کاپی", speak = "پڑھیں", stop = "روکیں", copiedToast = "کاپی ہو گیا",
+    heroTagline = "آپ کا AI عملی ساتھی", voicePromptIdle = "اپنا حکم بولیں", inputPlaceholder = "حکم یا سوال لکھیں…",
+    newChat = "نئی چیٹ", tabHome = "ہوم · آواز", tabTasks = "کام", tabCall = "AI کال", tabSettings = "ترتیبات",
+    tasksTitle = "کام کی انجام دہی", callTitle = "AI کال", settingsTitle = "ترتیبات",
+    sectionLanguage = "زبان / Language", languageRowLabel = "ایپ کی زبان", languageAutoLabel = "فون کی زبان (آٹو)",
+    languagePickerTitle = "زبان منتخب کریں", aboutSolNext = "Sol Next کے بارے میں", permissionsTitle = "اجازتیں",
+)
+
+private val BN_STRINGS = EN_STRINGS.copy(
+    close = "বন্ধ করুন", cancel = "বাতিল", save = "সংরক্ষণ", confirm = "নিশ্চিত করুন", delete = "মুছুন", keep = "রাখুন",
+    copy = "কপি", speak = "পড়ুন", stop = "থামান", copiedToast = "কপি হয়েছে",
+    heroTagline = "আপনার এআই অ্যাকশন সঙ্গী", voicePromptIdle = "আপনার নির্দেশ বলুন", inputPlaceholder = "নির্দেশ বা প্রশ্ন লিখুন…",
+    newChat = "নতুন চ্যাট", tabHome = "হোম · ভয়েস", tabTasks = "কাজ", tabCall = "এআই কল", tabSettings = "সেটিংস",
+    tasksTitle = "কাজ সম্পাদন", callTitle = "এআই কল", settingsTitle = "সেটিংস",
+    sectionLanguage = "ভাষা / Language", languageRowLabel = "অ্যাপের ভাষা", languageAutoLabel = "ফোনের ভাষা (স্বয়ংক্রিয়)",
+    languagePickerTitle = "ভাষা নির্বাচন করুন", aboutSolNext = "Sol Next সম্পর্কে", permissionsTitle = "অনুমতিসমূহ",
+)
+
+private val TA_STRINGS = EN_STRINGS.copy(
+    close = "மூடு", cancel = "ரத்துசெய்", save = "சேமி", confirm = "உறுதிசெய்", delete = "நீக்கு", keep = "வைத்திரு",
+    copy = "நகலெடு", speak = "படி", stop = "நிறுத்து", copiedToast = "நகலெடுக்கப்பட்டது",
+    heroTagline = "உங்கள் AI செயல் துணைவர்", voicePromptIdle = "உங்கள் கட்டளையைச் சொல்லுங்கள்", inputPlaceholder = "கட்டளை அல்லது கேள்வியை உள்ளிடவும்…",
+    newChat = "புதிய உரையாடல்", tabHome = "முகப்பு · குரல்", tabTasks = "பணிகள்", tabCall = "AI அழைப்பு", tabSettings = "அமைப்புகள்",
+    tasksTitle = "பணி நிறைவேற்றம்", callTitle = "AI அழைப்பு", settingsTitle = "அமைப்புகள்",
+    sectionLanguage = "மொழி / Language", languageRowLabel = "செயலி மொழி", languageAutoLabel = "தொலைபேசி மொழி (தானியங்கி)",
+    languagePickerTitle = "மொழியைத் தேர்ந்தெடு", aboutSolNext = "Sol Next பற்றி", permissionsTitle = "அனுமதிகள்",
+)
+
+private val TL_STRINGS = EN_STRINGS.copy(
+    close = "Isara", cancel = "Kanselahin", save = "I-save", confirm = "Kumpirmahin", delete = "Burahin", keep = "Panatilihin",
+    copy = "Kopyahin", speak = "Basahin", stop = "Itigil", copiedToast = "Nakopya sa clipboard",
+    heroTagline = "Iyong AI Action Partner", voicePromptIdle = "Sabihin ang utos mo", inputPlaceholder = "Mag-type ng utos o tanong…",
+    newChat = "Bagong chat", tabHome = "Home · Boses", tabTasks = "Mga Gawain", tabCall = "AI Tawag", tabSettings = "Mga Setting",
+    tasksTitle = "Pagpapatupad ng Gawain", callTitle = "AI Tawag", settingsTitle = "Mga Setting",
+    sectionLanguage = "Wika / Language", languageRowLabel = "Wika ng App", languageAutoLabel = "Wika ng Telepono (Auto)",
+    languagePickerTitle = "Pumili ng Wika", aboutSolNext = "Tungkol sa Sol Next", permissionsTitle = "Mga Pahintulot",
+)
+
+private val SW_STRINGS = EN_STRINGS.copy(
+    close = "Funga", cancel = "Ghairi", save = "Hifadhi", confirm = "Thibitisha", delete = "Futa", keep = "Weka",
+    copy = "Nakili", speak = "Soma", stop = "Simamisha", copiedToast = "Imenakiliwa",
+    heroTagline = "Mshirika Wako wa AI", voicePromptIdle = "Sema amri yako", inputPlaceholder = "Andika amri au swali…",
+    newChat = "Gumzo Jipya", tabHome = "Mwanzo · Sauti", tabTasks = "Kazi", tabCall = "Simu ya AI", tabSettings = "Mipangilio",
+    tasksTitle = "Utekelezaji wa Kazi", callTitle = "Simu ya AI", settingsTitle = "Mipangilio",
+    sectionLanguage = "Lugha / Language", languageRowLabel = "Lugha ya Programu", languageAutoLabel = "Lugha ya Simu (Otomatiki)",
+    languagePickerTitle = "Chagua Lugha", aboutSolNext = "Kuhusu Sol Next", permissionsTitle = "Ruhusa",
 )

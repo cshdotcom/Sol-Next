@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -14,6 +11,8 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.canvas.SolCanvasActivity
 import ai.sol.next.core.net.SolReleaseUpdater
 import ai.sol.next.core.net.SolSharedHttp
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -28,6 +27,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -163,41 +164,88 @@ class SolOtaManager(private val app: SolNextApp) {
             return _state.value.info ?: SolReleaseUpdater.UpdateInfo(false, BuildConfig.VERSION_NAME, error = "正在检查中…")
         }
         _state.update { it.copy(checking = true, statusText = if (manual) "正在检查最新版本…" else it.statusText) }
-        val deviceAbi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().ifBlank { "arm64-v8a" }
-        val res = SolReleaseUpdater.checkLatestUnified(
-            currentVersion = BuildConfig.VERSION_NAME,
-            vpsMirrorPrefix = BuildConfig.SOL_UPDATE_VPS_MIRROR,
-            repo = BuildConfig.SOL_UPDATE_REPO,
-            editionHint = BuildConfig.SOL_EDITION,
-            isPublicEdition = BuildConfig.SOL_PUBLIC_EDITION,
-            preferredAbi = deviceAbi,
-            legacyOtaJsonUrl = BuildConfig.SOL_UPDATE_FALLBACK_JSON,
-            publicDirectMirrorBase = BuildConfig.SOL_PUBLIC_DIRECT_MIRROR,
-        )
+        val deviceAbis = Build.SUPPORTED_ABIS.toList().map { it.trim() }.filter { it.isNotEmpty() }
+        val deviceAbi = deviceAbis.firstOrNull().orEmpty().ifBlank { "arm64-v8a" }
+        val ghToken = runCatching { app.githubHub.currentTokenForPrivateOta() }.getOrDefault("")
+        val res = runCatching {
+            SolReleaseUpdater.checkLatestUnified(
+                currentVersion = BuildConfig.VERSION_NAME,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                vpsMirrorPrefix = BuildConfig.SOL_UPDATE_VPS_MIRROR,
+                repo = BuildConfig.SOL_UPDATE_REPO,
+                editionHint = BuildConfig.SOL_EDITION,
+                isPublicEdition = BuildConfig.SOL_PUBLIC_EDITION,
+                preferredAbi = deviceAbi,
+                supportedAbis = deviceAbis,
+                legacyOtaJsonUrl = BuildConfig.SOL_UPDATE_FALLBACK_JSON,
+                publicDirectMirrorBase = BuildConfig.SOL_PUBLIC_DIRECT_MIRROR,
+                githubToken = ghToken,
+            )
+        }.getOrElse { err ->
+            if (err is kotlinx.coroutines.CancellationException) {
+                _state.update { it.copy(checking = false) }
+                throw err
+            }
+            SolReleaseUpdater.UpdateInfo(
+                ok = false,
+                currentVersion = BuildConfig.VERSION_NAME,
+                error = err.message ?: "网络异常",
+            )
+        }
         val cachedApk = if (res.ok && res.isNewer) {
             existingApkFile(res.latestVersion)
                 ?.takeIf { verifyDownloadedApk(it, res.arm64Sha256) == null }
         } else null
-        // Clean up older/stale APK downloads in cacheDir/ota so upgrades never accumulate 500MB+ junk!
-        pruneStaleCachedApks(keepFileName = cachedApk?.name)
+        val targetPartName = if (res.ok && res.isNewer && res.latestVersion.isNotBlank()) {
+            "sol-next-${SolReleaseUpdater.sanitizeVersionForFilename(res.latestVersion)}.apk.part"
+        } else null
+        // Clean up older/stale APK downloads ONLY after a successful remote check confirms
+        // the current target/latest version (never wipe cached APKs on offline/network failure!).
+        if (res.ok && !downloadGuard.get()) {
+            pruneStaleCachedApks(
+                keepFileName = cachedApk?.name,
+                keepPartFileName = targetPartName,
+            )
+        }
 
-        val abiTag = if (res.selectedAbi.equals("universal", ignoreCase = true)) "通用版" else "ARM64"
+        val abiTag = when {
+            res.selectedAbi.equals("universal", ignoreCase = true) -> "通用版"
+            res.selectedAbi.equals("x86_64", ignoreCase = true) -> "x86_64"
+            res.selectedAbi.equals("x86", ignoreCase = true) -> "x86"
+            res.selectedAbi.equals("armeabi-v7a", ignoreCase = true) -> "ARM32"
+            else -> "ARM64"
+        }
         val channelTag = res.sourceChannel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
         val status = when {
             !res.ok -> if (manual) "检查失败：${res.error ?: "网络异常"}" else _state.value.statusText
+            res.isNewer && res.arm64DownloadUrl.isBlank() ->
+                if (manual) "发现新版本 v${res.latestVersion}，但暂无适配当前设备架构的安装包" else _state.value.statusText
             res.isNewer && cachedApk != null -> "新版本 v${res.latestVersion} ($abiTag) 已自动下载就绪，点击立即安装"
             res.isNewer -> "发现新版本 v${res.latestVersion} ($abiTag$channelTag)！"
             else -> "当前已是最新版本 (v${BuildConfig.VERSION_NAME}$channelTag)"
         }
         _state.update {
-            it.copy(
-                checking = false,
-                info = res,
-                downloadedApkPath = cachedApk?.absolutePath,
-                bannerDismissedVersion = if (manual) null else it.bannerDismissedVersion,
-                popupDismissedVersion = if (manual) null else it.popupDismissedVersion,
-                statusText = status,
-            )
+            if (!res.ok) {
+                // Retain previously downloaded APK and valid release info across transient offline checks.
+                val retainedPath = it.downloadedApkPath?.takeIf { path ->
+                    File(path).let { f -> f.isFile && f.length() >= MIN_APK_BYTES }
+                }
+                it.copy(
+                    checking = false,
+                    info = if (it.info?.ok == true) it.info else res,
+                    downloadedApkPath = retainedPath,
+                    statusText = status,
+                )
+            } else {
+                it.copy(
+                    checking = false,
+                    info = res,
+                    downloadedApkPath = cachedApk?.absolutePath,
+                    bannerDismissedVersion = if (manual) null else it.bannerDismissedVersion,
+                    popupDismissedVersion = if (manual) null else it.popupDismissedVersion,
+                    statusText = status,
+                )
+            }
         }
 
         if (res.ok && res.isNewer && res.arm64DownloadUrl.isNotBlank()) {
@@ -286,8 +334,18 @@ class SolOtaManager(private val app: SolNextApp) {
                     finalFile.canonicalPath.startsWith(canonicalOutDir + File.separator),
             ) { "非法的更新包路径" }
 
+            val privateApiUrl = _state.value.info?.privateAssetApiUrl.orEmpty()
+            val ghToken = runCatching { app.githubHub.currentTokenForPrivateOta() }.getOrDefault("")
+            val signedPrivateUrl = if (privateApiUrl.isNotBlank() && ghToken.isNotBlank()) {
+                SolReleaseUpdater.resolvePrivateAssetSignedUrl(privateApiUrl, ghToken)
+            } else null
+            val effectiveMirrors = buildList {
+                if (!signedPrivateUrl.isNullOrBlank()) add(signedPrivateUrl)
+                addAll(httpsMirrors)
+            }.distinct()
+
             val dlRes = ai.sol.next.core.net.SolOtaDownloader.downloadAccelerated(
-                mirrors = httpsMirrors,
+                mirrors = effectiveMirrors,
                 partFile = partFile,
                 client = downloadClient,
                 minBytes = MIN_APK_BYTES,
@@ -329,7 +387,7 @@ class SolOtaManager(private val app: SolNextApp) {
                 partFile.copyTo(finalFile, overwrite = true)
                 partFile.delete()
             }
-            pruneStaleCachedApks(keepFileName = finalFile.name)
+            pruneStaleCachedApks(keepFileName = finalFile.name, preserveActiveParts = false)
             finishedCleanly = true
             _state.update {
                 it.copy(
@@ -498,15 +556,26 @@ class SolOtaManager(private val app: SolNextApp) {
         return if (inside && f.exists()) f else null
     }
 
-    /** Automatically deletes older cached OTA APKs & leftover `.part` files to keep device storage lean. */
-    private fun pruneStaleCachedApks(keepFileName: String? = null) {
+    /**
+     * Automatically deletes older cached OTA APKs & stale `.part` files to keep device storage lean,
+     * while preserving [keepFileName], any active download, and any valid resumable [keepPartFileName].
+     */
+    private fun pruneStaleCachedApks(
+        keepFileName: String? = null,
+        keepPartFileName: String? = null,
+        preserveActiveParts: Boolean = true,
+    ) {
         runCatching {
             val outDir = File(app.cacheDir, "ota")
             if (!outDir.isDirectory) return
             val files = outDir.listFiles() ?: return
             for (f in files) {
                 if (keepFileName != null && f.name == keepFileName) continue
-                if (f.name.endsWith(".apk") || f.name.endsWith(".apk.part")) {
+                if (f.name.endsWith(".apk.part")) {
+                    if (preserveActiveParts && downloadGuard.get()) continue
+                    if (keepPartFileName != null && f.name == keepPartFileName && f.length() > 0L) continue
+                    f.delete()
+                } else if (f.name.endsWith(".apk")) {
                     f.delete()
                 }
             }
@@ -519,15 +588,24 @@ class SolOtaManager(private val app: SolNextApp) {
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }.getOrDefault(false)
 
+    @SuppressLint("MissingPermission")
     private fun postUpdateNotification(info: SolReleaseUpdater.UpdateInfo, readyToInstall: Boolean) {
         val notifyKey = "${info.latestVersion}:${if (readyToInstall) "ready" else "avail"}"
         if (prefs.getString(K_LAST_NOTIFIED, "") == notifyKey) return
-        prefs.edit().putString(K_LAST_NOTIFIED, notifyKey).apply()
 
-        runCatching {
-            val nm = app.getSystemService(NotificationManager::class.java) ?: return
-            // POST_NOTIFICATIONS may be denied on API 33+: skip silently instead of posting.
-            if (!nm.areNotificationsEnabled()) return
+        // Check notification permission & enabled state BEFORE posting and BEFORE persisting K_LAST_NOTIFIED
+        // so denied/blocked notifications will properly fire once the user grants permission.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nmCompat = NotificationManagerCompat.from(app)
+        if (!nmCompat.areNotificationsEnabled()) return
+        val nm = app.getSystemService(NotificationManager::class.java) ?: return
+        if (!nm.areNotificationsEnabled()) return
+
+        val posted = runCatching {
             if (nm.getNotificationChannel(OTA_CHANNEL_ID) == null) {
                 val ch = NotificationChannel(
                     OTA_CHANNEL_ID,
@@ -567,7 +645,11 @@ class SolOtaManager(private val app: SolNextApp) {
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()
-            nm.notify(OTA_NOTIF_ID, notif)
+            nmCompat.notify(OTA_NOTIF_ID, notif)
+        }.isSuccess
+
+        if (posted) {
+            prefs.edit().putString(K_LAST_NOTIFIED, notifyKey).apply()
         }
     }
 

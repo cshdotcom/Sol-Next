@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -18,6 +15,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -25,23 +23,30 @@ import android.os.Build
 import android.os.PerformanceHintManager
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import android.view.Display
 import android.widget.RemoteViews
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.reflect.Constructor
+import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 /**
- * Official Android 12–16 ADPF (`PerformanceHintManager.Session` + Prime-Core `URGENT_DISPLAY`
- * worker pool + predictive `ThermalHeadroom`) dedicated to accelerating Sol Next's REAL hot paths:
+ * Official Android 12–17 ADPF (`PerformanceHintManager.Session` + `WorkDuration` + `CPU_LOAD_UP`
+ * hint + dynamic display-Hz budget + Prime-Core `URGENT_DISPLAY` worker pool + predictive
+ * `ThermalHeadroomForecast`) dedicated to accelerating Sol Next's REAL hot paths:
  *  - Rust v3.30 zero-copy screenshot analysis, Set-of-Mark grid overlay & UI-tree pruning
  *  - 896p WebP encoding & on-demand ML Kit OCR / SolQrEngine vision fallback
  *  - Active Micro-DSL / SSE execution bursts (with zero idle battery overhead once task finishes)
@@ -56,38 +61,126 @@ object SolAdpfEngine {
         val label: String = "120Hz · ADPF",
     )
 
-    private const val TARGET_WORK_DURATION_NS = 8_333_333L // 120Hz interactive responsiveness budget
+    enum class BoostProfile {
+        STANDARD,
+        GAME_60HZ_REFLEX,
+    }
+
+    enum class ThermalTier {
+        COOL,
+        WARM_EFFICIENCY,
+        SEVERE_THROTTLED,
+    }
+
+    private const val HINT_CPU_LOAD_UP = 0
+    private const val HINT_CPU_LOAD_RESET = 2
+    private const val HINT_CPU_LOAD_RESUME = 4
+    private const val HINT_GPU_LOAD_UP = 5
+    private const val THERMAL_RECHECK_INTERVAL_MS = 15_000L
+
+    @Volatile private var detectedDisplayMaxHz: Int = 120
+    @Volatile private var targetWorkDurationNs: Long = SolAndroid17Compat.computeTargetWorkDurationNs(120)
+
+    private val sessionSendHintMethod: Method? by lazy {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return@lazy null
+        runCatching {
+            PerformanceHintManager.Session::class.java.getMethod("sendHint", Int::class.javaPrimitiveType)
+        }.getOrNull() ?: runCatching {
+            PerformanceHintManager.Session::class.java.getDeclaredMethod("sendHint", Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    private class WorkDurationBridge(
+        val ctor: Constructor<*>,
+        val setStartTsNs: Method?,
+        val setTotalNs: Method,
+        val setCpuNs: Method?,
+        val reportMethod: Method,
+    )
+
+    private val workDurationBridge: WorkDurationBridge? by lazy {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return@lazy null
+        runCatching {
+            val wdCls = Class.forName("android.os.WorkDuration")
+            val ctor = wdCls.getConstructor()
+            val setStart = runCatching {
+                wdCls.getMethod("setWorkPeriodStartTimestampNanos", Long::class.javaPrimitiveType)
+            }.getOrNull()
+            val setTotal = wdCls.getMethod("setActualTotalDurationNanos", Long::class.javaPrimitiveType)
+            val setCpu = runCatching {
+                wdCls.getMethod("setActualCpuDurationNanos", Long::class.javaPrimitiveType)
+            }.getOrNull()
+            val report = PerformanceHintManager.Session::class.java.getMethod("reportActualWorkDuration", wdCls)
+            WorkDurationBridge(ctor, setStart, setTotal, setCpu, report)
+        }.getOrNull()
+    }
+
+    private val thermalHeadroomForecastMethod: Method? by lazy {
+        if (Build.VERSION.SDK_INT < SolAndroid17Compat.ANDROID_16_API) return@lazy null
+        runCatching {
+            PowerManager::class.java.methods.firstOrNull { m ->
+                m.name == "getThermalHeadroomForecast" && (
+                    m.parameterTypes.isEmpty() ||
+                        (m.parameterTypes.size == 1 && m.parameterTypes[0] == Int::class.javaPrimitiveType)
+                    )
+            }
+        }.getOrNull()
+    }
+
+    private val getThermalHeadroomThresholdsMethod: Method? by lazy {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return@lazy null
+        runCatching {
+            PowerManager::class.java.getMethod("getThermalHeadroomThresholds")
+        }.getOrNull()
+    }
 
     private val turboThreadCounter = AtomicInteger(0)
     private val registeredTurboTids = CopyOnWriteArraySet<Int>()
     private val sessionLock = Any()
+    private val activeOwners = ConcurrentHashMap<String, BoostProfile>()
+    private val _thermalTier = MutableStateFlow(ThermalTier.COOL)
+    val thermalTier: StateFlow<ThermalTier> = _thermalTier.asStateFlow()
     @Volatile private var activeHintSession: PerformanceHintManager.Session? = null
-    @Volatile private var activeOwnerId: String? = null
     @Volatile private var cachedAppContext: Context? = null
     @Volatile private var thermalThrottled: Boolean = false
+    @Volatile private var lastThermalCheckMs: Long = 0L
     private val burstCount = AtomicLong(0L)
 
     /**
-     * Dedicated 2-thread Prime-Core hardware dispatcher (`THREAD_PRIORITY_URGENT_DISPLAY`, nice -8)
-     * whose native Linux TIDs are directly bound to Android's ADPF `PerformanceHintManager.Session`.
-     * Prevents OEM schedulers (OneUI / HyperOS / ColorOS) from parking Vision, WebP encoding, OCR,
-     * and Rust UI-tree pruning onto slow little efficiency cores!
+     * Dynamic Hardware-Topology-Aware Multi-Core ADPF Pools (`URGENT_DISPLAY`, nice -8):
+     * Scales automatically to the SoC's real CPU topology (`4..8` turbo threads) and isolates
+     * Perception IPC, Parallel Vision/OCR/Neural-Cortex, and Swarm Worker lanes so Vision/OCR
+     * NEVER starves A11y/Screen Capture or Network Streaming!
      */
-    private val turboExecutor = Executors.newFixedThreadPool(2) { runnable ->
-        Thread({
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
-            val tid = runCatching { Process.myTid() }.getOrDefault(0)
-            if (tid > 0 && registeredTurboTids.add(tid)) {
-                syncSessionThreadsLocked()
-            }
-            runnable.run()
-        }, "sol-core-turbo-${turboThreadCounter.incrementAndGet()}").apply {
-            isDaemon = true
-            priority = Thread.MAX_PRIORITY
-        }
-    }
+    val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+    val turboCoreCount: Int = (cpuCores - 1).coerceIn(4, 8)
+    val visionCoreCount: Int = (cpuCores / 2).coerceIn(3, 6)
+    val swarmCoreCount: Int = (cpuCores / 2).coerceIn(3, 6)
 
-    val coreTurboDispatcher: CoroutineDispatcher = turboExecutor.asCoroutineDispatcher()
+    private fun createAdpfPool(threads: Int, prefix: String, urgent: Boolean = true): CoroutineDispatcher =
+        Executors.newFixedThreadPool(threads) { runnable ->
+            Thread({
+                runCatching {
+                    Process.setThreadPriority(
+                        if (urgent) Process.THREAD_PRIORITY_URGENT_DISPLAY else Process.THREAD_PRIORITY_MORE_FAVORABLE,
+                    )
+                }
+                val tid = runCatching { Process.myTid() }.getOrDefault(0)
+                if (urgent && tid > 0 && registeredTurboTids.add(tid)) {
+                    syncSessionThreadsLocked()
+                }
+                runnable.run()
+            }, "$prefix-${turboThreadCounter.incrementAndGet()}").apply {
+                isDaemon = true
+                priority = if (urgent) Thread.MAX_PRIORITY else Thread.NORM_PRIORITY + 1
+            }
+        }.asCoroutineDispatcher()
+
+    val coreTurboDispatcher: CoroutineDispatcher = createAdpfPool(turboCoreCount, "sol-core-turbo", urgent = true)
+    val perceptionDispatcher: CoroutineDispatcher = createAdpfPool(2, "sol-core-percept", urgent = true)
+    val visionOcrDispatcher: CoroutineDispatcher = createAdpfPool(visionCoreCount, "sol-core-vision", urgent = true)
+    val swarmDispatcher: CoroutineDispatcher = createAdpfPool(swarmCoreCount, "sol-core-swarm", urgent = false)
 
     /** Registers any latency-critical native thread (UI main thread, VirtualDisplay GPU thread) into ADPF. */
     fun registerHotThread(tid: Int) {
@@ -104,54 +197,102 @@ object SolAdpfEngine {
     }
 
     /**
-     * Begins an active ADPF hardware performance boost session for a running Sol task.
-     * Token-scoped by [ownerId] and thermal-headroom aware; closes cleanly in [endTaskBoost] for 0% idle drain.
+     * Begins (or upgrades) an active ADPF hardware performance boost session for a running Sol task,
+     * multi-screen slot, or 60Hz game visual-servo owner.
+     *
+     * Multi-owner reference-counted (`activeOwners`) and thermally calibrated via Android 15–17
+     * `PowerManager.getThermalHeadroomThresholds()` with 15s hysteresis re-evaluation; closes
+     * cleanly when the last owner finishes in [endTaskBoost] for 0% idle battery drain.
      */
-    fun beginTaskBoost(context: Context, ownerId: String) {
+    @JvmOverloads
+    fun beginTaskBoost(
+        context: Context,
+        ownerId: String,
+        profile: BoostProfile = BoostProfile.STANDARD,
+    ) {
         val app = context.applicationContext
         cachedAppContext = app
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val cleanOwner = ownerId.trim().ifEmpty { "default" }
         synchronized(sessionLock) {
-            activeOwnerId = ownerId
-            thermalThrottled = isThermallyHot(app)
-            if (thermalThrottled) {
+            val wasEmpty = activeOwners.isEmpty()
+            activeOwners[cleanOwner] = profile
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+            val tier = refreshThermalTierIfDueLocked(app, force = wasEmpty)
+            if (tier == ThermalTier.SEVERE_THROTTLED) {
                 closeSessionLocked()
                 return
             }
             if (activeHintSession == null) {
                 createSessionLocked(app)
             }
-            pulseCpuLoadUpLocked()
+            applyThermalBudgetToSessionLocked(app, tier)
+            pulseLoadForActiveOwnersLocked(tier)
         }
     }
 
-    /** Releases the ADPF Hint Session when the owning task finishes so idle battery drain is zero. */
+    /** Releases [ownerId]'s ADPF boost lease; closes the hardware Hint Session only when ALL owners finish. */
     fun endTaskBoost(ownerId: String? = null) {
         synchronized(sessionLock) {
-            if (ownerId != null && activeOwnerId != null && activeOwnerId != ownerId) return
-            activeOwnerId = null
-            closeSessionLocked()
+            if (ownerId == null) {
+                activeOwners.clear()
+            } else {
+                activeOwners.remove(ownerId.trim().ifEmpty { "default" })
+            }
+            if (activeOwners.isEmpty()) {
+                closeSessionLocked()
+            }
         }
     }
 
-    /** Signals Android 15/16 ADPF `CPU_LOAD_UP` before an intensive Vision / WebP / OCR / Rust burst. */
+    fun activeOwnerCount(): Int = activeOwners.size
+
+    fun hasReflexOwner(): Boolean = activeOwners.values.any { it == BoostProfile.GAME_60HZ_REFLEX }
+
+    /** Signals Android 15/16/17 ADPF `CPU_LOAD_UP` (plus `GPU_LOAD_UP` for reflex owners) with 15s thermal re-check. */
     fun pulseCpuLoadUp() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || thermalThrottled) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         synchronized(sessionLock) {
-            if (activeHintSession == null && activeOwnerId != null) {
-                cachedAppContext?.let { createSessionLocked(it) }
+            val app = cachedAppContext
+            val tier = if (app != null) refreshThermalTierIfDueLocked(app, force = false) else _thermalTier.value
+            if (tier == ThermalTier.SEVERE_THROTTLED) return
+            if (activeHintSession == null && activeOwners.isNotEmpty() && app != null) {
+                createSessionLocked(app)
+                applyThermalBudgetToSessionLocked(app, tier)
             }
-            pulseCpuLoadUpLocked()
+            pulseLoadForActiveOwnersLocked(tier)
+        }
+    }
+
+    /** Explicitly signals both `CPU_LOAD_UP` and `GPU_LOAD_UP` for 60Hz game/reflex bursts when thermally cool. */
+    fun pulseGpuAndCpuLoadUp() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        synchronized(sessionLock) {
+            val app = cachedAppContext
+            val tier = if (app != null) refreshThermalTierIfDueLocked(app, force = false) else _thermalTier.value
+            if (tier == ThermalTier.SEVERE_THROTTLED) return
+            if (activeHintSession == null && activeOwners.isNotEmpty() && app != null) {
+                createSessionLocked(app)
+                applyThermalBudgetToSessionLocked(app, tier)
+            }
+            pulseLoadForActiveOwnersLocked(tier, includeGpu = true)
         }
     }
 
     /** Reports actual hot-path duration to the SoC EAS kernel scheduler so Prime/Big cores stay clocked appropriately. */
     fun reportHotWork(actualDurationNs: Long) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || actualDurationNs <= 0L) return
-        val session = activeHintSession ?: return
-        runCatching {
-            session.reportActualWorkDuration(actualDurationNs.coerceIn(500_000L, 120_000_000L))
+        val app = cachedAppContext
+        if (app != null) {
+            val now = SystemClock.uptimeMillis()
+            if (lastThermalCheckMs == 0L || (now - lastThermalCheckMs) >= THERMAL_RECHECK_INTERVAL_MS) {
+                synchronized(sessionLock) {
+                    refreshThermalTierIfDueLocked(app, force = false)
+                }
+            }
         }
+        if (thermalThrottled) return
+        val session = activeHintSession ?: return
+        reportWorkDurationCompat(session, actualDurationNs)
     }
 
     inline fun <T> traceHotWork(block: () -> T): T {
@@ -164,13 +305,147 @@ object SolAdpfEngine {
         }
     }
 
-    private fun isThermallyHot(app: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+    private fun refreshDisplayTargetBudget(app: Context): Pair<Int, Long> {
+        val hz = runCatching {
+            val dm = app.getSystemService(DisplayManager::class.java)
+            val disp = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            val cur = disp?.mode
+            val maxMatchingHz = if (disp != null && cur != null) {
+                disp.supportedModes
+                    .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                    .maxOfOrNull { it.refreshRate }
+            } else {
+                null
+            }
+            val raw = maxMatchingHz ?: disp?.refreshRate ?: 120f
+            raw.roundToInt().coerceIn(60, 240)
+        }.getOrDefault(120)
+        val budgetNs = SolAndroid17Compat.computeTargetWorkDurationNs(hz)
+        detectedDisplayMaxHz = hz
+        targetWorkDurationNs = budgetNs
+        return hz to budgetNs
+    }
+
+    private fun readThermalHeadroom(app: Context, forecastSeconds: Int = 10): Float? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val pm = runCatching { app.getSystemService(PowerManager::class.java) }.getOrNull() ?: return null
+        if (Build.VERSION.SDK_INT >= SolAndroid17Compat.ANDROID_16_API) {
+            val forecastMethod = thermalHeadroomForecastMethod
+            if (forecastMethod != null) {
+                val forecastVal = runCatching {
+                    val raw = if (forecastMethod.parameterTypes.isEmpty()) {
+                        forecastMethod.invoke(pm)
+                    } else {
+                        forecastMethod.invoke(pm, forecastSeconds)
+                    }
+                    when (raw) {
+                        is Float -> raw
+                        is Number -> raw.toFloat()
+                        is FloatArray -> raw.filter { it.isFinite() && it >= 0f }.maxOrNull()
+                        else -> null
+                    }
+                }.getOrNull()
+                if (forecastVal != null && forecastVal.isFinite() && forecastVal >= 0f) {
+                    return forecastVal
+                }
+            }
+        }
         return runCatching {
-            val pm = app.getSystemService(PowerManager::class.java)
-            val h = pm?.getThermalHeadroom(10) ?: 0f
-            h.isFinite() && h >= 0.88f
-        }.getOrDefault(false)
+            pm.getThermalHeadroom(forecastSeconds).takeIf { it.isFinite() && it >= 0f }
+        }.getOrNull()
+    }
+
+    /**
+     * Returns SoC-calibrated `(moderateThreshold, severeThreshold)` from Android 15–17
+     * `PowerManager.getThermalHeadroomThresholds()`, falling back safely to `(0.78f, 0.88f)`.
+     */
+    @Suppress("UNCHECKED_CAST")
+    internal fun readThermalHeadroomThresholds(pm: PowerManager?): Pair<Float, Float> {
+        if (pm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            return 0.78f to 0.88f
+        }
+        val map = runCatching { getThermalHeadroomThresholdsMethod?.invoke(pm) as? Map<Int, Float> }.getOrNull()
+            ?: return 0.78f to 0.88f
+        val mod = map[PowerManager.THERMAL_STATUS_MODERATE]
+            ?.takeIf { it.isFinite() && it in 0.5f..1.2f }
+            ?: 0.78f
+        val sev = map[PowerManager.THERMAL_STATUS_SEVERE]
+            ?.takeIf { it.isFinite() && it in (mod + 0.05f)..1.5f }
+            ?: 0.88f
+        return mod to sev
+    }
+
+    /** Pure JVM-testable thermal hysteresis state transition resolver (prevents boundary oscillation). */
+    internal fun resolveNextThermalTier(
+        previous: ThermalTier,
+        headroom: Float?,
+        moderateThreshold: Float = 0.78f,
+        severeThreshold: Float = 0.88f,
+    ): ThermalTier {
+        if (headroom == null || !headroom.isFinite() || headroom < 0f) return previous
+        val mod = moderateThreshold.coerceIn(0.50f, 1.20f)
+        val sev = severeThreshold.coerceAtLeast(mod + 0.05f)
+        return when {
+            headroom >= sev -> ThermalTier.SEVERE_THROTTLED
+            headroom >= mod -> ThermalTier.WARM_EFFICIENCY
+            previous == ThermalTier.SEVERE_THROTTLED && headroom > (mod - 0.06f) -> ThermalTier.WARM_EFFICIENCY
+            previous == ThermalTier.WARM_EFFICIENCY && headroom > (mod - 0.08f) -> ThermalTier.WARM_EFFICIENCY
+            else -> ThermalTier.COOL
+        }
+    }
+
+    private fun refreshThermalTierIfDueLocked(app: Context, force: Boolean = false): ThermalTier {
+        val now = SystemClock.uptimeMillis()
+        if (!force && lastThermalCheckMs > 0L && (now - lastThermalCheckMs) < THERMAL_RECHECK_INTERVAL_MS) {
+            return _thermalTier.value
+        }
+        lastThermalCheckMs = now
+        val pm = runCatching { app.getSystemService(PowerManager::class.java) }.getOrNull()
+        val (modThresh, sevThresh) = readThermalHeadroomThresholds(pm)
+        val headroom = readThermalHeadroom(app, forecastSeconds = 10)
+        val prev = _thermalTier.value
+        val next = resolveNextThermalTier(
+            previous = prev,
+            headroom = headroom,
+            moderateThreshold = modThresh,
+            severeThreshold = sevThresh,
+        )
+        _thermalTier.value = next
+        thermalThrottled = (next == ThermalTier.SEVERE_THROTTLED)
+        if (next != prev) {
+            applyThermalBudgetToSessionLocked(app, next)
+        }
+        return next
+    }
+
+    private fun applyThermalBudgetToSessionLocked(app: Context, tier: ThermalTier) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        when (tier) {
+            ThermalTier.SEVERE_THROTTLED -> closeSessionLocked()
+            ThermalTier.WARM_EFFICIENCY -> {
+                if (activeHintSession == null && activeOwners.isNotEmpty()) {
+                    createSessionLocked(app)
+                }
+                val s = activeHintSession ?: return
+                val warmBudgetNs = SolAndroid17Compat.computeTargetWorkDurationNs(60)
+                targetWorkDurationNs = warmBudgetNs
+                runCatching { s.updateTargetWorkDuration(warmBudgetNs) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    runCatching { s.setPreferPowerEfficiency(true) }
+                }
+            }
+            ThermalTier.COOL -> {
+                if (activeHintSession == null && activeOwners.isNotEmpty()) {
+                    createSessionLocked(app)
+                }
+                val s = activeHintSession ?: return
+                val (_, budgetNs) = refreshDisplayTargetBudget(app)
+                runCatching { s.updateTargetWorkDuration(budgetNs) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    runCatching { s.setPreferPowerEfficiency(false) }
+                }
+            }
+        }
     }
 
     private fun currentBoostTids(): IntArray {
@@ -185,9 +460,10 @@ object SolAdpfEngine {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val tids = currentBoostTids()
         if (tids.isEmpty()) return
+        val (_, budgetNs) = refreshDisplayTargetBudget(app)
         runCatching {
             val mgr = app.getSystemService(PerformanceHintManager::class.java) ?: return@runCatching
-            activeHintSession = mgr.createHintSession(tids, TARGET_WORK_DURATION_NS)
+            activeHintSession = mgr.createHintSession(tids, budgetNs)
         }
     }
 
@@ -202,18 +478,49 @@ object SolAdpfEngine {
         }
     }
 
-    private fun pulseCpuLoadUpLocked() {
+    private fun reportWorkDurationCompat(session: PerformanceHintManager.Session, durationNs: Long) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || durationNs <= 0L) return
+        val clamped = durationNs.coerceIn(500_000L, 120_000_000L)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val bridge = workDurationBridge
+            if (bridge != null) {
+                val reported = runCatching {
+                    val wd = bridge.ctor.newInstance()
+                    val startNs = (System.nanoTime() - clamped).coerceAtLeast(1L)
+                    bridge.setStartTsNs?.invoke(wd, startNs)
+                    bridge.setTotalNs.invoke(wd, clamped)
+                    bridge.setCpuNs?.invoke(wd, clamped)
+                    bridge.reportMethod.invoke(session, wd)
+                    true
+                }.getOrDefault(false)
+                if (reported) return
+            }
+        }
+        runCatching {
+            session.reportActualWorkDuration(clamped)
+        }
+    }
+
+    private fun pulseLoadForActiveOwnersLocked(tier: ThermalTier, includeGpu: Boolean = false) {
         val session = activeHintSession ?: return
         burstCount.incrementAndGet()
+        val wantsGpu = includeGpu || activeOwners.values.any { it == BoostProfile.GAME_60HZ_REFLEX }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            runCatching { session.setPreferPowerEfficiency(false) }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // Reporting a burst slightly above target nudges Android's EAS kernel scheduler
-            // to migrate the registered TIDs onto the Prime/Big performance cluster immediately.
-            runCatching {
-                session.reportActualWorkDuration(TARGET_WORK_DURATION_NS + 2_500_000L)
+            val preferEff = tier == ThermalTier.WARM_EFFICIENCY
+            runCatching { session.setPreferPowerEfficiency(preferEff) }
+            if (!preferEff) {
+                sessionSendHintMethod?.let { m ->
+                    runCatching { m.invoke(session, HINT_CPU_LOAD_UP) }
+                    if (wantsGpu) {
+                        runCatching { m.invoke(session, HINT_GPU_LOAD_UP) }
+                    }
+                }
             }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && tier == ThermalTier.COOL) {
+            // Reporting a burst slightly above the real display frame budget nudges Android's EAS
+            // kernel scheduler to migrate registered TIDs onto the Prime/Big performance cluster immediately.
+            reportWorkDurationCompat(session, targetWorkDurationNs + 2_500_000L)
         }
     }
 
@@ -228,6 +535,7 @@ object SolAdpfEngine {
     fun inspect(context: Context): State {
         val app = context.applicationContext
         cachedAppContext = app
+        val (maxHz, _) = refreshDisplayTargetBudget(app)
         var supported = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
@@ -236,19 +544,16 @@ object SolAdpfEngine {
             }
         }
         var headroomPct = 100
-        var targetHz = 120
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val pm = app.getSystemService(PowerManager::class.java)
-                val h = pm?.getThermalHeadroom(10) ?: 0f
-                if (h.isFinite() && h >= 0f) {
-                    headroomPct = ((1f - h.coerceIn(0f, 1.5f)) * 100f).toInt().coerceIn(0, 100)
-                    targetHz = when {
-                        h >= 0.95f -> 60
-                        h >= 0.80f -> 90
-                        else -> 120
-                    }
-                }
+        var targetHz = maxHz
+        val pm = runCatching { app.getSystemService(PowerManager::class.java) }.getOrNull()
+        val (modThresh, sevThresh) = readThermalHeadroomThresholds(pm)
+        val h = readThermalHeadroom(app, forecastSeconds = 10)
+        if (h != null && h.isFinite() && h >= 0f) {
+            headroomPct = ((1f - h.coerceIn(0f, 1.5f)) * 100f).toInt().coerceIn(0, 100)
+            targetHz = when {
+                h >= sevThresh -> 60
+                h >= modThresh -> minOf(90, maxHz)
+                else -> maxHz
             }
         }
         val active = activeHintSession != null

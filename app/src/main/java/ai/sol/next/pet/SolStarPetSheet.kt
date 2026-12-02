@@ -1374,6 +1374,10 @@ private fun IdentityAndPermissionsTab(
                 )
                 HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(horizontal = 16.dp))
                 val islandCtx = androidx.compose.ui.platform.LocalContext.current
+                remember(islandCtx) {
+                    SolDynamicIslandPrefs.hydrate(islandCtx)
+                    true
+                }
                 val islandEnabled by SolDynamicIslandPrefs.enabledFlow.collectAsState()
                 GroupedPermissionToggleRow(
                     title = "顶部 3D 灵动岛",

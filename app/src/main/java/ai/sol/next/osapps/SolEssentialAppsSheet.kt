@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Flagship Apple Utilities / Nothing OS Essential Apps Suite)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.osapps
@@ -29,8 +26,10 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -95,12 +94,14 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,7 +127,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -177,7 +186,7 @@ enum class EssentialAppKind(val labelZh: String, val emoji: String) {
 fun SolEssentialAppsSheet(
     app: SolNextApp,
     isDark: Boolean,
-    initialApp: EssentialAppKind = EssentialAppKind.DIALER,
+    initialApp: EssentialAppKind? = null,
     onDismiss: () -> Unit,
     onAskSolSummarizeUrl: (String) -> Unit = {},
     onCrawlUrlMedia: (String) -> Unit = {},
@@ -185,10 +194,10 @@ fun SolEssentialAppsSheet(
 ) {
     val palette = rememberOrbitPalette(isDark)
     val reduceMotion = SolTheme.reduceMotion
-    // Open the airy 2-column Utilities Launcher when launched generically (default DIALER),
-    // or jump straight into a specifically requested tool with 1-tap Back Arrow to the Launcher.
+    // Open the airy 2-column Utilities Launcher when initialApp is null,
+    // or jump straight into ANY specifically requested tool (including DIALER!) with 1-tap Back Arrow to the Launcher.
     var activeApp by remember(initialApp) {
-        mutableStateOf<EssentialAppKind?>(if (initialApp == EssentialAppKind.DIALER) null else initialApp)
+        mutableStateOf<EssentialAppKind?>(initialApp)
     }
 
     ModalBottomSheet(
@@ -1132,7 +1141,7 @@ private object SolScientificMathEngine {
     private fun formatNumber(raw: Double): String {
         val v = if (abs(raw) < 1e-12) 0.0 else raw
         if (!v.isFinite()) return "错误"
-        if (v != 0.0 && (abs(v) >= 1e12 || abs(v) < 1e-7)) {
+        if (v != 0.0 && (abs(v) >= 1e15 || abs(v) < 1e-7)) {
             return String.format(Locale.US, "%.6e", v)
                 .replace(Regex("0+e"), "e")
                 .replace(".e", "e")
@@ -1271,6 +1280,24 @@ private object SolScientificMathEngine {
                     pos++
                 }
                 if (dotCount > 1) throw IllegalArgumentException("小数点格式错误")
+                // Recognize scientific notation exponent (e.g. 1e+12, 2.5E-5, 1e6) as part of the numeric literal
+                // while leaving standalone `2e` (= 2 * Math.E) intact when no exponent digits follow!
+                if (pos < s.length && (s[pos] == 'e' || s[pos] == 'E')) {
+                    val expPos = pos
+                    var look = pos + 1
+                    if (look < s.length && (s[look] == '+' || s[look] == '-')) {
+                        look++
+                    }
+                    val digitsStart = look
+                    while (look < s.length && s[look].isDigit()) {
+                        look++
+                    }
+                    if (look > digitsStart) {
+                        pos = look
+                    } else {
+                        pos = expPos
+                    }
+                }
                 return@guarded s.substring(start, pos).toDouble()
             }
             if (pos < s.length && s[pos].isLetter()) {
@@ -1322,7 +1349,15 @@ private object SolScientificMathEngine {
 @Composable
 private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
     val context = LocalContext.current
-    var subTab by remember { mutableIntStateOf(0) } // 0: clock | 1: stopwatch | 2: timer
+    var subTab by remember {
+        mutableIntStateOf(
+            when {
+                SolCountdownTimerStore.state.value.running || SolCountdownTimerStore.state.value.finishedBanner -> 2
+                SolStopwatchStore.state.value.running -> 1
+                else -> 0
+            },
+        )
+    } // 0: clock | 1: stopwatch | 2: timer
 
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -1332,43 +1367,27 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
         }
     }
 
-    var swRunning by remember { mutableStateOf(false) }
-    var swAccumulatedMs by remember { mutableLongStateOf(0L) }
-    var swStartedElapsedMs by remember { mutableLongStateOf(0L) }
-    var swDisplayMs by remember { mutableLongStateOf(0L) }
-    var swLaps by remember { mutableStateOf<List<Pair<Long, Long>>>(emptyList()) }
+    val swState by SolStopwatchStore.state.collectAsState()
+    val swRunning = swState.running
+    val swLaps = swState.laps
+    var swDisplayMs by remember { mutableLongStateOf(SolStopwatchStore.currentElapsedMs()) }
 
-    LaunchedEffect(swRunning, swStartedElapsedMs, swAccumulatedMs) {
-        if (!swRunning) {
-            swDisplayMs = swAccumulatedMs
+    LaunchedEffect(swState.running, swState.startedElapsedMs, swState.accumulatedMs) {
+        if (!swState.running) {
+            swDisplayMs = swState.accumulatedMs
             return@LaunchedEffect
         }
-        while (swRunning) {
-            swDisplayMs = swAccumulatedMs + (SystemClock.elapsedRealtime() - swStartedElapsedMs).coerceAtLeast(0L)
+        while (true) {
+            swDisplayMs = SolStopwatchStore.currentElapsedMs()
             delay(33L)
         }
     }
 
-    var cdTotalMs by remember { mutableLongStateOf(5 * 60_000L) }
-    var cdRemainingMs by remember { mutableLongStateOf(5 * 60_000L) }
-    var cdRunning by remember { mutableStateOf(false) }
-    var cdDeadlineElapsedMs by remember { mutableLongStateOf(0L) }
-    var cdFinishedBanner by remember { mutableStateOf(false) }
-
-    LaunchedEffect(cdRunning, cdDeadlineElapsedMs) {
-        if (!cdRunning) return@LaunchedEffect
-        while (cdRunning) {
-            val left = (cdDeadlineElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            cdRemainingMs = left
-            if (left <= 0L) {
-                cdRunning = false
-                cdFinishedBanner = true
-                triggerTimerFinishAlert(context, app)
-                break
-            }
-            delay(100L)
-        }
-    }
+    val cdState by SolCountdownTimerStore.state.collectAsState()
+    val cdTotalMs = cdState.totalMs
+    val cdRemainingMs = cdState.remainingMs
+    val cdRunning = cdState.running
+    val cdFinishedBanner = cdState.finishedBanner
 
     // Sleek Apple Segmented Switcher
     UtilitySegmentedBar(
@@ -1397,7 +1416,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                     color = palette.amber,
                 )
                 TextButton(
-                    onClick = { cdFinishedBanner = false },
+                    onClick = { SolCountdownTimerStore.dismissFinishedBanner() },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text("知道了", fontWeight = FontWeight.SemiBold, color = palette.ink)
@@ -1551,15 +1570,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
-                            onClick = {
-                                if (swRunning) {
-                                    swAccumulatedMs += (SystemClock.elapsedRealtime() - swStartedElapsedMs).coerceAtLeast(0L)
-                                    swRunning = false
-                                } else {
-                                    swStartedElapsedMs = SystemClock.elapsedRealtime()
-                                    swRunning = true
-                                }
-                            },
+                            onClick = { SolStopwatchStore.toggleStartPause() },
                             shape = SolShapes.Pill,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (swRunning) palette.amber else palette.blue,
@@ -1577,16 +1588,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                         }
                         OutlinedButton(
                             enabled = swRunning || swDisplayMs > 0L,
-                            onClick = {
-                                val current = if (swRunning) {
-                                    swAccumulatedMs + (SystemClock.elapsedRealtime() - swStartedElapsedMs).coerceAtLeast(0L)
-                                } else {
-                                    swDisplayMs
-                                }
-                                val prevTotal = swLaps.firstOrNull()?.first ?: 0L
-                                val split = (current - prevTotal).coerceAtLeast(0L)
-                                swLaps = listOf(current to split) + swLaps
-                            },
+                            onClick = { SolStopwatchStore.recordLap() },
                             shape = SolShapes.Pill,
                             modifier = Modifier
                                 .weight(1f)
@@ -1594,12 +1596,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                         ) { Text("计次", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
                         OutlinedButton(
                             enabled = !swRunning && (swDisplayMs > 0L || swLaps.isNotEmpty()),
-                            onClick = {
-                                swRunning = false
-                                swAccumulatedMs = 0L
-                                swDisplayMs = 0L
-                                swLaps = emptyList()
-                            },
+                            onClick = { SolStopwatchStore.reset() },
                             shape = SolShapes.Pill,
                             modifier = Modifier
                                 .weight(1f)
@@ -1669,12 +1666,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                         label = label,
                         selected = !cdRunning && cdTotalMs == presetMs && cdRemainingMs == presetMs,
                         palette = palette,
-                        onClick = {
-                            cdRunning = false
-                            cdFinishedBanner = false
-                            cdTotalMs = presetMs
-                            cdRemainingMs = presetMs
-                        },
+                        onClick = { SolCountdownTimerStore.selectPreset(presetMs) },
                     )
                 }
             }
@@ -1713,22 +1705,12 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                     if (!cdRunning) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             OutlinedButton(
-                                onClick = {
-                                    val next = (cdRemainingMs - 30_000L).coerceAtLeast(10_000L)
-                                    cdRemainingMs = next
-                                    cdTotalMs = next
-                                    cdFinishedBanner = false
-                                },
+                                onClick = { SolCountdownTimerStore.adjustBy(-30_000L) },
                                 shape = SolShapes.Pill,
                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
                             ) { Text("-30秒", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                             OutlinedButton(
-                                onClick = {
-                                    val next = (cdRemainingMs + 30_000L).coerceAtMost(180 * 60_000L)
-                                    cdRemainingMs = next
-                                    cdTotalMs = next
-                                    cdFinishedBanner = false
-                                },
+                                onClick = { SolCountdownTimerStore.adjustBy(30_000L) },
                                 shape = SolShapes.Pill,
                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
                             ) { Text("+30秒", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
@@ -1739,17 +1721,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
-                            onClick = {
-                                cdFinishedBanner = false
-                                if (cdRunning) {
-                                    cdRemainingMs = (cdDeadlineElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-                                    cdRunning = false
-                                } else {
-                                    if (cdRemainingMs <= 0L) cdRemainingMs = cdTotalMs
-                                    cdDeadlineElapsedMs = SystemClock.elapsedRealtime() + cdRemainingMs
-                                    cdRunning = true
-                                }
-                            },
+                            onClick = { SolCountdownTimerStore.toggleStartPause(app) },
                             shape = SolShapes.Pill,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (cdRunning) palette.amber else palette.blue,
@@ -1762,11 +1734,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                             Text(if (cdRunning) "暂停" else "开始倒计时", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
-                            onClick = {
-                                cdRunning = false
-                                cdFinishedBanner = false
-                                cdRemainingMs = cdTotalMs
-                            },
+                            onClick = { SolCountdownTimerStore.reset() },
                             shape = SolShapes.Pill,
                             modifier = Modifier
                                 .weight(1f)
@@ -1805,6 +1773,206 @@ private fun formatCountdownMs(ms: Long): String {
     }
 }
 
+data class SolStopwatchState(
+    val running: Boolean = false,
+    val accumulatedMs: Long = 0L,
+    val startedElapsedMs: Long = 0L,
+    val laps: List<Pair<Long, Long>> = emptyList(),
+)
+
+/**
+ * Process-scoped stopwatch store matching [SolCountdownTimerStore] so closing and reopening
+ * [SolEssentialAppsSheet] preserves stopwatch timing and recorded laps.
+ */
+object SolStopwatchStore {
+    private val lock = Any()
+    private val _state = MutableStateFlow(SolStopwatchState())
+    val state: StateFlow<SolStopwatchState> = _state.asStateFlow()
+
+    fun currentElapsedMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+        val cur = _state.value
+        return if (cur.running) {
+            cur.accumulatedMs + (nowElapsedMs - cur.startedElapsedMs).coerceAtLeast(0L)
+        } else {
+            cur.accumulatedMs
+        }
+    }
+
+    fun toggleStartPause() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            val cur = _state.value
+            if (cur.running) {
+                val total = cur.accumulatedMs + (now - cur.startedElapsedMs).coerceAtLeast(0L)
+                _state.value = cur.copy(
+                    running = false,
+                    accumulatedMs = total,
+                    startedElapsedMs = 0L,
+                )
+            } else {
+                _state.value = cur.copy(
+                    running = true,
+                    startedElapsedMs = now,
+                )
+            }
+        }
+    }
+
+    fun recordLap() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            val cur = _state.value
+            val current = if (cur.running) {
+                cur.accumulatedMs + (now - cur.startedElapsedMs).coerceAtLeast(0L)
+            } else {
+                cur.accumulatedMs
+            }
+            if (!cur.running && current <= 0L) return
+            val prevTotal = cur.laps.firstOrNull()?.first ?: 0L
+            val split = (current - prevTotal).coerceAtLeast(0L)
+            _state.value = cur.copy(laps = (listOf(current to split) + cur.laps).take(200))
+        }
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            val cur = _state.value
+            if (cur.running) return
+            _state.value = SolStopwatchState()
+        }
+    }
+}
+
+data class SolCountdownTimerState(
+    val totalMs: Long = 5 * 60_000L,
+    val remainingMs: Long = 5 * 60_000L,
+    val running: Boolean = false,
+    val deadlineElapsedMs: Long = 0L,
+    val finishedBanner: Boolean = false,
+)
+
+/**
+ * Process-scoped countdown timer store backed by `app.appScope` so closing and reopening
+ * [SolEssentialAppsSheet] never cancels an active countdown and completion alerts still fire.
+ */
+object SolCountdownTimerStore {
+    private val lock = Any()
+    private val _state = MutableStateFlow(SolCountdownTimerState())
+    val state: StateFlow<SolCountdownTimerState> = _state.asStateFlow()
+
+    private var tickerJob: Job? = null
+
+    fun selectPreset(presetMs: Long) {
+        synchronized(lock) {
+            tickerJob?.cancel()
+            tickerJob = null
+            _state.value = SolCountdownTimerState(
+                totalMs = presetMs,
+                remainingMs = presetMs,
+                running = false,
+                deadlineElapsedMs = 0L,
+                finishedBanner = false,
+            )
+        }
+    }
+
+    fun adjustBy(deltaMs: Long) {
+        synchronized(lock) {
+            val cur = _state.value
+            if (cur.running) return
+            val next = (cur.remainingMs + deltaMs).coerceIn(10_000L, 180 * 60_000L)
+            _state.value = cur.copy(
+                totalMs = next,
+                remainingMs = next,
+                finishedBanner = false,
+            )
+        }
+    }
+
+    fun toggleStartPause(app: SolNextApp) {
+        val appContext = app.applicationContext
+        synchronized(lock) {
+            val cur = _state.value
+            if (cur.running) {
+                tickerJob?.cancel()
+                tickerJob = null
+                val left = (cur.deadlineElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                _state.value = cur.copy(
+                    running = false,
+                    remainingMs = left,
+                    deadlineElapsedMs = 0L,
+                    finishedBanner = false,
+                )
+            } else {
+                val startRemaining = if (cur.remainingMs <= 0L) cur.totalMs else cur.remainingMs
+                val deadline = SystemClock.elapsedRealtime() + startRemaining
+                _state.value = cur.copy(
+                    running = true,
+                    remainingMs = startRemaining,
+                    deadlineElapsedMs = deadline,
+                    finishedBanner = false,
+                )
+                tickerJob?.cancel()
+                tickerJob = app.appScope.launch {
+                    while (true) {
+                        val snap = _state.value
+                        if (!snap.running) break
+                        val left = (snap.deadlineElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                        if (left <= 0L) {
+                            val completed = synchronized(lock) {
+                                val latest = _state.value
+                                if (latest.running && latest.deadlineElapsedMs == deadline) {
+                                    tickerJob = null
+                                    _state.value = latest.copy(
+                                        running = false,
+                                        remainingMs = 0L,
+                                        deadlineElapsedMs = 0L,
+                                        finishedBanner = true,
+                                    )
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (completed) {
+                                triggerTimerFinishAlert(appContext, app)
+                            }
+                            break
+                        } else {
+                            _state.update { latest ->
+                                if (latest.running && latest.deadlineElapsedMs == deadline) {
+                                    latest.copy(remainingMs = left)
+                                } else {
+                                    latest
+                                }
+                            }
+                        }
+                        delay(100L)
+                    }
+                }
+            }
+        }
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            tickerJob?.cancel()
+            tickerJob = null
+            val cur = _state.value
+            _state.value = cur.copy(
+                running = false,
+                remainingMs = cur.totalMs,
+                deadlineElapsedMs = 0L,
+                finishedBanner = false,
+            )
+        }
+    }
+
+    fun dismissFinishedBanner() {
+        _state.update { it.copy(finishedBanner = false) }
+    }
+}
+
 private fun triggerTimerFinishAlert(context: Context, app: SolNextApp) {
     runCatching {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1816,6 +1984,22 @@ private fun triggerTimerFinishAlert(context: Context, app: SolNextApp) {
         }
         vibrator?.vibrate(
             VibrationEffect.createWaveform(longArrayOf(0L, 350L, 180L, 350L, 180L, 450L), -1),
+        )
+    }
+    runCatching {
+        val tone = ToneGenerator(AudioManager.STREAM_ALARM, 85)
+        tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650)
+        app.appScope.launch {
+            delay(750L)
+            runCatching { tone.release() }
+        }
+    }
+    runCatching {
+        app.personalTwin.proactive.pushSystemNotificationDetailed(
+            title = "⏰ 倒计时结束",
+            body = "设定的倒计时时间到了",
+            urgent = true,
+            ignoreUserToggle = true,
         )
     }
     runCatching {
@@ -2258,6 +2442,7 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
         stopPlayback()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val outFile = File(recordingsDir, "rec_$stamp.m4a")
+        var recorder: MediaRecorder? = null
         val rec = runCatching {
             val instance = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
@@ -2265,6 +2450,7 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
+            recorder = instance
             instance.setAudioSource(MediaRecorder.AudioSource.MIC)
             instance.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             instance.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -2275,6 +2461,9 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
             instance.start()
             instance
         }.onFailure { err ->
+            runCatching { recorder?.reset() }
+            runCatching { recorder?.release() }
+            recorder = null
             runCatching { outFile.delete() }
             statusTip = "启动录音失败：${err.message ?: "麦克风可能被其他应用占用"}"
         }.getOrNull() ?: return
@@ -2293,18 +2482,19 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
         }
         if (isRecording) stopRecording()
         stopPlayback()
+        var player: MediaPlayer? = null
         val mp = runCatching {
-            MediaPlayer().apply {
+            MediaPlayer().also { player = it }.apply {
                 setDataSource(file.absolutePath)
                 setOnCompletionListener {
                     playingPath = null
                     activePlayer = null
                     runCatching { release() }
                 }
-                setOnErrorListener { player, _, _ ->
+                setOnErrorListener { failedPlayer, _, _ ->
                     playingPath = null
                     activePlayer = null
-                    runCatching { player.release() }
+                    runCatching { failedPlayer.release() }
                     statusTip = "播放失败：文件可能已损坏"
                     true
                 }
@@ -2312,6 +2502,9 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
                 start()
             }
         }.onFailure { err ->
+            runCatching { player?.reset() }
+            runCatching { player?.release() }
+            player = null
             statusTip = "无法播放录音：${err.message ?: "音频解码异常"}"
         }.getOrNull() ?: return
         activePlayer = mp
@@ -3161,12 +3354,17 @@ private data class ManagedFileEntry(
 @Composable
 private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(FileCategoryTab.RECORDINGS) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var statusTip by remember { mutableStateOf<String?>(null) }
+    var busyFilePath by remember { mutableStateOf<String?>(null) }
+    var entries by remember { mutableStateOf<List<ManagedFileEntry>>(emptyList()) }
 
-    val entries = remember(activeTab, refreshNonce) {
-        scanManagedFiles(app, activeTab)
+    LaunchedEffect(activeTab, refreshNonce) {
+        entries = withContext(Dispatchers.IO) {
+            scanManagedFiles(app, activeTab)
+        }
     }
 
     UtilitySegmentedBar(
@@ -3265,25 +3463,49 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        val isBusyRow = busyFilePath == f.absolutePath
                         OutlinedButton(
+                            enabled = busyFilePath == null,
                             onClick = {
-                                statusTip = if (isApk) {
-                                    installLocalApkSafely(app, context, f)
-                                } else {
-                                    openLocalFileViaProvider(app, context, f)
+                                scope.launch {
+                                    busyFilePath = f.absolutePath
+                                    statusTip = if (isApk) "正在准备安装包：${f.name}…" else "正在准备打开：${f.name}…"
+                                    try {
+                                        statusTip = if (isApk) {
+                                            installLocalApkSafely(app, context, f)
+                                        } else {
+                                            openLocalFileViaProvider(app, context, f)
+                                        }
+                                    } finally {
+                                        busyFilePath = null
+                                    }
                                 }
                             },
                             shape = SolShapes.Pill,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            Text(if (isApk) "安装" else "打开", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                            Text(
+                                text = when {
+                                    isBusyRow -> "准备中…"
+                                    isApk -> "安装"
+                                    else -> "打开"
+                                },
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                         if (entry.isAppOwned) {
                             TextButton(
+                                enabled = busyFilePath == null,
                                 onClick = {
-                                    val deleted = runCatching { f.delete() }.getOrDefault(false)
-                                    refreshNonce++
-                                    statusTip = if (deleted) "已删除 ${f.name}" else "删除失败：${f.name}"
+                                    scope.launch {
+                                        val deleted = withContext(Dispatchers.IO) {
+                                            runCatching { f.delete() }.getOrDefault(false)
+                                        }
+                                        refreshNonce++
+                                        statusTip = if (deleted) "已删除 ${f.name}" else "删除失败：${f.name}"
+                                    }
                                 },
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             ) { Text("删除", fontSize = 12.5.sp, color = palette.red) }
@@ -3317,8 +3539,11 @@ private fun scanManagedFiles(app: SolNextApp, tab: FileCategoryTab): List<Manage
             collectFrom(File(app.filesDir, "recordings"), true, "应用录音") { true }
         }
         FileCategoryTab.DOCS -> {
+            collectFrom(File(app.filesDir, "office_docs"), true, "办公文档") { true }
+            collectFrom(File(app.filesDir, "sol_files/docs"), true, "生成文档") { true }
             collectFrom(File(app.filesDir, "mini_apps"), true, "小应用") { true }
             collectFrom(File(app.cacheDir, "exports"), true, "导出报告") { true }
+            collectFrom(downloadsDir?.let { File(it, "SolNext") }, false, "Downloads/SolNext") { !it.name.endsWith(".apk", ignoreCase = true) }
             collectFrom(downloadsDir, false, "Downloads") { !it.name.endsWith(".apk", ignoreCase = true) }
         }
         FileCategoryTab.APKS -> {
@@ -3330,53 +3555,79 @@ private fun scanManagedFiles(app: SolNextApp, tab: FileCategoryTab): List<Manage
     return results.sortedByDescending { it.file.lastModified() }.take(50)
 }
 
-private fun installLocalApkSafely(app: SolNextApp, context: Context, apkFile: File): String {
-    val primary = runCatching { app.universalInstaller.installLocalApk(apkFile.name) }.getOrNull()
+private suspend fun installLocalApkSafely(app: SolNextApp, context: Context, apkFile: File): String {
+    val primary = withContext(Dispatchers.IO) {
+        runCatching { app.universalInstaller.installLocalApk(apkFile.name) }.getOrNull()
+    }
     if (!primary.isNullOrBlank() && primary.startsWith("✓")) return primary
-    return runCatching {
-        val otaDir = File(app.cacheDir, "ota").apply { mkdirs() }
-        val staged = if (apkFile.parentFile?.absolutePath == otaDir.absolutePath) {
-            apkFile
-        } else {
-            File(otaDir, apkFile.name).also { apkFile.copyTo(it, overwrite = true) }
+    return try {
+        val intent = withContext(Dispatchers.IO) {
+            val otaDir = File(app.cacheDir, "ota").apply { mkdirs() }
+            val staged = if (apkFile.parentFile?.absolutePath == otaDir.absolutePath) {
+                apkFile
+            } else {
+                File(otaDir, apkFile.name).also { target ->
+                    apkFile.inputStream().use { input ->
+                        target.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                            output.flush()
+                        }
+                    }
+                }
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.updatefiles", staged)
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updatefiles", staged)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        withContext(Dispatchers.Main) {
+            context.startActivity(intent)
         }
-        context.startActivity(intent)
         "已拉起系统安装器：${apkFile.name}"
-    }.getOrElse { err ->
+    } catch (err: Throwable) {
+        if (err is kotlinx.coroutines.CancellationException) throw err
         primary ?: "拉起安装器失败：${err.message ?: "请检查未知来源安装权限"}"
     }
 }
 
-private fun openLocalFileViaProvider(app: SolNextApp, context: Context, file: File): String {
-    return runCatching {
-        val exportDir = File(app.cacheDir, "exports").apply { mkdirs() }
-        val staged = if (file.parentFile?.absolutePath == exportDir.absolutePath) {
-            file
-        } else {
-            File(exportDir, file.name).also { file.copyTo(it, overwrite = true) }
+private suspend fun openLocalFileViaProvider(app: SolNextApp, context: Context, file: File): String {
+    return try {
+        val intent = withContext(Dispatchers.IO) {
+            val exportDir = File(app.cacheDir, "exports").apply { mkdirs() }
+            val staged = if (file.parentFile?.absolutePath == exportDir.absolutePath) {
+                file
+            } else {
+                File(exportDir, file.name).also { target ->
+                    file.inputStream().use { input ->
+                        target.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                            output.flush()
+                        }
+                    }
+                }
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.updatefiles", staged)
+            val ext = file.extension.lowercase(Locale.US)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
+                "md", "txt", "log" -> "text/plain"
+                "html", "htm" -> "text/html"
+                "m4a", "aac" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "pdf" -> "application/pdf"
+                else -> "*/*"
+            }
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updatefiles", staged)
-        val ext = file.extension.lowercase(Locale.US)
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
-            "md", "txt", "log" -> "text/plain"
-            "html", "htm" -> "text/html"
-            "m4a", "aac" -> "audio/mp4"
-            "mp3" -> "audio/mpeg"
-            "pdf" -> "application/pdf"
-            else -> "*/*"
+        withContext(Dispatchers.Main) {
+            context.startActivity(intent)
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(intent)
         "正在打开：${file.name}"
-    }.getOrElse { err ->
+    } catch (err: Throwable) {
+        if (err is kotlinx.coroutines.CancellationException) throw err
         if (err is ActivityNotFoundException) "系统未安装可打开此类型文件 (.${file.extension}) 的应用"
         else "打开文件失败：${err.message ?: "未知错误"}"
     }

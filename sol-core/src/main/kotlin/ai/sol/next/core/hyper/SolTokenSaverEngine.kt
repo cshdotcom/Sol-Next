@@ -131,24 +131,67 @@ class SolTokenSaverEngine(
             return CompactionOutcome(messages, compacted = false, tokensBefore = before, tokensAfter = before)
         }
 
-        val tailStart = (messages.size - keepTailCount).coerceAtLeast(2)
-        val out = ArrayList<SolMeshClient.ChatMessage>(messages.size)
-        val compactedMidNotes = mutableListOf<String>()
+        val safeGoalIdx = goalMessageIndex.coerceIn(1, (messages.size - 1).coerceAtLeast(1))
+        // Partition messages into atomic groups so an `assistant(tool_calls)` message and its
+        // immediately following `role="tool"` responses are NEVER split across compaction boundaries!
+        val groups = ArrayList<IntRange>(messages.size)
+        var cursor = 0
+        while (cursor < messages.size) {
+            val m = messages[cursor]
+            if (m.role == "assistant" && m.toolCalls.isNotEmpty()) {
+                var end = cursor
+                while (end + 1 < messages.size && messages[end + 1].role == "tool") {
+                    end++
+                }
+                groups.add(cursor..end)
+                cursor = end + 1
+            } else {
+                groups.add(cursor..cursor)
+                cursor++
+            }
+        }
 
-        for (i in messages.indices) {
-            val m = messages[i]
-            val pinned = i == 0 || i == goalMessageIndex || i >= tailStart
-            if (pinned) {
-                // Still truncate gigantic stale tool outputs if above compactThreshold
-                if (i < messages.size - 2 && m.role == "tool" && m.content.length > 1_200) {
-                    out.add(m.copy(content = m.content.take(720) + "\n...[已自动省Token裁剪 ${m.content.length - 720} 字]"))
-                } else {
-                    out.add(m)
+        // Determine which atomic groups are pinned: index 0, goalMessageIndex, and tail groups covering keepTailCount.
+        val pinnedGroupIndices = HashSet<Int>()
+        for ((gIdx, range) in groups.withIndex()) {
+            if (0 in range || safeGoalIdx in range) {
+                pinnedGroupIndices += gIdx
+            }
+        }
+        var keptTailMessages = 0
+        for (gIdx in groups.indices.reversed()) {
+            if (keptTailMessages >= keepTailCount) break
+            // Never pin an orphan leading `tool` group whose assistant call wasn't kept
+            if (gIdx !in pinnedGroupIndices && messages[groups[gIdx].first].role == "tool") continue
+            pinnedGroupIndices += gIdx
+            keptTailMessages += (groups[gIdx].last - groups[gIdx].first + 1)
+        }
+
+        val out = ArrayList<SolMeshClient.ChatMessage>(messages.size + 1)
+        val compactedMidNotes = mutableListOf<String>()
+        var insertSummaryAfterIdx = -1
+
+        for ((gIdx, range) in groups.withIndex()) {
+            if (gIdx in pinnedGroupIndices) {
+                for (i in range) {
+                    val m = messages[i]
+                    // Still truncate gigantic stale tool outputs if above compactThreshold
+                    if (i < messages.size - 2 && m.role == "tool" && m.content.length > 1_200) {
+                        out.add(m.copy(content = m.content.take(720) + "\n...[已自动省Token裁剪 ${m.content.length - 720} 字]"))
+                    } else {
+                        out.add(m)
+                    }
+                }
+                if (safeGoalIdx in range) {
+                    insertSummaryAfterIdx = out.size
                 }
             } else {
-                val snippet = m.content.replace(Regex("""\s+"""), " ").trim().take(90)
-                if (snippet.isNotEmpty()) {
-                    compactedMidNotes.add("[${m.role}] $snippet")
+                for (i in range) {
+                    val m = messages[i]
+                    val snippet = m.content.replace(Regex("""\s+"""), " ").trim().take(90)
+                    if (snippet.isNotEmpty()) {
+                        compactedMidNotes.add("[${m.role}] $snippet")
+                    }
                 }
             }
         }
@@ -159,7 +202,8 @@ class SolTokenSaverEngine(
                 content = "[自动省Token上下文压缩 · 已归档 ${compactedMidNotes.size} 条历史步骤]\n" +
                     compactedMidNotes.takeLast(8).joinToString("\n"),
             )
-            val insertAt = (goalMessageIndex + 1).coerceIn(1, out.size)
+            val insertAt = (if (insertSummaryAfterIdx >= 0) insertSummaryAfterIdx else (safeGoalIdx + 1))
+                .coerceIn(1, out.size)
             out.add(insertAt, summaryMsg)
         }
 
@@ -284,12 +328,20 @@ class SolTokenSaverEngine(
         }
 
         // D. Pure arithmetic expression ("(128 + 36) * 1.15" / "算一下 256*18-40")
+        // Never mis-evaluate ISO dates ("2026-12-01", "2026/12/01"), phone/hotline numbers ("400-800-8888"),
+        // or zero-padded codes ("09-25") as subtraction/division unless user explicitly asked to calculate!
+        val hasExplicitMathCue = EXPLICIT_MATH_CUE_REGEX.containsMatchIn(q)
         val exprCandidate = q
             .replace(Regex("""^(?:帮我)?(?:算一下|计算|求值|等于多少|算算)\s*[:：]?\s*"""), "")
             .replace(Regex("""\s*(?:等于多少|是多少|=|＝|\?|？)\s*$"""), "")
             .replace('×', '*').replace('÷', '/').replace('（', '(').replace('）', ')')
             .trim()
-        if (PURE_MATH_REGEX.matches(exprCandidate) && exprCandidate.any { it in "+-*/" }) {
+        val looksLikeDateOrCode = !hasExplicitMathCue && (
+            ISO_OR_SLASH_DATE_REGEX.matches(exprCandidate) ||
+                PHONE_OR_CODE_HYPHEN_REGEX.matches(exprCandidate) ||
+                LEADING_ZERO_TOKEN_REGEX.containsMatchIn(exprCandidate)
+            )
+        if (!looksLikeDateOrCode && PURE_MATH_REGEX.matches(exprCandidate) && exprCandidate.any { it in "+-*/" }) {
             val value = evalSafeArithmetic(exprCandidate)
             if (value != null && !value.isNaN() && !value.isInfinite()) {
                 recordSavings(tokensSaved = 760L, zeroToken = true)
@@ -431,6 +483,10 @@ class SolTokenSaverEngine(
 
     companion object {
         private val PURE_MATH_REGEX = Regex("""^[0-9.\s+\-*/()%]{3,80}$""")
+        private val EXPLICIT_MATH_CUE_REGEX = Regex("""(?:算一下|计算|求值|等于多少|是多少|算算|=|＝)""")
+        private val ISO_OR_SLASH_DATE_REGEX = Regex("""^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}[-/]\d{2})$""")
+        private val PHONE_OR_CODE_HYPHEN_REGEX = Regex("""^\d{2,4}-\d{3,4}(?:-\d{3,5})?$""")
+        private val LEADING_ZERO_TOKEN_REGEX = Regex("""(?:^|[-/])0\d+(?=$|[-/])""")
         private val DISCOUNT_REGEX = Regex("""(\d+(?:\.\d+)?)\s*(?:元|块)?\s*打\s*([0-9一二三四五六七八九.]{1,4})\s*折""")
         private val UNIT_CONVERT_REGEX = Regex(
             """(\d+(?:\.\d+)?)\s*(mm|毫米|cm|厘米|km|公里|千米|m|米|inch|英寸|ft|英尺|kg|公斤|千克|g|克|斤|lb|磅|tb|gb|mb|kb|摄氏度|华氏度|℃|℉|c|f|小时|分钟|天|秒|min|h|s)\s*(?:等于多少|是多少|换算成?|转成?|转|to|=)\s*(mm|毫米|cm|厘米|km|公里|千米|m|米|inch|英寸|ft|英尺|kg|公斤|千克|g|克|斤|lb|磅|tb|gb|mb|kb|摄氏度|华氏度|℃|℉|c|f|小时|分钟|天|秒|min|h|s)""",

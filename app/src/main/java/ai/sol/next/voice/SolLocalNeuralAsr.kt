@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -48,7 +45,7 @@ class SolLocalNeuralAsr(context: Context) {
     @Volatile var lastSenseVoiceResult: SenseVoiceResult? = null
         private set
 
-    val isReady: Boolean get() = true
+    val isReady: Boolean get() = isPcmTranscriptionReady(appContext)
     val isOnDeviceProReady: Boolean get() = SolSenseVoiceModelManager.isReady(appContext)
     val isOnDeviceProLoaded: Boolean get() = onDeviceEngineLazy.isInitialized() && onDeviceEngine.isLoaded
 
@@ -64,7 +61,9 @@ class SolLocalNeuralAsr(context: Context) {
             val loaded = runCatching { onDeviceEngine.warmUp() }.getOrDefault(false)
             if (loaded) return@withContext true
         }
-        isAvailable(appContext)
+        // Only claim PCM transcription readiness when a real direct-PCM backend is configured
+        // (SenseVoice ONNX or BYOK Cloud PCM ASR); Android's SpeechRecognizer cannot transcribe raw PCM.
+        SolCloudAsrEngine.hasCloudAsrConfigured(appContext)
     }
 
     /**
@@ -352,9 +351,16 @@ class SolLocalNeuralAsr(context: Context) {
         private val SPACE_BEFORE_PUNCT = Regex("""\s+([，。！？；：、,.!?;:])""")
         private val SPACE_AFTER_FULLWIDTH_PUNCT = Regex("""([，。！？；：、])\s+""")
 
-        /** True when On-Device SenseVoice-Small Pro, a BYOK Cloud ASR provider, OR Android built-in `SpeechRecognizer` is available. */
-        fun isAvailable(context: Context): Boolean =
-            SolSenseVoiceModelManager.isReady(context) || SolCloudAsrEngine.isAvailable(context)
+        /**
+         * True ONLY when real raw-PCM transcription is ready (downloaded On-Device SenseVoice ONNX
+         * OR a configured BYOK Cloud PCM ASR provider). Never returns true merely because Android's
+         * mic-bound `SpeechRecognizer` exists, since it cannot transcribe raw PCM buffers.
+         */
+        fun isPcmTranscriptionReady(context: Context): Boolean =
+            SolSenseVoiceModelManager.isReady(context) || SolCloudAsrEngine.hasCloudAsrConfigured(context)
+
+        /** True when On-Device SenseVoice-Small Pro or a configured BYOK direct-PCM Cloud ASR is ready. */
+        fun isAvailable(context: Context): Boolean = isPcmTranscriptionReady(context)
 
         /** True when the verified On-Device SenseVoice-Small Pro INT8 model is installed on disk. */
         fun isOnDeviceProReady(context: Context): Boolean = SolSenseVoiceModelManager.isReady(context)

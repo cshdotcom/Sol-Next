@@ -21,13 +21,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -35,6 +33,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.security.KeyStore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -59,6 +58,7 @@ data class GitHubIssueSummary(
     val isPr: Boolean,
     val htmlUrl: String,
     val bodySnippet: String,
+    val repoFullName: String = "",
 )
 
 data class GitHubUiState(
@@ -94,16 +94,32 @@ class SolGitHubManager(context: Context) {
     private val _state = MutableStateFlow(GitHubUiState())
     val state: StateFlow<GitHubUiState> = _state.asStateFlow()
 
+    private val accountGen = AtomicLong(0L)
+    private val issueLoadGen = AtomicLong(0L)
+    private val authLock = Any()
     @Volatile private var cachedToken: String = ""
 
+    /** Returns the user's locally encrypted GitHub token in-memory for private-repo OTA checks (never logged). */
+    internal fun currentTokenForPrivateOta(): String = cachedToken.trim()
+
     init {
+        val initGen = accountGen.incrementAndGet()
         scope.launch {
             val tok = unsealToken(prefs.getString(K_TOKEN_ENC, "").orEmpty())
             val user = prefs.getString(K_USERNAME, "").orEmpty()
             val name = prefs.getString(K_DISPLAY_NAME, "").orEmpty()
-            cachedToken = tok
-            if (tok.isNotBlank()) {
-                _state.update { it.copy(connected = true, username = user, displayName = name) }
+            val shouldRefresh = synchronized(authLock) {
+                if (accountGen.get() != initGen) {
+                    false
+                } else {
+                    cachedToken = tok
+                    if (tok.isNotBlank()) {
+                        _state.update { it.copy(connected = true, username = user, displayName = name) }
+                    }
+                    tok.isNotBlank()
+                }
+            }
+            if (shouldRefresh) {
                 refreshAccountAndRepos()
             }
         }
@@ -114,76 +130,193 @@ class SolGitHubManager(context: Context) {
         if (tok.length < 16) {
             return@withContext Result.failure(IllegalArgumentException("Token 过短，请粘贴有效的 GitHub Personal Access Token (ghp_ / github_pat_)"))
         }
-        _state.update { it.copy(loading = true, statusMessage = "正在验证 GitHub 身份…") }
+        val gen = accountGen.incrementAndGet()
+        _state.update { cur ->
+            if (accountGen.get() == gen) cur.copy(loading = true, statusMessage = "正在验证 GitHub 身份…") else cur
+        }
         val userObj = apiGetObject("https://api.github.com/user", tok)
+        if (accountGen.get() != gen) {
+            return@withContext Result.failure(IllegalStateException("账号状态已变更，本次验证已取消"))
+        }
         if (userObj == null) {
-            _state.update { it.copy(loading = false, statusMessage = "连接失败，请检查 Token 权限或网络连接") }
+            synchronized(authLock) {
+                if (accountGen.get() == gen) {
+                    _state.update { it.copy(loading = false, statusMessage = "连接失败，请检查 Token 权限或网络连接") }
+                }
+            }
             return@withContext Result.failure(IllegalStateException("GitHub 验证失败"))
         }
-        val login = userObj["login"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val name = userObj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { login }
-        val pubRepos = userObj["public_repos"]?.jsonPrimitive?.intOrNull ?: 0
-        cachedToken = tok
-        prefs.edit()
-            .putString(K_TOKEN_ENC, sealToken(tok))
-            .putString(K_USERNAME, login)
-            .putString(K_DISPLAY_NAME, name)
-            .apply()
-        _state.update {
-            it.copy(
-                connected = true,
-                username = login,
-                displayName = name,
-                publicRepos = pubRepos,
-                loading = false,
-                statusMessage = "已成功关联 GitHub：@$login",
-            )
+        val login = (userObj["login"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val name = (userObj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { login }
+        val pubRepos = (userObj["public_repos"] as? JsonPrimitive)?.intOrNull ?: 0
+        val sealed = sealToken(tok)
+        val committed = synchronized(authLock) {
+            if (accountGen.get() != gen) {
+                false
+            } else {
+                issueLoadGen.incrementAndGet()
+                cachedToken = tok
+                prefs.edit()
+                    .putString(K_TOKEN_ENC, sealed)
+                    .putString(K_USERNAME, login)
+                    .putString(K_DISPLAY_NAME, name)
+                    .apply()
+                _state.update {
+                    it.copy(
+                        connected = true,
+                        username = login,
+                        displayName = name,
+                        publicRepos = pubRepos,
+                        repos = emptyList(),
+                        selectedRepo = "",
+                        issues = emptyList(),
+                        loading = false,
+                        statusMessage = "已成功关联 GitHub：@$login",
+                    )
+                }
+                true
+            }
+        }
+        if (!committed) {
+            return@withContext Result.failure(IllegalStateException("账号状态已变更，本次关联已取消"))
         }
         refreshAccountAndRepos()
         Result.success(login)
     }
 
     fun disconnect() {
-        cachedToken = ""
-        prefs.edit().clear().apply()
-        _state.value = GitHubUiState(statusMessage = "已断开 GitHub 关联")
+        synchronized(authLock) {
+            accountGen.incrementAndGet()
+            issueLoadGen.incrementAndGet()
+            cachedToken = ""
+            prefs.edit().clear().apply()
+            _state.value = GitHubUiState(statusMessage = "已断开 GitHub 关联")
+        }
     }
 
-    suspend fun refreshAccountAndRepos(): List<GitHubRepoSummary> = withContext(Dispatchers.IO) {
-        val tok = cachedToken
-        if (tok.isBlank()) return@withContext emptyList()
-        _state.update { it.copy(loading = true) }
+    suspend fun refreshAccountAndRepos(): List<GitHubRepoSummary> =
+        refreshAccountAndReposWithStatus().getOrElse { _state.value.repos }
+
+    suspend fun refreshAccountAndReposWithStatus(): Result<List<GitHubRepoSummary>> = withContext(Dispatchers.IO) {
+        val (gen, tok) = synchronized(authLock) { accountGen.get() to cachedToken }
+        if (tok.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("尚未绑定 GitHub 账号"))
+        }
+        synchronized(authLock) {
+            if (accountGen.get() == gen) {
+                _state.update { it.copy(loading = true) }
+            }
+        }
         val arr = apiGetArray("https://api.github.com/user/repos?sort=updated&per_page=20&affiliation=owner,collaborator", tok)
-        val repos = arr?.mapNotNull { el -> parseRepo(el.jsonObject) }.orEmpty()
-        _state.update {
-            it.copy(
-                repos = repos,
-                selectedRepo = it.selectedRepo.ifBlank { repos.firstOrNull()?.fullName.orEmpty() },
-                loading = false,
+        if (accountGen.get() != gen) {
+            return@withContext Result.failure(IllegalStateException("账号状态已变更"))
+        }
+        if (arr == null) {
+            synchronized(authLock) {
+                if (accountGen.get() == gen) {
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            statusMessage = "同步仓库失败，请检查网络连接或 Token 权限" +
+                                if (it.repos.isNotEmpty()) "（已保留上次列表）" else "",
+                        )
+                    }
+                }
+            }
+            return@withContext Result.failure(IllegalStateException("同步仓库失败，请检查网络连接或 Token 权限"))
+        }
+        val repos = arr.mapNotNull { el -> (el as? JsonObject)?.let(::parseRepo) }
+        val applied = synchronized(authLock) {
+            if (accountGen.get() != gen) {
+                false
+            } else {
+                _state.update {
+                    val nextSelected = it.selectedRepo.takeIf { sel ->
+                        sel.isNotBlank() && repos.any { r -> r.fullName == sel }
+                    } ?: repos.firstOrNull()?.fullName.orEmpty()
+                    it.copy(
+                        repos = repos,
+                        selectedRepo = nextSelected,
+                        loading = false,
+                        statusMessage = "已同步最新仓库动态（共 ${repos.size} 个）",
+                    )
+                }
+                true
+            }
+        }
+        if (!applied) {
+            return@withContext Result.failure(IllegalStateException("账号状态已变更"))
+        }
+        Result.success(repos)
+    }
+
+    suspend fun loadRepoIssues(fullName: String): List<GitHubIssueSummary> =
+        loadRepoIssuesWithStatus(fullName).getOrElse { _state.value.issues }
+
+    suspend fun loadRepoIssuesWithStatus(fullName: String): Result<List<GitHubIssueSummary>> = withContext(Dispatchers.IO) {
+        val clean = sanitizeValidRepo(fullName)
+            ?: return@withContext Result.failure(IllegalArgumentException("仓库名格式无效"))
+        val (accGen, tok) = synchronized(authLock) { accountGen.get() to cachedToken }
+        val gen = issueLoadGen.incrementAndGet()
+        val sameRepo = _state.value.selectedRepo == clean
+        synchronized(authLock) {
+            if (accountGen.get() == accGen && issueLoadGen.get() == gen) {
+                _state.update {
+                    it.copy(
+                        selectedRepo = clean,
+                        issues = if (it.selectedRepo == clean) it.issues else emptyList(),
+                        loading = true,
+                    )
+                }
+            }
+        }
+        val arr = apiGetArray("https://api.github.com/repos/$clean/issues?state=open&per_page=15", tok)
+        if (accountGen.get() != accGen || issueLoadGen.get() != gen) {
+            return@withContext Result.failure(IllegalStateException("请求已过期"))
+        }
+        if (arr == null) {
+            synchronized(authLock) {
+                if (accountGen.get() == accGen && issueLoadGen.get() == gen) {
+                    _state.update { cur ->
+                        if (cur.selectedRepo == clean) {
+                            cur.copy(
+                                loading = false,
+                                statusMessage = "同步 $clean 动态失败，请检查网络连接或权限" +
+                                    if (sameRepo && cur.issues.isNotEmpty()) "（已保留上次列表）" else "",
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+            return@withContext Result.failure(IllegalStateException("拉取 $clean Issue/PR 失败，请检查网络连接或权限"))
+        }
+        val list = arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            GitHubIssueSummary(
+                number = (o["number"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null,
+                title = (o["title"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                state = (o["state"] as? JsonPrimitive)?.contentOrNull ?: "open",
+                author = (o["user"] as? JsonObject)?.get("login")?.let { it as? JsonPrimitive }?.contentOrNull.orEmpty(),
+                isPr = o.containsKey("pull_request"),
+                htmlUrl = (o["html_url"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                bodySnippet = (o["body"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(240),
+                repoFullName = clean,
             )
         }
-        repos
-    }
-
-    suspend fun loadRepoIssues(fullName: String): List<GitHubIssueSummary> = withContext(Dispatchers.IO) {
-        val clean = fullName.trim()
-        if (!clean.contains('/')) return@withContext emptyList()
-        _state.update { it.copy(selectedRepo = clean, loading = true) }
-        val arr = apiGetArray("https://api.github.com/repos/$clean/issues?state=open&per_page=15", cachedToken)
-        val list = arr?.mapNotNull { el ->
-            val o = el.jsonObject
-            GitHubIssueSummary(
-                number = o["number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null,
-                title = o["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                state = o["state"]?.jsonPrimitive?.contentOrNull ?: "open",
-                author = o["user"]?.jsonObject?.get("login")?.jsonPrimitive?.contentOrNull.orEmpty(),
-                isPr = o.containsKey("pull_request"),
-                htmlUrl = o["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                bodySnippet = o["body"]?.jsonPrimitive?.contentOrNull.orEmpty().take(240),
-            )
-        }.orEmpty()
-        _state.update { it.copy(issues = list, loading = false) }
-        list
+        synchronized(authLock) {
+            if (accountGen.get() == accGen && issueLoadGen.get() == gen) {
+                _state.update { cur ->
+                    if (cur.selectedRepo == clean) {
+                        cur.copy(issues = list, loading = false)
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
+        Result.success(list)
     }
 
     /** Handles `github_hub` agent tool calls seamlessly from Voice & Chat! */
@@ -200,11 +333,13 @@ class SolGitHubManager(context: Context) {
             "me" -> {
                 if (tok.isBlank()) return@withContext "尚未绑定 GitHub Token，请在「远程编程与 GitHub」中粘贴 Token 关联。"
                 val u = apiGetObject("https://api.github.com/user", tok) ?: return@withContext "请求失败：无法读取 GitHub 账号信息"
-                "GitHub 账号：@${u["login"]?.jsonPrimitive?.contentOrNull} (${u["name"]?.jsonPrimitive?.contentOrNull ?: ""}) · 公开仓库 ${u["public_repos"]?.jsonPrimitive?.intOrNull ?: 0} 个 · Followers ${u["followers"]?.jsonPrimitive?.intOrNull ?: 0}"
+                "GitHub 账号：@${(u["login"] as? JsonPrimitive)?.contentOrNull} (${(u["name"] as? JsonPrimitive)?.contentOrNull ?: ""}) · 公开仓库 ${(u["public_repos"] as? JsonPrimitive)?.intOrNull ?: 0} 个 · Followers ${(u["followers"] as? JsonPrimitive)?.intOrNull ?: 0}"
             }
             "list_repos" -> {
                 if (tok.isBlank()) return@withContext "尚未绑定 GitHub 账号，请先在设置中关联。"
-                val repos = refreshAccountAndRepos()
+                val res = refreshAccountAndReposWithStatus()
+                if (res.isFailure) return@withContext "请求失败：${res.exceptionOrNull()?.message ?: "无法同步仓库列表"}"
+                val repos = res.getOrDefault(emptyList())
                 if (repos.isEmpty()) "暂无仓库记录。"
                 else repos.take(12).joinToString("\n") { r ->
                     "• ${r.fullName} [${if (r.isPrivate) "私有" else "公开"}] ★${r.stars} (${r.language.ifBlank { "-" }}) — ${r.description.take(50)}"
@@ -214,74 +349,77 @@ class SolGitHubManager(context: Context) {
                 val q = URLEncoder.encode(query.ifBlank { repo }, "UTF-8")
                 val obj = apiGetObject("https://api.github.com/search/repositories?q=$q&sort=stars&per_page=8", tok)
                     ?: return@withContext "请求失败：搜索 GitHub 失败"
-                val items = obj["items"]?.jsonArray.orEmpty()
+                val items = (obj["items"] as? JsonArray).orEmpty()
                 if (items.isEmpty()) "未找到相关 GitHub 仓库。"
-                else items.take(8).joinToString("\n") { el ->
-                    val r = parseRepo(el.jsonObject)
-                    "• ${r?.fullName} ★${r?.stars} (${r?.language}) — ${r?.description?.take(60)}"
-                }
+                else items.take(8).mapNotNull { el -> (el as? JsonObject)?.let(::parseRepo) }.joinToString("\n") { r ->
+                    "• ${r.fullName} ★${r.stars} (${r.language}) — ${r.description.take(60)}"
+                }.ifBlank { "未找到相关 GitHub 仓库。" }
             }
             "repo_info" -> {
-                val clean = repo.trim()
-                if (!clean.contains('/')) return@withContext "ERROR: 请提供完整仓库名 owner/repo"
+                val clean = sanitizeValidRepo(repo)
+                    ?: return@withContext "ERROR: 仓库名格式无效，请提供合法的 owner/repo（仅允许字母、数字、._-）"
                 val o = apiGetObject("https://api.github.com/repos/$clean", tok) ?: return@withContext "请求失败：未找到仓库 $clean"
-                "仓库：${o["full_name"]?.jsonPrimitive?.contentOrNull}\n" +
-                    "简介：${o["description"]?.jsonPrimitive?.contentOrNull ?: "无"}\n" +
-                    "语言：${o["language"]?.jsonPrimitive?.contentOrNull ?: "-"} · ★${o["stargazers_count"]?.jsonPrimitive?.intOrNull ?: 0} · Forks ${o["forks_count"]?.jsonPrimitive?.intOrNull ?: 0} · Open Issues ${o["open_issues_count"]?.jsonPrimitive?.intOrNull ?: 0}\n" +
-                    "默认分支：${o["default_branch"]?.jsonPrimitive?.contentOrNull ?: "main"}"
+                "仓库：${(o["full_name"] as? JsonPrimitive)?.contentOrNull}\n" +
+                    "简介：${(o["description"] as? JsonPrimitive)?.contentOrNull ?: "无"}\n" +
+                    "语言：${(o["language"] as? JsonPrimitive)?.contentOrNull ?: "-"} · ★${(o["stargazers_count"] as? JsonPrimitive)?.intOrNull ?: 0} · Forks ${(o["forks_count"] as? JsonPrimitive)?.intOrNull ?: 0} · Open Issues ${(o["open_issues_count"] as? JsonPrimitive)?.intOrNull ?: 0}\n" +
+                    "默认分支：${(o["default_branch"] as? JsonPrimitive)?.contentOrNull ?: "main"}"
             }
             "list_issues", "list_prs" -> {
-                val clean = repo.trim().ifBlank { _state.value.selectedRepo }
-                if (!clean.contains('/')) return@withContext "ERROR: 请指定仓库 owner/repo"
-                val all = loadRepoIssues(clean)
+                val clean = sanitizeValidRepo(repo.trim().ifBlank { _state.value.selectedRepo })
+                    ?: return@withContext "ERROR: 仓库名格式无效，请指定合法的 owner/repo"
+                val res = loadRepoIssuesWithStatus(clean)
+                if (res.isFailure) return@withContext "请求失败：${res.exceptionOrNull()?.message ?: "无法读取 $clean 的动态"}"
+                val all = res.getOrDefault(emptyList())
                 val filtered = if (op.lowercase() == "list_prs") all.filter { it.isPr } else all.filter { !it.isPr }
                 if (filtered.isEmpty()) "$clean 当前没有打开的 ${if (op.lowercase() == "list_prs") "PR" else "Issue"}。"
                 else filtered.take(10).joinToString("\n") { "• #${it.number} ${it.title} (@${it.author})" }
             }
             "create_issue" -> {
                 if (tok.isBlank()) return@withContext "尚未绑定 GitHub 账号，无法创建 Issue。"
-                val clean = repo.trim().ifBlank { _state.value.selectedRepo }
-                if (!clean.contains('/') || title.isBlank()) return@withContext "ERROR: 需要仓库名与 Issue 标题"
+                val clean = sanitizeValidRepo(repo.trim().ifBlank { _state.value.selectedRepo })
+                    ?: return@withContext "ERROR: 仓库名格式无效，需要合法的 owner/repo"
+                if (title.isBlank()) return@withContext "ERROR: 需要 Issue 标题"
                 val payload = buildJsonObject {
                     put("title", title)
                     if (body.isNotBlank()) put("body", body)
                 }.toString()
                 val created = apiPostObject("https://api.github.com/repos/$clean/issues", tok, payload)
                     ?: return@withContext "请求失败：创建 Issue 失败，请检查 Token 是否具备 repo 写权限"
-                "✓ 已在 $clean 创建 Issue #${created["number"]?.jsonPrimitive?.intOrNull}：${created["html_url"]?.jsonPrimitive?.contentOrNull}"
+                "✓ 已在 $clean 创建 Issue #${(created["number"] as? JsonPrimitive)?.intOrNull}：${(created["html_url"] as? JsonPrimitive)?.contentOrNull}"
             }
             "comment_issue" -> {
                 if (tok.isBlank()) return@withContext "尚未绑定 GitHub 账号。"
-                val clean = repo.trim().ifBlank { _state.value.selectedRepo }
-                if (!clean.contains('/') || number == null || body.isBlank()) return@withContext "ERROR: 需要仓库、编号与评论内容"
+                val clean = sanitizeValidRepo(repo.trim().ifBlank { _state.value.selectedRepo })
+                    ?: return@withContext "ERROR: 仓库名格式无效，需要合法的 owner/repo"
+                if (number == null || number <= 0 || body.isBlank()) return@withContext "ERROR: 需要有效的 Issue 编号与评论内容"
                 val payload = buildJsonObject { put("body", body) }.toString()
                 val res = apiPostObject("https://api.github.com/repos/$clean/issues/$number/comments", tok, payload)
                     ?: return@withContext "请求失败：发表评论失败"
-                "✓ 已在 $clean #$number 发表评论：${res["html_url"]?.jsonPrimitive?.contentOrNull}"
+                "✓ 已在 $clean #$number 发表评论：${(res["html_url"] as? JsonPrimitive)?.contentOrNull}"
             }
             "list_actions" -> {
-                val clean = repo.trim().ifBlank { _state.value.selectedRepo }
-                if (!clean.contains('/')) return@withContext "ERROR: 请指定仓库 owner/repo"
+                val clean = sanitizeValidRepo(repo.trim().ifBlank { _state.value.selectedRepo })
+                    ?: return@withContext "ERROR: 仓库名格式无效，请指定合法的 owner/repo"
                 val obj = apiGetObject("https://api.github.com/repos/$clean/actions/runs?per_page=6", tok)
                     ?: return@withContext "请求失败：无法读取 GitHub Actions"
-                val runs = obj["workflow_runs"]?.jsonArray.orEmpty()
+                val runs = (obj["workflow_runs"] as? JsonArray).orEmpty()
                 if (runs.isEmpty()) "$clean 暂无 Actions 运行记录。"
-                else runs.take(6).joinToString("\n") { el ->
-                    val o = el.jsonObject
-                    val status = o["conclusion"]?.jsonPrimitive?.contentOrNull ?: o["status"]?.jsonPrimitive?.contentOrNull ?: "-"
-                    "• ${o["name"]?.jsonPrimitive?.contentOrNull} [${status}] — ${o["display_title"]?.jsonPrimitive?.contentOrNull}"
-                }
+                else runs.take(6).mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val status = (o["conclusion"] as? JsonPrimitive)?.contentOrNull ?: (o["status"] as? JsonPrimitive)?.contentOrNull ?: "-"
+                    "• ${(o["name"] as? JsonPrimitive)?.contentOrNull} [$status] — ${(o["display_title"] as? JsonPrimitive)?.contentOrNull}"
+                }.joinToString("\n").ifBlank { "$clean 暂无 Actions 运行记录。" }
             }
             "latest_release" -> {
-                val clean = repo.trim().ifBlank { _state.value.selectedRepo }
-                if (!clean.contains('/')) return@withContext "ERROR: 请指定仓库 owner/repo"
+                val clean = sanitizeValidRepo(repo.trim().ifBlank { _state.value.selectedRepo })
+                    ?: return@withContext "ERROR: 仓库名格式无效，请指定合法的 owner/repo"
                 val o = apiGetObject("https://api.github.com/repos/$clean/releases/latest", tok)
                     ?: return@withContext "未找到 $clean 的正式 Release。"
-                val tag = o["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val assets = o["assets"]?.jsonArray.orEmpty().mapNotNull { a ->
-                    val ao = a.jsonObject
-                    val n = ao["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val dl = ao["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val tag = (o["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val assets = (o["assets"] as? JsonArray).orEmpty().mapNotNull { a ->
+                    val ao = a as? JsonObject ?: return@mapNotNull null
+                    val n = (ao["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val dl = (ao["browser_download_url"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     if (n.isNotBlank() && dl.isNotBlank()) "• $n -> $dl" else null
                 }
                 "最新版本：$clean $tag\n" + if (assets.isNotEmpty()) "安装包/附件：\n${assets.take(6).joinToString("\n")}" else "无附带资产"
@@ -291,28 +429,28 @@ class SolGitHubManager(context: Context) {
                 val arr = apiGetArray("https://api.github.com/notifications?per_page=8", tok)
                     ?: return@withContext "请求失败：无法读取通知（需 notifications 权限）"
                 if (arr.isEmpty()) "当前没有未读 GitHub 通知。"
-                else arr.take(8).joinToString("\n") { el ->
-                    val o = el.jsonObject
-                    val r = o["repository"]?.jsonObject?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val t = o["subject"]?.jsonObject?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()
+                else arr.take(8).mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val r = (o["repository"] as? JsonObject)?.get("full_name")?.let { it as? JsonPrimitive }?.contentOrNull.orEmpty()
+                    val t = (o["subject"] as? JsonObject)?.get("title")?.let { it as? JsonPrimitive }?.contentOrNull.orEmpty()
                     "• [$r] $t"
-                }
+                }.joinToString("\n").ifBlank { "当前没有未读 GitHub 通知。" }
             }
             else -> "不支持的 github_hub 操作：$op"
         }
     }
 
     private fun parseRepo(o: JsonObject): GitHubRepoSummary? {
-        val full = o["full_name"]?.jsonPrimitive?.contentOrNull ?: return null
+        val full = (o["full_name"] as? JsonPrimitive)?.contentOrNull ?: return null
         return GitHubRepoSummary(
             fullName = full,
-            description = o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            language = o["language"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            stars = o["stargazers_count"]?.jsonPrimitive?.intOrNull ?: 0,
-            openIssues = o["open_issues_count"]?.jsonPrimitive?.intOrNull ?: 0,
-            isPrivate = o["private"]?.jsonPrimitive?.booleanOrNull == true,
-            defaultBranch = o["default_branch"]?.jsonPrimitive?.contentOrNull ?: "main",
-            htmlUrl = o["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            description = (o["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            language = (o["language"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            stars = (o["stargazers_count"] as? JsonPrimitive)?.intOrNull ?: 0,
+            openIssues = (o["open_issues_count"] as? JsonPrimitive)?.intOrNull ?: 0,
+            isPrivate = (o["private"] as? JsonPrimitive)?.booleanOrNull == true,
+            defaultBranch = (o["default_branch"] as? JsonPrimitive)?.contentOrNull ?: "main",
+            htmlUrl = (o["html_url"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
         )
     }
 
@@ -329,14 +467,14 @@ class SolGitHubManager(context: Context) {
     private fun apiGetObject(url: String, token: String): JsonObject? = runCatching {
         client.newCall(buildReq(url, token).get().build()).execute().use { resp ->
             if (!resp.isSuccessful) return null
-            json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            json.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject
         }
     }.getOrNull()
 
     private fun apiGetArray(url: String, token: String): JsonArray? = runCatching {
         client.newCall(buildReq(url, token).get().build()).execute().use { resp ->
             if (!resp.isSuccessful) return null
-            json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
+            json.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonArray
         }
     }.getOrNull()
 
@@ -344,7 +482,7 @@ class SolGitHubManager(context: Context) {
         val req = buildReq(url, token).post(bodyJson.toRequestBody(JSON_MEDIA)).build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
-            json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            json.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject
         }
     }.getOrNull()
 
@@ -377,6 +515,15 @@ class SolGitHubManager(context: Context) {
         String(c.doFinal(Base64.decode(p[1], Base64.NO_WRAP)), Charsets.UTF_8)
     }.getOrDefault("")
 
+    private fun sanitizeValidRepo(raw: String): String? {
+        val clean = raw.trim()
+        if (!VALID_REPO_REGEX.matches(clean)) return null
+        val parts = clean.split('/')
+        if (parts.size != 2) return null
+        if (parts.any { it == "." || it == ".." || it.contains("..") }) return null
+        return clean
+    }
+
     private companion object {
         const val PREFS = "sol_github_hub_v1"
         const val K_TOKEN_ENC = "pat_enc"
@@ -384,5 +531,6 @@ class SolGitHubManager(context: Context) {
         const val K_DISPLAY_NAME = "gh_name"
         const val KEY_ALIAS = "sol_next_github_pat_aes_v1"
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        val VALID_REPO_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
     }
 }

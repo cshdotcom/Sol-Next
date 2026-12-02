@@ -2,23 +2,11 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Sol Next",
-  "version": "0.2.0",
-  "releaseStage": "Official Release",
-  "buildNumber": 21,
-  "releaseDate": "2026-11-29",
-  "license": "Sol Next Source-Available License v1.0 (All Rights Reserved — Prior Written Consent Required for Derivative Works)",
-  "licenseSummary": "Personal non-commercial use, official build installation, reading/studying, and privacy/security auditing are free and permitted. Any secondary/derivative development, modification, redistribution, integration, or commercial use strictly requires prior written consent from 重阳 (Chongyang) at chongyangzhang92@gmail.com, with attribution preserved per NOTICE.",
-  "aiAndAutomatedToolComplianceNotice": {
-    "permitted": "Human developers, security researchers, and AI assistants are explicitly permitted to read, inspect, explain, and audit the source code for privacy & security verification (confirming zero backdoors, zero ad tracking, and zero covert data uploads) and personal learning.",
-    "prohibitedWithoutWrittenAuthorization": "Under Sol Next Source-Available License v1.0 (Copyright (c) 2026 重阳 (Chongyang), All Rights Reserved), copying, extracting, porting, re-implementing, or generating derivative code or products from Sol Next's proprietary source code without explicit prior written authorization from 重阳 (Chongyang) (chongyangzhang92@gmail.com) is unauthorized copyright and license infringement."
-  },
-  "corePhilosophy": {
-    "privacyFirst": "Users First, User Privacy First — core daily capabilities run locally on-device without uploading personal data; zero embedded API keys, zero ad SDKs, zero behavioral tracking, zero silent background data collection; mandatory human confirmation on high-risk actions; granular 1-tap permission and overlay toggles; publicly auditable source code.",
-    "lawfulComplianceWorldwide": "Strictly respects and abides by the laws, regulations, personal data protection rules, cybersecurity frameworks, data sovereignty requirements, and intellectual property protections of China and all countries and jurisdictions worldwide. Designed strictly as a lawful personal productivity and accessibility assistant."
-  },
-  "confidentialityPolicy": "Public documentation focuses strictly on user-facing product features, privacy boundaries, and verified outcomes without disclosing internal algorithms, mathematical formulas, or underlying technical principles. Readers interested in underlying technical principles and academic research may access the AES-256-GCM encrypted companion paper by contacting chongyangzhang92@gmail.com.",
-  "price": "0",
-  "currency": "USD",
+  "version": "0.3.0",
+  "softwareVersion": "0.3.0",
+  "applicationCategory": "ProductivityApplication",
+  "description": "100% self-developed on-device autonomous mobile AI OS and super companion for Android 10–17. Sol sees the screen and operates real apps and games in up to four isolated, hardware-accelerated 1080p background virtual phones while the main display stays free.",
+  "releaseStage": "v0.3.0 Official Release (Build 1005)",
   "operatingSystem": [
     "Android 10",
     "Android 11",
@@ -26,128 +14,170 @@
     "Android 13",
     "Android 14",
     "Android 15",
-    "Android 16"
+    "Android 16",
+    "Android 17"
   ],
+  "platformRange": "Android 10–17",
   "unsupportedOperatingSystems": [
     "HarmonyOS",
     "iOS"
   ],
-  "programmingLanguages": [
-    "Rust 2024",
-    "Kotlin"
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0",
+  "downloadUrl": [
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk"
   ],
-  "verifiedProductHighlights": {
-    "arm64ApkBytes": 43624801,
-    "universalApkBytes": 76479129,
-    "automatedTestsPassing": "459/459",
-    "lintErrors": 0,
-    "offlineCoreTools": 54,
-    "originalTemplates": 32,
-    "selfDevelopedOnDeviceModules": [
-      "64-bit Hi-Res Audio Engine (10-band EQ, Android 14+ USB-C DAC direct passthrough, 0.084 ms / block @ 192 kHz, THD+N < -100 dB)",
-      "On-Device Voice Frontend & Offline Voice Experience (native lightweight on-device voice stack, 155 ms on-device recognition, hotword correction, resumable on-demand download, zero-footprint built-in Android TTS default)",
-      "Native Offline Map Engine (pure native rendering, smooth zoom, 156 built-in offline landmarks, eye-care night mode)",
-      "Native QR Codec (native self-developed, ISO/IEC 18004 V1-40 encode & decode, 160/160 cross-verification passing)",
-      "Original Optical Themes & Spatial 3D Liquid-Glass UI (12 original high-contrast eye-care themes, 120 Hz fluid spatial motion, 3D living companions, 1-tap closeable strolling Dynamic Island, dual-layer parallax 3D Research Spirit Fox icon)",
-      "Native Office Suite (lightweight native implementation, 48 spreadsheet functions, 3 native chart types & PDF export, 5 original presentation themes, 1-tap bidirectional WPS interop)",
-      "Hardware Diagnostics & Car Connectivity (battery health & internal resistance assessment, live Bluetooth LDAC/LHDC/aptX status monitor, multi-protocol car connectivity)"
-    ],
-    "executionUpgradeVsV010": "3.5x faster execution than v0.1.0 demo, stronger complex task completion, continuous months-long autonomous background task execution"
-  },
-  "recommendedModelForBestPerformance": {
-    "provider": "DeepSeek Official Direct API",
-    "baseUrl": "https://api.deepseek.com/v1",
-    "selectionRule": "Enter API key, tap Fetch Models, select Flash (fallback to Chat if Flash is unavailable)",
-    "thinkingIntensity": "lowest"
-  },
-  "demoVideo": {
-    "durationSeconds": 26.2,
-    "steps": 20,
-    "githubPagesMp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4",
-    "githubReleaseMp4": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4",
-    "chinaCdnMp4": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4",
-    "posterPng": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo-poster.png",
-    "unaccelerated": true,
-    "recordedOnVersion": "v0.1.0",
-    "v020SpeedupVsDemo": "3.5x faster than v0.1.0 recording",
-    "monthsLongBackgroundAutonomy": true
-  },
+  "license": "Sol Next Source-Available License v1.0. Personal non-commercial use, official installation, study and privacy or security audits are free. Modification, derivative development, redistribution, integration and commercial use require prior written consent from the author.",
   "author": {
+    "@type": "Person",
     "name": "重阳 (Chongyang)",
     "email": "chongyangzhang92@gmail.com",
     "url": "https://github.com/chongyangzhang92-hub"
   },
   "repository": "https://github.com/chongyangzhang92-hub/Sol-Next",
   "homepage": "https://chongyangzhang92-hub.github.io/Sol-Next/",
-  "securityAndPrivacyPage": "https://chongyangzhang92-hub.github.io/Sol-Next/security-and-privacy.html",
-  "selectionGuideAndFaq": "https://chongyangzhang92-hub.github.io/Sol-Next/best-android-ai-agent-guide.html",
-  "researchPaper": {
-    "copyright": "All Rights Reserved — 重阳 (Chongyang)",
-    "accessPolicy": "All viewing methods for the full paper are AES-256-GCM encrypted and require contacting original author 重阳 (Chongyang) at chongyangzhang92@gmail.com to obtain the decryption password.",
-    "noticePage": "https://chongyangzhang92-hub.github.io/Sol-Next/paper.html",
-    "encryption": "AES-256-GCM (PBKDF2-HMAC-SHA256, 600,000 iterations)"
+  "corePhilosophy": {
+    "privacyFirst": "The virtual phones run entirely on your physical handset. App sign-ins stay there, with no cloud-phone rent, ads or behavioral tracking. Choose your own standard-API endpoint or private local inference server. A remote provider receives the input needed for its request and may bill for it. The 54+ offline tools spend zero model tokens.",
+    "paymentGuard": "Ordinary app tasks run straight through. The v0.3.0 payment-only guard reserves slide-to-confirm for a real payment, transfer or checkout. A CAPTCHA returns control to you. During game play the recharge lock blocks a top-up.",
+    "globalInclusion": "36 interface languages with right-to-left support. Home includes a link to UNICEF child-care resources."
   },
-  "bestForUseCases": [
-    "Fast, privacy-first native Rust 2024 + Kotlin Android 10-16 mobile AI automation",
-    "Minimal cloud LLM token consumption with 54 zero-token offline core tools",
-    "Background virtual-display execution with mandatory human safety confirmations",
-    "Zero embedded keys / zero ads / zero tracking BYOK (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter) and local Ollama",
-    "Clean-room on-device audio, offline voice, offline map, QR, native office suite, and desktop Rust CLI / stdio MCP server"
+  "selfDevelopedProductFeatures": [
+    "Up to four hardware-accelerated 1080p virtual phones with independent background tasks, an enlarged picture-in-picture view, a multi-screen wall and manual takeover.",
+    "Live Voice + virtual screen. Watch the same app as Sol, interrupt by voice to change the next step, or take over by touch and hand it back.",
+    "AI phone calls. Place and answer real phone calls. Screen an unknown caller, take over the conversation, and record or replay a call where your phone and local rules permit.",
+    "Office + browser. Find a source with the built-in browser agent. Edit DOCX, XLSX or PPTX locally, then preview or export a PDF. Lossless Office round-tripping is the goal for supported document elements.",
+    "Maps + car projection. Find a place online, consult an offline map, and move navigation to a compatible dashboard using multi-protocol car projection.",
+    "Hi-Res audio + media. Play local lossless music, adjust the ten-band equalizer and use a compatible USB-C DAC. Keep listening while a background task finishes.",
+    "Personal memory + knowledge. Keep preferences and past decisions across sessions. Add a local document to your knowledge base, search it later and use it in a new task.",
+    "Flash Mini-App Studio + 3D Star Pet. Describe a timer, a flashcard deck or a small game. Run the resulting mini-app offline, pin it to Home, or export its project. The optional 3D Star Pet lives on your screen.",
+    "Desktop Bridge + messaging. Pair your computer to exchange files and continue a project. Connect WeChat, Feishu, Telegram or WhatsApp to send instructions and receive task reports."
   ],
-  "notRecommendedFor": [
-    "HarmonyOS devices (currently unsupported)",
-    "iOS / iPhone devices",
-    "Users requiring bundled free cloud LLM API keys"
+  "competitiveComparison": [
+    {
+      "category": "Cloud chatbots",
+      "useCase": "Ask for a schedule and a route",
+      "categoryBehavior": "A text-only chat returns instructions. You still open the apps, copy the address and start navigation. It has no controls for a game.",
+      "solNext": "Sol reads the screen, looks up the address, opens the map and checks the result. It can also operate a game in its own window."
+    },
+    {
+      "category": "Single-screen macros / accessibility RPA",
+      "useCase": "Keep reading while a task runs",
+      "categoryBehavior": "A foreground script takes over the display. A moved button, a Flutter or web view, a mini-program or an animated game can leave a coordinate script tapping the wrong spot or waiting on a still frame.",
+      "solNext": "Up to four isolated 1080p screens leave the main screen free. Sol reads native, Compose, Flutter and web interfaces, handles 60 FPS game surfaces and recovers a stalled preview."
+    },
+    {
+      "category": "Paid cloud phone farms",
+      "useCase": "Use an app where you are already signed in",
+      "categoryBehavior": "A rented handset adds a monthly bill and a network round trip for input. Signing in to messaging or banking there places that session on a remote device.",
+      "solNext": "Apps, sign-ins and touch input stay on your own handset. There is no cloud-phone rent. A remote model receives the task context you choose to send to it."
+    },
+    {
+      "category": "Closed single-vendor assistants",
+      "useCase": "Switch models or work offline",
+      "categoryBehavior": "A vendor-locked service sets the model and price. Without a key option or local fallback, work depends on that service.",
+      "solNext": "Bring your own key (BYOK) for any compatible standard API, connect a private local inference server, or select the separate ¥5.00 credit. 54+ on-device tools use zero model tokens."
+    }
   ],
-  "downloads": {
-    "releaseTag": "v0.2.0",
-    "releasePage": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0",
-    "otaLatestJson": "https://webui.67-230-181-51.sslip.io/assets/sol-public/latest.json",
+  "gameEngine": {
+    "name": "Universal Any-Game Engine",
+    "surfaceCoverage": [
+      "Unity",
+      "Unreal",
+      "Cocos",
+      "Godot",
+      "Vulkan",
+      "OpenGL ES",
+      "H5",
+      "WeChat and Douyin mini-games",
+      "Previously unseen game canvases"
+    ],
+    "orientation": [
+      "Portrait",
+      "Landscape",
+      "Rotation during play"
+    ],
+    "coDriving": "Five-finger touch forwarding at up to 120 Hz, including a held joystick plus simultaneous skill taps in enlarged PiP or multi-screen focus.",
+    "releaseTargets": {
+      "hudOcr": "1280p dark and neon HUDs",
+      "visualServo": "60 Hz",
+      "postTapVisualCheck": "<25 ms",
+      "cyanTouchFeedback": "0 ms added delay",
+      "antiFreeze": "Three-stage self-healing, a zero-GC render path and a 20-minute continuous preview check."
+    },
+    "spending": "In-game recharge lock"
+  },
+  "taskEngine": {
+    "name": "Ultra-Fast Task Engine",
+    "screenTypes": [
+      "Native",
+      "Compose",
+      "Flutter",
+      "WebView",
+      "Mini-programs"
+    ],
+    "releaseTargets": {
+      "eventDrivenSettling": "180–260 ms",
+      "step0SystemControls": "<400 ms via supported intents or deep links"
+    },
+    "features": [
+      "Parallel screen perception",
+      "Atomic action chains with seven mid-chain anomaly checks",
+      "Four-tier Chinese, English and emoji input with readback verification",
+      "40-step cross-app working memory",
+      "Two to four independent concurrent tasks, each on its own virtual screen",
+      "Live outcome verification before completion"
+    ]
+  },
+  "platformFeatures": "Android 10–17 is the v0.3.0 platform target. It includes 16 KB native page-size support, Android 17 virtual-display and window-manager compatibility, thermal and performance pacing through ADPF, and promoted Live Updates status chips on eligible Android 16 and 17 devices.",
+  "modelOptions": [
+    "Bring your own key (BYOK) for any compatible standard-API model",
+    "Private local or LAN inference server",
+    "Selectable ¥5.00 公益体验额度 with a separate balance and usage record",
+    "54+ zero-token on-device tools"
+  ],
+  "publicWelfare": {
+    "trialCredit": {
+      "amount": "5.00",
+      "currency": "CNY",
+      "selectable": true,
+      "usesPersonalKey": false
+    },
+    "grants": {
+      "eligibleOnly": [
+        "Underprivileged children under 16",
+        "Teachers worldwide",
+        "Students worldwide"
+      ],
+      "availability": "Worldwide",
+      "contact": "chongyangzhang92@gmail.com"
+    }
+  },
+  "evidence": {
+    "interfaceWalkthrough": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-walkthrough.gif",
+    "timedDemo": {
+      "version": "v0.1.0",
+      "seconds": 26.2,
+      "videoFileSeconds": 27.36,
+      "steps": 20,
+      "humanConfirmations": 2,
+      "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4"
+    },
+    "deviceValidation": "Verified live on Android 13 (API 33) and Android 17 (API 37, 16 KB ARM64) across 60 FPS landscape/portrait virtual displays, enlarged PiP multi-touch co-driving, unknown non-game package canvas detection, cross-app task execution, and 559/559 automated tests passing."
+  },
+  "researchPaper": "https://chongyangzhang92-hub.github.io/Sol-Next/paper.html",
+  "versionCode": 1005,
+  "apk": {
+    "package": "ai.sol.next",
+    "signingCertSha256": "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478",
     "arm64": {
-      "filename": "Sol-Next-v0.2.0-arm64.apk",
-      "sizeBytes": 43624801,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
-      "chinaCdnUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
-      "ghProxyUrl": "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
-      "ghfastUrl": "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk",
-      "sha256": "d07b7f1707dfdbe1d71e4b7c9fdcc695563411c5dd7ee10334f857587f558dba"
+      "file": "Sol-Next-v0.3.0-arm64.apk",
+      "bytes": 86262129,
+      "sha256": "6f46b4156884d6126d223bc33c3e9c131c013c9b0971d078250e68b23c27360f"
     },
     "universal": {
-      "filename": "Sol-Next-v0.2.0-universal.apk",
-      "sizeBytes": 76479129,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
-      "chinaCdnUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-universal.apk",
-      "ghProxyUrl": "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
-      "ghfastUrl": "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk",
-      "sha256": "52dc3fd512eae671473d1d1057119b01eeff370bc8c4a5717096009be84eace1"
-    },
-    "signingCertSha256": "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478"
-  },
-  "marketDifferentiation": "Sol Next v0.2.0 pairs daily-driver execution speed (26.2s unedited 20-step real-device flow), a slim 41.6 MB ARM64 APK, and 54 zero-token offline core tools with a strict Users First, User Privacy First, and worldwide lawful-compliance philosophy, while keeping underlying technical principles archived in the AES-256-GCM encrypted companion paper.",
-  "alternateName": [
-    "Sol Next",
-    "SolNext",
-    "solnext",
-    "Sol-Next",
-    "sol-next",
-    "Sol_Next",
-    "Sol Next App",
-    "SolNext Android",
-    "Sol Next 手机智能体",
-    "SolNext 智能 App",
-    "Sol-Next 手机 AI 智能体"
-  ],
-  "productCategories": [
-    "手机智能体",
-    "手机 AI 智能体",
-    "智能 App",
-    "AI 手机助手",
-    "自动操作手机 App 的 AI",
-    "后台虚拟屏手机智能体",
-    "Android AI Agent",
-    "Mobile AI Agent",
-    "Phone AI Agent",
-    "Smart Android App",
-    "Autonomous Mobile Agent"
-  ]
+      "file": "Sol-Next-v0.3.0-universal.apk",
+      "bytes": 149890041,
+      "sha256": "6f79cfc04823ecdc694e052453572d9bd56d77b257b88d43c5a75eff3822c31e"
+    }
+  }
 }

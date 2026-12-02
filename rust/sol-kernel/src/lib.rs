@@ -1,8 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
-// License: Sol Next Source-Available License v1.0 (see LICENSE).
-// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
-// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
-// re-implementing, or generating derivative code/works (including via AI coding assistants).
+// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Apache-2.0)
 
 //! Sol-Next v9.3.0 Rust 2024 Extreme Compute Kernel v6.00 (`libsol_kernel.so`).
 //! Combines hand-written ARM64 NEON/DotProd/I8MM/SVE2 inline assembly, embedded Vulkan 1.1
@@ -31,6 +27,136 @@ pub mod visual_servo;
 pub mod vulkan_compute;
 
 pub use sensevoice_frontend::vad_handles;
+
+/// Losslessly packs a 64-bit perceptual signature into 4 IEEE-754 `f32` values (`u16` per lane).
+/// Every integer in `0..=65535` is 100% exact in IEEE-754 `f32` (24-bit mantissa), avoiding the
+/// 16-bit mantissa truncation and `>= 0xFFFF_FF80` overflow of casting `u32 as f32`.
+#[inline]
+pub fn pack_u64_to_u16_floats(sig: u64) -> [f32; 4] {
+    [
+        (sig & 0xFFFF) as f32,
+        ((sig >> 16) & 0xFFFF) as f32,
+        ((sig >> 32) & 0xFFFF) as f32,
+        ((sig >> 48) & 0xFFFF) as f32,
+    ]
+}
+
+/// Losslessly reconstructs a 64-bit perceptual signature from 4 `u16`-encoded `f32` values.
+#[inline]
+pub fn unpack_u16_floats_to_u64(words: [f32; 4]) -> u64 {
+    let b0 = (words[0].clamp(0.0, 65535.0) as u64) & 0xFFFF;
+    let b1 = (words[1].clamp(0.0, 65535.0) as u64) & 0xFFFF;
+    let b2 = (words[2].clamp(0.0, 65535.0) as u64) & 0xFFFF;
+    let b3 = (words[3].clamp(0.0, 65535.0) as u64) & 0xFFFF;
+    b0 | (b1 << 16) | (b2 << 32) | (b3 << 48)
+}
+
+/// Decodes at most `max_bytes` from `bytes`, trimming any trailing incomplete UTF-8 multi-byte
+/// sequence (even when `bytes.len() <= max_bytes`, e.g. pre-sliced JNI chunks) so callers never
+/// get empty strings or trailing U+FFFD corruption.
+pub fn decode_utf8_capped(bytes: &[u8], max_bytes: usize) -> String {
+    if bytes.is_empty() || max_bytes == 0 {
+        return String::new();
+    }
+    let mut end = bytes.len().min(max_bytes);
+    // Walk past up to 3 trailing continuation bytes (10xxxxxx) to locate the lead byte.
+    let mut start = end;
+    let mut steps = 0usize;
+    while start > 0 && steps < 3 && (bytes[start - 1] & 0xC0) == 0x80 {
+        start -= 1;
+        steps += 1;
+    }
+    if start > 0 {
+        let lead = bytes[start - 1];
+        let expected_len = if lead < 0x80 {
+            1
+        } else if (0xC2..=0xDF).contains(&lead) {
+            2
+        } else if (0xE0..=0xEF).contains(&lead) {
+            3
+        } else if (0xF0..=0xF4).contains(&lead) {
+            4
+        } else {
+            1
+        };
+        if (start - 1) + expected_len > end {
+            end = start - 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+#[inline]
+pub fn merge_risk_level(a: i32, b: i32) -> i32 {
+    fn rank(level: i32) -> i32 {
+        match level {
+            cognition_kernel::RISK_HIGH => 3,
+            cognition_kernel::RISK_CAUTION => 2,
+            cognition_kernel::RISK_DISMISS => 1,
+            _ => 0,
+        }
+    }
+    if rank(b) > rank(a) { b } else { a }
+}
+
+/// Classifies causal risk across arbitrarily large UTF-8 byte payloads in overlapping windows,
+/// guaranteeing oversized inputs NEVER silently return `RISK_SAFE (0)`.
+pub fn classify_risk_utf8_bytes(bytes: &[u8], chunk_size: usize, max_total_bytes: usize) -> i32 {
+    if bytes.is_empty() {
+        return cognition_kernel::RISK_SAFE;
+    }
+    let eff_chunk = chunk_size.max(1024);
+    let eff_max = max_total_bytes.max(eff_chunk);
+    if bytes.len() <= eff_chunk {
+        return cognition_kernel::classify_risk_text(&String::from_utf8_lossy(bytes));
+    }
+    let overlap = 256usize.min(eff_chunk / 4);
+    let stride = eff_chunk - overlap;
+    let scan_end = bytes.len().min(eff_max);
+    let mut best = cognition_kernel::RISK_SAFE;
+    let mut offset = 0usize;
+    while offset < scan_end {
+        let mut slice_start = offset;
+        if offset > 0 {
+            // Advance past leading UTF-8 continuation bytes so chunk starts cleanly.
+            let mut adv = 0usize;
+            while slice_start < scan_end && adv < 3 && (bytes[slice_start] & 0xC0) == 0x80 {
+                slice_start += 1;
+                adv += 1;
+            }
+        }
+        let slice_end = (offset + eff_chunk).min(scan_end);
+        if slice_start < slice_end {
+            let chunk_str = decode_utf8_capped(&bytes[slice_start..slice_end], slice_end - slice_start);
+            let r = cognition_kernel::classify_risk_text(&chunk_str);
+            best = merge_risk_level(best, r);
+            if best == cognition_kernel::RISK_HIGH {
+                return cognition_kernel::RISK_HIGH;
+            }
+        }
+        if slice_end >= scan_end {
+            break;
+        }
+        offset += stride;
+    }
+    // Fail-safe: if uninspected tail bytes remain beyond `eff_max`, never report RISK_SAFE.
+    if bytes.len() > eff_max {
+        best = merge_risk_level(best, cognition_kernel::RISK_CAUTION);
+    }
+    best
+}
+
+/// Trims a truncated multi-line TSV payload back to the last complete newline so `prune_ui_nodes_tsv`
+/// processes every complete row instead of discarding the entire tree or parsing a partial row.
+pub fn trim_truncated_tsv_line(text: &str, was_truncated: bool) -> &str {
+    if !was_truncated {
+        return text;
+    }
+    match text.rfind('\n') {
+        Some(pos) if pos > 0 => &text[..pos],
+        _ => text,
+    }
+}
 
 /// Thread-safe generational handle registry for [`unified_nerve::UnifiedNerve`] instances.
 ///
@@ -123,6 +249,7 @@ pub mod nerve_handles {
                 init_yaw_sign: -1.0,
                 init_sens: 0.44,
                 init_pitch_sign: 1.0,
+                init_pitch_sens: 2.2,
             }
         }
 
@@ -426,7 +553,10 @@ mod jni_android {
             return None;
         }
         let len = unsafe { get_array_length(env, arr) };
-        if len <= 0 || (len as usize) > max_len {
+        if len < 0 || (len as usize) > max_len {
+            return None;
+        }
+        if len == 0 {
             return Some(String::new());
         }
         let mut buf = vec![0u8; len as usize];
@@ -434,6 +564,31 @@ mod jni_android {
             return None;
         }
         Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    unsafe fn read_utf8_bytes_truncated(
+        env: JNIEnv,
+        arr: JByteArray,
+        max_len: usize,
+    ) -> Option<(String, bool)> {
+        if env.is_null() || arr.is_null() {
+            return None;
+        }
+        let len = unsafe { get_array_length(env, arr) };
+        if len < 0 {
+            return None;
+        }
+        if len == 0 {
+            return Some((String::new(), false));
+        }
+        let full_len = len as usize;
+        let truncated = full_len > max_len;
+        let take_len = full_len.min(max_len);
+        let mut buf = vec![0u8; take_len];
+        if !unsafe { get_byte_region(env, arr, 0, take_len as i32, buf.as_mut_ptr()) } {
+            return None;
+        }
+        Some((crate::decode_utf8_capped(&buf, take_len), truncated))
     }
 
     #[unsafe(no_mangle)]
@@ -718,18 +873,26 @@ mod jni_android {
             let total = (info.stride as usize).saturating_mul(info.height as usize);
             let bytes = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) };
             let m = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::hardware_frame::analyze_rgba_stride(
+                let metrics = crate::hardware_frame::analyze_rgba_stride(
                     bytes,
                     info.width as usize,
                     info.height as usize,
                     info.stride as usize,
-                )
+                );
+                let (min_cell, max_cell) = crate::simd_arm64::spatial_luma_minmax_4x4_rgba(
+                    bytes,
+                    info.width as usize,
+                    info.height as usize,
+                    info.stride as usize,
+                );
+                (metrics, min_cell, max_cell)
             }))
             .ok();
             unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
-            let Some(m) = m else {
+            let Some((m, min_cell, max_cell)) = m else {
                 return ptr::null_mut();
             };
+            let sig_u16 = crate::pack_u64_to_u16_floats(m.signature);
             unsafe {
                 make_float_array(
                     env,
@@ -740,8 +903,171 @@ mod jni_android {
                         ((m.signature >> 32) & 0xFFFF_FFFF) as f32,
                         info.width as f32,
                         info.height as f32,
+                        sig_u16[0],
+                        sig_u16[1],
+                        sig_u16[2],
+                        sig_u16[3],
+                        min_cell,
+                        max_cell,
                     ],
                 )
+            }
+        })
+    }
+
+    /// Zero-copy `< 1.5ms` local-contrast + chroma-residual game HUD OCR enhancer directly between two locked RGBA8888 AndroidBitmaps.
+    /// Returns 1 on success, 0 on failure.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeEnhanceGameHudOcr(
+        env: JNIEnv,
+        _cls: JObject,
+        src_bitmap: JObject,
+        dst_bitmap: JObject,
+    ) -> i32 {
+        guard_ffi(0, || {
+            if env.is_null() || src_bitmap.is_null() || dst_bitmap.is_null() {
+                return 0;
+            }
+            let mut src_info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            let mut dst_info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, src_bitmap, &mut src_info) } != 0
+                || unsafe { AndroidBitmap_getInfo(env, dst_bitmap, &mut dst_info) } != 0
+                || src_info.format != 1
+                || dst_info.format != 1
+                || src_info.width != dst_info.width
+                || src_info.height != dst_info.height
+                || src_info.width < 2
+                || src_info.height < 2
+            {
+                return 0;
+            }
+            let mut src_ptr: *mut c_void = ptr::null_mut();
+            let mut dst_ptr: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, src_bitmap, &mut src_ptr) } != 0 || src_ptr.is_null() {
+                return 0;
+            }
+            if unsafe { AndroidBitmap_lockPixels(env, dst_bitmap, &mut dst_ptr) } != 0 || dst_ptr.is_null() {
+                unsafe { AndroidBitmap_unlockPixels(env, src_bitmap) };
+                return 0;
+            }
+            if src_ptr == dst_ptr {
+                unsafe {
+                    AndroidBitmap_unlockPixels(env, dst_bitmap);
+                    AndroidBitmap_unlockPixels(env, src_bitmap);
+                }
+                return 0;
+            }
+            let src_total = (src_info.stride as usize).saturating_mul(src_info.height as usize);
+            let dst_total = (dst_info.stride as usize).saturating_mul(dst_info.height as usize);
+            let src_bytes = unsafe { core::slice::from_raw_parts(src_ptr as *const u8, src_total) };
+            let dst_bytes = unsafe { core::slice::from_raw_parts_mut(dst_ptr as *mut u8, dst_total) };
+
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::simd_arm64::enhance_game_hud_ocr_rgba(
+                    src_bytes,
+                    src_info.width as usize,
+                    src_info.height as usize,
+                    src_info.stride as usize,
+                    dst_bytes,
+                    dst_info.stride as usize,
+                )
+            }))
+            .unwrap_or(false);
+
+            unsafe {
+                AndroidBitmap_unlockPixels(env, dst_bitmap);
+                AndroidBitmap_unlockPixels(env, src_bitmap);
+            }
+            if ok { 1 } else { 0 }
+        })
+    }
+
+    /// Zero-copy `< 1.8ms` visual affordance detector for tiny `×` close icons, `<` back icons, and unlabeled HUD buttons.
+    /// Returns packed 6 floats per item: `[kind, left_norm, top_norm, right_norm, bottom_norm, conf]`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeDetectVisualAffordances(
+        env: JNIEnv,
+        _cls: JObject,
+        bitmap: JObject,
+        max_results: i32,
+    ) -> JFloatArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || bitmap.is_null() || max_results <= 0 {
+                return ptr::null_mut();
+            }
+            let mut info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0 || info.format != 1 {
+                return ptr::null_mut();
+            }
+            let mut pixels_ptr: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } != 0 || pixels_ptr.is_null() {
+                return ptr::null_mut();
+            }
+            let total = (info.stride as usize).saturating_mul(info.height as usize);
+            let bytes = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) };
+            let cap = (max_results as usize).clamp(1, 24);
+            let hits = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::simd_arm64::detect_visual_affordances_rgba(
+                    bytes,
+                    info.width as usize,
+                    info.height as usize,
+                    info.stride as usize,
+                    cap,
+                )
+            }))
+            .unwrap_or_default();
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+
+            let mut packed = Vec::with_capacity(hits.len() * 6);
+            for h in hits {
+                packed.push(h.kind as f32);
+                packed.push(h.left_norm);
+                packed.push(h.top_norm);
+                packed.push(h.right_norm);
+                packed.push(h.bottom_norm);
+                packed.push(h.conf);
+            }
+            unsafe { make_float_array(env, &packed) }
+        })
+    }
+
+    /// Zero-copy `< 0.6ms` periodic grid / board detector (match-3 / chess / 2048 / card boards).
+    /// Returns 8 floats `[rows, cols, left_norm, top_norm, right_norm, bottom_norm, step_x_norm, step_y_norm]` or null.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeDetectPeriodicGrid(
+        env: JNIEnv,
+        _cls: JObject,
+        bitmap: JObject,
+    ) -> JFloatArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || bitmap.is_null() {
+                return ptr::null_mut();
+            }
+            let mut info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0 || info.format != 1 {
+                return ptr::null_mut();
+            }
+            let mut pixels_ptr: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } != 0 || pixels_ptr.is_null() {
+                return ptr::null_mut();
+            }
+            let total = (info.stride as usize).saturating_mul(info.height as usize);
+            let bytes = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) };
+            let grid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::simd_arm64::detect_periodic_grid_rgba(
+                    bytes,
+                    info.width as usize,
+                    info.height as usize,
+                    info.stride as usize,
+                )
+            }))
+            .ok()
+            .flatten();
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+
+            match grid {
+                Some(g) => unsafe { make_float_array(env, &g) },
+                None => ptr::null_mut(),
             }
         })
     }
@@ -768,10 +1094,20 @@ mod jni_android {
                 return ptr::null_mut();
             }
             let m = crate::hardware_frame::analyze_rgba_stride(&buf, width as usize, height as usize, width as usize * 4);
+            let sig_u16 = crate::pack_u64_to_u16_floats(m.signature);
             unsafe {
                 make_float_array(
                     env,
-                    &[m.mean_luma, m.edge_energy, (m.signature & 0xFFFF_FFFF) as f32, ((m.signature >> 32) & 0xFFFF_FFFF) as f32],
+                    &[
+                        m.mean_luma,
+                        m.edge_energy,
+                        (m.signature & 0xFFFF_FFFF) as f32,
+                        ((m.signature >> 32) & 0xFFFF_FFFF) as f32,
+                        sig_u16[0],
+                        sig_u16[1],
+                        sig_u16[2],
+                        sig_u16[3],
+                    ],
                 )
             }
         })
@@ -836,22 +1172,91 @@ mod jni_android {
         b: JByteArray,
     ) -> f32 {
         guard_ffi(0.0, || {
-            let sa = unsafe { read_utf8_bytes(env, a, 16 * 1024) }.unwrap_or_default();
-            let sb = unsafe { read_utf8_bytes(env, b, 16 * 1024) }.unwrap_or_default();
+            let Some((sa, _)) = (unsafe { read_utf8_bytes_truncated(env, a, 16 * 1024) }) else {
+                return 0.0;
+            };
+            let Some((sb, _)) = (unsafe { read_utf8_bytes_truncated(env, b, 16 * 1024) }) else {
+                return 0.0;
+            };
             crate::cognition_kernel::fuzzy_selector_similarity(&sa, &sb)
         })
     }
 
     /// Causal risk classifier on UTF-8 text: `0=SAFE, 1=CAUTION, 2=HIGH_RISK, 3=DISMISS`.
+    /// Scans oversized payloads in overlapping chunks up to 4 MiB and fails-safe to at least
+    /// `RISK_CAUTION` if uninspected tail bytes remain (never silently returning `RISK_SAFE`).
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeClassifyRisk(
         env: JNIEnv,
         _cls: JObject,
         text_utf8: JByteArray,
     ) -> i32 {
-        guard_ffi(0, || {
-            let text = unsafe { read_utf8_bytes(env, text_utf8, 32 * 1024) }.unwrap_or_default();
-            crate::cognition_kernel::classify_risk_text(&text)
+        guard_ffi(crate::cognition_kernel::RISK_CAUTION, || {
+            if env.is_null() || text_utf8.is_null() {
+                return crate::cognition_kernel::RISK_SAFE;
+            }
+            let len = unsafe { get_array_length(env, text_utf8) };
+            if len == 0 {
+                return crate::cognition_kernel::RISK_SAFE;
+            }
+            if len < 0 {
+                return crate::cognition_kernel::RISK_CAUTION;
+            }
+            let full_len = len as usize;
+            const SINGLE_PASS_CAP: usize = 256 * 1024;
+            const MAX_SCAN_BYTES: usize = 4 * 1024 * 1024;
+            if full_len <= SINGLE_PASS_CAP {
+                let mut buf = vec![0u8; full_len];
+                if !unsafe { get_byte_region(env, text_utf8, 0, len, buf.as_mut_ptr()) } {
+                    return crate::cognition_kernel::RISK_CAUTION;
+                }
+                return crate::classify_risk_utf8_bytes(&buf, SINGLE_PASS_CAP, MAX_SCAN_BYTES);
+            }
+            let chunk_size: usize = 128 * 1024;
+            let overlap: usize = 256;
+            let stride: usize = chunk_size - overlap;
+            let scan_end = full_len.min(MAX_SCAN_BYTES);
+            let mut buf = vec![0u8; chunk_size];
+            let mut best = crate::cognition_kernel::RISK_SAFE;
+            let mut offset = 0usize;
+            while offset < scan_end {
+                let read_len = (scan_end - offset).min(chunk_size);
+                if !unsafe {
+                    get_byte_region(
+                        env,
+                        text_utf8,
+                        offset as i32,
+                        read_len as i32,
+                        buf.as_mut_ptr(),
+                    )
+                } {
+                    return crate::merge_risk_level(best, crate::cognition_kernel::RISK_CAUTION);
+                }
+                let mut start = 0usize;
+                if offset > 0 {
+                    let mut adv = 0usize;
+                    while start < read_len && adv < 3 && (buf[start] & 0xC0) == 0x80 {
+                        start += 1;
+                        adv += 1;
+                    }
+                }
+                if start < read_len {
+                    let text = crate::decode_utf8_capped(&buf[start..read_len], read_len - start);
+                    let r = crate::cognition_kernel::classify_risk_text(&text);
+                    best = crate::merge_risk_level(best, r);
+                    if best == crate::cognition_kernel::RISK_HIGH {
+                        return crate::cognition_kernel::RISK_HIGH;
+                    }
+                }
+                if offset + read_len >= scan_end {
+                    break;
+                }
+                offset += stride;
+            }
+            if full_len > MAX_SCAN_BYTES {
+                best = crate::merge_risk_level(best, crate::cognition_kernel::RISK_CAUTION);
+            }
+            best
         })
     }
 
@@ -897,13 +1302,16 @@ mod jni_android {
         max_nodes: i32,
     ) -> JByteArray {
         guard_ffi(ptr::null_mut(), || {
-            let raw = unsafe { read_utf8_bytes(env, raw_tsv_utf8, 256 * 1024) }.unwrap_or_default();
-            let out = crate::ui_pruner::prune_ui_nodes_tsv(&raw, max_nodes.clamp(8, 80) as usize);
+            let Some((raw, truncated)) = (unsafe { read_utf8_bytes_truncated(env, raw_tsv_utf8, 1024 * 1024) }) else {
+                return ptr::null_mut();
+            };
+            let trimmed = crate::trim_truncated_tsv_line(&raw, truncated);
+            let out = crate::ui_pruner::prune_ui_nodes_tsv(trimmed, max_nodes.clamp(8, 80) as usize);
             unsafe { make_byte_array(env, out.as_bytes()) }
         })
     }
 
-    /// Streaming SSE incremental JSON batch-step extractor (returns completed step objects separated by `\n`).
+    /// Streaming SSE incremental JSON batch-step extractor (returns completed single-line step objects separated by `\n`).
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeExtractStreamSteps(
         env: JNIEnv,
@@ -911,7 +1319,9 @@ mod jni_android {
         partial_json_utf8: JByteArray,
     ) -> JByteArray {
         guard_ffi(ptr::null_mut(), || {
-            let partial = unsafe { read_utf8_bytes(env, partial_json_utf8, 128 * 1024) }.unwrap_or_default();
+            let Some(partial) = (unsafe { read_utf8_bytes(env, partial_json_utf8, 512 * 1024) }) else {
+                return ptr::null_mut();
+            };
             let out = crate::stream_parser::extract_completed_steps_newline(&partial);
             unsafe { make_byte_array(env, out.as_bytes()) }
         })
@@ -928,8 +1338,12 @@ mod jni_android {
         min_score: f32,
     ) -> JFloatArray {
         guard_ffi(ptr::null_mut(), || {
-            let query = unsafe { read_utf8_bytes(env, query_utf8, 8 * 1024) }.unwrap_or_default();
-            let candidates = unsafe { read_utf8_bytes(env, candidates_utf8, 128 * 1024) }.unwrap_or_default();
+            let Some((query, _)) = (unsafe { read_utf8_bytes_truncated(env, query_utf8, 16 * 1024) }) else {
+                return ptr::null_mut();
+            };
+            let Some(candidates) = (unsafe { read_utf8_bytes(env, candidates_utf8, 512 * 1024) }) else {
+                return ptr::null_mut();
+            };
             let decision = crate::semantic_router::route_system0_intent(&query, &candidates, min_score.clamp(0.1, 0.99));
             unsafe {
                 make_float_array(
@@ -1188,8 +1602,47 @@ mod jni_android {
         })
     }
 
+    /// Helper to parse a 19–21 float `NerveConfig` array from JNI.
+    unsafe fn parse_nerve_config(env: JNIEnv, cfg_arr: JFloatArray) -> Option<crate::unified_nerve::NerveConfig> {
+        if env.is_null() || cfg_arr.is_null() {
+            return None;
+        }
+        let len = unsafe { get_array_length(env, cfg_arr) };
+        if len < 19 {
+            return None;
+        }
+        let mut c = [0f32; 21];
+        let copy_n = len.min(21);
+        if !unsafe { get_float_region(env, cfg_arr, 0, copy_n, c.as_mut_ptr()) } {
+            return None;
+        }
+        Some(crate::unified_nerve::NerveConfig {
+            vp_l: c[0],
+            vp_t: c[1],
+            vp_r: c[2],
+            vp_b: c[3],
+            joy_x: c[4],
+            joy_y: c[5],
+            joy_rx: c[6],
+            joy_ry: c[7],
+            aim_min_x: c[8],
+            aim_max_x: c[9],
+            aim_min_y: c[10],
+            aim_max_y: c[11],
+            jump_x: c[12],
+            jump_y: c[13],
+            fire_btn_x: c[14],
+            fire_btn_y: c[15],
+            cue_mode: c[16] as i32,
+            init_yaw_sign: c[17],
+            init_sens: c[18],
+            init_pitch_sign: if copy_n >= 20 { c[19] } else { 0.0 },
+            init_pitch_sens: if copy_n >= 21 { c[20] } else { 0.0 },
+        })
+    }
+
     /// Creates a stateful FSD End-to-End Unified Single-Nerve (`Photons-In -> Controls-Out`) instance.
-    /// `cfg` packs 19–20 floats: `[vpL, vpT, vpR, vpB, joyX, joyY, joyRx, joyRy, aimMinX, aimMaxX, aimMinY, aimMaxY, jumpX, jumpY, fireBtnX, fireBtnY, cueMode, initYawSign, initSens, initPitchSign]`.
+    /// `cfg` packs 19–21 floats: `[vpL, vpT, vpR, vpB, joyX, joyY, joyRx, joyRy, aimMinX, aimMaxX, aimMinY, aimMaxY, jumpX, jumpY, fireBtnX, fireBtnY, cueMode, initYawSign, initSens, initPitchSign, initPitchSens]`.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeCreateUnifiedNerve(
         env: JNIEnv,
@@ -1197,42 +1650,112 @@ mod jni_android {
         cfg_arr: JFloatArray,
     ) -> i64 {
         guard_ffi(0, || {
-            if env.is_null() || cfg_arr.is_null() {
+            let Some(cfg) = (unsafe { parse_nerve_config(env, cfg_arr) }) else {
                 return 0;
-            }
-            let len = unsafe { get_array_length(env, cfg_arr) };
-            if len < 19 {
-                return 0;
-            }
-            let mut c = [0f32; 20];
-            let copy_n = len.min(20);
-            if !unsafe { get_float_region(env, cfg_arr, 0, copy_n, c.as_mut_ptr()) } {
-                return 0;
-            }
-            let cfg = crate::unified_nerve::NerveConfig {
-                vp_l: c[0],
-                vp_t: c[1],
-                vp_r: c[2],
-                vp_b: c[3],
-                joy_x: c[4],
-                joy_y: c[5],
-                joy_rx: c[6],
-                joy_ry: c[7],
-                aim_min_x: c[8],
-                aim_max_x: c[9],
-                aim_min_y: c[10],
-                aim_max_y: c[11],
-                jump_x: c[12],
-                jump_y: c[13],
-                fire_btn_x: c[14],
-                fire_btn_y: c[15],
-                cue_mode: c[16] as i32,
-                init_yaw_sign: c[17],
-                init_sens: c[18],
-                init_pitch_sign: if copy_n >= 20 { c[19] } else { 0.0 },
             };
             crate::nerve_handles::create(cfg)
         })
+    }
+
+    /// Hot-updates viewport and layout on an active `UnifiedNerve` instance (mid-match portrait <-> landscape rotation).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeUpdateUnifiedNerveLayout(
+        env: JNIEnv,
+        _cls: JObject,
+        handle: i64,
+        cfg_arr: JFloatArray,
+        reset_calibration: i32,
+    ) -> i32 {
+        guard_ffi(0, || {
+            if handle <= 0 {
+                return 0;
+            }
+            let Some(cfg) = (unsafe { parse_nerve_config(env, cfg_arr) }) else {
+                return 0;
+            };
+            let ok = crate::nerve_handles::with_mut(handle, |nerve| {
+                nerve.update_layout(cfg, reset_calibration != 0);
+            })
+            .is_some();
+            if ok { 1 } else { 0 }
+        })
+    }
+
+    unsafe fn step_unified_nerve_impl(
+        env: JNIEnv,
+        handle: i64,
+        bitmap: JObject,
+        same_frame: i32,
+        dt_ms: f32,
+        obs_dt_ms: Option<f32>,
+        hud_flags: i32,
+        ext_pulse_x: f32,
+        ext_pulse_y: f32,
+        out16: JFloatArray,
+    ) -> i32 {
+        if env.is_null() || handle <= 0 || out16.is_null() {
+            return 0;
+        }
+        let out_cap = unsafe { get_array_length(env, out16) };
+        if out_cap < 16 {
+            return 0;
+        }
+
+        let mut locked = false;
+        let mut pixels_ptr: *mut c_void = ptr::null_mut();
+        let mut width = 0usize;
+        let mut height = 0usize;
+        let mut stride = 0usize;
+        let mut slice_opt: Option<&[u8]> = None;
+
+        if same_frame == 0 && !bitmap.is_null() {
+            let mut info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } == 0
+                && info.format == 1
+                && unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } == 0
+                && !pixels_ptr.is_null()
+            {
+                locked = true;
+                width = info.width as usize;
+                height = info.height as usize;
+                stride = info.stride as usize;
+                let total = stride.saturating_mul(height);
+                slice_opt = Some(unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) });
+            }
+        }
+
+        let step_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::nerve_handles::with_mut(handle, |nerve| {
+                nerve.step_frame_rgba_with_obs_dt(
+                    slice_opt,
+                    width,
+                    height,
+                    stride,
+                    same_frame != 0,
+                    dt_ms,
+                    obs_dt_ms,
+                    hud_flags,
+                    ext_pulse_x,
+                    ext_pulse_y,
+                )
+            })
+        }))
+        .ok()
+        .flatten();
+
+        if locked {
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+        }
+        let Some(res) = step_res else {
+            return 0;
+        };
+        let arr = res.to_array();
+        let out_len = out_cap.min(arr.len() as i32);
+        if unsafe { set_float_region(env, out16, 0, out_len, arr.as_ptr()) } {
+            1
+        } else {
+            0
+        }
     }
 
     /// Zero-GC, zero-copy `< 1.2ms` atomic See + Think + Act step for Frame N!
@@ -1250,69 +1773,56 @@ mod jni_android {
         ext_pulse_y: f32,
         out16: JFloatArray,
     ) -> i32 {
-        guard_ffi(0, || {
-            if env.is_null() || handle <= 0 || out16.is_null() {
-                return 0;
-            }
-            let out_cap = unsafe { get_array_length(env, out16) };
-            if out_cap < 16 {
-                return 0;
-            }
+        guard_ffi(0, || unsafe {
+            step_unified_nerve_impl(
+                env,
+                handle,
+                bitmap,
+                same_frame,
+                dt_ms,
+                None,
+                hud_flags,
+                ext_pulse_x,
+                ext_pulse_y,
+                out16,
+            )
+        })
+    }
 
-            let mut locked = false;
-            let mut pixels_ptr: *mut c_void = ptr::null_mut();
-            let mut width = 0usize;
-            let mut height = 0usize;
-            let mut stride = 0usize;
-            let mut slice_opt: Option<&[u8]> = None;
-
-            if same_frame == 0 && !bitmap.is_null() {
-                let mut info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
-                if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } == 0
-                    && info.format == 1
-                    && unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } == 0
-                    && !pixels_ptr.is_null()
-                {
-                    locked = true;
-                    width = info.width as usize;
-                    height = info.height as usize;
-                    stride = info.stride as usize;
-                    let total = stride.saturating_mul(height);
-                    slice_opt = Some(unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) });
-                }
-            }
-
-            let step_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::nerve_handles::with_mut(handle, |nerve| {
-                    nerve.step_frame_rgba(
-                        slice_opt,
-                        width,
-                        height,
-                        stride,
-                        same_frame != 0,
-                        dt_ms,
-                        hud_flags,
-                        ext_pulse_x,
-                        ext_pulse_y,
-                    )
-                })
-            }))
-            .ok()
-            .flatten();
-
-            if locked {
-                unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
-            }
-            let Some(res) = step_res else {
-                return 0;
-            };
-            let arr = res.to_array();
-            let out_len = out_cap.min(arr.len() as i32);
-            if unsafe { set_float_region(env, out16, 0, out_len, arr.as_ptr()) } {
-                1
+    /// Observation-interval-aware variant of `nativeStepUnifiedNerve` that passes the elapsed time
+    /// since the previous *fresh* frame (`obs_dt_ms > 0`) separately from the control-tick `dt_ms`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeStepUnifiedNerveWithObsDt(
+        env: JNIEnv,
+        _cls: JObject,
+        handle: i64,
+        bitmap: JObject,
+        same_frame: i32,
+        dt_ms: f32,
+        obs_dt_ms: f32,
+        hud_flags: i32,
+        ext_pulse_x: f32,
+        ext_pulse_y: f32,
+        out16: JFloatArray,
+    ) -> i32 {
+        guard_ffi(0, || unsafe {
+            let obs_opt = if obs_dt_ms.is_finite() && obs_dt_ms > 0.0 {
+                Some(obs_dt_ms)
             } else {
-                0
-            }
+                None
+            };
+            step_unified_nerve_impl(
+                env,
+                handle,
+                bitmap,
+                same_frame,
+                dt_ms,
+                obs_opt,
+                hud_flags,
+                ext_pulse_x,
+                ext_pulse_y,
+                out16,
+            )
         })
     }
 
@@ -1340,6 +1850,170 @@ mod jni_android {
         guard_ffi((), || {
             let _ = crate::nerve_handles::destroy(handle);
         });
+    }
+
+    /// Zero-copy `< 0.15ms` 60Hz MOBA/ARPG perception directly on locked RGBA8888 AndroidBitmap
+    /// (eliminates 180x JVM `Bitmap.getPixel()` calls on URGENT_DISPLAY!).
+    /// Returns 7 floats: `[enemy_wx, enemy_wy, enemy_weight, hazard_x, hazard_y, hazard_score, hero_hp_ratio]`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeAnalyzeMobaServoFrame(
+        env: JNIEnv,
+        _cls: JObject,
+        bitmap: JObject,
+        vp_l: f32,
+        vp_t: f32,
+        vp_r: f32,
+        vp_b: f32,
+        prev_luma_180: JFloatArray,
+    ) -> JFloatArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || bitmap.is_null() {
+                return ptr::null_mut();
+            }
+            let mut info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0 || info.format != 1 {
+                return ptr::null_mut();
+            }
+            let mut prev = [-1.0f32; 180];
+            let has_prev = !prev_luma_180.is_null()
+                && unsafe { get_array_length(env, prev_luma_180) } >= 180
+                && unsafe { get_float_region(env, prev_luma_180, 0, 180, prev.as_mut_ptr()) };
+
+            let mut pixels_ptr: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } != 0 || pixels_ptr.is_null() {
+                return ptr::null_mut();
+            }
+            let total = (info.stride as usize).saturating_mul(info.height as usize);
+            let bytes = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) };
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::unified_nerve::analyze_moba_frame_rgba(
+                    bytes,
+                    info.width as usize,
+                    info.height as usize,
+                    info.stride as usize,
+                    vp_l,
+                    vp_t,
+                    vp_r,
+                    vp_b,
+                    &mut prev,
+                )
+            }))
+            .ok();
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+            let Some(out) = out else {
+                return ptr::null_mut();
+            };
+            if has_prev {
+                let _ = unsafe { set_float_region(env, prev_luma_180, 0, 180, prev.as_ptr()) };
+            }
+            unsafe { make_float_array(env, &out) }
+        })
+    }
+
+    /// Zero-copy `< 0.08ms` 60Hz 3-lane Runner/Racer perception directly on locked RGBA8888 AndroidBitmap.
+    /// Returns 5 floats: `[lane0_danger, lane1_danger, lane2_danger, top_band_danger, low_band_danger]`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeAnalyzeRunnerServoFrame(
+        env: JNIEnv,
+        _cls: JObject,
+        bitmap: JObject,
+        vp_l: f32,
+        vp_t: f32,
+        vp_r: f32,
+        vp_b: f32,
+        prev_band_18: JFloatArray,
+    ) -> JFloatArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || bitmap.is_null() {
+                return ptr::null_mut();
+            }
+            let mut info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0 || info.format != 1 {
+                return ptr::null_mut();
+            }
+            let mut prev = [-1.0f32; 18];
+            let has_prev = !prev_band_18.is_null()
+                && unsafe { get_array_length(env, prev_band_18) } >= 18
+                && unsafe { get_float_region(env, prev_band_18, 0, 18, prev.as_mut_ptr()) };
+
+            let mut pixels_ptr: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } != 0 || pixels_ptr.is_null() {
+                return ptr::null_mut();
+            }
+            let total = (info.stride as usize).saturating_mul(info.height as usize);
+            let bytes = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) };
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::unified_nerve::analyze_runner_frame_rgba(
+                    bytes,
+                    info.width as usize,
+                    info.height as usize,
+                    info.stride as usize,
+                    vp_l,
+                    vp_t,
+                    vp_r,
+                    vp_b,
+                    &mut prev,
+                )
+            }))
+            .ok();
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+            let Some(out) = out else {
+                return ptr::null_mut();
+            };
+            if has_prev {
+                let _ = unsafe { set_float_region(env, prev_band_18, 0, 18, prev.as_ptr()) };
+            }
+            unsafe { make_float_array(env, &out) }
+        })
+    }
+
+    /// Zero-copy `< 0.05ms` 60Hz multi-zone Rhythm/Tap onset detector directly on locked RGBA8888 AndroidBitmap.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeAnalyzeRhythmZones(
+        env: JNIEnv,
+        _cls: JObject,
+        bitmap: JObject,
+        zones_xy: JFloatArray,
+    ) -> JFloatArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || bitmap.is_null() || zones_xy.is_null() {
+                return ptr::null_mut();
+            }
+            let zlen = unsafe { get_array_length(env, zones_xy) };
+            if zlen < 2 {
+                return ptr::null_mut();
+            }
+            let take = (zlen as usize).min(16);
+            let mut zbuf = [0.0f32; 16];
+            if !unsafe { get_float_region(env, zones_xy, 0, take as i32, zbuf.as_mut_ptr()) } {
+                return ptr::null_mut();
+            }
+            let mut info = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0 || info.format != 1 {
+                return ptr::null_mut();
+            }
+            let mut pixels_ptr: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } != 0 || pixels_ptr.is_null() {
+                return ptr::null_mut();
+            }
+            let total = (info.stride as usize).saturating_mul(info.height as usize);
+            let bytes = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) };
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::unified_nerve::analyze_rhythm_zones_rgba(
+                    bytes,
+                    info.width as usize,
+                    info.height as usize,
+                    info.stride as usize,
+                    &zbuf[..take],
+                )
+            }))
+            .unwrap_or_default();
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+            if out.is_empty() {
+                return ptr::null_mut();
+            }
+            unsafe { make_float_array(env, &out) }
+        })
     }
 
     /// Sol-Next 7.0 Rust v5.00: `< 25 µs` FSD Action-Chunk Prefire Gate.
@@ -1661,6 +2335,7 @@ mod jni_android {
     }
 
     /// Zero-copy `< 0.15ms` full-frame RGBA8888 bitmap difference via ARM64 NEON ASM / Vulkan Compute.
+    /// Supports both equal and unequal row strides (`stride_a != stride_b`).
     /// Returns 4 floats: `[changed_ratio (0..1), max_block_change_ratio (0..1), mean_abs_diff (0..765), changed_pixels]`.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeDiffBitmaps(
@@ -1681,7 +2356,6 @@ mod jni_android {
                 || info_b.format != 1
                 || info_a.width != info_b.width
                 || info_a.height != info_b.height
-                || info_a.stride != info_b.stride
                 || info_a.width == 0
                 || info_a.height == 0
             {
@@ -1698,18 +2372,126 @@ mod jni_android {
                 return ptr::null_mut();
             }
 
-            let total = (info_a.stride as usize).saturating_mul(info_a.height as usize);
-            let bytes_a = unsafe { core::slice::from_raw_parts(ptr_a as *const u8, total) };
-            let bytes_b = unsafe { core::slice::from_raw_parts(ptr_b as *const u8, total) };
+            let total_a = (info_a.stride as usize).saturating_mul(info_a.height as usize);
+            let total_b = (info_b.stride as usize).saturating_mul(info_b.height as usize);
+            let bytes_a = unsafe { core::slice::from_raw_parts(ptr_a as *const u8, total_a) };
+            let bytes_b = unsafe { core::slice::from_raw_parts(ptr_b as *const u8, total_b) };
 
             let diff = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::hardware_frame::frame_diff_rgba_zero_copy(
+                if info_a.stride == info_b.stride {
+                    crate::hardware_frame::frame_diff_rgba_zero_copy(
+                        bytes_a,
+                        bytes_b,
+                        info_a.width as usize,
+                        info_a.height as usize,
+                        info_a.stride as usize,
+                        24,
+                    )
+                } else {
+                    crate::simd_arm64::frame_diff_roi_rgba_simd(
+                        bytes_a,
+                        bytes_b,
+                        info_a.width as usize,
+                        info_a.height as usize,
+                        info_a.stride as usize,
+                        info_b.stride as usize,
+                        0,
+                        0,
+                        info_a.width as usize,
+                        info_a.height as usize,
+                        24,
+                    )
+                }
+            }))
+            .ok();
+
+            unsafe {
+                AndroidBitmap_unlockPixels(env, bmp_b);
+                AndroidBitmap_unlockPixels(env, bmp_a);
+            }
+            let Some(d) = diff else {
+                return ptr::null_mut();
+            };
+            unsafe {
+                make_float_array(
+                    env,
+                    &[
+                        d.changed_ratio,
+                        d.max_block_change_ratio,
+                        d.mean_abs_diff,
+                        d.changed_pixels as f32,
+                    ],
+                )
+            }
+        })
+    }
+
+    /// Zero-copy `< 0.08ms` ROI RGBA8888 bitmap difference supporting unequal strides.
+    /// Returns 4 floats: `[changed_ratio, max_block_change_ratio, mean_abs_diff, changed_pixels]`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeDiffBitmapRoi(
+        env: JNIEnv,
+        _cls: JObject,
+        bmp_a: JObject,
+        bmp_b: JObject,
+        roi_l: i32,
+        roi_t: i32,
+        roi_r: i32,
+        roi_b: i32,
+        diff_thresh: i32,
+    ) -> JFloatArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || bmp_a.is_null() || bmp_b.is_null() {
+                return ptr::null_mut();
+            }
+            let mut info_a = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            let mut info_b = AndroidBitmapInfo { width: 0, height: 0, stride: 0, format: 0, flags: 0 };
+            if unsafe { AndroidBitmap_getInfo(env, bmp_a, &mut info_a) } != 0
+                || unsafe { AndroidBitmap_getInfo(env, bmp_b, &mut info_b) } != 0
+                || info_a.format != 1
+                || info_b.format != 1
+                || info_a.width != info_b.width
+                || info_a.height != info_b.height
+                || info_a.width == 0
+                || info_a.height == 0
+            {
+                return ptr::null_mut();
+            }
+            let mut ptr_a: *mut c_void = ptr::null_mut();
+            let mut ptr_b: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, bmp_a, &mut ptr_a) } != 0 || ptr_a.is_null() {
+                return ptr::null_mut();
+            }
+            if unsafe { AndroidBitmap_lockPixels(env, bmp_b, &mut ptr_b) } != 0 || ptr_b.is_null() {
+                unsafe { AndroidBitmap_unlockPixels(env, bmp_a) };
+                return ptr::null_mut();
+            }
+            let total_a = (info_a.stride as usize).saturating_mul(info_a.height as usize);
+            let total_b = (info_b.stride as usize).saturating_mul(info_b.height as usize);
+            let bytes_a = unsafe { core::slice::from_raw_parts(ptr_a as *const u8, total_a) };
+            let bytes_b = unsafe { core::slice::from_raw_parts(ptr_b as *const u8, total_b) };
+
+            let w = info_a.width as usize;
+            let h = info_a.height as usize;
+            let rl = roi_l.max(0) as usize;
+            let rt = roi_t.max(0) as usize;
+            let rr = if roi_r <= 0 { w } else { (roi_r as usize).min(w) };
+            let rb = if roi_b <= 0 { h } else { (roi_b as usize).min(h) };
+            let thresh = diff_thresh.clamp(1, 255) as u16;
+
+            let diff = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::simd_arm64::frame_diff_roi_rgba_simd(
                     bytes_a,
                     bytes_b,
-                    info_a.width as usize,
-                    info_a.height as usize,
+                    w,
+                    h,
                     info_a.stride as usize,
-                    24,
+                    info_b.stride as usize,
+                    rl,
+                    rt,
+                    rr,
+                    rb,
+                    thresh,
                 )
             }))
             .ok();
@@ -2121,5 +2903,95 @@ mod jni_android {
             let packed = res.to_array5();
             unsafe { make_float_array(env, &packed) }
         })
+    }
+}
+
+#[cfg(test)]
+mod lib_tests {
+    use super::*;
+
+    #[test]
+    fn u64_signature_u16_float_packing_is_bit_exact_for_all_extremes() {
+        let samples = [
+            0u64,
+            1u64,
+            u64::MAX,
+            0xFFFF_FF80_FFFF_FF80u64,
+            0xFFFF_FFFF_0000_0000u64,
+            0x0000_0000_FFFF_FFFFu64,
+            0x8000_0001_8000_0001u64,
+            0xDEAD_BEEF_CAFE_BABEu64,
+            0x0123_4567_89AB_CDEFu64,
+            0xFEDC_BA98_7654_3210u64,
+        ];
+        for sig in samples {
+            let packed = pack_u64_to_u16_floats(sig);
+            let unpacked = unpack_u16_floats_to_u64(packed);
+            assert_eq!(unpacked, sig, "signature precision loss for 0x{sig:016x}");
+        }
+        // Verify every single bit position (0..64) round-trips losslessly.
+        for bit in 0..64 {
+            let sig = 1u64 << bit;
+            assert_eq!(unpack_u16_floats_to_u64(pack_u64_to_u16_floats(sig)), sig);
+            let inv = !sig;
+            assert_eq!(unpack_u16_floats_to_u64(pack_u64_to_u16_floats(inv)), inv);
+        }
+    }
+
+    #[test]
+    fn decode_utf8_capped_truncates_on_char_boundary_never_returns_empty() {
+        let s = "你好世界😀付款";
+        let bytes = s.as_bytes();
+        // Cut right inside '好' (bytes 3..6) -> should return "你" cleanly with no replacement char.
+        assert_eq!(decode_utf8_capped(bytes, 4), "你");
+        assert_eq!(decode_utf8_capped(bytes, 5), "你");
+        assert_eq!(decode_utf8_capped(bytes, 6), "你好");
+        // Cut inside 4-byte emoji '😀' (bytes 12..16) -> should return "你好世界".
+        assert_eq!(decode_utf8_capped(bytes, 13), "你好世界");
+        assert_eq!(decode_utf8_capped(bytes, 15), "你好世界");
+        assert_eq!(decode_utf8_capped(bytes, 16), "你好世界😀");
+        assert_eq!(decode_utf8_capped(bytes, 1024), s);
+
+        // Regression test (Neon #17): pre-sliced JNI/chunk buffers where `bytes.len() == max_bytes`
+        // MUST still trim trailing incomplete multi-byte UTF-8 sequences without emitting U+FFFD!
+        assert_eq!(decode_utf8_capped(&bytes[..4], 4), "你");
+        assert_eq!(decode_utf8_capped(&bytes[..5], 5), "你");
+        assert_eq!(decode_utf8_capped(&bytes[..13], 13), "你好世界");
+        assert_eq!(decode_utf8_capped(&bytes[..15], 15), "你好世界");
+        assert_eq!(decode_utf8_capped(&bytes[..16], 16), "你好世界😀");
+        // Also when max_bytes > bytes.len() on a pre-truncated buffer
+        assert_eq!(decode_utf8_capped(&bytes[..5], 64), "你");
+        assert_eq!(decode_utf8_capped(&bytes[..14], 64), "你好世界");
+    }
+
+    #[test]
+    fn classify_risk_utf8_bytes_catches_risk_beyond_32kb_and_never_bypasses_on_huge_input() {
+        // 48KB safe padding followed by high-risk payment keyword
+        let mut payload = "普通文本浏览商品详情页 ".repeat(2_000);
+        assert!(payload.len() > 32 * 1024);
+        payload.push_str("立即支付 ¥1999");
+        let risk = classify_risk_utf8_bytes(payload.as_bytes(), 32 * 1024, 512 * 1024);
+        assert_eq!(risk, cognition_kernel::RISK_HIGH);
+
+        // Risk term straddling the exact chunk boundary (chunk_size = 4096)
+        let pad_len = 4092;
+        let mut boundary_payload = "a".repeat(pad_len);
+        boundary_payload.push_str("confirm payment now");
+        assert_eq!(
+            classify_risk_utf8_bytes(boundary_payload.as_bytes(), 4096, 64 * 1024),
+            cognition_kernel::RISK_HIGH
+        );
+
+        // Uninspected tail beyond max_total_bytes must NEVER silently return RISK_SAFE (0)
+        let huge_safe = "hello ".repeat(3000); // 18KB
+        let risk_huge = classify_risk_utf8_bytes(huge_safe.as_bytes(), 4096, 8192);
+        assert_eq!(risk_huge, cognition_kernel::RISK_CAUTION);
+    }
+
+    #[test]
+    fn trim_truncated_tsv_line_preserves_complete_rows() {
+        let tsv = "row1\tcomplete\nrow2\tcomplete\nrow3\tcut_off";
+        assert_eq!(trim_truncated_tsv_line(tsv, true), "row1\tcomplete\nrow2\tcomplete");
+        assert_eq!(trim_truncated_tsv_line(tsv, false), tsv);
     }
 }

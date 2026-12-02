@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.calls
@@ -21,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -72,7 +70,11 @@ internal class SolLocalNeuralCallSession(
 
     @Volatile private var acousticVadSession: SolLocalNeuralVad.Session? = null
     @Volatile private var denoiserSession: SolLocalNeuralDenoiser.Session? = null
-    @Volatile private var activeTranscribeJob: Job? = null
+    private val pendingTranscriptions = Channel<ShortArray>(
+        capacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    @Volatile private var transcribeWorkerJob: Job? = null
     @Volatile private var activeSpeakJob: Job? = null
     @Volatile private var activeReplyJob: Job? = null
 
@@ -88,6 +90,7 @@ internal class SolLocalNeuralCallSession(
     private var utteranceCount = 0
     private var inCallerUtterance = false
     private var callerSpeechNotified = false
+    private var bargeInSpeechSamples = 0
 
     override val events: Flow<VolcRealtimeEvent> = flow {
         for (ev in out) {
@@ -170,12 +173,25 @@ internal class SolLocalNeuralCallSession(
                 endpointCommitted = res.endpointCommitted
             }
 
-            // Instant < 100 ms full-duplex caller barge-in!
-            if ((bargeIn || speechActive) && (!callerSpeechNotified || assistantTalking)) {
-                if (assistantTalking && (bargeIn || speechActive)) {
-                    interruptAssistant()
+            // Sustained full-duplex caller barge-in: require >= 600 ms of continuous caller speech
+            // while AI is speaking so brief coughs/clicks/echo bursts do not falsely interrupt AI.
+            if (assistantTalking) {
+                if (bargeIn || speechActive) {
+                    bargeInSpeechSamples += cleanShorts.size
+                    if (bargeInSpeechSamples >= BARGE_IN_MIN_SPEECH_SAMPLES) {
+                        bargeInSpeechSamples = 0
+                        interruptAssistant()
+                        if (!callerSpeechNotified) {
+                            callerSpeechNotified = true
+                            out.trySend(VolcRealtimeEvent.UserSpeaking)
+                        }
+                    }
+                } else {
+                    bargeInSpeechSamples = 0
                 }
-                if (!callerSpeechNotified) {
+            } else {
+                bargeInSpeechSamples = 0
+                if ((bargeIn || speechActive) && !callerSpeechNotified) {
                     callerSpeechNotified = true
                     out.trySend(VolcRealtimeEvent.UserSpeaking)
                 }
@@ -236,19 +252,42 @@ internal class SolLocalNeuralCallSession(
     }
 
     private fun dispatchCallerAudioForTranscription(pcm16: ShortArray) {
-        activeTranscribeJob?.cancel()
-        activeTranscribeJob = scope.launch(Dispatchers.IO) {
-            val transcript = runCatching { asr.transcribePcm16(pcm16) }.getOrDefault("").trim()
-            if (!isActive || closed.get() || transcript.isEmpty()) return@launch
-            out.trySend(
-                VolcRealtimeEvent.UserTranscript(
-                    text = transcript,
-                    isFinal = true,
-                    isCompleteFinal = true,
-                    isCurrentTurn = true,
-                ),
-            )
-            generateAndSpeakReply(transcript)
+        if (closed.get() || pcm16.isEmpty()) return
+        ensureTranscribeWorkerStarted()
+        // Enqueue sequentially instead of cancelling the active ASR job so a brief post-speech
+        // cough or tail noise never cancels and swallows the caller's real utterance!
+        pendingTranscriptions.trySend(pcm16)
+    }
+
+    private fun ensureTranscribeWorkerStarted() {
+        val existing = transcribeWorkerJob
+        if (existing != null && existing.isActive) return
+        synchronized(streamLock) {
+            if (closed.get()) return
+            val cur = transcribeWorkerJob
+            if (cur != null && cur.isActive) return
+            transcribeWorkerJob = scope.launch(Dispatchers.IO) {
+                for (audio in pendingTranscriptions) {
+                    if (!isActive || closed.get()) break
+                    val transcript = try {
+                        asr.transcribePcm16(audio).trim()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (!isActive || closed.get() || transcript.isEmpty()) continue
+                    out.trySend(
+                        VolcRealtimeEvent.UserTranscript(
+                            text = transcript,
+                            isFinal = true,
+                            isCompleteFinal = true,
+                            isCurrentTurn = true,
+                        ),
+                    )
+                    generateAndSpeakReply(transcript)
+                }
+            }
         }
     }
 
@@ -282,7 +321,9 @@ internal class SolLocalNeuralCallSession(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         speechGeneration.incrementAndGet()
-        activeTranscribeJob?.cancel()
+        pendingTranscriptions.close()
+        transcribeWorkerJob?.cancel()
+        transcribeWorkerJob = null
         activeReplyJob?.cancel()
         activeSpeakJob?.cancel()
         synchronized(streamLock) {
@@ -483,15 +524,24 @@ internal class SolLocalNeuralCallSession(
         }
     }
 
+    private fun tryReserveAudioSlot(): Boolean {
+        while (true) {
+            val cur = queuedAudioChunks.get()
+            if (cur >= MAX_QUEUED_AUDIO_CHUNKS) return false
+            if (queuedAudioChunks.compareAndSet(cur, cur + 1)) return true
+        }
+    }
+
     private fun enqueueAudioWithBackpressure(slice: ByteArray, expectedGen: Long): Boolean {
         val deadline = System.nanoTime() + AUDIO_BACKPRESSURE_TIMEOUT_NS
         while (!closed.get() && expectedGen == speechGeneration.get()) {
-            if (queuedAudioChunks.get() < MAX_QUEUED_AUDIO_CHUNKS) {
+            if (tryReserveAudioSlot()) {
                 val res = out.trySend(VolcRealtimeEvent.Audio(slice))
                 if (res.isSuccess) {
-                    queuedAudioChunks.incrementAndGet()
                     return true
                 }
+                // Release reserved backpressure slot immediately on send failure / channel closed.
+                queuedAudioChunks.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
                 if (res.isClosed) return false
             }
             if (System.nanoTime() >= deadline) return false
@@ -523,7 +573,8 @@ internal class SolLocalNeuralCallSession(
         private const val TARGET_RATE = VolcRealtimeClient.OUTPUT_SAMPLE_RATE // 24_000 Hz
         private const val CALL_SILENCE_COMMIT_MS = 450
         private const val PRE_ROLL_CHUNKS = 12
-        private const val MIN_CALLER_UTTERANCE_SAMPLES = SolAcousticVad.DEFAULT_SAMPLE_RATE / 4 // 250 ms
+        private const val BARGE_IN_MIN_SPEECH_SAMPLES = (SolAcousticVad.DEFAULT_SAMPLE_RATE * 600) / 1000 // 600 ms sustained speech
+        private const val MIN_CALLER_UTTERANCE_SAMPLES = (SolAcousticVad.DEFAULT_SAMPLE_RATE * 320) / 1000 // 320 ms
         private const val MAX_CALLER_UTTERANCE_SAMPLES = SolAcousticVad.DEFAULT_SAMPLE_RATE * 15 // 15 s
         private const val MAX_HISTORY = 14
         private const val CHANNEL_CAPACITY = 128

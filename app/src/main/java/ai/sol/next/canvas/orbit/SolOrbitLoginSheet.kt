@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.orbit
@@ -26,6 +23,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -109,6 +108,8 @@ internal fun OrbitOnboardingStepHeader(
     activeStep: Int,
     modifier: Modifier = Modifier,
 ) {
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -119,7 +120,7 @@ internal fun OrbitOnboardingStepHeader(
         StepBadgePill(
             palette = palette,
             stepNumber = 1,
-            label = "登录账号",
+            label = globalCopy.stepLogin,
             completed = activeStep > 1,
             active = activeStep == 1,
         )
@@ -133,7 +134,7 @@ internal fun OrbitOnboardingStepHeader(
         StepBadgePill(
             palette = palette,
             stepNumber = 2,
-            label = "开启权限",
+            label = globalCopy.stepPermissions,
             completed = activeStep > 2,
             active = activeStep == 2,
         )
@@ -238,10 +239,17 @@ fun SolOrbitLoginGateScreen(
     authManager: SolAccountAuthManager,
     onRequestGooglePicker: (onFallbackToManual: () -> Unit) -> Unit,
     onSignedInToast: (String) -> Unit,
+    savedLanguageCode: String = "auto",
+    onSelectAppLanguage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberOrbitPalette(isDark)
+    val context = LocalContext.current
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
     var googleFallbackNotice by remember { mutableStateOf<String?>(null) }
+    var languagePickerOpen by remember { mutableStateOf(false) }
+    var welfareSelectorOpen by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -252,13 +260,13 @@ fun SolOrbitLoginGateScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(280.dp)
+                .height(300.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.55f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.28f else 0.36f),
-                        1.0f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.52f else 0.68f),
+                        0.50f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.30f else 0.42f),
+                        1.0f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.54f else 0.74f),
                     ),
                 ),
         )
@@ -270,30 +278,54 @@ fun SolOrbitLoginGateScreen(
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 20.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            OrbitOnboardingStepHeader(palette = palette, activeStep = 1)
-            Orbit3DFoxBrandShowcase(palette = palette, logoSize = 72.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    OrbitOnboardingStepHeader(palette = palette, activeStep = 1)
+                }
+                if (onSelectAppLanguage != null) {
+                    OrbitLanguageQuickPill(
+                        palette = palette,
+                        currentLanguage = activeLang,
+                        onClick = { languagePickerOpen = true },
+                    )
+                }
+            }
+
+            Orbit3DFoxBrandShowcase(palette = palette, logoSize = 68.dp)
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "欢迎使用 Sol Next",
+                    text = globalCopy.loginWelcomeTitle,
                     style = SolType.Title.copy(fontSize = 25.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
                     color = palette.ink,
                 )
                 Text(
-                    text = "登录或注册 Sol Next 账号，下一步完成基础权限即可开始体验",
-                    style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    text = globalCopy.loginWelcomeSubtitle,
+                    style = SolType.Body.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
                     color = palette.ink2,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 10.dp),
                 )
             }
+
+            // World Equality · Unity · Inclusion Pledge + Direct Public-Welfare Quota Email Channel
+            OrbitEqualityHarmonyCard(
+                palette = palette,
+                globalCopy = globalCopy,
+                compact = false,
+                onApplyWelfareEmail = { welfareSelectorOpen = true },
+            )
 
             DeepseekEntitlementBanner(palette = palette)
 
@@ -318,7 +350,11 @@ fun SolOrbitLoginGateScreen(
                         onRequestGooglePicker = {
                             googleFallbackNotice = null
                             onRequestGooglePicker {
-                                googleFallbackNotice = "当前设备未登录系统 Google 账号，请使用上方手机号或邮箱注册/登录"
+                                googleFallbackNotice = if (activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW) {
+                                    "当前设备未登录系统 Google 账号，请使用上方手机号或邮箱注册/登录"
+                                } else {
+                                    "No system Google account found on this device. Please sign in with your email or phone above."
+                                }
                             }
                         },
                         onSignedIn = { msg -> onSignedInToast(msg) },
@@ -327,7 +363,7 @@ fun SolOrbitLoginGateScreen(
             }
 
             Text(
-                text = "密码经 PBKDF2-SHA256 安全哈希校验 · 本机会话由 Android Keystore AES-256-GCM 硬件加密",
+                text = globalCopy.securityFooter,
                 style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                 color = palette.ink3,
                 textAlign = TextAlign.Center,
@@ -336,12 +372,28 @@ fun SolOrbitLoginGateScreen(
             Spacer(Modifier.height(6.dp))
         }
     }
+
+    if (languagePickerOpen && onSelectAppLanguage != null) {
+        OrbitGlobalLanguagePickerDialog(
+            palette = palette,
+            savedLanguageCode = savedLanguageCode,
+            onSelectLanguage = onSelectAppLanguage,
+            onDismiss = { languagePickerOpen = false },
+        )
+    }
+
+    if (welfareSelectorOpen) {
+        OrbitWelfareGrantSelectorDialog(
+            isDark = isDark,
+            onDismiss = { welfareSelectorOpen = false },
+        )
+    }
 }
 
 /**
  * Native Spatial 3D Account Center & Login Bottom Sheet:
- * - Signed out: `账号登录` | `注册新账号` + Google system picker + Terms & Privacy modal reader.
- * - Signed in: Full Account Center with `✓ 免费内置 DeepSeek 已激活`, Edit Nickname, Change Password,
+ * - Signed out: `账号登录` | `注册新账号` + Google OAuth browser sign-in + Terms & Privacy modal reader.
+ * - Signed in: Full Account Center with `¥5.00 公益体验额度` status, Edit Nickname, Change Password,
  *   Model/App Settings shortcuts, Sign Out, and compliant Delete Account with password verification.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -366,7 +418,7 @@ internal fun OrbitLoginBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = if (palette.isDark) palette.sheetBg else Color(0xFFF8FAFE),
+        containerColor = palette.sheetBg,
         contentColor = palette.ink,
     ) {
         Column(
@@ -455,7 +507,7 @@ internal fun OrbitLoginBottomSheet(
                             }
                         }
 
-                        // Green Entitlement Pill: ✓ 免费内置 DeepSeek 已激活
+                        // Green Entitlement Pill: ¥5.00 公益体验额度 / 自有模型随时切换
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = palette.greenSoft,
@@ -470,7 +522,7 @@ internal fun OrbitLoginBottomSheet(
                             ) {
                                 OrbitIcon(OrbitIconKind.CHECK, palette.green, 14.dp)
                                 Text(
-                                    text = "✓ 免费内置 DeepSeek 已激活 · 对话与任务免配 API Key",
+                                    text = "✓ 已登录 · 可选 ¥5.00 公益体验额度或切换自有模型",
                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.green,
                                 )
@@ -688,6 +740,8 @@ private fun AccountActionOutlinePill(
 
 @Composable
 private fun DeepseekEntitlementBanner(palette: OrbitPalette) {
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
     Sol3DSpatialCard(
         shape = RoundedCornerShape(18.dp),
         containerColor = palette.blueContainer.copy(alpha = if (palette.isDark) 0.58f else 0.78f),
@@ -706,7 +760,7 @@ private fun DeepseekEntitlementBanner(palette: OrbitPalette) {
         ) {
             OrbitIcon(OrbitIconKind.CHECK, palette.onBlueContainer, 15.dp)
             Text(
-                text = "正常登录即免费畅享内置 DeepSeek V4.1 Flash · 无需配置 API Key",
+                text = globalCopy.loginDeepseekBanner,
                 style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
                 color = palette.onBlueContainer,
             )
@@ -716,6 +770,7 @@ private fun DeepseekEntitlementBanner(palette: OrbitPalette) {
 
 private enum class AuthFormTab { OTP, PASSWORD_LOGIN, REGISTER }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OrbitPasswordAuthForm(
     palette: OrbitPalette,
@@ -730,10 +785,28 @@ private fun OrbitPasswordAuthForm(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val isZh = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
+    val isZhTw = activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
+    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
+    val mustAgreeLegalMsg = if (isZhTw) {
+        "請先閱讀並勾選同意${globalCopy.legalTerms}${globalCopy.legalAnd}${globalCopy.legalPrivacy}"
+    } else if (isZh) {
+        "请先阅读并勾选同意${globalCopy.legalTerms}${globalCopy.legalAnd}${globalCopy.legalPrivacy}"
+    } else {
+        "Please read and agree to the ${globalCopy.legalTerms}${globalCopy.legalAnd}${globalCopy.legalPrivacy}"
+    }
+
     var activeTab by remember { mutableStateOf(AuthFormTab.PASSWORD_LOGIN) }
-    var countryCode by remember { mutableStateOf("+86") }
+    var countryCode by remember { mutableStateOf(globalCopy.defaultDialCode) }
+    var userPickedDialCode by remember { mutableStateOf(false) }
     var ccMenuOpen by remember { mutableStateOf(false) }
     var identifier by remember { mutableStateOf("") }
+    LaunchedEffect(activeLang) {
+        if (!userPickedDialCode && identifier.isBlank()) {
+            countryCode = ai.sol.next.i18n.SolGlobalEqualityCopy.dialCodeFor(activeLang)
+        }
+    }
     var otpCode by remember { mutableStateOf("") }
     var otpCooldownSec by remember { mutableIntStateOf(0) }
     var sendingCode by remember { mutableStateOf(false) }
@@ -770,7 +843,7 @@ private fun OrbitPasswordAuthForm(
         onClearExternalNotice()
         if (!agreedLegal) {
             isError = true
-            statusMessage = "请先阅读并勾选同意《用户服务协议》与《隐私政策》"
+            statusMessage = mustAgreeLegalMsg
             return
         }
         scope.launch {
@@ -792,7 +865,7 @@ private fun OrbitPasswordAuthForm(
         onClearExternalNotice()
         if (!agreedLegal) {
             isError = true
-            statusMessage = "请先阅读并勾选同意《用户服务协议》与《隐私政策》"
+            statusMessage = mustAgreeLegalMsg
             return
         }
         scope.launch {
@@ -833,11 +906,18 @@ private fun OrbitPasswordAuthForm(
         onClearExternalNotice()
         if (!agreedLegal) {
             isError = true
-            statusMessage = "请先阅读并勾选同意《用户服务协议》与《隐私政策》"
+            statusMessage = mustAgreeLegalMsg
             return
         }
         if (provider == SolAccountAuthManager.AuthProvider.GOOGLE) {
-            onRequestGooglePicker()
+            scope.launch {
+                oauthBusyProvider = provider
+                statusMessage = null
+                val res = authManager.startSocialOAuth(context, SolAccountAuthManager.AuthProvider.GOOGLE)
+                oauthBusyProvider = null
+                isError = !res.ok
+                statusMessage = res.message
+            }
             return
         }
         scope.launch {
@@ -870,12 +950,12 @@ private fun OrbitPasswordAuthForm(
     var githubBusy by remember { mutableStateOf(false) }
     var githubErr by remember { mutableStateOf<String?>(null) }
 
-    // 1. Mature Adaptive Auth Mode Selector (shows 验证码登录 ONLY when server SMS/Email OTP is live!)
-    val visibleTabs = remember(otpChannelAvailable) {
+    // 1. Mature Adaptive Auth Mode Selector (shows OTP tab ONLY when server SMS/Email OTP is live!)
+    val visibleTabs = remember(otpChannelAvailable, globalCopy) {
         buildList {
-            if (otpChannelAvailable) add(Triple(AuthFormTab.OTP, "验证码登录", "orbit-auth-tab-otp"))
-            add(Triple(AuthFormTab.PASSWORD_LOGIN, "密码登录", "orbit-auth-tab-login"))
-            add(Triple(AuthFormTab.REGISTER, "注册账号", "orbit-auth-tab-register"))
+            if (otpChannelAvailable) add(Triple(AuthFormTab.OTP, globalCopy.tabOtp, "orbit-auth-tab-otp"))
+            add(Triple(AuthFormTab.PASSWORD_LOGIN, globalCopy.tabPasswordLogin, "orbit-auth-tab-login"))
+            add(Triple(AuthFormTab.REGISTER, globalCopy.tabRegister, "orbit-auth-tab-register"))
         }
     }
     Sol3DSegmentedTrack(
@@ -960,6 +1040,7 @@ private fun OrbitPasswordAuthForm(
                             text = { Text("$cc  $region", fontSize = 14.sp, color = palette.ink) },
                             onClick = {
                                 countryCode = cc
+                                userPickedDialCode = true
                                 ccMenuOpen = false
                             },
                         )
@@ -975,8 +1056,8 @@ private fun OrbitPasswordAuthForm(
                 statusMessage = null
                 onClearExternalNotice()
             },
-            label = { Text(if (isOtpMode) "手机号或邮箱" else "手机号或邮箱") },
-            placeholder = { Text("输入 11 位手机号或邮箱地址") },
+            label = { Text(globalCopy.identifierLabel) },
+            placeholder = { Text(globalCopy.identifierPlaceholder) },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(
@@ -997,9 +1078,12 @@ private fun OrbitPasswordAuthForm(
     // 3a. Self-Written 6-Digit OTP Verification Section (auto-activates when SMS/Email OTP gateway is live!)
     if (isOtpMode) {
         val otpHintLabel = when {
-            authCaps.phoneOtpReady && authCaps.emailOtpReady -> "6 位短信 / 邮箱验证码"
-            authCaps.emailOtpReady -> "6 位邮箱验证码"
-            else -> "6 位短信验证码"
+            isZh && authCaps.phoneOtpReady && authCaps.emailOtpReady -> if (isZhTw) "6 位簡訊 / 電子郵件驗證碼" else "6 位短信 / 邮箱验证码"
+            isZh && authCaps.emailOtpReady -> if (isZhTw) "6 位電子郵件驗證碼" else "6 位邮箱验证码"
+            isZh -> if (isZhTw) "6 位簡訊驗證碼" else "6 位短信验证码"
+            authCaps.phoneOtpReady && authCaps.emailOtpReady -> "6-digit SMS / Email Code"
+            authCaps.emailOtpReady -> "6-digit Email Code"
+            else -> "6-digit SMS Code"
         }
         // Visual 6-box segmented OTP digit preview bar synced with real keyboard input
         Row(
@@ -1043,7 +1127,7 @@ private fun OrbitPasswordAuthForm(
                     onClearExternalNotice()
                 },
                 label = { Text(otpHintLabel) },
-                placeholder = { Text("输入或粘贴 6 位数字") },
+                placeholder = { Text(if (isZhTw) "輸入或貼上 6 位數字" else if (isZh) "输入或粘贴 6 位数字" else "Enter or paste 6 digits") },
                 singleLine = true,
                 enabled = !busy,
                 keyboardOptions = KeyboardOptions(
@@ -1078,9 +1162,9 @@ private fun OrbitPasswordAuthForm(
                 ) {
                     Text(
                         text = when {
-                            sendingCode -> "发送中…"
+                            sendingCode -> if (isZhTw) "傳送中…" else if (isZh) "发送中…" else "Sending…"
                             otpCooldownSec > 0 -> "${otpCooldownSec}s"
-                            else -> "获取验证码"
+                            else -> if (isZhTw) "取得驗證碼" else if (isZh) "获取验证码" else "Get Code"
                         },
                         style = SolType.Micro.copy(
                             fontSize = 12.5.sp,
@@ -1095,7 +1179,11 @@ private fun OrbitPasswordAuthForm(
             }
         }
         Text(
-            text = "未注册账号通过验证码验证后将自动创建并激活内置服务",
+            text = when {
+                isZhTw -> "未註冊帳號通過驗證碼驗證後將自動建立，後續可按需啟用公益體驗額度或自有模型"
+                isZh -> "未注册账号通过验证码验证后将自动创建，后续可按需启用公益体验额度或自有模型"
+                else -> "New accounts are created automatically upon verification; enable public-welfare quota or BYOK models anytime"
+            },
             style = SolType.Micro.copy(fontSize = 11.5.sp),
             color = palette.ink3,
             modifier = Modifier.fillMaxWidth(),
@@ -1109,8 +1197,8 @@ private fun OrbitPasswordAuthForm(
                 statusMessage = null
                 onClearExternalNotice()
             },
-            label = { Text(if (isRegisterMode) "设置登录密码（至少 6 位）" else "登录密码") },
-            placeholder = { Text(if (isRegisterMode) "建议使用字母与数字组合" else "输入账号密码") },
+            label = { Text(if (isRegisterMode) globalCopy.passwordCreateLabel else globalCopy.passwordLabel) },
+            placeholder = { Text(globalCopy.passwordPlaceholder) },
             singleLine = true,
             enabled = !busy,
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1153,8 +1241,8 @@ private fun OrbitPasswordAuthForm(
                     confirmPassword = raw.take(128)
                     statusMessage = null
                 },
-                label = { Text("确认密码") },
-                placeholder = { Text("再次输入登录密码") },
+                label = { Text(globalCopy.confirmPasswordLabel) },
+                placeholder = { Text(globalCopy.passwordPlaceholder) },
                 singleLine = true,
                 enabled = !busy,
                 isError = confirmMismatch,
@@ -1169,7 +1257,11 @@ private fun OrbitPasswordAuthForm(
                 supportingText = if (confirmPassword.isNotEmpty()) {
                     {
                         Text(
-                            text = if (confirmMismatch) "两次输入的密码不一致" else "✓ 两次输入的密码一致",
+                            text = if (confirmMismatch) {
+                                if (isZhTw) "兩次輸入的密碼不一致" else if (isZh) "两次输入的密码不一致" else "Passwords do not match"
+                            } else {
+                                if (isZhTw) "✓ 兩次輸入的密碼一致" else if (isZh) "✓ 两次输入的密码一致" else "✓ Passwords match"
+                            },
                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                             color = if (confirmMismatch) palette.red else palette.green,
                         )
@@ -1195,8 +1287,14 @@ private fun OrbitPasswordAuthForm(
                     displayName = raw.take(24)
                     statusMessage = null
                 },
-                label = { Text("昵称（选填）") },
-                placeholder = { Text("希望助手如何称呼你（1–24 字）") },
+                label = { Text(globalCopy.nicknameLabel) },
+                placeholder = {
+                    Text(
+                        if (isZhTw) "希望助手如何稱呼你（1–24 字）"
+                        else if (isZh) "希望助手如何称呼你（1–24 字）"
+                        else "How should Sol address you (1–24 chars)",
+                    )
+                },
                 singleLine = true,
                 enabled = !busy,
                 keyboardOptions = KeyboardOptions(
@@ -1236,18 +1334,18 @@ private fun OrbitPasswordAuthForm(
                 .testTag("orbit-auth-agreement-checkbox"),
         )
         Spacer(Modifier.width(4.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            verticalArrangement = Arrangement.Center,
             modifier = Modifier.weight(1f),
         ) {
             Text(
-                text = "我已阅读并同意",
+                text = globalCopy.legalPrefix,
                 style = SolType.Micro.copy(fontSize = 12.sp),
                 color = palette.ink2,
                 modifier = Modifier.clickable { agreedLegal = !agreedLegal },
             )
             Text(
-                text = "《用户服务协议》",
+                text = globalCopy.legalTerms,
                 style = SolType.Micro.copy(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1259,12 +1357,12 @@ private fun OrbitPasswordAuthForm(
                     .testTag("orbit-auth-open-terms"),
             )
             Text(
-                text = "与",
+                text = globalCopy.legalAnd,
                 style = SolType.Micro.copy(fontSize = 12.sp),
                 color = palette.ink2,
             )
             Text(
-                text = "《隐私政策》",
+                text = globalCopy.legalPrivacy,
                 style = SolType.Micro.copy(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1322,12 +1420,12 @@ private fun OrbitPasswordAuthForm(
         }
         Text(
             text = when {
-                busy && isRegisterMode -> "正在创建账号并激活权益…"
-                busy && isOtpMode -> "正在校验验证码…"
-                busy -> "正在验证登录…"
-                isOtpMode -> "验证并登录"
-                isRegisterMode -> "立即注册并登录"
-                else -> "立即登录"
+                busy && isRegisterMode -> if (isZhTw) "正在建立帳號…" else if (isZh) "正在创建账号…" else "Creating account…"
+                busy && isOtpMode -> if (isZhTw) "正在驗證驗證碼…" else if (isZh) "正在校验验证码…" else "Verifying code…"
+                busy -> if (isZhTw) "正在驗證登入…" else if (isZh) "正在验证登录…" else "Signing in…"
+                isOtpMode -> if (isZhTw) "驗證並登入" else if (isZh) "验证并登录" else globalCopy.tabOtp
+                isRegisterMode -> if (isZhTw) "立即註冊並登入" else if (isZh) "立即注册并登录" else globalCopy.tabRegister
+                else -> if (isZhTw) "立即登入" else if (isZh) "立即登录" else globalCopy.stepLogin
             },
             style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
         )
@@ -1351,7 +1449,7 @@ private fun OrbitPasswordAuthForm(
         ) {
             HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = palette.hairline)
             Text(
-                text = "已就绪快捷登录渠道",
+                text = if (isZhTw) "已就緒快捷登入管道" else if (isZh) "已就绪快捷登录渠道" else "Quick Sign-In",
                 style = SolType.Micro.copy(fontSize = 12.sp),
                 color = palette.ink3,
             )
@@ -1371,7 +1469,7 @@ private fun OrbitPasswordAuthForm(
                         if (prov == SolAccountAuthManager.AuthProvider.GITHUB) {
                             if (!agreedLegal) {
                                 isError = true
-                                statusMessage = "请先阅读并勾选同意《用户服务协议》与《隐私政策》"
+                                statusMessage = mustAgreeLegalMsg
                             } else {
                                 githubErr = null
                                 githubDialogOpen = true
@@ -1603,8 +1701,8 @@ private fun LegalDocumentDialog(
         1. 您可使用本人合法持有的手机号码、电子邮箱或系统授权的 Google 账号完成注册与登录。
         2. 请妥善保管您的账号密码。云端仅保存加盐 PBKDF2-HMAC-SHA256 密码摘要，任何工作人员均无法获知您的明文密码。
 
-        二、免费内置模型与智能体服务
-        1. 完成正常账号登录后，您即可免费享用 Sol Next 内置的 DeepSeek V4.1 Flash 智能对话与任务模型能力，无需另行申请或填写第三方 API Key；您也可随时在设置中切换自有模型密钥。
+        二、公益体验额度与自有模型服务
+        1. 登录后，您可按需选择启用 ¥5.00 公益体验额度（官方 DeepSeek 通道，用完为止），也可随时在模型设置中切换或配置您自己的第三方 API Key 或本地模型。
         2. 跨应用自动化、AI 电话代接与定时任务功能均在您明确下达指令或手动开启开关后执行，涉及支付、转账、删除等敏感动作默认受安全护盾保护并需您本人确认。
 
         三、合规使用承诺

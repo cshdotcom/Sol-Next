@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v10.0 Native Compose Canvas Quadtree Navigation Map)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.map
@@ -15,6 +12,7 @@ import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
 import android.Manifest
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -118,7 +116,6 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -205,8 +202,8 @@ fun SolOpenMapSheet(
     val cameraHolder = remember { CameraControllerHolder() }
     val flyProgress = remember { Animatable(1f) }
 
-    // Zero-allocation reusable Canvas draw objects
-    val imageBitmapCache = remember { WeakHashMap<Bitmap, ImageBitmap>() }
+    // Bounded LruCache prevents unbounded Bitmap -> ImageBitmap retention across long pans
+    val imageBitmapCache = remember { LruCache<Bitmap, ImageBitmap>(160) }
     val routePath = remember { Path() }
     val pinPath = remember { Path() }
 
@@ -396,6 +393,9 @@ fun SolOpenMapSheet(
 
     // Pre-measure destination pill label outside the 120fps Canvas draw loop
     val activeDest = state.activeRoute?.destination ?: state.selectedPlace
+    val latestState by rememberUpdatedState(state)
+    val latestActiveDest by rememberUpdatedState(activeDest)
+    val pinHitRadiusPx = with(density) { 32.dp.toPx() }
     val destLabelColor = if (effectiveDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
     val maxPinLabelPx = with(density) { 176.dp.roundToPx() }
     val destLabelLayout = remember(activeDest?.name, destLabelColor, maxPinLabelPx) {
@@ -558,10 +558,56 @@ fun SolOpenMapSheet(
                     }
                     .pointerInput(Unit) {
                         detectTapGestures(
-                            onTap = {
+                            onTap = { tapOffset ->
                                 focusManager.clearFocus()
                                 showSearchDropdown = false
                                 showSettingsPopover = false
+                                val vp = viewportSizeState.value
+                                if (vp.width <= 0 || vp.height <= 0) return@detectTapGestures
+                                val w = vp.width.toDouble()
+                                val h = vp.height.toDouble()
+                                val curZ = cameraZoomState.doubleValue
+                                val worldPx = latestTileBasePx * 2.0.pow(curZ)
+                                val (camMx, camMy) = SolOpenMapEngine.latLonToTileDouble(
+                                    cameraLatState.doubleValue,
+                                    cameraLonState.doubleValue,
+                                    0.0,
+                                )
+                                fun projectTap(lat: Double, lon: Double): Offset {
+                                    val (mx, my) = SolOpenMapEngine.latLonToTileDouble(lat, lon, 0.0)
+                                    var dMx = mx - camMx
+                                    if (dMx > 0.5) dMx -= 1.0
+                                    if (dMx < -0.5) dMx += 1.0
+                                    return Offset(
+                                        (w * 0.5 + dMx * worldPx).toFloat(),
+                                        (h * 0.5 + (my - camMy) * worldPx).toFloat(),
+                                    )
+                                }
+                                // Check clickable search result pins first
+                                val curSt = latestState
+                                val hitSearch = if (curSt.activeRoute == null) {
+                                    curSt.searchResults.take(5).firstOrNull { place ->
+                                        val pt = projectTap(place.lat, place.lon)
+                                        kotlin.math.hypot((tapOffset.x - pt.x).toDouble(), (tapOffset.y - pt.y).toDouble()) <= pinHitRadiusPx
+                                    }
+                                } else null
+                                if (hitSearch != null) {
+                                    selectPlaceFromSearch(hitSearch)
+                                    flyTo(hitSearch.lat, hitSearch.lon, kotlin.math.max(curZ, 14.5))
+                                    return@detectTapGestures
+                                }
+                                // Check active destination teardrop pin (anchor is bottom tip; visual head is ~16dp above)
+                                val dest = latestActiveDest
+                                if (dest != null) {
+                                    val dpPt = projectTap(dest.lat, dest.lon)
+                                    val pinHeadY = dpPt.y - pinHitRadiusPx * 0.5f
+                                    val dTip = kotlin.math.hypot((tapOffset.x - dpPt.x).toDouble(), (tapOffset.y - dpPt.y).toDouble())
+                                    val dHead = kotlin.math.hypot((tapOffset.x - dpPt.x).toDouble(), (tapOffset.y - pinHeadY).toDouble())
+                                    if (dTip <= pinHitRadiusPx || dHead <= pinHitRadiusPx) {
+                                        engine.selectPlace(dest)
+                                        flyTo(dest.lat, dest.lon, kotlin.math.max(curZ, 15.0))
+                                    }
+                                }
                             },
                             onDoubleTap = { tapOffset ->
                                 focusManager.clearFocus()
@@ -627,7 +673,8 @@ fun SolOpenMapSheet(
 
                         val exactBmp = engine.getCachedTileBitmap(layerId, iz, wx, ty)
                         if (exactBmp != null) {
-                            val img = imageBitmapCache.getOrPut(exactBmp) { exactBmp.asImageBitmap() }
+                            val img = imageBitmapCache.get(exactBmp)
+                                ?: exactBmp.asImageBitmap().also { imageBitmapCache.put(exactBmp, it) }
                             drawImage(
                                 image = img,
                                 dstOffset = IntOffset(sx, sy),
@@ -642,9 +689,8 @@ fun SolOpenMapSheet(
                             // Stretch cached ancestor tile (z-1..z-3) smoothly so viewport is never blank
                             val parent = engine.resolveCachedParentTile(layerId, iz, wx, ty)
                             if (parent != null) {
-                                val pImg = imageBitmapCache.getOrPut(parent.bitmap) {
-                                    parent.bitmap.asImageBitmap()
-                                }
+                                val pImg = imageBitmapCache.get(parent.bitmap)
+                                    ?: parent.bitmap.asImageBitmap().also { imageBitmapCache.put(parent.bitmap, it) }
                                 drawImage(
                                     image = pImg,
                                     srcOffset = IntOffset(parent.srcLeft, parent.srcTop),
@@ -1022,6 +1068,57 @@ fun SolOpenMapSheet(
                     }
                 }
 
+                // Visible live GPS / routing / offline status pill (surfaces `state.statusNote` cleanly)
+                val statusText = state.statusNote.trim()
+                val showStatusPill = statusText.isNotBlank() && !(showSearchDropdown && queryDraft.isNotBlank())
+                AnimatedVisibility(
+                    visible = showStatusPill,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(160)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+                ) {
+                    val isStatusWarn = statusText.contains("未授予") ||
+                        statusText.contains("失败") ||
+                        statusText.contains("未找到") ||
+                        statusText.contains("等待") ||
+                        statusText.contains("离线") ||
+                        statusText.contains("无网络")
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isStatusWarn) {
+                            palette.sheetBg.copy(alpha = if (effectiveDark) 0.90f else 0.95f)
+                        } else {
+                            palette.sheetBg.copy(alpha = if (effectiveDark) 0.84f else 0.90f)
+                        },
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (isStatusWarn) Color(0xFFF59E0B).copy(alpha = 0.55f) else palette.border.copy(alpha = 0.70f),
+                        ),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isStatusWarn) Color(0xFFF59E0B) else if (state.hasGpsFix) Color(0xFF10B981) else palette.blue),
+                            )
+                            Text(
+                                text = statusText,
+                                style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                                color = palette.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
                 // Floating instant search matches dropdown (max 5 visible, generous >=56dp row height)
                 AnimatedVisibility(
                     visible = showSearchDropdown && queryDraft.isNotBlank(),
@@ -1037,12 +1134,20 @@ fun SolOpenMapSheet(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             dropdownPlaces.forEachIndexed { index, place ->
-                                val dist = SolOpenMapEngine.haversineDistanceMeters(
-                                    state.myLat,
-                                    state.myLon,
-                                    place.lat,
-                                    place.lon,
-                                )
+                                val originRef = state.selectedOrigin ?: if (state.hasGpsFix) {
+                                    MapPlace(name = "我的位置", displayName = "", lat = state.myLat, lon = state.myLon)
+                                } else {
+                                    null
+                                }
+                                val distSuffix = originRef?.let { ref ->
+                                    val dist = SolOpenMapEngine.haversineDistanceMeters(
+                                        ref.lat,
+                                        ref.lon,
+                                        place.lat,
+                                        place.lon,
+                                    )
+                                    " · ${SolOpenMapEngine.formatKmShort(dist)}"
+                                }.orEmpty()
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1065,7 +1170,7 @@ fun SolOpenMapSheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "${place.displayName} · ${SolOpenMapEngine.formatKmShort(dist)}",
+                                            text = "${place.displayName}$distSuffix",
                                             style = SolType.Caption.copy(fontSize = 12.5.sp),
                                             color = palette.ink2,
                                             maxLines = 1,
@@ -1077,8 +1182,19 @@ fun SolOpenMapSheet(
                                             focusManager.clearFocus()
                                             showSearchDropdown = false
                                             queryDraft = place.name
-                                            scope.launch {
-                                                engine.planRouteTo(place, state.travelMode)
+                                            if (!state.hasGpsFix && state.selectedOrigin == null) {
+                                                engine.selectPlace(place)
+                                                if (!engine.hasLocationPermission()) {
+                                                    triggerLocate()
+                                                } else {
+                                                    scope.launch {
+                                                        engine.planRouteTo(place, state.travelMode)
+                                                    }
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    engine.planRouteTo(place, state.travelMode)
+                                                }
                                             }
                                         },
                                         shape = SolShapes.Pill,
@@ -1333,6 +1449,9 @@ fun SolOpenMapSheet(
                                 engine.clearSelectedPlace()
                             },
                             onSelectMode = { mode -> engine.setTravelMode(mode) },
+                            onSetAsOrigin = { engine.setOrigin(selected) },
+                            onClearOrigin = { engine.setOrigin(null) },
+                            onLocateNow = { triggerLocate() },
                             onPlanRoute = {
                                 scope.launch { engine.planRouteTo(selected, state.travelMode) }
                             },
@@ -1479,15 +1598,37 @@ private fun SelectedPlaceBottomCard(
     palette: OrbitPalette,
     onDismissPlace: () -> Unit,
     onSelectMode: (MapTravelMode) -> Unit,
+    onSetAsOrigin: () -> Unit,
+    onClearOrigin: () -> Unit,
+    onLocateNow: () -> Unit,
     onPlanRoute: () -> Unit,
 ) {
-    val straightMeters = remember(state.myLat, state.myLon, place.lat, place.lon) {
-        SolOpenMapEngine.vincentyDistanceMeters(state.myLat, state.myLon, place.lat, place.lon)
+    val effectiveOrigin = state.selectedOrigin ?: if (state.hasGpsFix) {
+        MapPlace(name = "我的位置", displayName = "", lat = state.myLat, lon = state.myLon)
+    } else {
+        null
     }
-    val bearing = remember(state.myLat, state.myLon, place.lat, place.lon) {
-        SolOpenMapEngine.bearingDegrees(state.myLat, state.myLon, place.lat, place.lon)
+    val hasValidOrigin = effectiveOrigin != null
+    val subtitleText = remember(effectiveOrigin, place.lat, place.lon, place.displayName) {
+        if (effectiveOrigin != null) {
+            val straightMeters = SolOpenMapEngine.vincentyDistanceMeters(
+                effectiveOrigin.lat,
+                effectiveOrigin.lon,
+                place.lat,
+                place.lon,
+            )
+            val bearing = SolOpenMapEngine.bearingDegrees(
+                effectiveOrigin.lat,
+                effectiveOrigin.lon,
+                place.lat,
+                place.lon,
+            )
+            val dirZh = SolOpenMapEngine.bearingToCompassZh(bearing)
+            "$dirZh ${SolOpenMapEngine.formatKmShort(straightMeters)} · ${place.displayName}"
+        } else {
+            place.displayName
+        }
     }
-    val dirZh = SolOpenMapEngine.bearingToCompassZh(bearing)
 
     Column(
         modifier = Modifier
@@ -1512,12 +1653,40 @@ private fun SelectedPlaceBottomCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "$dirZh ${SolOpenMapEngine.formatKmShort(straightMeters)} · ${place.displayName}",
+                    text = subtitleText,
                     style = SolType.Caption.copy(fontSize = 13.5.sp),
                     color = palette.ink2,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (state.selectedOrigin != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "起点：${state.selectedOrigin.name}",
+                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            color = palette.blue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "清除",
+                            style = SolType.Micro.copy(fontSize = 12.sp),
+                            color = palette.ink3,
+                            modifier = Modifier.clickable { onClearOrigin() },
+                        )
+                    }
+                } else if (!state.hasGpsFix) {
+                    Text(
+                        text = "尚未获取 GPS 定位，请先定位或将某地点设为起点后再规划路线",
+                        style = SolType.Micro.copy(fontSize = 12.sp),
+                        color = Color(0xFFD97706),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
             Box(
@@ -1538,30 +1707,55 @@ private fun SelectedPlaceBottomCard(
             onSelectMode = onSelectMode,
         )
 
-        Button(
-            enabled = !state.routing,
-            onClick = onPlanRoute,
-            shape = SolShapes.Pill,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = palette.blue,
-                contentColor = palette.onBlue,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.routing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = palette.onBlue,
+            OutlinedButton(
+                enabled = !state.routing,
+                onClick = onSetAsOrigin,
+                shape = SolShapes.Pill,
+                border = BorderStroke(0.75.dp, palette.border),
+                modifier = Modifier.height(48.dp),
+            ) {
+                Text(
+                    text = "设为起点",
+                    style = SolType.Label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                    color = palette.ink,
                 )
-                Spacer(Modifier.width(8.dp))
             }
-            Text(
-                text = "规划${state.travelMode.labelZh}路线",
-                style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
-            )
+            Button(
+                enabled = !state.routing,
+                onClick = {
+                    if (!hasValidOrigin) {
+                        onLocateNow()
+                    } else {
+                        onPlanRoute()
+                    }
+                },
+                shape = SolShapes.Pill,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.blue,
+                    contentColor = palette.onBlue,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                if (state.routing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.onBlue,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = if (hasValidOrigin) "规划${state.travelMode.labelZh}路线" else "先定位再规划路线",
+                    style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
+                )
+            }
         }
     }
 }

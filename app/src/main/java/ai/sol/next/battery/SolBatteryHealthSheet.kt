@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Built-In Battery Health Diagnostic & Longevity Care)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.battery
@@ -115,6 +112,9 @@ fun SolBatteryHealthSheet(
     var selectedTab by remember { mutableIntStateOf(0) }
 
     DisposableEffect(engine) {
+        // High-frequency 2s telemetry while sheet is visible; on dispose, downgrades to
+        // application-scoped background monitoring (keeps charge-limit, >=42°C overheat
+        // alerts, and 30-day peak trend recording active!).
         engine.startLivePolling(2_000L)
         onDispose {
             engine.stopLivePolling()

@@ -1,21 +1,21 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Android Auto Car App Projection)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.auto
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.map.MapTravelMode
 import ai.sol.next.map.SolOpenMapEngine
 import ai.sol.next.os.SolAudioDeviceDetector
 import ai.sol.next.voice.SolLiveVoiceEngine
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import androidx.annotation.DrawableRes
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
 import androidx.car.app.CarToast
@@ -25,6 +25,7 @@ import androidx.car.app.Session
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.CarColor
+import androidx.car.app.model.CarIcon
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
@@ -33,8 +34,11 @@ import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.validation.HostValidator
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,7 +59,15 @@ import kotlinx.coroutines.launch
  */
 class SolCarAppService : CarAppService() {
 
-    override fun createHostValidator(): HostValidator = HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
+    override fun createHostValidator(): HostValidator {
+        return if (BuildConfig.DEBUG) {
+            HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
+        } else {
+            HostValidator.Builder(applicationContext)
+                .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
+                .build()
+        }
+    }
 
     override fun onCreateSession(): Session = SolCarSession()
 }
@@ -67,6 +79,14 @@ class SolCarAppService : CarAppService() {
 class SolCarSession : Session() {
 
     override fun onCreateScreen(intent: Intent): Screen {
+        if (intent.action == CarContext.ACTION_NAVIGATE) {
+            val query = extractGeoQuery(intent.data)
+            if (query.isNotBlank()) {
+                val screenManager = carContext.getCarService(androidx.car.app.ScreenManager::class.java)
+                screenManager.push(SolCarHomeScreen(carContext))
+                return SolCarNavScreen(carContext, autoSearchQuery = query)
+            }
+        }
         return SolCarHomeScreen(carContext)
     }
 
@@ -83,10 +103,41 @@ class SolCarSession : Session() {
 
     private fun extractGeoQuery(uri: Uri?): String {
         if (uri == null) return ""
-        val q = uri.getQueryParameter("q")?.trim().orEmpty()
-        if (q.isNotBlank()) return q
-        val ssp = uri.schemeSpecificPart?.trim().orEmpty()
-        return ssp.substringAfter("q=", "").trim()
+        if (uri.isHierarchical) {
+            val q = runCatching { uri.getQueryParameter("q")?.trim().orEmpty() }.getOrDefault("")
+            if (q.isNotBlank()) return q
+        }
+        // Opaque `geo:` URIs (e.g. `geo:0,0?q=parking&z=15`) throw UnsupportedOperationException on
+        // `uri.getQueryParameter(...)`; parse the scheme-specific part safely and URL-decode `q=`.
+        val rawSsp = (uri.encodedSchemeSpecificPart ?: uri.schemeSpecificPart)?.trim().orEmpty()
+        if (rawSsp.isEmpty()) return ""
+        val queryPart = rawSsp.substringAfter('?', "").substringBefore('#')
+        if (queryPart.isNotEmpty()) {
+            for (pair in queryPart.split('&')) {
+                val eqIdx = pair.indexOf('=')
+                if (eqIdx <= 0) continue
+                val key = pair.substring(0, eqIdx).trim()
+                if (key.equals("q", ignoreCase = true)) {
+                    val rawVal = pair.substring(eqIdx + 1)
+                    val decoded = runCatching {
+                        java.net.URLDecoder.decode(rawVal, Charsets.UTF_8.name())
+                    }.getOrElse {
+                        runCatching { Uri.decode(rawVal) }.getOrDefault(rawVal)
+                    }.trim()
+                    if (decoded.isNotBlank()) return decoded
+                }
+            }
+        }
+        val coordsOnly = rawSsp.substringBefore('?').substringBefore('#').trim()
+        val parts = coordsOnly.split(',')
+        if (parts.size >= 2) {
+            val lat = parts[0].trim().toDoubleOrNull()
+            val lon = parts[1].trim().toDoubleOrNull()
+            if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
+                return "$lat,$lon"
+            }
+        }
+        return ""
     }
 }
 
@@ -104,6 +155,13 @@ abstract class SolCarObservedScreen(carContext: CarContext) :
     private var observeJob: Job? = null
     private var pendingInvalidateJob: Job? = null
     private var lastInvalidateAtMs: Long = 0L
+    private val briefingRequestSeq = AtomicLong(0L)
+
+    protected fun carActionIcon(@DrawableRes resId: Int): CarIcon {
+        return CarIcon.Builder(IconCompat.createWithResource(carContext, resId))
+            .setTint(CarColor.DEFAULT)
+            .build()
+    }
 
     init {
         lifecycle.addObserver(this)
@@ -223,25 +281,94 @@ abstract class SolCarObservedScreen(carContext: CarContext) :
 
     protected fun triggerSpokenDailyBriefing() {
         val solApp = app ?: return
+        val reqId = briefingRequestSeq.incrementAndGet()
+        val replyBuilder = StringBuilder()
         solApp.openMedia.pauseAudioIfPlaying()
         showCarToast("正在生成并播报今日简报…")
+        SolCarReplyCache.update(query = "今日简报", reply = "正在生成并播报今日简报…")
         solApp.session.converse(
             text = DAILY_BRIEF_PROMPT,
             speakReply = true,
             voiceMode = true,
-            onFinished = { _, error ->
+            onToken = onToken@{ chunk ->
+                if (reqId != briefingRequestSeq.get()) return@onToken
+                if (chunk.isNotEmpty()) {
+                    val accumulated = synchronized(replyBuilder) {
+                        replyBuilder.append(chunk)
+                        replyBuilder.toString().replace('\n', ' ').trim()
+                    }
+                    if (accumulated.isNotBlank()) {
+                        SolCarReplyCache.update(query = "今日简报", reply = accumulated)
+                    }
+                }
+            },
+            onFinished = onFinished@{ reply, error ->
+                if (reqId != briefingRequestSeq.get()) return@onFinished
+                val accumulated = synchronized(replyBuilder) {
+                    replyBuilder.toString().replace('\n', ' ').trim()
+                }
                 if (!error.isNullOrBlank()) {
                     val snap = solApp.personalPerception.livePerception.value
                     val batText = if (snap.batteryPct in 0..100) "手机电量百分之${snap.batteryPct}" else "手机状态正常"
                     val fallback = "当前网络暂不可用。离线简报：$batText，祝你一路顺风，安全驾驶。"
+                    SolCarReplyCache.update(query = "今日简报", reply = fallback)
                     speakAloud(fallback)
+                } else {
+                    val finalReply = reply.replace('\n', ' ').trim().ifBlank { accumulated }
+                    if (finalReply.isNotBlank()) {
+                        SolCarReplyCache.update(query = "今日简报", reply = finalReply)
+                    }
                 }
             },
         )
     }
 
+    protected fun resolveConfiguredSavedAddress(isHome: Boolean): String? {
+        val solApp = app ?: return null
+        val prefKey = if (isHome) PREF_KEY_HOME_ADDRESS else PREF_KEY_WORK_ADDRESS
+        val fromPref = runCatching {
+            solApp.getSharedPreferences(PREFS_CAR_PLACES, Context.MODE_PRIVATE)
+                .getString(prefKey, null)
+                ?.trim()
+        }.getOrNull()
+        if (!fromPref.isNullOrBlank() && !isBarePlaceAlias(fromPref)) {
+            return fromPref
+        }
+
+        val regex = if (isHome) HOME_ADDRESS_FACT_REGEX else WORK_ADDRESS_FACT_REGEX
+        val facts = runCatching { solApp.personalTwin.factStrings() }.getOrDefault(emptyList())
+        for (factText in facts) {
+            val match = regex.find(factText) ?: continue
+            val candidate = match.groupValues.getOrNull(1)
+                ?.trim()
+                ?.trimEnd('。', '，', ',', ';', '；', '!', '！')
+                ?.trim()
+                .orEmpty()
+            if (candidate.length >= 2 && !isBarePlaceAlias(candidate)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    protected fun isBarePlaceAlias(query: String): Boolean {
+        val q = query.trim().lowercase()
+        return q in setOf("家", "我家", "回家", "家里", "公司", "我公司", "去公司", "单位", "上班", "home", "work", "office")
+    }
+
     companion object {
         private const val INVALIDATE_THROTTLE_MS = 280L
+        private const val PREFS_CAR_PLACES = "sol_car_places"
+        private const val PREF_KEY_HOME_ADDRESS = "home_address"
+        private const val PREF_KEY_WORK_ADDRESS = "work_address"
+        private val HOME_ADDRESS_FACT_REGEX = Regex(
+            """(?:家庭地址|家的地址|家庭住址|我家在|我住在|家住|住址|home\s*address)\s*[:：是位于在]?\s*(.{2,64})""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val WORK_ADDRESS_FACT_REGEX = Regex(
+            """(?:公司地址|工作地址|单位地址|办公地址|我公司在|公司位于|工作地点|上班地点|work\s*address|office\s*address)\s*[:：是位于在]?\s*(.{2,64})""",
+            RegexOption.IGNORE_CASE,
+        )
         const val DAILY_BRIEF_PROMPT =
             "简短播报当前时间、今日安排与一条实用建议（60字内，适合开车听）"
     }
@@ -322,6 +449,18 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
                     .distinctUntilChanged()
                     .collect { requestInvalidate() }
             }
+            launch {
+                solApp.session.liveTurn
+                    .map { it?.streamedReply?.take(48).orEmpty() to (it?.active == true) }
+                    .distinctUntilChanged()
+                    .collect { requestInvalidate() }
+            }
+            launch {
+                SolCarReplyCache.latest
+                    .map { it.updatedAtMs }
+                    .distinctUntilChanged()
+                    .collect { requestInvalidate() }
+            }
         }
     }
 
@@ -356,10 +495,10 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             voice.phase == SolLiveVoiceEngine.VoicePhase.ERROR -> voice.statusPrompt.ifBlank { "语音异常 · 轻点重试" }
             else -> "待命 · 轻点直接开口"
         }
-        val latestReply = voice.liveAiText
-            .ifBlank { solApp.session.liveTurn.value?.streamedReply.orEmpty() }
-            .replace('\n', ' ')
-            .trim()
+        val latestReply = SolCarReplyCache.resolveReply(
+            voice = voice,
+            liveTurnReply = solApp.session.liveTurn.value?.streamedReply,
+        )
         val voicePreviewLine = if (latestReply.isNotBlank()) {
             "最近回复：${latestReply.take(36)}"
         } else {
@@ -403,10 +542,13 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
         }
 
         // Item 5: Driving Notification Voice Readout
-        val notifLine1 = if (notifOn) {
-            "已开启（自动隐藏验证码 · 通话自动静音）"
-        } else {
-            "已关闭 · 轻点开启开车免看手机朗读"
+        val hasNotifPerm = NotificationManagerCompat.getEnabledListenerPackages(carContext)
+            .contains(carContext.packageName)
+        val notifEffective = notifOn && hasNotifPerm
+        val notifLine1 = when {
+            notifEffective -> "已开启（自动隐藏验证码 · 通话自动静音）"
+            notifOn -> "需在手机端授予「通知使用权」后生效"
+            else -> "已关闭 · 轻点开启开车免看手机朗读"
         }
         val lastNotice = solApp.notificationReader.lastSpoken.value.trim()
         val notifLine2 = if (lastNotice.isNotBlank()) {
@@ -476,14 +618,22 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
                     .addText(notifLine1)
                     .addText(notifLine2)
                     .setOnClickListener {
-                        val next = !solApp.settings.notificationVoiceReadout.value
-                        solApp.settings.setNotificationVoiceReadout(next)
-                        if (next) {
-                            showCarToast("已开启开车通知语音朗读（自动隐藏验证码）")
-                            speakAloud("已开启开车通知语音朗读，验证码将自动隐藏。")
+                        val granted = NotificationManagerCompat.getEnabledListenerPackages(carContext)
+                            .contains(carContext.packageName)
+                        val currentlyEffective = solApp.settings.notificationVoiceReadout.value && granted
+                        val next = !currentlyEffective
+                        if (next && !granted) {
+                            showCarToast("请先在手机系统「通知使用权」中为 Sol Next 授权", long = true)
+                            speakAloud("请先在手机系统设置中开启通知使用权，再使用开车通知语音朗读。")
                         } else {
-                            solApp.notificationReader.stop()
-                            showCarToast("已关闭通知语音朗读")
+                            solApp.settings.setNotificationVoiceReadout(next)
+                            if (next) {
+                                showCarToast("已开启开车通知语音朗读（自动隐藏验证码）")
+                                speakAloud("已开启开车通知语音朗读，验证码将自动隐藏。")
+                            } else {
+                                solApp.notificationReader.stop()
+                                showCarToast("已关闭通知语音朗读")
+                            }
                         }
                         requestInvalidate()
                     }
@@ -509,7 +659,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             )
             .addAction(
                 Action.Builder()
-                    .setTitle("⚡ 播报简报")
+                    .setIcon(carActionIcon(android.R.drawable.ic_lock_silent_mode_off))
                     .setOnClickListener { triggerSpokenDailyBriefing() }
                     .build(),
             )
@@ -535,6 +685,7 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
     @Volatile private var lastPresetQuery: String = ""
     @Volatile private var lastPresetReply: String = ""
     @Volatile private var presetBusy: Boolean = false
+    private val presetRequestSeq = AtomicLong(0L)
 
     override fun startObserving(): Job? {
         val solApp = app ?: return null
@@ -565,6 +716,12 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
                     .distinctUntilChanged()
                     .collect { requestInvalidate() }
             }
+            launch {
+                SolCarReplyCache.latest
+                    .map { it.updatedAtMs }
+                    .distinctUntilChanged()
+                    .collect { requestInvalidate() }
+            }
         }
     }
 
@@ -578,9 +735,12 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
 
     fun runPresetVoiceCommand(label: String, prompt: String) {
         val solApp = app ?: return
+        val reqId = presetRequestSeq.incrementAndGet()
+        val replyBuilder = StringBuilder()
         lastPresetQuery = label
         lastPresetReply = "正在思考并准备语音播报…"
         presetBusy = true
+        SolCarReplyCache.update(query = label, reply = lastPresetReply)
         solApp.openMedia.pauseAudioIfPlaying()
         if (solApp.liveVoice.state.value.active) {
             solApp.liveVoice.stop()
@@ -590,19 +750,34 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
             text = prompt,
             speakReply = true,
             voiceMode = true,
-            onToken = { partial ->
-                if (partial.isNotBlank()) {
-                    lastPresetReply = partial.replace('\n', ' ').trim()
-                    requestInvalidate()
+            onToken = onToken@{ chunk ->
+                if (reqId != presetRequestSeq.get()) return@onToken
+                if (chunk.isNotEmpty()) {
+                    val accumulated = synchronized(replyBuilder) {
+                        replyBuilder.append(chunk)
+                        replyBuilder.toString().replace('\n', ' ').trim()
+                    }
+                    if (accumulated.isNotBlank()) {
+                        lastPresetReply = accumulated
+                        SolCarReplyCache.update(query = label, reply = accumulated)
+                        requestInvalidate()
+                    }
                 }
             },
-            onFinished = { reply, error ->
+            onFinished = onFinished@{ reply, error ->
+                if (reqId != presetRequestSeq.get()) return@onFinished
                 presetBusy = false
-                lastPresetReply = when {
+                val accumulated = synchronized(replyBuilder) {
+                    replyBuilder.toString().replace('\n', ' ').trim()
+                }
+                val finalMsg = when {
                     reply.isNotBlank() -> reply.replace('\n', ' ').trim()
+                    accumulated.isNotBlank() -> accumulated
                     !error.isNullOrBlank() -> "执行遇到问题：${error.take(64)}"
                     else -> "已完成指令"
                 }
+                lastPresetReply = finalMsg
+                SolCarReplyCache.update(query = label, reply = finalMsg)
                 requestInvalidate()
             },
         )
@@ -637,19 +812,18 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
             else -> "已就绪 · 轻点下方开始免提语音对话"
         }
 
-        val userSpoken = voice.partialUserText
-            .ifBlank { voice.lastUserText }
-            .ifBlank { lastPresetQuery }
-            .replace('\n', ' ')
-            .trim()
-            .ifBlank { "直接开口说话，或轻点右上角「快捷指令」" }
+        val userSpoken = SolCarReplyCache.resolveUserText(
+            voice = voice,
+            presetQuery = lastPresetQuery,
+            presetBusy = presetBusy,
+        ).ifBlank { "直接开口说话，或轻点右上角「快捷指令」" }
 
-        val aiReply = voice.liveAiText
-            .ifBlank { liveTurn?.streamedReply.orEmpty() }
-            .ifBlank { lastPresetReply }
-            .replace('\n', ' ')
-            .trim()
-            .ifBlank { "支持语音问答、放音乐、导航问路、日程播报与总结通知" }
+        val aiReply = SolCarReplyCache.resolveReply(
+            voice = voice,
+            liveTurnReply = liveTurn?.streamedReply,
+            presetReply = lastPresetReply,
+            presetBusy = presetBusy,
+        ).ifBlank { "支持语音问答、放音乐、导航问路、日程播报与总结通知" }
 
         val primaryTitle = when {
             voice.active && voice.phase == SolLiveVoiceEngine.VoicePhase.SPEAKING -> "🎙️ 打断并继续说"
@@ -692,6 +866,10 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
                         }
                         solApp.voiceSpeaker.stop()
                         solApp.openMedia.pauseAudioIfPlaying()
+                        presetRequestSeq.incrementAndGet()
+                        presetBusy = false
+                        lastPresetQuery = ""
+                        lastPresetReply = ""
                         if (voice.active) {
                             solApp.liveVoice.toggleOrbVoice()
                         } else {
@@ -706,6 +884,7 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
                     .setTitle(secondaryTitle)
                     .setOnClickListener {
                         if (secondaryIsStop) {
+                            presetRequestSeq.incrementAndGet()
                             presetBusy = false
                             solApp.liveVoice.stop()
                             solApp.voiceSpeaker.stop()
@@ -731,8 +910,9 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
             )
             .addAction(
                 Action.Builder()
-                    .setTitle("⏹ 静音")
+                    .setIcon(carActionIcon(android.R.drawable.ic_lock_silent_mode))
                     .setOnClickListener {
+                        presetRequestSeq.incrementAndGet()
                         presetBusy = false
                         solApp.liveVoice.stop()
                         solApp.voiceSpeaker.stop()
@@ -764,6 +944,8 @@ private class SolCarVoicePresetsScreen(
 
     override fun onGetTemplate(): Template {
         val solApp = app
+        val homeAddress = resolveConfiguredSavedAddress(isHome = true)
+        val workAddress = resolveConfiguredSavedAddress(isHome = false)
         val itemList = ItemList.Builder()
             .addItem(
                 Row.Builder()
@@ -799,20 +981,42 @@ private class SolCarVoicePresetsScreen(
             .addItem(
                 Row.Builder()
                     .setTitle("🏠 导航回家")
-                    .addText("打开车载开源导航并规划驾车路线")
-                    .setBrowsable(true)
+                    .addText(
+                        if (!homeAddress.isNullOrBlank()) {
+                            "前往已保存家庭地址：${homeAddress.take(26)}"
+                        } else {
+                            "尚未配置家庭地址 · 轻点语音提示设置方法"
+                        },
+                    )
+                    .setBrowsable(!homeAddress.isNullOrBlank())
                     .setOnClickListener {
-                        screenManager.push(SolCarNavScreen(carContext, autoSearchQuery = "家"))
+                        if (!homeAddress.isNullOrBlank()) {
+                            screenManager.push(SolCarNavScreen(carContext, autoSearchQuery = homeAddress))
+                        } else {
+                            showCarToast("尚未配置家庭地址，请先在手机端或对 Sol 说「记住家庭地址在……」", long = true)
+                            speakAloud("尚未设置家庭地址。请先在手机端或语音告诉我，记住我家在哪里，设置后再一键导航回家。")
+                        }
                     }
                     .build(),
             )
             .addItem(
                 Row.Builder()
                     .setTitle("🏢 导航去公司")
-                    .addText("打开车载开源导航并规划通勤路线")
-                    .setBrowsable(true)
+                    .addText(
+                        if (!workAddress.isNullOrBlank()) {
+                            "前往已保存公司地址：${workAddress.take(26)}"
+                        } else {
+                            "尚未配置公司地址 · 轻点语音提示设置方法"
+                        },
+                    )
+                    .setBrowsable(!workAddress.isNullOrBlank())
                     .setOnClickListener {
-                        screenManager.push(SolCarNavScreen(carContext, autoSearchQuery = "公司"))
+                        if (!workAddress.isNullOrBlank()) {
+                            screenManager.push(SolCarNavScreen(carContext, autoSearchQuery = workAddress))
+                        } else {
+                            showCarToast("尚未配置公司地址，请先在手机端或对 Sol 说「记住公司地址在……」", long = true)
+                            speakAloud("尚未设置公司地址。请先在手机端或语音告诉我，记住公司地址在哪里，设置后再一键导航去公司。")
+                        }
                     }
                     .build(),
             )
@@ -924,8 +1128,25 @@ class SolCarNavScreen(
 
     private fun searchAndPlanDrivingRoute(query: String) {
         val solApp = app ?: return
-        val clean = query.trim()
-        if (clean.isEmpty()) return
+        val raw = query.trim()
+        if (raw.isEmpty()) return
+        val clean = when (raw.lowercase()) {
+            "家", "我家", "回家", "家里", "home" -> {
+                resolveConfiguredSavedAddress(isHome = true) ?: run {
+                    showCarToast("尚未配置家庭地址，请先在手机端或对 Sol 说「记住家庭地址在……」", long = true)
+                    speakAloud("尚未设置家庭地址，请先配置家庭地址后再导航回家。")
+                    return
+                }
+            }
+            "公司", "我公司", "去公司", "单位", "上班", "work", "office" -> {
+                resolveConfiguredSavedAddress(isHome = false) ?: run {
+                    showCarToast("尚未配置公司地址，请先在手机端或对 Sol 说「记住公司地址在……」", long = true)
+                    speakAloud("尚未设置公司地址，请先配置公司地址后再导航去公司。")
+                    return
+                }
+            }
+            else -> raw
+        }
         searchRouteJob?.cancel()
         showCarToast("正在通过开源地图搜索「$clean」…")
         searchRouteJob = screenScope.launch {
@@ -1123,7 +1344,7 @@ class SolCarNavScreen(
         }
         actionStripBuilder.addAction(
             Action.Builder()
-                .setTitle("🎙️ 语音问路")
+                .setIcon(carActionIcon(android.R.drawable.ic_btn_speak_now))
                 .setOnClickListener { startCarVoiceAndOpenScreen(openVoiceScreen = true) }
                 .build(),
         )

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.orbit
@@ -28,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -155,6 +153,7 @@ fun SolOrbitNavDrawer(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             val hairlineColor = palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.07f)
@@ -297,12 +296,14 @@ fun SolOrbitNavDrawer(
             Spacer(Modifier.height(14.dp))
 
             // 3. Scrollable Main Navigation + Memory/Gems + History List
+            val isSearching = searchQuery.isNotBlank()
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                // Primary navigation items: `库 / 已安排 / 智能体 / 更多`
-                item(key = "nav_library") {
+                if (!isSearching) {
+                    // Primary navigation items: `库 / 已安排 / 智能体 / 更多`
+                    item(key = "nav_library") {
                     OrbitDrawerRow(
                         palette = palette,
                         icon = OrbitIconKind.GRID_LIBRARY,
@@ -330,6 +331,16 @@ fun SolOrbitNavDrawer(
                         selected = activeTab == SolTab.AGENTS,
                         badge = null,
                         onClick = { onSelectTab(SolTab.AGENTS) },
+                    )
+                }
+                item(key = "nav_app_settings") {
+                    OrbitDrawerRow(
+                        palette = palette,
+                        icon = OrbitIconKind.SETTINGS,
+                        label = "应用设置",
+                        selected = activeTab == SolTab.SETTINGS,
+                        badge = null,
+                        onClick = { onSelectTab(SolTab.SETTINGS) },
                     )
                 }
                 item(key = "nav_more") {
@@ -362,7 +373,7 @@ fun SolOrbitNavDrawer(
                             icon = OrbitIconKind.MIC,
                             label = "超感实时语音",
                             selected = activeTab == SolTab.VOICE_LIVE,
-                            badge = "SenseVoice",
+                            badge = "多语同传",
                             onClick = onOpenOrbitVoice,
                         )
                     }
@@ -432,9 +443,9 @@ fun SolOrbitNavDrawer(
                         OrbitDrawerRow(
                             palette = palette,
                             icon = OrbitIconKind.FILE,
-                            label = "Sol 办公与 WPS 互通",
+                            label = "Sol 文档与表格工坊",
                             selected = false,
-                            badge = "DAG",
+                            badge = "48函数",
                             onClick = onOpenOfficeWps,
                         )
                     }
@@ -542,6 +553,7 @@ fun SolOrbitNavDrawer(
                         )
                     }
                 }
+                }
 
                 // Section: `全部 ⌄` + Filter Funnel
                 item(key = "sec_all_header") {
@@ -632,7 +644,7 @@ fun SolOrbitNavDrawer(
                         }
                     }
                 } else {
-                    items(filteredThreads.take(25), key = { "th_${it.id}" }) { th ->
+                    items(filteredThreads, key = { "th_${it.id}" }) { th ->
                         val isActive = th.id == activeThreadId && (activeTab == SolTab.CHAT || activeTab == SolTab.TASKS)
                         val isTaskThread = remember(th.turns) { th.turns.any { it.logs.isNotEmpty() } }
                         var menuOpen by remember { mutableStateOf(false) }
@@ -750,7 +762,7 @@ fun SolOrbitNavDrawer(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             Text(
-                                text = if (currentAccount != null) "内置 DeepSeek" else "免配 Key",
+                                text = if (currentAccount != null) "已登录" else "¥5 公益可选",
                                 style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                                 color = if (currentAccount != null) palette.green else palette.ink2,
                                 maxLines = 1,
@@ -768,7 +780,7 @@ fun SolOrbitNavDrawer(
                             text = if (currentAccount != null) {
                                 "${currentAccount.provider.label} · $activeModelName"
                             } else {
-                                "登录后即享免费内置旗舰模型"
+                                "可选 ¥5.00 公益额度或接入自有模型"
                             },
                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                             color = palette.ink3,
@@ -777,14 +789,26 @@ fun SolOrbitNavDrawer(
                         )
                     }
                 }
-                IconButton(
+                Surface(
                     onClick = { onSelectTab(SolTab.SETTINGS) },
+                    shape = CircleShape,
+                    color = if (activeTab == SolTab.SETTINGS) palette.drawerActiveBg else palette.drawerPillBg,
+                    border = BorderStroke(0.5.dp, hairlineColor),
                     modifier = Modifier
-                        .size(38.dp)
-                        .semantics { contentDescription = "设置" }
+                        .size(36.dp)
+                        .semantics { contentDescription = "应用设置" }
                         .testTag("orbit-drawer-settings"),
                 ) {
-                    OrbitIcon(OrbitIconKind.SETTINGS, palette.ink2, 20.dp)
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        OrbitIcon(
+                            OrbitIconKind.SETTINGS,
+                            if (activeTab == SolTab.SETTINGS) palette.onBlueContainer else palette.ink2,
+                            17.dp,
+                        )
+                    }
                 }
             }
         }

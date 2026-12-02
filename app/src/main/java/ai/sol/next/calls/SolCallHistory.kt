@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.calls
@@ -76,6 +73,7 @@ class SolCallHistory(context: Context) {
     private val _state = MutableStateFlow<List<CallRecord>>(emptyList())
     val state: StateFlow<List<CallRecord>> = _state.asStateFlow()
     private var loaded = false
+    private var loadFailed = false
 
     suspend fun load() = withContext(Dispatchers.IO) {
         lock.withLock { readOnce() }
@@ -83,28 +81,34 @@ class SolCallHistory(context: Context) {
 
     suspend fun append(record: CallRecord) = withContext(Dispatchers.IO) {
         lock.withLock {
-            readOnce()
+            val diskReady = readOnce()
             val next = (listOf(record) + _state.value.filterNot { it.id == record.id }).take(MAX_CALLS)
             _state.value = next
-            persist(next)
+            if (diskReady) {
+                persist(next)
+            }
         }
     }
 
     suspend fun setSummary(id: String, summary: CallSummary?, status: SummaryStatus) = withContext(Dispatchers.IO) {
         lock.withLock {
-            readOnce()
+            val diskReady = readOnce()
             val next = _state.value.map { if (it.id == id) it.copy(summary = summary, summaryStatus = status) else it }
             _state.value = next
-            persist(next)
+            if (diskReady) {
+                persist(next)
+            }
         }
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         lock.withLock {
-            readOnce()
+            val diskReady = readOnce()
             val next = _state.value.filterNot { it.id == id }
             _state.value = next
-            persist(next)
+            if (diskReady) {
+                persist(next)
+            }
         }
     }
 
@@ -115,24 +119,44 @@ class SolCallHistory(context: Context) {
             runCatching { backupFile.delete() }
             runCatching { File(file.parentFile, "${file.name}.tmp").delete() }
             loaded = true
+            loadFailed = false
         }
     }
 
-    private fun readOnce() {
-        if (loaded) return
-        val records = readWithBackupFallback(file, backupFile, MAX_ENCODED_BYTES) { raw ->
-            val plain = cipher.decrypt(raw)
-            try {
-                json.decodeFromString<List<CallRecord>>(plain.toString(Charsets.UTF_8))
-            } finally {
-                plain.fill(0)
+    private fun readOnce(): Boolean {
+        if (loaded) return true
+        return when (
+            val outcome = readWithBackupFallbackOutcome(file, backupFile, MAX_ENCODED_BYTES) { raw ->
+                val plain = cipher.decrypt(raw)
+                try {
+                    json.decodeFromString<List<CallRecord>>(plain.toString(Charsets.UTF_8))
+                } finally {
+                    plain.fill(0)
+                }
+            }
+        ) {
+            is ReadOutcome.Loaded -> {
+                _state.value = (_state.value + outcome.items).distinctBy { it.id }.take(MAX_CALLS)
+                loaded = true
+                loadFailed = false
+                true
+            }
+            ReadOutcome.Absent -> {
+                loaded = true
+                loadFailed = false
+                true
+            }
+            ReadOutcome.Failed -> {
+                // Non-empty history file(s) exist on disk, but decrypt/parse failed (e.g. transient KeyStore lock).
+                // Keep loaded=false so subsequent calls retry, and NEVER overwrite/wipe disk history + backup!
+                loadFailed = true
+                false
             }
         }
-        _state.value = (_state.value + records).distinctBy { it.id }.take(MAX_CALLS)
-        loaded = true
     }
 
     private fun persist(records: List<CallRecord>) {
+        if (!loaded || loadFailed) return
         runCatching {
             file.parentFile?.mkdirs()
             if (records.isEmpty()) {
@@ -203,22 +227,39 @@ class SolCallHistory(context: Context) {
             }
         }
 
+        internal sealed interface ReadOutcome<out T> {
+            data object Absent : ReadOutcome<Nothing>
+            data class Loaded<T>(val items: List<T>) : ReadOutcome<T>
+            data object Failed : ReadOutcome<Nothing>
+        }
+
+        internal fun <T> readWithBackupFallbackOutcome(
+            target: File,
+            backup: File,
+            maxBytes: Long = MAX_ENCODED_BYTES,
+            decode: (ByteArray) -> List<T>,
+        ): ReadOutcome<T> {
+            var sawNonEmptyFile = false
+            for (candidate in listOf(target, backup)) {
+                if (!candidate.isFile) continue
+                val len = candidate.length()
+                if (len <= 0L) continue
+                sawNonEmptyFile = true
+                if (len > maxBytes) continue
+                val parsed = runCatching { decode(candidate.readBytes()) }.getOrNull()
+                if (parsed != null) return ReadOutcome.Loaded(parsed)
+            }
+            return if (sawNonEmptyFile) ReadOutcome.Failed else ReadOutcome.Absent
+        }
+
         internal fun <T> readWithBackupFallback(
             target: File,
             backup: File,
             maxBytes: Long = MAX_ENCODED_BYTES,
             decode: (ByteArray) -> List<T>,
-        ): List<T> {
-            for (candidate in listOf(target, backup)) {
-                val parsed = runCatching {
-                    if (!candidate.isFile || candidate.length() <= 0L || candidate.length() > maxBytes) {
-                        return@runCatching null
-                    }
-                    decode(candidate.readBytes())
-                }.getOrNull()
-                if (parsed != null) return parsed
-            }
-            return emptyList()
+        ): List<T> = when (val out = readWithBackupFallbackOutcome(target, backup, maxBytes, decode)) {
+            is ReadOutcome.Loaded -> out.items
+            ReadOutcome.Absent, ReadOutcome.Failed -> emptyList()
         }
 
         private fun moveReplacing(src: File, dst: File) {

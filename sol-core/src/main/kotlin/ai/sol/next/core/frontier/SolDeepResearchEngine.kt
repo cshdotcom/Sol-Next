@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.frontier
@@ -26,14 +23,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -342,20 +343,23 @@ class SolDeepResearchEngine(
         apiKey: String,
         maxResults: Int = 5,
     ): BraveFetchOutcome {
-        val enc = URLEncoder.encode(query, "UTF-8")
-        val count = maxResults.coerceIn(1, 10)
-        val url = if (!braveEndpointOverride.isNullOrBlank()) {
-            braveEndpointOverride.replace("{query}", enc).replace("{count}", count.toString())
-        } else {
-            "https://api.search.brave.com/res/v1/web/search?q=$enc&count=$count&text_decorations=false"
-        }
-        val req = Request.Builder()
-            .url(url)
-            .get()
-            .header("Accept", "application/json")
-            .header("X-Subscription-Token", apiKey)
-            .build()
         return try {
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val count = maxResults.coerceIn(1, 10)
+            val url = if (!braveEndpointOverride.isNullOrBlank()) {
+                braveEndpointOverride.replace("{query}", enc).replace("{count}", count.toString())
+            } else {
+                "https://api.search.brave.com/res/v1/web/search?q=$enc&count=$count&text_decorations=false"
+            }
+            val httpUrl = url.toHttpUrlOrNull() ?: return BraveFetchOutcome(emptyList(), transportFailed = false)
+            val safeKey = sanitizeHeaderValue(apiKey)
+            if (safeKey.isEmpty()) return BraveFetchOutcome(emptyList(), transportFailed = false)
+            val req = Request.Builder()
+                .url(httpUrl)
+                .get()
+                .header("Accept", "application/json")
+                .header("X-Subscription-Token", safeKey)
+                .build()
             val outcome = withTimeoutOrNull(braveTimeoutMs.coerceIn(300L, 15_000L)) {
                 executeCancellable(braveClient(), req).use { resp ->
                     if (!resp.isSuccessful) {
@@ -385,8 +389,9 @@ class SolDeepResearchEngine(
         val client = fallbackClient()
         for (url in endpoints) {
             val parsed = try {
+                val httpUrl = url.toHttpUrlOrNull() ?: continue
                 val req = Request.Builder()
-                    .url(url)
+                    .url(httpUrl)
                     .get()
                     .header("User-Agent", MOBILE_USER_AGENT)
                     .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
@@ -406,14 +411,73 @@ class SolDeepResearchEngine(
         return emptyList()
     }
 
+    /**
+     * Public bounded webpage text reader with strict SSRF protection for Sol Workbench:
+     *  - Disables automatic HTTP/HTTPS redirects (`followRedirects(false)`, `followSslRedirects(false)`),
+     *  - Manually follows at most [MAX_SAFE_REDIRECTS] (3) hops while re-validating every hop's scheme/host,
+     *  - Pins DNS resolution through a custom [Dns] validator so the exact [InetAddress] connected by OkHttp
+     *    is verified non-private (blocking DNS rebinding, loopback, link-local, site-local, CGNAT, and IPv6 ULA).
+     */
+    suspend fun fetchPageExcerpt(url: String): String = withContext(Dispatchers.IO) {
+        val baseClient = if (httpClient === defaultHttp) safePageExcerptHttp else buildSsrfSafePageClient(httpClient)
+        var currentUrl = url.trim()
+        for (hop in 0..MAX_SAFE_REDIRECTS) {
+            val parsed = runCatching { URI(currentUrl) }.getOrNull() ?: return@withContext ""
+            val scheme = parsed.scheme?.lowercase().orEmpty()
+            val host = parsed.host?.lowercase().orEmpty()
+            if (scheme != "https" && scheme != "http") return@withContext ""
+            if (!isAllowedPublicHostName(host)) return@withContext ""
+            val httpUrl = currentUrl.toHttpUrlOrNull() ?: return@withContext ""
+            val req = runCatching {
+                Request.Builder()
+                    .url(httpUrl)
+                    .get()
+                    .header("User-Agent", MOBILE_USER_AGENT)
+                    .header("Accept", "text/html, text/plain;q=0.9, */*;q=0.1")
+                    .build()
+            }.getOrNull() ?: return@withContext ""
+            val nextUrlOrResult = try {
+                executeCancellable(baseClient, req).use { resp ->
+                    if (resp.code in REDIRECT_STATUS_CODES) {
+                        if (hop >= MAX_SAFE_REDIRECTS) return@use null to ""
+                        val loc = resp.header("Location")?.trim().orEmpty()
+                        if (loc.isBlank()) return@use null to ""
+                        val resolved = runCatching { parsed.resolve(loc).toString() }.getOrNull()
+                            ?: return@use null to ""
+                        return@use resolved to null
+                    }
+                    if (!resp.isSuccessful) return@use null to ""
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    if (ct.isNotBlank() && !ct.contains("text/") && !ct.contains("html") && !ct.contains("xml") && !ct.contains("json")) {
+                        return@use null to ""
+                    }
+                    val html = readBoundedText(resp, maxBytes = 128 * 1024)
+                    null to stripHtmlToCleanText(html).take(1_400)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null to ""
+            }
+            val redirectTarget = nextUrlOrResult.first
+            if (redirectTarget != null) {
+                currentUrl = redirectTarget
+                continue
+            }
+            return@withContext nextUrlOrResult.second.orEmpty()
+        }
+        ""
+    }
+
     private suspend fun fetchCleanPageExcerptSuspend(url: String): String {
-        val req = Request.Builder()
-            .url(url)
-            .get()
-            .header("User-Agent", MOBILE_USER_AGENT)
-            .header("Accept", "text/html, text/plain;q=0.9, */*;q=0.1")
-            .build()
         return try {
+            val httpUrl = url.trim().toHttpUrlOrNull() ?: return ""
+            val req = Request.Builder()
+                .url(httpUrl)
+                .get()
+                .header("User-Agent", MOBILE_USER_AGENT)
+                .header("Accept", "text/html, text/plain;q=0.9, */*;q=0.1")
+                .build()
             val client = if (httpClient === defaultHttp) pageExcerptHttp else httpClient
             executeCancellable(client, req).use { resp ->
                 if (!resp.isSuccessful) return@use ""
@@ -442,8 +506,9 @@ class SolDeepResearchEngine(
         val fastFallbackHttp = fallbackClient()
         for (url in endpoints) {
             val parsed = runCatching {
+                val httpUrl = url.toHttpUrlOrNull() ?: return@runCatching emptyList()
                 val req = Request.Builder()
-                    .url(url)
+                    .url(httpUrl)
                     .get()
                     .header("User-Agent", MOBILE_USER_AGENT)
                     .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
@@ -467,11 +532,14 @@ class SolDeepResearchEngine(
         } else {
             "https://api.search.brave.com/res/v1/web/search?q=$enc&count=$count&text_decorations=false"
         }
+        val httpUrl = url.toHttpUrlOrNull() ?: return@runCatching emptyList()
+        val safeKey = sanitizeHeaderValue(apiKey)
+        if (safeKey.isEmpty()) return@runCatching emptyList()
         val req = Request.Builder()
-            .url(url)
+            .url(httpUrl)
             .get()
             .header("Accept", "application/json")
-            .header("X-Subscription-Token", apiKey)
+            .header("X-Subscription-Token", safeKey)
             .build()
         braveClient().newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use emptyList()
@@ -481,8 +549,9 @@ class SolDeepResearchEngine(
     }.getOrDefault(emptyList())
 
     internal fun fetchCleanPageExcerpt(url: String): String = runCatching {
+        val httpUrl = url.trim().toHttpUrlOrNull() ?: return@runCatching ""
         val req = Request.Builder()
-            .url(url)
+            .url(httpUrl)
             .get()
             .header("User-Agent", MOBILE_USER_AGENT)
             .build()
@@ -522,8 +591,87 @@ class SolDeepResearchEngine(
         private const val DEFAULT_BRAVE_TIMEOUT_MS = 2_500L
         private const val DEFAULT_DOMESTIC_PROBE_DELAY_MS = 1_600L
         private const val PAGE_EXCERPT_TIMEOUT_MS = 4_500L
+        private const val MAX_SAFE_REDIRECTS = 3
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         private const val BRAVE_COOLDOWN_TRIP_THRESHOLD = 2
         private const val BRAVE_COOLDOWN_MS = 90_000L
+
+        internal fun sanitizeHeaderValue(raw: String): String =
+            raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
+
+        internal fun isAllowedPublicHostName(host: String): Boolean {
+            val h = host.trim().lowercase().trimEnd('.')
+            if (h.isBlank()) return false
+            if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h == "0.0.0.0") return false
+            if (h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return false
+            return true
+        }
+
+        internal fun isSafePublicAddress(addr: InetAddress): Boolean {
+            if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress || addr.isMulticastAddress
+            ) {
+                return false
+            }
+            val raw = addr.address
+            if (raw.size == 4) {
+                val b0 = raw[0].toInt() and 0xFF
+                val b1 = raw[1].toInt() and 0xFF
+                if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224) return false
+                // CGNAT 100.64.0.0/10
+                if (b0 == 100 && (b1 and 0xC0) == 64) return false
+                // Link-local 169.254.0.0/16
+                if (b0 == 169 && b1 == 254) return false
+                // RFC 1918 172.16.0.0/12 & 192.168.0.0/16
+                if (b0 == 172 && b1 in 16..31) return false
+                if (b0 == 192 && b1 == 168) return false
+                // Benchmark/testing 198.18.0.0/15
+                if (b0 == 198 && (b1 == 18 || b1 == 19)) return false
+                return true
+            }
+            if (raw.size == 16) {
+                val b0 = raw[0].toInt() and 0xFF
+                val b1 = raw[1].toInt() and 0xFF
+                // IPv6 ULA fc00::/7
+                if ((b0 and 0xFE) == 0xFC) return false
+                // IPv6 link-local fe80::/10
+                if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false
+                // IPv6 multicast ff00::/8
+                if (b0 == 0xFF) return false
+                // IPv4-mapped IPv6 ::ffff:a.b.c.d
+                val isV4Mapped = (0 until 10).all { raw[it].toInt() == 0 } &&
+                    (raw[10].toInt() and 0xFF) == 0xFF &&
+                    (raw[11].toInt() and 0xFF) == 0xFF
+                if (isV4Mapped) {
+                    val v4 = runCatching { InetAddress.getByAddress(raw.copyOfRange(12, 16)) }.getOrNull()
+                        ?: return false
+                    return isSafePublicAddress(v4)
+                }
+                return true
+            }
+            return false
+        }
+
+        private fun buildSsrfSafePageClient(base: OkHttpClient): OkHttpClient {
+            val delegateDns = base.dns
+            val pinnedValidatingDns = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (!isAllowedPublicHostName(hostname)) {
+                        throw UnknownHostException("SSRF blocked host: $hostname")
+                    }
+                    val resolved = delegateDns.lookup(hostname)
+                    if (resolved.isEmpty() || resolved.any { !isSafePublicAddress(it) }) {
+                        throw UnknownHostException("SSRF blocked private/reserved address for: $hostname")
+                    }
+                    return resolved
+                }
+            }
+            return base.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .dns(pinnedValidatingDns)
+                .build()
+        }
 
         private val defaultHttp: OkHttpClient by lazy {
             SolSharedHttp.newBuilder()
@@ -558,6 +706,16 @@ class SolDeepResearchEngine(
                 .callTimeout(4_500, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .build()
+        }
+
+        private val safePageExcerptHttp: OkHttpClient by lazy {
+            buildSsrfSafePageClient(
+                SolSharedHttp.newBuilder()
+                    .connectTimeout(2_500, TimeUnit.MILLISECONDS)
+                    .readTimeout(3_500, TimeUnit.MILLISECONDS)
+                    .callTimeout(4_500, TimeUnit.MILLISECONDS)
+                    .build(),
+            )
         }
 
         private val BING_ALGO_BLOCK_REGEX = Regex(
@@ -627,7 +785,7 @@ class SolDeepResearchEngine(
         fun formatQuickSearchContext(sources: List<WebSource>): String {
             if (sources.isEmpty()) return ""
             return buildString {
-                append("【内置实时联网搜索结果 · Brave Search】\n")
+                append("【内置实时联网搜索结果 · 联网检索】\n")
                 sources.forEachIndexed { idx, s ->
                     val cleanTitle = s.title.replace('\n', ' ').replace('\r', ' ').trim().take(120)
                     val cleanSnippet = s.snippet.replace('\n', ' ').replace('\r', ' ').trim().take(260)

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas
@@ -53,6 +50,86 @@ object SolPipSizing {
 
     data class Size(val width: Float, val height: Float)
 
+    data class FitRect(
+        val offsetX: Float,
+        val offsetY: Float,
+        val drawnW: Float,
+        val drawnH: Float,
+    )
+
+    /** Exact ContentScale.Fit rendered rectangle inside integer PointerInputScope container (0.000px drift). */
+    fun computeContentFitRect(
+        contentW: Float,
+        contentH: Float,
+        containerW: Float,
+        containerH: Float,
+    ): FitRect {
+        val cw = contentW.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val ch = contentH.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val bw = containerW.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val bh = containerH.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val scale = minOf(bw / cw, bh / ch)
+        val dw = (cw * scale).coerceAtLeast(1f)
+        val dh = (ch * scale).coerceAtLeast(1f)
+        return FitRect(
+            offsetX = (bw - dw) * 0.5f,
+            offsetY = (bh - dh) * 0.5f,
+            drawnW = dw,
+            drawnH = dh,
+        )
+    }
+
+    /**
+     * Maps local viewport touch `(x, y)` inside container `(containerW x containerH)` rendering
+     * `(contentW x contentH)` via `ContentScale.Fit` to normalized `[0f..1f]` coordinates.
+     * - Initial `DOWN`/`POINTER_DOWN`: pass `requireInside = true` (rejects taps on dark letterbox pillars!).
+     * - Active `MOVE`/`UP`: pass `requireInside = false` (clamps cleanly so joysticks hold 100% deflection at edges!).
+     */
+    fun mapViewportTouchToFraction(
+        x: Float,
+        y: Float,
+        contentW: Float,
+        contentH: Float,
+        containerW: Float,
+        containerH: Float,
+        requireInside: Boolean,
+    ): Pair<Float, Float>? {
+        if (!x.isFinite() || !y.isFinite()) return null
+        if (!containerW.isFinite() || !containerH.isFinite() || containerW <= 0f || containerH <= 0f) return null
+        val r = computeContentFitRect(contentW, contentH, containerW, containerH)
+        if (requireInside) {
+            if (x < r.offsetX || x > r.offsetX + r.drawnW || y < r.offsetY || y > r.offsetY + r.drawnH) {
+                return null
+            }
+        }
+        val fx = ((x - r.offsetX) / r.drawnW).coerceIn(0f, 1f)
+        val fy = ((y - r.offsetY) / r.drawnH).coerceIn(0f, 1f)
+        return fx to fy
+    }
+
+    /** Exact scale ceiling where card reaches availableWidth or availableHeight — eliminates zoom dead-zone hysteresis! */
+    fun computeEffectiveMaxScale(
+        baseWidthPx: Float,
+        aspect: Float,
+        availableWidth: Float,
+        availableHeight: Float,
+        inset: Float,
+        chromeHeight: Float,
+    ): Float {
+        val ratio = (if (aspect.isFinite() && aspect > 0f) aspect else DEFAULT_ASPECT).coerceIn(0.2f, 5.0f)
+        val availW = (if (availableWidth.isFinite()) availableWidth else 1f).coerceAtLeast(1f)
+        val availH = (if (availableHeight.isFinite()) availableHeight else 1f).coerceAtLeast(1f)
+        val safeInset = if (inset.isFinite()) inset.coerceAtLeast(0f) else 0f
+        val safeChrome = (if (chromeHeight.isFinite()) chromeHeight else 0f)
+            .coerceIn(0f, (availH - safeInset - 1f).coerceAtLeast(0f))
+        val screenAvailH = (availH - safeChrome).coerceAtLeast(1f)
+        val pad = min(safeInset, min(availW / 2f, screenAvailH / 2f))
+        val maxContent = min(availW - pad, (screenAvailH - pad) / ratio).coerceAtLeast(0f)
+        val maxOuterW = maxContent + pad
+        if (!baseWidthPx.isFinite() || baseWidthPx <= 1f) return MIN_SCALE
+        return (maxOuterW / baseWidthPx).coerceIn(MIN_SCALE, MAX_SCALE)
+    }
+
     /**
      * Fits a card of requested outer [baseWidth] and inner `height / width` [aspect] (plus total
      * two-sided border [inset]) strictly inside `[availableWidth] x [availableHeight]`.
@@ -91,8 +168,9 @@ object SolPipSizing {
     ): Size {
         val availW = (if (availableWidth.isFinite()) availableWidth else 1f).coerceAtLeast(1f)
         val availH = (if (availableHeight.isFinite()) availableHeight else 1f).coerceAtLeast(1f)
+        val safeInset = if (inset.isFinite()) inset.coerceAtLeast(0f) else 0f
         val safeChrome = (if (chromeHeight.isFinite()) chromeHeight else 0f)
-            .coerceIn(0f, (availH * 0.65f).coerceAtLeast(0f))
+            .coerceIn(0f, (availH - safeInset - 1f).coerceAtLeast(0f))
         val screenAvailH = (availH - safeChrome).coerceAtLeast(1f)
         val fitted = fit(
             baseWidth = requestedWidth,

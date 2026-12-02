@@ -5,6 +5,8 @@
 package ai.sol.next.canvas.v8
 
 import ai.sol.next.R
+import ai.sol.next.canvas.orbit.OrbitPalette
+import ai.sol.next.canvas.orbit.rememberOrbitPalette
 import ai.sol.next.i18n.LocalSolLanguage
 import ai.sol.next.i18n.LocalSolStrings
 import ai.sol.next.i18n.SolLanguage
@@ -24,23 +26,36 @@ import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +66,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Global & Domestic Author Contact Dialog:
@@ -60,11 +80,16 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun SolAuthorContactDialog(
     onDismiss: () -> Unit,
+    isDark: Boolean = isSystemInDarkTheme(),
 ) {
     val context = LocalContext.current
     val i18n = LocalSolStrings.current
     val lang = LocalSolLanguage.current
     val isZh = lang == SolLanguage.ZH_CN || lang == SolLanguage.ZH_TW
+    val palette = rememberOrbitPalette(isDark)
+    val scope = rememberCoroutineScope()
+    var savingQr by remember { mutableStateOf(false) }
+    var welfareSelectorOpen by remember { mutableStateOf(false) }
 
     val title = when (lang) {
         SolLanguage.ZH_CN -> "联系作者 · 全球与国内通道"
@@ -83,11 +108,16 @@ fun SolAuthorContactDialog(
         else -> "Save WeChat QR"
     }
     val savedToast = if (isZh) "已保存作者微信二维码到相册" else "Author WeChat QR saved to Gallery"
+    val saveFailedToast = if (isZh) "保存微信二维码失败，请检查存储/相册权限后重试" else "Failed to save WeChat QR to Gallery"
+    val copyFailedToast = if (isZh) "复制失败，系统剪贴板不可用" else "Copy failed: clipboard unavailable"
 
     fun copyAndToast(label: String, text: String, msg: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        runCatching { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+        val copied = runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching false
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+            true
+        }.getOrDefault(false)
+        runCatching { Toast.makeText(context, if (copied) msg else copyFailedToast, Toast.LENGTH_SHORT).show() }
     }
 
     fun openExternal(url: String) {
@@ -96,98 +126,228 @@ fun SolAuthorContactDialog(
         }
     }
 
-    DawnDialog(
-        title = title,
-        subtitle = subtitle,
-        onDismiss = onDismiss,
-        dismissText = i18n.close,
-        confirmText = saveQrLabel,
-        onConfirm = {
-            val ok = saveAuthorQrToGallery(context)
-            runCatching {
-                Toast.makeText(context, if (ok) savedToast else i18n.contactCopiedToast, Toast.LENGTH_LONG).show()
-            }
-        },
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
-        Column(
+        Box(
             Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .testTag("sol-author-qr-dialog"),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // International Contact Section (Email + GitHub + Global Discussions + Website)
-            ContactPillRow(
-                label = if (isZh) "国际邮箱：$AUTHOR_EMAIL" else "Email: $AUTHOR_EMAIL",
-                actionLabel = if (isZh) "发邮件" else "Mail",
-                onTapBody = {
-                    copyAndToast("sol_email", AUTHOR_EMAIL, if (isZh) "已复制邮箱：$AUTHOR_EMAIL" else "Copied: $AUTHOR_EMAIL")
-                },
-                onTapAction = { openExternal("mailto:$AUTHOR_EMAIL?subject=Sol%20Next%20Feedback") },
-            )
-            ContactPillRow(
-                label = "GitHub: @chongyangzhang92-hub",
-                actionLabel = if (isZh) "打开" else "Open",
-                onTapBody = {
-                    copyAndToast("sol_gh", AUTHOR_GITHUB_URL, if (isZh) "已复制 GitHub 主页链接" else "Copied GitHub URL")
-                },
-                onTapAction = { openExternal(AUTHOR_GITHUB_URL) },
-            )
-            ContactPillRow(
-                label = if (isZh) "全球社区讨论 (GitHub Discussions)" else "Global Community · GitHub Discussions",
-                actionLabel = if (isZh) "进入" else "Join",
-                onTapBody = { openExternal(AUTHOR_DISCUSSIONS_URL) },
-                onTapAction = { openExternal(AUTHOR_DISCUSSIONS_URL) },
-            )
-            ContactPillRow(
-                label = if (isZh) "官方网站：Sol Next Homepage" else "Website: Sol Next Official Site",
-                actionLabel = if (isZh) "访问" else "Visit",
-                onTapBody = { openExternal(AUTHOR_WEBSITE_URL) },
-                onTapAction = { openExternal(AUTHOR_WEBSITE_URL) },
-            )
-
-            // China Domestic Channels (RedNote + WeChat QR)
-            ContactPillRow(
-                label = if (isZh) "小红书 (RedNote)：871348474" else "RedNote (Xiaohongshu): 871348474",
-                actionLabel = if (isZh) "复制" else "Copy",
-                onTapBody = { copyAndToast("sol_xhs", "871348474", i18n.contactCopiedToast) },
-                onTapAction = { copyAndToast("sol_xhs", "871348474", i18n.contactCopiedToast) },
-            )
-
-            Box(
-                Modifier
-                    .widthIn(max = 210.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White)
-                    .border(1.dp, DawnTokens.Silver, RoundedCornerShape(16.dp))
-                    .padding(8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.sol_author_wechat_qr),
-                    contentDescription = "WeChat QR",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.72f)
-                        .clip(RoundedCornerShape(10.dp)),
+                .fillMaxSize()
+                .background(Color(0x8A000000))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
                 )
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .shadow(if (palette.isDark) 12.dp else 22.dp, RoundedCornerShape(26.dp), clip = false)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(palette.sheetBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(26.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = title,
+                        style = SolType.Title.copy(fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = palette.ink,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = SolType.Micro.copy(fontSize = 12.sp),
+                        color = palette.ink3,
+                    )
+                }
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .testTag("sol-author-qr-dialog"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Highlighted Public-Welfare Quota Grant Channel (Children <16 in underprivileged areas, Teachers, Students)
+                    ContactPillRow(
+                        palette = palette,
+                        label = if (isZh) "公益额度申请（贫困地区16岁以下儿童 · 教师 · 学生）" else "Public-Welfare Quota (Underprivileged Children <16 · Teachers · Students)",
+                        actionLabel = if (isZh) "选择身份申请" else "Apply",
+                        onTapBody = { welfareSelectorOpen = true },
+                        onTapAction = { welfareSelectorOpen = true },
+                    )
+                    // International Contact Section (Email + GitHub + Global Discussions + Website)
+                    ContactPillRow(
+                        palette = palette,
+                        label = if (isZh) "国际邮箱：$AUTHOR_EMAIL" else "Email: $AUTHOR_EMAIL",
+                        actionLabel = if (isZh) "发邮件" else "Mail",
+                        onTapBody = {
+                            copyAndToast("sol_email", AUTHOR_EMAIL, if (isZh) "已复制邮箱：$AUTHOR_EMAIL" else "Copied: $AUTHOR_EMAIL")
+                        },
+                        onTapAction = { openExternal("mailto:$AUTHOR_EMAIL?subject=Sol%20Next%20Feedback") },
+                    )
+                    ContactPillRow(
+                        palette = palette,
+                        label = "GitHub: @chongyangzhang92-hub",
+                        actionLabel = if (isZh) "打开" else "Open",
+                        onTapBody = {
+                            copyAndToast("sol_gh", AUTHOR_GITHUB_URL, if (isZh) "已复制 GitHub 主页链接" else "Copied GitHub URL")
+                        },
+                        onTapAction = { openExternal(AUTHOR_GITHUB_URL) },
+                    )
+                    ContactPillRow(
+                        palette = palette,
+                        label = if (isZh) "全球社区讨论 (GitHub Discussions)" else "Global Community · GitHub Discussions",
+                        actionLabel = if (isZh) "进入" else "Join",
+                        onTapBody = { openExternal(AUTHOR_DISCUSSIONS_URL) },
+                        onTapAction = { openExternal(AUTHOR_DISCUSSIONS_URL) },
+                    )
+                    ContactPillRow(
+                        palette = palette,
+                        label = if (isZh) "官方网站：Sol Next Homepage" else "Website: Sol Next Official Site",
+                        actionLabel = if (isZh) "访问" else "Visit",
+                        onTapBody = { openExternal(AUTHOR_WEBSITE_URL) },
+                        onTapAction = { openExternal(AUTHOR_WEBSITE_URL) },
+                    )
+
+                    // China Domestic Channels (RedNote + WeChat QR)
+                    ContactPillRow(
+                        palette = palette,
+                        label = if (isZh) "小红书 (RedNote)：871348474" else "RedNote (Xiaohongshu): 871348474",
+                        actionLabel = if (isZh) "复制" else "Copy",
+                        onTapBody = { copyAndToast("sol_xhs", "871348474", i18n.contactCopiedToast) },
+                        onTapAction = { copyAndToast("sol_xhs", "871348474", i18n.contactCopiedToast) },
+                    )
+
+                    Box(
+                        Modifier
+                            .widthIn(max = 210.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White)
+                            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.sol_author_wechat_qr),
+                            contentDescription = "WeChat QR",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(0.72f)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                    }
+                    Text(
+                        text = if (isZh) "微信扫一扫也可直接联系作者，海外用户推荐使用国际邮箱或 GitHub Discussions"
+                        else "International users: reach out anytime via Email or GitHub Discussions. WeChat QR above is also available.",
+                        style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                        color = palette.ink2,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 46.dp)
+                            .clip(SolShapes.Pill)
+                            .background(palette.surfaceHigh)
+                            .border(0.75.dp, palette.border, SolShapes.Pill)
+                            .dawnPressable(onClick = onDismiss, pressedScale = 0.95f)
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = i18n.close,
+                            style = SolType.BodyStrong.copy(fontSize = 14.sp),
+                            color = palette.ink2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 46.dp)
+                            .clip(SolShapes.Pill)
+                            .background(palette.blue)
+                            .dawnPressable(
+                                enabled = !savingQr,
+                                onClick = {
+                                    if (savingQr) return@dawnPressable
+                                    savingQr = true
+                                    val appCtx = context.applicationContext
+                                    scope.launch(Dispatchers.IO) {
+                                        val ok = saveAuthorQrToGallery(appCtx)
+                                        withContext(Dispatchers.Main) {
+                                            savingQr = false
+                                            runCatching {
+                                                Toast.makeText(
+                                                    appCtx,
+                                                    if (ok) savedToast else saveFailedToast,
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                pressedScale = 0.95f,
+                                strongHaptic = true,
+                            )
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = saveQrLabel,
+                            style = SolType.BodyStrong.copy(fontSize = 14.sp),
+                            color = palette.onBlue,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
-            Text(
-                text = if (isZh) "微信扫一扫也可直接联系作者，海外用户推荐使用国际邮箱或 GitHub Discussions"
-                else "International users: reach out anytime via Email or GitHub Discussions. WeChat QR above is also available.",
-                style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                color = DawnTokens.Ink2,
-                textAlign = TextAlign.Center,
-            )
         }
+    }
+
+    if (welfareSelectorOpen) {
+        ai.sol.next.canvas.orbit.OrbitWelfareGrantSelectorDialog(
+            isDark = isDark,
+            onDismiss = { welfareSelectorOpen = false },
+        )
     }
 }
 
 @Composable
 private fun ContactPillRow(
+    palette: OrbitPalette,
     label: String,
     actionLabel: String,
     onTapBody: () -> Unit,
@@ -198,7 +358,8 @@ private fun ContactPillRow(
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .clip(SolShapes.Pill)
-            .background(DawnTokens.BlueSoft)
+            .background(palette.blueContainer.copy(alpha = if (palette.isDark) 0.45f else 0.72f))
+            .border(0.6.dp, palette.border, SolShapes.Pill)
             .dawnPressable(onClick = onTapBody, pressedScale = 0.98f)
             .padding(start = 13.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -207,7 +368,7 @@ private fun ContactPillRow(
         Text(
             text = label,
             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-            color = DawnTokens.Ink,
+            color = palette.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -215,7 +376,7 @@ private fun ContactPillRow(
         Box(
             modifier = Modifier
                 .clip(SolShapes.Pill)
-                .background(DawnTokens.Blue)
+                .background(palette.blue)
                 .dawnPressable(onClick = onTapAction, pressedScale = 0.94f)
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center,
@@ -223,7 +384,7 @@ private fun ContactPillRow(
             Text(
                 text = actionLabel,
                 style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                color = palette.onBlue,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -245,19 +406,27 @@ private fun saveAuthorQrToGallery(context: Context): Boolean = runCatching {
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val resolver = context.contentResolver
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: run {
+        bmp.recycle()
+        return@runCatching false
+    }
+    var published = false
     try {
-        resolver.openOutputStream(uri)?.use { out ->
-            bmp.compress(Bitmap.CompressFormat.JPEG, 96, out)
-        } ?: return@runCatching false
+        val outStream = resolver.openOutputStream(uri) ?: return@runCatching false
+        val compressed = outStream.use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 96, out).also { out.flush() }
+        }
+        if (!compressed) return@runCatching false
         values.clear()
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        true
+        published = resolver.update(uri, values, null, null) > 0
+        published
     } catch (_: Throwable) {
-        resolver.delete(uri, null, null)
         false
     } finally {
+        if (!published) {
+            runCatching { resolver.delete(uri, null, null) }
+        }
         bmp.recycle()
     }
 }.getOrDefault(false)

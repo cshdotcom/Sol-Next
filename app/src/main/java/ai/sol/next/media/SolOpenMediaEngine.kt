@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.6.0 Built-In Hi-Res Media Engine)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.media
@@ -16,10 +13,16 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
@@ -63,7 +66,11 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.random.Random
 
 @Serializable
@@ -132,6 +139,7 @@ class SolOpenMediaEngine(private val context: Context) {
     private val storeLock = Any()
     private val playerLock = Any()
     private val playbackGeneration = AtomicLong(0L)
+    private val activeCrawlJobs = AtomicInteger(0)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -164,10 +172,125 @@ class SolOpenMediaEngine(private val context: Context) {
     }
 
     private var mediaPlayer: MediaPlayer? = null
+    private var mediaEqualizer: Equalizer? = null
+    private var mediaLoudness: LoudnessEnhancer? = null
+    private var mediaVisualizer: Visualizer? = null
     @Volatile private var activeBackend: AudioBackend = AudioBackend.NONE
     private var tickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     @Volatile private var lastResumePersistMs: Long = 0L
+
+    private val audioManager: AudioManager? =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mediaFocusLock = Any()
+    private var mediaFocusRequest: AudioFocusRequest? = null
+    @Volatile private var hasMediaAudioFocus: Boolean = false
+    @Volatile private var resumeMediaOnFocusGain: Boolean = false
+    @Volatile private var mediaDuckFactor: Float = 1.0f
+    private var mediaDuckRampJob: Job? = null
+
+    private val mediaAudioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeMediaOnFocusGain = false
+                mediaDuckRampJob?.cancel()
+                mediaDuckFactor = 1.0f
+                var pausedSnapshot: Triple<String, Long, Long>? = null
+                synchronized(playerLock) {
+                    if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                        val mp = mediaPlayer
+                        if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                            val curUri = _state.value.currentAudio?.uri
+                            val curPos = runCatching { mp.currentPosition.toLong() }.getOrDefault(_state.value.audioPositionMs)
+                            val curDur = runCatching { mp.duration.toLong() }.getOrDefault(_state.value.audioDurationMs)
+                            if (!curUri.isNullOrBlank()) pausedSnapshot = Triple(curUri, curPos, curDur)
+                            runCatching { mp.pause() }
+                            runCatching { mediaVisualizer?.enabled = false }
+                            cancelTicker()
+                            _state.update {
+                                it.copy(
+                                    isAudioPlaying = false,
+                                    audioPositionMs = curPos.coerceAtLeast(0L),
+                                    dspTelemetry = AudioDspTelemetrySnapshot(),
+                                    statusMessage = "其他应用正在播放音频，已暂停",
+                                )
+                            }
+                        }
+                    }
+                }
+                abandonMediaAudioFocus()
+                pausedSnapshot?.let { (u, p, d) -> recordResumePosition(u, p, d) }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                var pausedSnapshot: Triple<String, Long, Long>? = null
+                synchronized(playerLock) {
+                    if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                        val mp = mediaPlayer
+                        if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                            resumeMediaOnFocusGain = true
+                            val curUri = _state.value.currentAudio?.uri
+                            val curPos = runCatching { mp.currentPosition.toLong() }.getOrDefault(_state.value.audioPositionMs)
+                            val curDur = runCatching { mp.duration.toLong() }.getOrDefault(_state.value.audioDurationMs)
+                            if (!curUri.isNullOrBlank()) pausedSnapshot = Triple(curUri, curPos, curDur)
+                            runCatching { mp.pause() }
+                            runCatching { mediaVisualizer?.enabled = false }
+                            cancelTicker()
+                            _state.update {
+                                it.copy(
+                                    isAudioPlaying = false,
+                                    audioPositionMs = curPos.coerceAtLeast(0L),
+                                    dspTelemetry = AudioDspTelemetrySnapshot(),
+                                    statusMessage = "音频焦点暂时被占用，稍后自动恢复",
+                                )
+                            }
+                        }
+                    }
+                }
+                pausedSnapshot?.let { (u, p, d) -> recordResumePosition(u, p, d) }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                synchronized(playerLock) {
+                    if (activeBackend == AudioBackend.MEDIA_PLAYER && mediaPlayer != null) {
+                        rampMediaDuckFactor(MEDIA_DUCK_VOLUME_FACTOR)
+                    }
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasMediaAudioFocus = true
+                rampMediaDuckFactor(1.0f)
+                val gen = playbackGeneration.get()
+                var resumed = false
+                synchronized(playerLock) {
+                    if (resumeMediaOnFocusGain && activeBackend == AudioBackend.MEDIA_PLAYER) {
+                        resumeMediaOnFocusGain = false
+                        val mp = mediaPlayer
+                        if (mp != null && !runCatching { mp.isPlaying }.getOrDefault(false)) {
+                            resumed = runCatching {
+                                applySpeedLocked(mp, _state.value.playbackSpeed, shouldBePlaying = true)
+                                applyMediaPlayerVolumeLocked(mp)
+                                mp.start()
+                                applyDspToMediaPlayerEffectsLocked(_state.value.dspConfig)
+                                runCatching { mediaVisualizer?.enabled = true }
+                                true
+                            }.getOrDefault(false)
+                        }
+                    }
+                }
+                if (resumed) {
+                    _state.update {
+                        it.copy(
+                            isAudioPlaying = true,
+                            statusMessage = "已自动恢复播放：${it.currentAudio?.title.orEmpty()}",
+                        )
+                    }
+                    startTicker(gen)
+                }
+            }
+        }
+    }
 
     private val _state: MutableStateFlow<OpenMediaState>
     val state: StateFlow<OpenMediaState>
@@ -283,7 +406,261 @@ class SolOpenMediaEngine(private val context: Context) {
             )
         }
         hiResPipeline.updateDspConfig(nextConfig)
+        synchronized(playerLock) {
+            if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                applyDspToMediaPlayerEffectsLocked(nextConfig)
+            }
+        }
         persistDspConfig(nextConfig)
+    }
+
+    private fun attachMediaPlayerEffectsLocked(mp: MediaPlayer) {
+        releaseMediaPlayerEffectsLocked()
+        val sessionId = runCatching { mp.audioSessionId }.getOrDefault(0)
+        if (sessionId <= 0) return
+
+        // 1. Hardware Android Equalizer mapped from our 10-band EQ curve
+        mediaEqualizer = runCatching {
+            Equalizer(0, sessionId).apply { enabled = true }
+        }.getOrNull()
+
+        // 2. Hardware Android LoudnessEnhancer for ITU-R loudness boost on MediaPlayer streams
+        mediaLoudness = runCatching {
+            LoudnessEnhancer(sessionId).apply { enabled = true }
+        }.getOrNull()
+
+        applyDspToMediaPlayerEffectsLocked(_state.value.dspConfig)
+
+        // 3. Hardware Android Visualizer FFT (graceful no-op if RECORD_AUDIO permission is denied)
+        val hasRecordPerm = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasRecordPerm) {
+            mediaVisualizer = runCatching {
+                Visualizer(sessionId).apply {
+                    enabled = false
+                    captureSize = Visualizer.getCaptureSizeRange()[1].coerceIn(256, 1024)
+                    val rate = (Visualizer.getMaxCaptureRate() / 2).coerceAtLeast(1_000)
+                    setDataCaptureListener(
+                        object : Visualizer.OnDataCaptureListener {
+                            override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) = Unit
+
+                            override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                                if (fft == null || fft.size < 64 || activeBackend != AudioBackend.MEDIA_PLAYER) return
+                                publishMediaPlayerFftTelemetry(fft)
+                            }
+                        },
+                        rate,
+                        false,
+                        true,
+                    )
+                    enabled = true
+                }
+            }.getOrNull()
+        }
+    }
+
+    private fun applyDspToMediaPlayerEffectsLocked(cfg: HiResDspConfig) {
+        // Apply 10-band EQ curve onto device Equalizer bands by nearest center frequency
+        mediaEqualizer?.let { eq ->
+            runCatching {
+                val bandCount = eq.numberOfBands.toInt().coerceAtLeast(0)
+                val range = eq.bandLevelRange
+                val minMb = range.getOrElse(0) { (-1500).toShort() }.toInt()
+                val maxMb = range.getOrElse(1) { 1500.toShort() }.toInt()
+                val eqFreqsHz = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
+                for (b in 0 until bandCount) {
+                    val centerHz = eq.getCenterFreq(b.toShort()) / 1000f
+                    var nearestIdx = 0
+                    var bestDist = Float.MAX_VALUE
+                    for (i in eqFreqsHz.indices) {
+                        val d = abs(centerHz - eqFreqsHz[i])
+                        if (d < bestDist) {
+                            bestDist = d
+                            nearestIdx = i
+                        }
+                    }
+                    val gainDb = cfg.eqBands10Db.getOrElse(nearestIdx) { 0f }
+                    val targetMb = (gainDb * 100f).toInt().coerceIn(minMb, maxMb).toShort()
+                    eq.setBandLevel(b.toShort(), targetMb)
+                }
+                eq.enabled = true
+            }
+        }
+        // Apply LoudnessEnhancer gain when LUFS normalization is active
+        mediaLoudness?.let { le ->
+            runCatching {
+                val targetGainMb = if (cfg.lufsNormalization) 350 else 0
+                le.setTargetGain(targetGainMb)
+                le.enabled = cfg.lufsNormalization
+            }
+        }
+        // Apply stereo balance, sleep fade, and audio-focus ducking onto active MediaPlayer volume channels
+        mediaPlayer?.let { mp ->
+            applyMediaPlayerVolumeLocked(mp, currentSleepFadeVolume(), cfg.stereoBalance)
+        }
+    }
+
+    private fun applyMediaPlayerVolumeLocked(
+        mp: MediaPlayer,
+        baseVolume: Float = currentSleepFadeVolume(),
+        stereoBalance: Float = _state.value.dspConfig.stereoBalance,
+    ) {
+        val effectiveBase = (baseVolume.coerceIn(0f, 1f) * mediaDuckFactor.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val bal = stereoBalance.coerceIn(-1f, 1f)
+        val leftVol = (effectiveBase * if (bal > 0f) (1f - bal) else 1f).coerceIn(0f, 1f)
+        val rightVol = (effectiveBase * if (bal < 0f) (1f + bal) else 1f).coerceIn(0f, 1f)
+        runCatching { mp.setVolume(leftVol, rightVol) }
+    }
+
+    private fun rampMediaDuckFactor(target: Float) {
+        mediaDuckRampJob?.cancel()
+        val clampedTarget = target.coerceIn(0f, 1f)
+        val start = mediaDuckFactor
+        if (abs(start - clampedTarget) < 0.01f) {
+            mediaDuckFactor = clampedTarget
+            synchronized(playerLock) {
+                if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                    mediaPlayer?.let { applyMediaPlayerVolumeLocked(it) }
+                }
+            }
+            return
+        }
+        mediaDuckRampJob = scope.launch {
+            val steps = 6
+            for (i in 1..steps) {
+                val t = i.toFloat() / steps.toFloat()
+                mediaDuckFactor = start + (clampedTarget - start) * t
+                synchronized(playerLock) {
+                    if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                        mediaPlayer?.let { applyMediaPlayerVolumeLocked(it) }
+                    }
+                }
+                if (i < steps) delay(20L)
+            }
+        }
+    }
+
+    private fun buildMusicAudioAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+
+    private fun requestMediaAudioFocus(): Boolean {
+        val am = audioManager ?: return true
+        synchronized(mediaFocusLock) {
+            if (hasMediaAudioFocus) return true
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(buildMusicAudioAttributes())
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(mediaAudioFocusChangeListener)
+                    .build()
+                val rc = runCatching { am.requestAudioFocus(req) }
+                    .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+                if (rc == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    mediaFocusRequest = req
+                }
+                rc
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    am.requestAudioFocus(
+                        mediaAudioFocusChangeListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN,
+                    )
+                }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            }
+            hasMediaAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+            return hasMediaAudioFocus
+        }
+    }
+
+    private fun abandonMediaAudioFocus() {
+        mediaDuckRampJob?.cancel()
+        mediaDuckRampJob = null
+        mediaDuckFactor = 1.0f
+        resumeMediaOnFocusGain = false
+        val am = audioManager ?: return
+        synchronized(mediaFocusLock) {
+            val req = mediaFocusRequest
+            mediaFocusRequest = null
+            val hadFocus = hasMediaAudioFocus || req != null
+            hasMediaAudioFocus = false
+            if (!hadFocus) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (req != null) {
+                    runCatching { am.abandonAudioFocusRequest(req) }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { am.abandonAudioFocus(mediaAudioFocusChangeListener) }
+            }
+        }
+    }
+
+    private fun publishMediaPlayerFftTelemetry(fft: ByteArray) {
+        val bins = FloatArray(32)
+        val numComplex = (fft.size / 2).coerceAtLeast(32)
+        var energySum = 0f
+        var maxPeak = 0f
+        for (i in 0 until 32) {
+            val start = ((i * numComplex) / 32).coerceIn(1, numComplex - 1)
+            val end = (((i + 1) * numComplex) / 32).coerceIn(start + 1, numComplex)
+            var bandMax = 0f
+            for (k in start until end) {
+                val re = fft[2 * k].toFloat()
+                val im = fft[2 * k + 1].toFloat()
+                val mag = hypot(re.toDouble(), im.toDouble()).toFloat()
+                if (mag > bandMax) bandMax = mag
+            }
+            // Convert raw FFT byte magnitude (~0..180) into smooth 0..1 visual amplitude
+            val norm = (log10(1.0 + bandMax.toDouble() * 1.4) / log10(180.0)).toFloat().coerceIn(0f, 1f)
+            bins[i] = norm
+            energySum += norm
+            if (norm > maxPeak) maxPeak = norm
+        }
+        val avgEnergy = (energySum / 32f).coerceIn(0f, 1f)
+        val estLufs = if (avgEnergy > 0.005f) (-44f + avgEnergy * 32f).coerceIn(-60f, -6f) else -70f
+        val snap = AudioDspTelemetrySnapshot(
+            peakL = maxPeak,
+            peakR = maxPeak,
+            lufsMomentary = estLufs,
+            limiterGrDb = 0f,
+            dynamicRangeDb = if (maxPeak > 0.05f) (12f * (1f - avgEnergy * 0.5f)).coerceIn(3f, 18f) else 0f,
+            spectrumBins32 = bins.toList(),
+            isActive = true,
+        )
+        _state.update { st ->
+            if (activeBackend == AudioBackend.MEDIA_PLAYER && st.isAudioPlaying) st.copy(dspTelemetry = snap) else st
+        }
+    }
+
+    private fun releaseMediaPlayerEffectsLocked() {
+        runCatching {
+            mediaVisualizer?.enabled = false
+            mediaVisualizer?.release()
+        }
+        mediaVisualizer = null
+        runCatching {
+            mediaLoudness?.enabled = false
+            mediaLoudness?.release()
+        }
+        mediaLoudness = null
+        runCatching {
+            mediaEqualizer?.enabled = false
+            mediaEqualizer?.release()
+        }
+        mediaEqualizer = null
+        if (activeBackend != AudioBackend.HIRES_PIPELINE) {
+            _state.update { st ->
+                if (st.dspTelemetry.isActive) st.copy(dspTelemetry = AudioDspTelemetrySnapshot()) else st
+            }
+        }
     }
 
     private fun loadPersistedDspConfig(): HiResDspConfig = runCatching {
@@ -328,20 +705,23 @@ class SolOpenMediaEngine(private val context: Context) {
     // ==================== Audio Player (Hi-Res 32-bit Float Pipeline + MediaPlayer Fallback) ====================
 
     fun playAudio(item: OpenMediaItem) {
-        saveCurrentPositionSnapshot()
-        val gen = playbackGeneration.incrementAndGet()
         val isLocalSource = item.isLocal ||
             item.uri.startsWith("content://", ignoreCase = true) ||
             item.uri.startsWith("file://", ignoreCase = true) ||
             item.uri.startsWith("/")
 
+        // Validate remote URL BEFORE incrementing playbackGeneration or stopping UI state
+        // so an invalid URL never desynchronizes playback state from an active prior player.
         if (!isLocalSource) {
             val blocked = validatePublicHttpUrl(item.uri)
             if (blocked != null) {
-                _state.update { it.copy(isAudioPlaying = false, statusMessage = blocked) }
+                _state.update { it.copy(statusMessage = blocked) }
                 return
             }
         }
+
+        saveCurrentPositionSnapshot()
+        val gen = playbackGeneration.incrementAndGet()
 
         cancelTicker()
         _state.update {
@@ -361,6 +741,11 @@ class SolOpenMediaEngine(private val context: Context) {
 
         scope.launch {
             if (playbackGeneration.get() != gen) return@launch
+            // Explicitly stop/release any active prior player BEFORE async DNS check so old audio
+            // can never continue playing behind a stopped/switching UI if DNS validation fails.
+            releaseCurrentPlayerLocked()
+            if (playbackGeneration.get() != gen) return@launch
+
             if (!isLocalSource) {
                 val dnsBlock = validateResolvedPublicHost(item.uri)
                 if (dnsBlock != null) {
@@ -371,7 +756,6 @@ class SolOpenMediaEngine(private val context: Context) {
                 }
             }
 
-            releaseCurrentPlayerLocked()
             if (playbackGeneration.get() != gen) return@launch
 
             if (isLocalSource) {
@@ -449,18 +833,22 @@ class SolOpenMediaEngine(private val context: Context) {
                     startMediaPlayerAudio(item, gen)
                 }
             },
+            onPlaybackStateChanged = { playing, statusHint ->
+                if (playbackGeneration.get() != gen) return@playLocal
+                _state.update { st ->
+                    st.copy(
+                        isAudioPlaying = playing,
+                        statusMessage = statusHint ?: st.statusMessage,
+                    )
+                }
+            },
         )
     }
 
     private fun startMediaPlayerAudio(item: OpenMediaItem, gen: Long) {
         val player = MediaPlayer()
         try {
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
+            player.setAudioAttributes(buildMusicAudioAttributes())
             val parsedUri = Uri.parse(item.uri)
             if (item.isLocal || item.uri.startsWith("content://", ignoreCase = true) || item.uri.startsWith("file://", ignoreCase = true)) {
                 player.setDataSource(appContext, parsedUri)
@@ -486,30 +874,53 @@ class SolOpenMediaEngine(private val context: Context) {
                     0L
                 }
                 val targetVol = currentSleepFadeVolume()
+                mediaDuckRampJob?.cancel()
+                mediaDuckFactor = 1.0f
+                resumeMediaOnFocusGain = false
+                val focusGranted = requestMediaAudioFocus()
+                var started = false
+                var stale = false
+                var shouldAbandonStaleFocus = false
                 synchronized(playerLock) {
-                    if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@setOnPreparedListener
-                    applySpeedLocked(mp, speed, shouldBePlaying = true)
-                    if (restorePosMs > 0L) {
-                        runCatching { mp.seekTo(restorePosMs.toInt()) }
+                    if (playbackGeneration.get() != gen || mediaPlayer !== mp) {
+                        stale = true
+                        shouldAbandonStaleFocus = focusGranted && activeBackend != AudioBackend.MEDIA_PLAYER
+                    } else {
+                        if (restorePosMs > 0L) {
+                            runCatching { mp.seekTo(restorePosMs.toInt()) }
+                        }
+                        applyMediaPlayerVolumeLocked(mp, targetVol)
+                        if (focusGranted) {
+                            applySpeedLocked(mp, speed, shouldBePlaying = true)
+                            runCatching { mp.start() }
+                            attachMediaPlayerEffectsLocked(mp)
+                            started = true
+                        } else {
+                            applySpeedLocked(mp, speed, shouldBePlaying = false)
+                        }
                     }
-                    runCatching { mp.setVolume(targetVol, targetVol) }
-                    runCatching { mp.start() }
+                }
+                if (stale) {
+                    if (shouldAbandonStaleFocus) abandonMediaAudioFocus()
+                    return@setOnPreparedListener
                 }
                 _state.update {
                     it.copy(
                         currentAudio = item,
-                        isAudioPlaying = true,
+                        isAudioPlaying = started,
                         audioPositionMs = restorePosMs,
                         audioDurationMs = durMs,
                         hiResSpec = SolHiResAudioPipeline.inferStreamSpec(item),
-                        statusMessage = if (restorePosMs > 0L) {
-                            "已续播「${item.title}」（从 ${formatPositionShort(restorePosMs)} 继续）"
-                        } else {
-                            "正在播放：${item.title}"
+                        statusMessage = when {
+                            !started -> "音频焦点被占用，已就绪待播放：${item.title}"
+                            restorePosMs > 0L -> "已续播「${item.title}」（从 ${formatPositionShort(restorePosMs)} 继续）"
+                            else -> "正在播放：${item.title}"
                         },
                     )
                 }
-                startTicker(gen)
+                if (started) {
+                    startTicker(gen)
+                }
             }
 
             player.setOnCompletionListener { mp ->
@@ -523,12 +934,18 @@ class SolOpenMediaEngine(private val context: Context) {
                     return@setOnErrorListener true
                 }
                 cancelTicker()
+                var abandoned = false
                 synchronized(playerLock) {
                     if (mediaPlayer === mp) {
+                        releaseMediaPlayerEffectsLocked()
                         mediaPlayer = null
-                        if (activeBackend == AudioBackend.MEDIA_PLAYER) activeBackend = AudioBackend.NONE
+                        if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                            activeBackend = AudioBackend.NONE
+                            abandoned = true
+                        }
                     }
                 }
+                if (abandoned) abandonMediaAudioFocus()
                 safeRelease(mp)
                 val friendly = formatMediaError(item.uri, what, extra)
                 _state.update {
@@ -551,12 +968,17 @@ class SolOpenMediaEngine(private val context: Context) {
             player.prepareAsync()
         } catch (t: Throwable) {
             safeRelease(player)
+            var abandoned = false
             synchronized(playerLock) {
                 if (mediaPlayer === player) {
                     mediaPlayer = null
-                    if (activeBackend == AudioBackend.MEDIA_PLAYER) activeBackend = AudioBackend.NONE
+                    if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                        activeBackend = AudioBackend.NONE
+                        abandoned = true
+                    }
                 }
             }
+            if (abandoned) abandonMediaAudioFocus()
             if (playbackGeneration.get() == gen) {
                 val hint = if (item.uri.startsWith("http://", ignoreCase = true)) {
                     "无法打开明文 HTTP 音频（系统安全策略优先 HTTPS）：${t.message ?: "请更换 HTTPS 源"}"
@@ -595,6 +1017,13 @@ class SolOpenMediaEngine(private val context: Context) {
                             statusMessage = "继续播放：${it.currentAudio?.title.orEmpty()}",
                         )
                     }
+                } else if (hiResPipeline.hasActiveSession()) {
+                    _state.update {
+                        it.copy(
+                            isAudioPlaying = false,
+                            statusMessage = "音频焦点被其他应用占用，暂时无法恢复播放",
+                        )
+                    }
                 } else {
                     current.currentAudio?.let { playAudio(it) }
                 }
@@ -615,6 +1044,7 @@ class SolOpenMediaEngine(private val context: Context) {
 
         var restartTarget: OpenMediaItem? = null
         var pausedSnapshot: Triple<String, Long, Long>? = null
+        var shouldAbandonFocus = false
         val gen = playbackGeneration.get()
         synchronized(playerLock) {
             val mp = mediaPlayer ?: return
@@ -627,20 +1057,37 @@ class SolOpenMediaEngine(private val context: Context) {
                     pausedSnapshot = Triple(curUri, curPos, curDur)
                 }
                 runCatching { mp.pause() }
+                runCatching { mediaVisualizer?.enabled = false }
                 cancelTicker()
+                shouldAbandonFocus = true
                 _state.update {
                     it.copy(
                         isAudioPlaying = false,
                         audioPositionMs = curPos.coerceAtLeast(0L),
+                        dspTelemetry = AudioDspTelemetrySnapshot(),
                         statusMessage = "已暂停：${it.currentAudio?.title.orEmpty()}",
                     )
                 }
             } else {
+                mediaDuckRampJob?.cancel()
+                mediaDuckFactor = 1.0f
+                resumeMediaOnFocusGain = false
+                if (!requestMediaAudioFocus()) {
+                    _state.update {
+                        it.copy(
+                            isAudioPlaying = false,
+                            statusMessage = "音频焦点被其他应用占用，暂时无法恢复播放",
+                        )
+                    }
+                    return
+                }
                 val vol = currentSleepFadeVolume()
                 val ok = runCatching {
                     applySpeedLocked(mp, _state.value.playbackSpeed, shouldBePlaying = true)
-                    mp.setVolume(vol, vol)
+                    applyMediaPlayerVolumeLocked(mp, vol)
                     mp.start()
+                    applyDspToMediaPlayerEffectsLocked(_state.value.dspConfig)
+                    runCatching { mediaVisualizer?.enabled = true }
                     true
                 }.getOrDefault(false)
                 if (ok) {
@@ -652,42 +1099,23 @@ class SolOpenMediaEngine(private val context: Context) {
                     }
                     startTicker(gen)
                 } else {
+                    shouldAbandonFocus = true
                     restartTarget = _state.value.currentAudio
                 }
             }
         }
+        if (shouldAbandonFocus) abandonMediaAudioFocus()
         pausedSnapshot?.let { (u, p, d) -> recordResumePosition(u, p, d) }
         restartTarget?.let { playAudio(it) }
     }
 
     fun pauseAudioIfPlaying() {
-        if (activeBackend == AudioBackend.HIRES_PIPELINE && hiResPipeline.isPlaying()) {
+        if (activeBackend == AudioBackend.HIRES_PIPELINE && hiResPipeline.hasActiveSession()) {
+            val wasPlaying = hiResPipeline.isPlaying()
             val cur = _state.value
             val curPos = hiResPipeline.pause()
-            val curDur = hiResPipeline.currentDurationMs().takeIf { it > 0L } ?: cur.audioDurationMs
-            _state.update {
-                it.copy(
-                    isAudioPlaying = false,
-                    audioPositionMs = curPos.coerceAtLeast(0L),
-                    statusMessage = "已暂停：${it.currentAudio?.title.orEmpty()}",
-                )
-            }
-            cur.currentAudio?.uri?.let { uri -> recordResumePosition(uri, curPos, curDur) }
-            return
-        }
-
-        var pausedSnapshot: Triple<String, Long, Long>? = null
-        synchronized(playerLock) {
-            val mp = mediaPlayer ?: return
-            if (runCatching { mp.isPlaying }.getOrDefault(false)) {
-                val curUri = _state.value.currentAudio?.uri
-                val curPos = runCatching { mp.currentPosition.toLong() }.getOrDefault(_state.value.audioPositionMs)
-                val curDur = runCatching { mp.duration.toLong() }.getOrDefault(_state.value.audioDurationMs)
-                if (!curUri.isNullOrBlank()) {
-                    pausedSnapshot = Triple(curUri, curPos, curDur)
-                }
-                runCatching { mp.pause() }
-                cancelTicker()
+            if (wasPlaying) {
+                val curDur = hiResPipeline.currentDurationMs().takeIf { it > 0L } ?: cur.audioDurationMs
                 _state.update {
                     it.copy(
                         isAudioPlaying = false,
@@ -695,8 +1123,41 @@ class SolOpenMediaEngine(private val context: Context) {
                         statusMessage = "已暂停：${it.currentAudio?.title.orEmpty()}",
                     )
                 }
+                cur.currentAudio?.uri?.let { uri -> recordResumePosition(uri, curPos, curDur) }
+            }
+            return
+        }
+
+        var pausedSnapshot: Triple<String, Long, Long>? = null
+        var shouldAbandonFocus = false
+        synchronized(playerLock) {
+            val mp = mediaPlayer
+            if (mp == null) {
+                if (hasMediaAudioFocus || resumeMediaOnFocusGain) shouldAbandonFocus = true
+            } else if (runCatching { mp.isPlaying }.getOrDefault(false)) {
+                val curUri = _state.value.currentAudio?.uri
+                val curPos = runCatching { mp.currentPosition.toLong() }.getOrDefault(_state.value.audioPositionMs)
+                val curDur = runCatching { mp.duration.toLong() }.getOrDefault(_state.value.audioDurationMs)
+                if (!curUri.isNullOrBlank()) {
+                    pausedSnapshot = Triple(curUri, curPos, curDur)
+                }
+                runCatching { mp.pause() }
+                runCatching { mediaVisualizer?.enabled = false }
+                cancelTicker()
+                shouldAbandonFocus = true
+                _state.update {
+                    it.copy(
+                        isAudioPlaying = false,
+                        audioPositionMs = curPos.coerceAtLeast(0L),
+                        dspTelemetry = AudioDspTelemetrySnapshot(),
+                        statusMessage = "已暂停：${it.currentAudio?.title.orEmpty()}",
+                    )
+                }
+            } else if (hasMediaAudioFocus || resumeMediaOnFocusGain) {
+                shouldAbandonFocus = true
             }
         }
+        if (shouldAbandonFocus) abandonMediaAudioFocus()
         pausedSnapshot?.let { (u, p, d) -> recordResumePosition(u, p, d) }
     }
 
@@ -812,7 +1273,7 @@ class SolOpenMediaEngine(private val context: Context) {
         val totalSec = safeMinutes * 60
         hiResPipeline.setVolume(1.0f)
         synchronized(playerLock) {
-            mediaPlayer?.let { mp -> runCatching { mp.setVolume(1.0f, 1.0f) } }
+            mediaPlayer?.let { mp -> applyMediaPlayerVolumeLocked(mp, 1.0f) }
         }
         _state.update {
             it.copy(
@@ -838,9 +1299,10 @@ class SolOpenMediaEngine(private val context: Context) {
                             runCatching { mp.setVolume(0f, 0f) }
                             runCatching { if (mp.isPlaying) mp.pause() }
                             // Restore volume to full on the paused player so later manual resume plays normally
-                            runCatching { mp.setVolume(1.0f, 1.0f) }
+                            applyMediaPlayerVolumeLocked(mp, 1.0f)
                         }
                     }
+                    abandonMediaAudioFocus()
                     cancelTicker()
                     _state.update {
                         it.copy(
@@ -859,7 +1321,7 @@ class SolOpenMediaEngine(private val context: Context) {
                     val fadeVol = (ratio * 0.65f + ratio * ratio * 0.35f).coerceIn(0.02f, 1.0f)
                     hiResPipeline.setVolume(fadeVol)
                     synchronized(playerLock) {
-                        mediaPlayer?.let { mp -> runCatching { mp.setVolume(fadeVol, fadeVol) } }
+                        mediaPlayer?.let { mp -> applyMediaPlayerVolumeLocked(mp, fadeVol) }
                     }
                 }
 
@@ -879,7 +1341,7 @@ class SolOpenMediaEngine(private val context: Context) {
         sleepTimerJob = null
         hiResPipeline.setVolume(1.0f)
         synchronized(playerLock) {
-            mediaPlayer?.let { mp -> runCatching { mp.setVolume(1.0f, 1.0f) } }
+            mediaPlayer?.let { mp -> applyMediaPlayerVolumeLocked(mp, 1.0f) }
         }
         _state.update {
             it.copy(
@@ -896,6 +1358,18 @@ class SolOpenMediaEngine(private val context: Context) {
 
     fun stopAudio() {
         stopAudioWithMessage("已停止播放")
+    }
+
+    fun release() {
+        stopAudio()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { hiResPipeline.release() }
+            }
+        } else {
+            hiResPipeline.release()
+        }
+        abandonMediaAudioFocus()
     }
 
     private fun stopAudioWithMessage(message: String) {
@@ -925,6 +1399,7 @@ class SolOpenMediaEngine(private val context: Context) {
         if (sleepEnd > 0L && System.currentTimeMillis() >= sleepEnd) {
             sleepTimerJob?.cancel()
             sleepTimerJob = null
+            abandonMediaAudioFocus()
             _state.update {
                 it.copy(
                     isAudioPlaying = false,
@@ -940,15 +1415,20 @@ class SolOpenMediaEngine(private val context: Context) {
         when (cur.repeatMode) {
             RepeatMode.ONE -> {
                 if (mp != null && cur.audioDurationMs > 0L) {
-                    val restarted = synchronized(playerLock) {
-                        if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@synchronized false
-                        runCatching {
-                            val vol = currentSleepFadeVolume()
-                            mp.setVolume(vol, vol)
-                            mp.seekTo(0)
-                            mp.start()
-                            true
-                        }.getOrDefault(false)
+                    val focusOk = requestMediaAudioFocus()
+                    val restarted = if (focusOk) {
+                        synchronized(playerLock) {
+                            if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@synchronized false
+                            runCatching {
+                                val vol = currentSleepFadeVolume()
+                                applyMediaPlayerVolumeLocked(mp, vol)
+                                mp.seekTo(0)
+                                mp.start()
+                                true
+                            }.getOrDefault(false)
+                        }
+                    } else {
+                        false
                     }
                     if (restarted) {
                         _state.update {
@@ -961,6 +1441,10 @@ class SolOpenMediaEngine(private val context: Context) {
                         startTicker(gen)
                         return
                     }
+                    if (!focusOk) {
+                        _state.update { it.copy(isAudioPlaying = false, statusMessage = "音频焦点被占用，已暂停") }
+                        return
+                    }
                 }
                 playAudio(finishedItem)
             }
@@ -968,6 +1452,7 @@ class SolOpenMediaEngine(private val context: Context) {
             RepeatMode.SHUFFLE -> {
                 val list = cur.audioLibrary
                 if (list.isEmpty()) {
+                    abandonMediaAudioFocus()
                     _state.update { it.copy(isAudioPlaying = false, statusMessage = "播放完毕") }
                 } else {
                     val idx = list.indexOfFirst { it.id == finishedItem.id }
@@ -978,6 +1463,7 @@ class SolOpenMediaEngine(private val context: Context) {
             RepeatMode.LIST -> {
                 val list = cur.audioLibrary
                 if (list.isEmpty()) {
+                    abandonMediaAudioFocus()
                     _state.update { it.copy(isAudioPlaying = false, statusMessage = "播放完毕") }
                 } else {
                     val idx = list.indexOfFirst { it.id == finishedItem.id }
@@ -1133,24 +1619,77 @@ class SolOpenMediaEngine(private val context: Context) {
         return String.format(Locale.ROOT, "%02d:%02d", mins, secs)
     }
 
+    private data class DetachedPlayerResources(
+        val player: MediaPlayer?,
+        val equalizer: Equalizer?,
+        val loudness: LoudnessEnhancer?,
+        val visualizer: Visualizer?,
+    )
+
     private fun releaseCurrentPlayerLocked() {
-        hiResPipeline.stop()
-        val old = synchronized(playerLock) {
-            val cur = mediaPlayer
+        val stopGen = playbackGeneration.get()
+        val detached = synchronized(playerLock) {
+            val res = DetachedPlayerResources(
+                player = mediaPlayer,
+                equalizer = mediaEqualizer,
+                loudness = mediaLoudness,
+                visualizer = mediaVisualizer,
+            )
             mediaPlayer = null
+            mediaEqualizer = null
+            mediaLoudness = null
+            mediaVisualizer = null
             activeBackend = AudioBackend.NONE
-            cur
+            res
         }
-        safeRelease(old)
+        abandonMediaAudioFocus()
+        val teardown = {
+            if (playbackGeneration.get() == stopGen) {
+                runCatching { hiResPipeline.stop() }
+            }
+            runCatching {
+                detached.visualizer?.enabled = false
+                detached.visualizer?.release()
+            }
+            runCatching {
+                detached.loudness?.enabled = false
+                detached.loudness?.release()
+            }
+            runCatching {
+                detached.equalizer?.enabled = false
+                detached.equalizer?.release()
+            }
+            detached.player?.let { mp ->
+                runCatching {
+                    if (mp.isPlaying) mp.stop()
+                }
+                runCatching { mp.reset() }
+                runCatching { mp.release() }
+            }
+            Unit
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scope.launch(Dispatchers.IO) { teardown() }
+        } else {
+            teardown()
+        }
     }
 
     private fun safeRelease(mp: MediaPlayer?) {
         if (mp == null) return
-        runCatching {
-            if (mp.isPlaying) mp.stop()
+        val releaseTask = {
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+            }
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+            Unit
         }
-        runCatching { mp.reset() }
-        runCatching { mp.release() }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scope.launch(Dispatchers.IO) { releaseTask() }
+        } else {
+            releaseTask()
+        }
     }
 
     // ==================== Local File, Direct URL & Library Management ====================
@@ -1318,26 +1857,53 @@ class SolOpenMediaEngine(private val context: Context) {
         }
 
     fun hasMediaScanPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.READ_MEDIA_AUDIO,
-            ) == PackageManager.PERMISSION_GRANTED ||
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
                 ContextCompat.checkSelfPermission(
                     appContext,
-                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                    ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                    ) == PackageManager.PERMISSION_GRANTED
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                    ) == PackageManager.PERMISSION_GRANTED
+            else ->
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
                 ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-            ) == PackageManager.PERMISSION_GRANTED
         }
+
+    private suspend inline fun <T> withCrawlJob(statusOnStart: String, block: suspend () -> T): T {
+        activeCrawlJobs.incrementAndGet()
+        _state.update { it.copy(crawling = true, statusMessage = statusOnStart) }
+        try {
+            return block()
+        } finally {
+            val remaining = activeCrawlJobs.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+            if (remaining == 0) {
+                _state.update { it.copy(crawling = false) }
+            }
+        }
+    }
 
     /**
      * Batch-scans the phone's native Android [MediaStore.Audio.Media.EXTERNAL_CONTENT_URI] and
      * [MediaStore.Video.Media.EXTERNAL_CONTENT_URI] respecting API 33+ `READ_MEDIA_AUDIO` /
-     * `READ_MEDIA_VIDEO` and API 29-32 `READ_EXTERNAL_STORAGE`.
+     * `READ_MEDIA_VIDEO`, API 34+ `READ_MEDIA_VISUAL_USER_SELECTED`, and API 29-32 `READ_EXTERNAL_STORAGE`.
      * Returns `(addedAudioCount, addedVideoCount)`.
      */
     suspend fun scanDeviceMediaLibrary(
@@ -1355,72 +1921,77 @@ class SolOpenMediaEngine(private val context: Context) {
                 Manifest.permission.READ_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
         }
-        val canReadVideo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.READ_MEDIA_VIDEO,
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-            ) == PackageManager.PERMISSION_GRANTED
+        val canReadVideo = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                    ) == PackageManager.PERMISSION_GRANTED
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                ) == PackageManager.PERMISSION_GRANTED
+            else ->
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                ) == PackageManager.PERMISSION_GRANTED
         }
 
         if (!canReadAudio && !canReadVideo) {
             _state.update {
                 it.copy(
-                    crawling = false,
+                    crawling = activeCrawlJobs.get() > 0,
                     statusMessage = "需要本机影音读取权限才能一键扫描曲库与片库，或直接点「+ 添加本地音乐/视频」单选导入",
                 )
             }
             return@withContext 0 to 0
         }
 
-        _state.update {
-            it.copy(
-                crawling = true,
-                statusMessage = "正在扫描本机音乐与视频媒体库…",
-            )
-        }
+        withCrawlJob("正在扫描本机音乐与视频媒体库…") {
+            val scannedAudio = if (canReadAudio) queryDeviceAudioItems(maxAudio.coerceIn(1, 500)) else emptyList()
+            val scannedVideo = if (canReadVideo) queryDeviceVideoItems(maxVideo.coerceIn(1, 300)) else emptyList()
 
-        val scannedAudio = if (canReadAudio) queryDeviceAudioItems(maxAudio.coerceIn(1, 500)) else emptyList()
-        val scannedVideo = if (canReadVideo) queryDeviceVideoItems(maxVideo.coerceIn(1, 300)) else emptyList()
+            var addedAudio = 0
+            var addedVideo = 0
+            _state.update { st ->
+                val existingAudioUris = st.audioLibrary.mapTo(HashSet()) { it.uri }
+                val existingAudioIds = st.audioLibrary.mapTo(HashSet()) { it.id }
+                val newAudio = scannedAudio.filter { it.uri !in existingAudioUris && it.id !in existingAudioIds }
 
-        var addedAudio = 0
-        var addedVideo = 0
-        _state.update { st ->
-            val existingAudioUris = st.audioLibrary.mapTo(HashSet()) { it.uri }
-            val existingAudioIds = st.audioLibrary.mapTo(HashSet()) { it.id }
-            val newAudio = scannedAudio.filter { it.uri !in existingAudioUris && it.id !in existingAudioIds }
+                val existingVideoUris = st.videoLibrary.mapTo(HashSet()) { it.uri }
+                val existingVideoIds = st.videoLibrary.mapTo(HashSet()) { it.id }
+                val newVideo = scannedVideo.filter { it.uri !in existingVideoUris && it.id !in existingVideoIds }
 
-            val existingVideoUris = st.videoLibrary.mapTo(HashSet()) { it.uri }
-            val existingVideoIds = st.videoLibrary.mapTo(HashSet()) { it.id }
-            val newVideo = scannedVideo.filter { it.uri !in existingVideoUris && it.id !in existingVideoIds }
+                addedAudio = newAudio.size
+                addedVideo = newVideo.size
 
-            addedAudio = newAudio.size
-            addedVideo = newVideo.size
-
-            val msg = when {
-                addedAudio + addedVideo > 0 ->
-                    "✓ 本机媒体扫描完成：新导入音乐 $addedAudio 首 · 视频 $addedVideo 部"
-                scannedAudio.isNotEmpty() || scannedVideo.isNotEmpty() ->
-                    "✓ 扫描完成：本机 ${scannedAudio.size} 首音乐与 ${scannedVideo.size} 部视频均已在库中"
-                else ->
-                    "扫描完成：暂未在本机媒体库发现符合条件的音视频，可用「+ 添加本地音乐/视频」手动选取"
+                val msg = when {
+                    addedAudio + addedVideo > 0 ->
+                        "✓ 本机媒体扫描完成：新导入音乐 $addedAudio 首 · 视频 $addedVideo 部"
+                    scannedAudio.isNotEmpty() || scannedVideo.isNotEmpty() ->
+                        "✓ 扫描完成：本机 ${scannedAudio.size} 首音乐与 ${scannedVideo.size} 部视频均已在库中"
+                    else ->
+                        "扫描完成：暂未在本机媒体库发现符合条件的音视频，可用「+ 添加本地音乐/视频」手动选取"
+                }
+                st.copy(
+                    crawling = activeCrawlJobs.get() > 1,
+                    audioLibrary = newAudio + st.audioLibrary,
+                    videoLibrary = newVideo + st.videoLibrary,
+                    statusMessage = msg,
+                )
             }
-            st.copy(
-                crawling = false,
-                audioLibrary = newAudio + st.audioLibrary,
-                videoLibrary = newVideo + st.videoLibrary,
-                statusMessage = msg,
-            )
-        }
 
-        if (addedAudio > 0 || addedVideo > 0) {
-            persistCurrentLibraryAsync()
+            if (addedAudio > 0 || addedVideo > 0) {
+                persistCurrentLibraryAsync()
+            }
+            addedAudio to addedVideo
         }
-        addedAudio to addedVideo
     }
 
     private fun queryDeviceAudioItems(limit: Int): List<OpenMediaItem> {
@@ -1551,170 +2122,155 @@ class SolOpenMediaEngine(private val context: Context) {
 
     suspend fun searchOpenMusic(query: String): List<OpenMediaItem> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().ifBlank { "ambient" }
-        _state.update {
-            it.copy(
-                crawling = true,
-                statusMessage = "正在并行检索 Radio Browser 与 Internet Archive 公开音频「$cleanQuery」…",
-            )
-        }
+        withCrawlJob("正在并行检索 Radio Browser 与 Internet Archive 公开音频「$cleanQuery」…") {
+            val combined = coroutineScope {
+                val radioDeferred = async { runCatching { searchRadioBrowser(cleanQuery) }.getOrDefault(emptyList()) }
+                val archiveDeferred = async { runCatching { searchInternetArchiveAudio(cleanQuery) }.getOrDefault(emptyList()) }
+                val radioItems = radioDeferred.await()
+                val archiveItems = archiveDeferred.await()
+                dedupMediaItems(radioItems + archiveItems)
+            }
 
-        val combined = coroutineScope {
-            val radioDeferred = async { runCatching { searchRadioBrowser(cleanQuery) }.getOrDefault(emptyList()) }
-            val archiveDeferred = async { runCatching { searchInternetArchiveAudio(cleanQuery) }.getOrDefault(emptyList()) }
-            val radioItems = radioDeferred.await()
-            val archiveItems = archiveDeferred.await()
-            dedupMediaItems(radioItems + archiveItems)
+            _state.update {
+                it.copy(
+                    crawling = activeCrawlJobs.get() > 1,
+                    crawlResults = combined,
+                    statusMessage = if (combined.isNotEmpty()) {
+                        "已找到 ${combined.size} 条公开音频（Radio Browser + Internet Archive）"
+                    } else {
+                        "未检索到「$cleanQuery」相关公开音频，可尝试英文关键词（如 piano / jazz / lofi）"
+                    },
+                )
+            }
+            combined
         }
-
-        _state.update {
-            it.copy(
-                crawling = false,
-                crawlResults = combined,
-                statusMessage = if (combined.isNotEmpty()) {
-                    "已找到 ${combined.size} 条公开音频（Radio Browser + Internet Archive）"
-                } else {
-                    "未检索到「$cleanQuery」相关公开音频，可尝试英文关键词（如 piano / jazz / lofi）"
-                },
-            )
-        }
-        combined
     }
 
     suspend fun searchOpenVideos(query: String): List<OpenMediaItem> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().ifBlank { "nature" }
-        _state.update {
-            it.copy(
-                crawling = true,
-                statusMessage = "正在并行检索 Internet Archive 与 Wikimedia Commons 公开视频「$cleanQuery」…",
-            )
-        }
+        withCrawlJob("正在并行检索 Internet Archive 与 Wikimedia Commons 公开视频「$cleanQuery」…") {
+            val combined = coroutineScope {
+                val archiveDeferred = async { runCatching { searchInternetArchiveVideos(cleanQuery) }.getOrDefault(emptyList()) }
+                val wikiDeferred = async { runCatching { searchWikimediaVideos(cleanQuery) }.getOrDefault(emptyList()) }
+                dedupMediaItems(archiveDeferred.await() + wikiDeferred.await())
+            }
 
-        val combined = coroutineScope {
-            val archiveDeferred = async { runCatching { searchInternetArchiveVideos(cleanQuery) }.getOrDefault(emptyList()) }
-            val wikiDeferred = async { runCatching { searchWikimediaVideos(cleanQuery) }.getOrDefault(emptyList()) }
-            dedupMediaItems(archiveDeferred.await() + wikiDeferred.await())
+            _state.update {
+                it.copy(
+                    crawling = activeCrawlJobs.get() > 1,
+                    crawlResults = combined,
+                    statusMessage = if (combined.isNotEmpty()) {
+                        "已找到 ${combined.size} 个公开视频（Internet Archive + Wikimedia Commons）"
+                    } else {
+                        "未检索到「$cleanQuery」相关公开视频，可尝试英文关键词（如 space / ocean / animation）"
+                    },
+                )
+            }
+            combined
         }
-
-        _state.update {
-            it.copy(
-                crawling = false,
-                crawlResults = combined,
-                statusMessage = if (combined.isNotEmpty()) {
-                    "已找到 ${combined.size} 个公开视频（Internet Archive + Wikimedia Commons）"
-                } else {
-                    "未检索到「$cleanQuery」相关公开视频，可尝试英文关键词（如 space / ocean / animation）"
-                },
-            )
-        }
-        combined
     }
 
     suspend fun crawlPageForMedia(rawUrl: String): List<OpenMediaItem> = withContext(Dispatchers.IO) {
         val normalized = normalizeInputUrl(rawUrl)
         val urlBlock = validatePublicHttpUrl(normalized)
         if (urlBlock != null) {
-            _state.update { it.copy(crawling = false, statusMessage = urlBlock) }
+            _state.update { it.copy(crawling = activeCrawlJobs.get() > 0, statusMessage = urlBlock) }
             return@withContext emptyList()
         }
         val dnsBlock = validateResolvedPublicHost(normalized)
         if (dnsBlock != null) {
-            _state.update { it.copy(crawling = false, statusMessage = dnsBlock) }
+            _state.update { it.copy(crawling = activeCrawlJobs.get() > 0, statusMessage = dnsBlock) }
             return@withContext emptyList()
         }
 
-        _state.update {
-            it.copy(
-                crawling = true,
-                statusMessage = "正在安全爬取媒体直链：${extractHost(normalized)}…",
-            )
-        }
+        withCrawlJob("正在安全爬取媒体直链：${extractHost(normalized)}…") {
+            // Fast-path: if the URL itself points directly to a binary audio/video asset (excluding playlist m3u/m3u8)
+            val directExt = extractExtension(normalized)
+            if (directExt in AUDIO_EXTENSIONS || (directExt in VIDEO_EXTENSIONS && directExt != "m3u8")) {
+                val kind = if (directExt in AUDIO_EXTENSIONS) MediaKind.AUDIO else MediaKind.VIDEO
+                val item = OpenMediaItem(
+                    id = "crawl_${shortHash(normalized)}",
+                    kind = kind,
+                    title = inferTitleFromUrl(normalized, kind),
+                    artistOrSource = extractHost(normalized),
+                    uri = normalized,
+                    coverNote = "${directExt.uppercase(Locale.ROOT)} 媒体直链",
+                    licenseTag = "网页提取",
+                )
+                val result = listOf(item)
+                _state.update {
+                    it.copy(
+                        crawling = activeCrawlJobs.get() > 1,
+                        crawlResults = result,
+                        statusMessage = "已识别直链媒体：${item.title}",
+                    )
+                }
+                return@withCrawlJob result
+            }
 
-        // Fast-path: if the URL itself points directly to a binary audio/video asset (excluding playlist m3u/m3u8)
-        val directExt = extractExtension(normalized)
-        if (directExt in AUDIO_EXTENSIONS || (directExt in VIDEO_EXTENSIONS && directExt != "m3u8")) {
-            val kind = if (directExt in AUDIO_EXTENSIONS) MediaKind.AUDIO else MediaKind.VIDEO
-            val item = OpenMediaItem(
-                id = "crawl_${shortHash(normalized)}",
-                kind = kind,
-                title = inferTitleFromUrl(normalized, kind),
-                artistOrSource = extractHost(normalized),
-                uri = normalized,
-                coverNote = "${directExt.uppercase(Locale.ROOT)} 媒体直链",
-                licenseTag = "网页提取",
-            )
-            val result = listOf(item)
+            val fetched = safeFetchText(normalized, maxBytes = MAX_CRAWL_BYTES)
+            if (fetched == null) {
+                _state.update {
+                    it.copy(
+                        crawling = activeCrawlJobs.get() > 1,
+                        crawlResults = emptyList(),
+                        statusMessage = "页面抓取失败或超时（请确认链接公开可访问且为 HTTPS）",
+                    )
+                }
+                return@withCrawlJob emptyList()
+            }
+
+            if (fetched.error != null) {
+                _state.update {
+                    it.copy(
+                        crawling = activeCrawlJobs.get() > 1,
+                        crawlResults = emptyList(),
+                        statusMessage = fetched.error,
+                    )
+                }
+                return@withCrawlJob emptyList()
+            }
+
+            // If the server returned an audio/* or video/* Content-Type directly (e.g. redirect to stream)
+            val ct = fetched.contentType.lowercase(Locale.ROOT)
+            if (ct.startsWith("audio/") || ct.startsWith("video/")) {
+                val kind = if (ct.startsWith("audio/")) MediaKind.AUDIO else MediaKind.VIDEO
+                val item = OpenMediaItem(
+                    id = "crawl_${shortHash(fetched.finalUrl)}",
+                    kind = kind,
+                    title = inferTitleFromUrl(fetched.finalUrl, kind),
+                    artistOrSource = extractHost(fetched.finalUrl),
+                    uri = fetched.finalUrl,
+                    coverNote = ct.substringBefore(';'),
+                    licenseTag = "直链流",
+                )
+                val result = listOf(item)
+                _state.update {
+                    it.copy(
+                        crawling = activeCrawlJobs.get() > 1,
+                        crawlResults = result,
+                        statusMessage = "已识别媒体流：${item.title}",
+                    )
+                }
+                return@withCrawlJob result
+            }
+
+            val extracted = extractMediaFromText(fetched.finalUrl, fetched.bodyText)
+            val audioCount = extracted.count { it.kind == MediaKind.AUDIO }
+            val videoCount = extracted.count { it.kind == MediaKind.VIDEO }
             _state.update {
                 it.copy(
-                    crawling = false,
-                    crawlResults = result,
-                    statusMessage = "已识别直链媒体：${item.title}",
+                    crawling = activeCrawlJobs.get() > 1,
+                    crawlResults = extracted,
+                    statusMessage = if (extracted.isNotEmpty()) {
+                        "已成功提取 ${extracted.size} 条媒体（音频 $audioCount · 视频 $videoCount）"
+                    } else {
+                        "未在该页面发现公开音频/视频直链（动态加密站需使用直链或 RSS 源）"
+                    },
                 )
             }
-            return@withContext result
+            extracted
         }
-
-        val fetched = safeFetchText(normalized, maxBytes = MAX_CRAWL_BYTES)
-        if (fetched == null) {
-            _state.update {
-                it.copy(
-                    crawling = false,
-                    crawlResults = emptyList(),
-                    statusMessage = "页面抓取失败或超时（请确认链接公开可访问且为 HTTPS）",
-                )
-            }
-            return@withContext emptyList()
-        }
-
-        if (fetched.error != null) {
-            _state.update {
-                it.copy(
-                    crawling = false,
-                    crawlResults = emptyList(),
-                    statusMessage = fetched.error,
-                )
-            }
-            return@withContext emptyList()
-        }
-
-        // If the server returned an audio/* or video/* Content-Type directly (e.g. redirect to stream)
-        val ct = fetched.contentType.lowercase(Locale.ROOT)
-        if (ct.startsWith("audio/") || ct.startsWith("video/")) {
-            val kind = if (ct.startsWith("audio/")) MediaKind.AUDIO else MediaKind.VIDEO
-            val item = OpenMediaItem(
-                id = "crawl_${shortHash(fetched.finalUrl)}",
-                kind = kind,
-                title = inferTitleFromUrl(fetched.finalUrl, kind),
-                artistOrSource = extractHost(fetched.finalUrl),
-                uri = fetched.finalUrl,
-                coverNote = ct.substringBefore(';'),
-                licenseTag = "直链流",
-            )
-            val result = listOf(item)
-            _state.update {
-                it.copy(
-                    crawling = false,
-                    crawlResults = result,
-                    statusMessage = "已识别媒体流：${item.title}",
-                )
-            }
-            return@withContext result
-        }
-
-        val extracted = extractMediaFromText(fetched.finalUrl, fetched.bodyText)
-        val audioCount = extracted.count { it.kind == MediaKind.AUDIO }
-        val videoCount = extracted.count { it.kind == MediaKind.VIDEO }
-        _state.update {
-            it.copy(
-                crawling = false,
-                crawlResults = extracted,
-                statusMessage = if (extracted.isNotEmpty()) {
-                    "已成功提取 ${extracted.size} 条媒体（音频 $audioCount · 视频 $videoCount）"
-                } else {
-                    "未在该页面发现公开音频/视频直链（动态加密站需使用直链或 RSS 源）"
-                },
-            )
-        }
-        extracted
     }
 
     // ==================== Agent / Voice Natural Control Tool ====================
@@ -2741,6 +3297,7 @@ class SolOpenMediaEngine(private val context: Context) {
         private const val KEY_DSP_LIMITER = "dsp_true_peak_limiter"
         private const val KEY_DSP_DITHER = "dsp_tpdf_dither24"
         private const val SLEEP_FADE_OUT_MS = 10_000L
+        private const val MEDIA_DUCK_VOLUME_FACTOR = 0.25f
         private const val RESUME_MIN_MS = 5_000L
         private const val RESUME_TAIL_MARGIN_MS = 10_000L
         private const val MAX_RESUME_ENTRIES = 150

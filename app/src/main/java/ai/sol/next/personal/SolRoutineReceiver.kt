@@ -1,15 +1,13 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
 
 import ai.sol.next.R
 import ai.sol.next.SolNextApp
+import ai.sol.next.bg.SolBgTaskService
 import ai.sol.next.canvas.SolCanvasActivity
 import android.Manifest
 import android.app.KeyguardManager
@@ -22,7 +20,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Receives scheduled [SolRoutine] alarms (`exported="false"` in `AndroidManifest.xml`).
@@ -68,15 +76,20 @@ class SolRoutineReceiver : BroadcastReceiver() {
                 return
             }
 
-            // Re-arm next cycle FIRST so multi-year tasks NEVER break even if execution fails or process dies.
-            if (routine.repeatDaily || routine.intervalMinutes > 0 || routine.isGoalMode) {
+            // Re-arm next cycle FIRST for recurring/goal routines so multi-year tasks NEVER break even if execution
+            // fails or process dies. Only apply +60s grace to daily wall-clock routines so interval routines suffer
+            // ZERO cumulative drift!
+            // CRITICAL: NEVER disable one-shot routines before API-key & lockscreen checks pass — otherwise a
+            // one-shot routine firing while locked or unconfigured is permanently lost and cannot retry.
+            // One-shot routines are disabled only on verified completion via `markRan(..., disableIfOneShot = true)`.
+            val isRecurring = routine.repeatDaily || routine.intervalMinutes > 0 || routine.isGoalMode
+            if (isRecurring) {
+                val baseNow = System.currentTimeMillis()
                 SolRoutineScheduler.schedule(
                     app,
                     routine,
-                    nowMs = System.currentTimeMillis() + 60_000L,
+                    nowMs = if (routine.intervalMinutes > 0) baseNow else baseNow + 60_000L,
                 )
-            } else {
-                app.routineStore.toggle(routine.id, false)
             }
 
             val km = runCatching { app.getSystemService(KeyguardManager::class.java) }.getOrNull()
@@ -96,79 +109,207 @@ class SolRoutineReceiver : BroadcastReceiver() {
 
             val effectivePrompt = buildGoalEffectivePrompt(routine, triggeredByWatchdog)
 
-            // Multi-year lockscreen resilience: for headless research / creator-planning / review / GitHub / PC-bridge goals,
-            // run directly in an isolated unbounded parallel agent lane even while the phone is locked!
+            // Scoped Doze keep-alive WakeLock + FGS token so screen-off headless & background routines never get frozen!
+            val routineKeepAliveToken = "rt_${routine.id}"
+            val wakeLock = runCatching {
+                app.getSystemService(PowerManager::class.java)
+                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolNext:Routine_${routine.id.take(12)}")
+                    ?.apply {
+                        setReferenceCounted(false)
+                        acquire(15L * 60_000L)
+                    }
+            }.getOrNull()
+            fun releaseRoutineKeepAlive() {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+                runCatching { SolBgTaskService.stop(app, routineKeepAliveToken) }
+            }
+            fun handleTransientRetry(reason: String) {
+                val updated = app.routineStore.recordTransientFailure(routine.id, reason)
+                val retries = updated?.retryCount ?: (routine.retryCount + 1)
+                if (retries in 1..MAX_TRANSIENT_RETRIES && updated?.enabled == true) {
+                    val delayMs = RETRY_BACKOFF_MS.getOrElse(retries - 1) { RETRY_BACKOFF_MS.last() }
+                    SolRoutineScheduler.scheduleRetry(app, updated, delayMs)
+                }
+            }
+
+            // Multi-year lockscreen resilience: BOTH Goal Mode AND headless Schedule routines (research / summary /
+            // creator planning / GitHub / PC-bridge) execute directly while the phone is locked!
             val needsForegroundScreen = SCREEN_UI_REQUIRED_REGEX.containsMatchIn(routine.prompt)
             if (isLocked && !vdReady) {
-                if (routine.isGoalMode && !needsForegroundScreen) {
+                if (!needsForegroundScreen) {
+                    SolBgTaskService.start(app, routineKeepAliveToken, routine.title, "正在锁屏后台稳定执行定时任务…")
                     app.parallelTasks.launchConcurrentTask(
                         rawPrompt = effectivePrompt,
                         titleOverride = routine.title,
                     ) { ok, resultText ->
-                        if (ok) {
-                            val brief = resultText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120) ?: "后台自主推进完成"
-                            app.routineStore.markRan(routine.id, brief, disableIfOneShot = true)
-                            // Crystallize recurring multi-year learning into zero-bloat compiled skill!
-                            if (resultText.length >= 40) {
-                                runCatching {
-                                    app.knowledgeCompiler.addAndCompileKnowledge(
-                                        title = "长期目标沉淀 · ${routine.title.take(18)}",
-                                        rawContent = resultText.take(1_200),
-                                        explicitTriggersCsv = routine.title.take(16),
-                                    )
+                        try {
+                            if (ok) {
+                                val brief = resultText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120) ?: "后台自主推进完成"
+                                app.routineStore.markRan(routine.id, brief, disableIfOneShot = true)
+                                // Crystallize recurring multi-year learning into zero-bloat compiled skill!
+                                if (resultText.length >= 40) {
+                                    runCatching {
+                                        app.knowledgeCompiler.addAndCompileKnowledge(
+                                            title = "长期目标沉淀 · ${routine.title.take(18)}",
+                                            rawContent = resultText.take(1_200),
+                                            explicitTriggersCsv = routine.title.take(16),
+                                        )
+                                    }
                                 }
+                                postRoutineNotification(
+                                    app = app,
+                                    routine = routine,
+                                    body = "第 ${routine.completedRuns + 1} 轮已完成：$brief",
+                                    openSettings = false,
+                                    autoLaunchPrompt = false,
+                                )
+                            } else {
+                                handleTransientRetry(resultText.take(80))
                             }
-                            postRoutineNotification(
-                                app = app,
-                                routine = routine,
-                                body = "第 ${routine.completedRuns + 1} 轮已完成：$brief",
-                                openSettings = false,
-                                autoLaunchPrompt = false,
-                            )
-                        } else {
-                            app.routineStore.recordTransientFailure(routine.id, resultText.take(80))
+                        } finally {
+                            releaseRoutineKeepAlive()
                         }
                     }
                     return
                 }
+                releaseRoutineKeepAlive()
                 postRoutineNotification(
                     app = app,
                     routine = routine,
-                    body = "锁屏保护中 · 轻点立即执行：${routine.prompt.take(64)}",
+                    body = "锁屏保护中 · 解锁后将自动重试，或轻点立即执行：${routine.prompt.take(56)}",
                     openSettings = false,
                 )
-                app.routineStore.recordTransientFailure(routine.id, "锁屏保护 · 已发送一键执行提醒")
+                handleTransientRetry("锁屏保护 · 已发送提醒并安排自动重试")
                 return
             }
 
-            runCatching {
-                app.session.submitIntent(
-                    text = effectivePrompt,
-                    speakReply = false,
-                    cancelRunning = false,
-                )
-                app.routineStore.markRan(
-                    id = routine.id,
-                    summary = when {
-                        triggeredByWatchdog -> "自愈守护已补跑推进本轮"
-                        vdReady -> "已在后台虚拟屏触发执行"
-                        else -> "已按时触发执行"
-                    },
-                    disableIfOneShot = true,
-                )
-                if (!app.session.appInForeground.value) {
-                    postRoutineNotification(
-                        app = app,
-                        routine = routine,
-                        body = if (vdReady) "已在后台虚拟屏开始执行，轻点查看实时进度" else "已开始执行，轻点查看进度",
-                        openSettings = false,
-                        autoLaunchPrompt = false,
-                    )
+            // Verified Outcome-Driven Execution: NEVER markRan() before execution completes!
+            // Subscribe to `app.session.turnOutcomes` and AWAIT `watcherReady` BEFORE calling `submitIntent`,
+            // AND pass `conversationalCallback` so full-queue rejections or synchronous fast paths resolve
+            // immediately instead of hanging for 14 minutes with a held WakeLock.
+            app.appScope.launch(Dispatchers.Default) {
+                val assignedTurnId = AtomicReference<String?>(null)
+                val watcherReady = CompletableDeferred<Unit>()
+                val callbackResult = CompletableDeferred<Pair<String, String?>>()
+                val resolvedOutcome = CompletableDeferred<RoutineResolvedOutcome>()
+
+                val outcomeCollectorJob = launch(Dispatchers.Default) {
+                    val out = app.session.turnOutcomes
+                        .onSubscription { watcherReady.complete(Unit) }
+                        .firstOrNull { candidate ->
+                            val tid = assignedTurnId.get()
+                            tid != null && candidate.turnId == tid
+                        }
+                    if (out != null) {
+                        resolvedOutcome.complete(
+                            RoutineResolvedOutcome(
+                                verified = out.verified && out.error == null,
+                                reply = out.reply,
+                                error = out.error,
+                            ),
+                        )
+                    }
                 }
-            }.onFailure { err ->
-                app.routineStore.recordTransientFailure(routine.id, "触发波动：${err.message?.take(48) ?: "已待下轮重试"}")
+
+                val callbackBridgeJob = launch(Dispatchers.Default) {
+                    val (reply, err) = callbackResult.await()
+                    if (assignedTurnId.get() != null) {
+                        // Allow primary turnOutcomes collector a brief window to deliver verified flag.
+                        delay(600L)
+                    }
+                    if (!resolvedOutcome.isCompleted) {
+                        val ok = err == null && reply.isNotBlank()
+                        resolvedOutcome.complete(
+                            RoutineResolvedOutcome(
+                                verified = ok,
+                                reply = reply,
+                                error = err ?: if (!ok) "执行未返回有效结果" else null,
+                            ),
+                        )
+                    }
+                }
+
+                try {
+                    // Wait until turnOutcomes collector is actually subscribed BEFORE submitting intent.
+                    withTimeoutOrNull(2_000L) { watcherReady.await() }
+
+                    try {
+                        app.session.submitIntent(
+                            text = effectivePrompt,
+                            speakReply = false,
+                            cancelRunning = false,
+                            onTurnAssigned = { tid -> assignedTurnId.set(tid) },
+                            conversationalCallback = { reply, err ->
+                                callbackResult.complete(reply to err)
+                            },
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        handleTransientRetry("触发波动：${err.message?.take(48) ?: "已待自动重试"}")
+                        return@launch
+                    }
+
+                    val rejectedBeforeStart = assignedTurnId.get() == null && callbackResult.isCompleted
+                    if (!rejectedBeforeStart && !app.session.appInForeground.value) {
+                        postRoutineNotification(
+                            app = app,
+                            routine = routine,
+                            body = if (vdReady) "已在后台虚拟屏开始执行，轻点查看实时进度" else "已开始执行，轻点查看进度",
+                            openSettings = false,
+                            autoLaunchPrompt = false,
+                        )
+                    }
+
+                    val outcome = withTimeoutOrNull(14L * 60_000L) {
+                        resolvedOutcome.await()
+                    }
+                    if (outcome != null && outcome.verified && outcome.error == null) {
+                        val realBrief = outcome.reply.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
+                            ?: if (triggeredByWatchdog) "自愈守护补跑完成" else "已按时高质量完成"
+                        app.routineStore.markRan(routine.id, realBrief, disableIfOneShot = true)
+                        if (outcome.reply.length >= 40) {
+                            runCatching {
+                                app.knowledgeCompiler.addAndCompileKnowledge(
+                                    title = "定时自动化沉淀 · ${routine.title.take(18)}",
+                                    rawContent = outcome.reply.take(1_200),
+                                    explicitTriggersCsv = routine.title.take(16),
+                                )
+                            }
+                        }
+                        if (!app.session.appInForeground.value) {
+                            postRoutineNotification(
+                                app = app,
+                                routine = routine,
+                                body = "✓ 已完成：$realBrief",
+                                openSettings = false,
+                                autoLaunchPrompt = false,
+                            )
+                        }
+                    } else {
+                        val failReason = outcome?.error?.take(96)
+                            ?: outcome?.reply?.take(96)?.ifBlank { null }
+                            ?: "执行超时或未核验完成，已自动安排重试"
+                        handleTransientRetry(failReason)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } finally {
+                    outcomeCollectorJob.cancel()
+                    callbackBridgeJob.cancel()
+                    releaseRoutineKeepAlive()
+                }
             }
         }
+
+        private data class RoutineResolvedOutcome(
+            val verified: Boolean,
+            val reply: String,
+            val error: String?,
+        )
+
+        private const val MAX_TRANSIENT_RETRIES = 3
+        private val RETRY_BACKOFF_MS = longArrayOf(5L * 60_000L, 15L * 60_000L, 45L * 60_000L)
 
         private fun buildGoalEffectivePrompt(routine: SolRoutine, triggeredByWatchdog: Boolean): String {
             if (!routine.isGoalMode) return routine.prompt
@@ -214,6 +355,7 @@ class SolRoutineReceiver : BroadcastReceiver() {
                     putExtra(SolCanvasActivity.EXTRA_OPEN_TAB, SolCanvasActivity.TAB_SETTINGS)
                 } else {
                     putExtra(SolCanvasActivity.EXTRA_OPEN_TAB, SolCanvasActivity.TAB_TASKS)
+                    putExtra(SolCanvasActivity.EXTRA_TASK_MODE, true)
                     if (autoLaunchPrompt) {
                         putExtra(SolCanvasActivity.EXTRA_INITIAL_INTENT, routine.prompt)
                     }

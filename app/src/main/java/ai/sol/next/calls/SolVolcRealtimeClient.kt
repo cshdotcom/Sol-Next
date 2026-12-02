@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.calls
@@ -564,7 +561,28 @@ class VolcRealtimeSession internal constructor(
                 interruptAudio()
                 publish(VolcRealtimeEvent.AssistantInterrupted)
             }
-            "failed", "incomplete" -> {
+            "incomplete" -> {
+                val details = response["status_details"] as? JsonObject
+                val reason = details?.string("reason").orEmpty()
+                if (!isRetiredResponse(id) && (lastResponseId == null || lastResponseId == id)) {
+                    when (reason) {
+                        "turn_detected", "interruption", "client_cancelled" -> {
+                            interruptAudio()
+                            publish(VolcRealtimeEvent.AssistantInterrupted)
+                        }
+                        else -> {
+                            // Non-fatal incomplete response (e.g. max_output_tokens, content_filter):
+                            // finish current turn audio cleanly without aborting the active call/voice session.
+                            if (audioActive && (id == null || id == audioId || audioId == null)) {
+                                audioActive = false
+                                audioId = null
+                                publish(VolcRealtimeEvent.AssistantAudioEnded)
+                            }
+                        }
+                    }
+                }
+            }
+            "failed" -> {
                 val details = response["status_details"] as? JsonObject
                 abort(VolcRealtimeException(OpenAiCallProtocol.errorKind(details?.get("error") as? JsonObject)))
             }

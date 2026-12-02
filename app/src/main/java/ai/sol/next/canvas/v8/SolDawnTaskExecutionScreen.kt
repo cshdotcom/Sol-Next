@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.v8
@@ -59,14 +56,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -227,6 +228,12 @@ fun SolDawnTaskExecutionScreen(
         activeTurn != null -> activeTurn.genUi
         selectedPersisted != null -> richGenUi[selectedPersisted.id]
         else -> liveTurn?.genUi ?: richGenUi[displayTurnId]
+    }
+    val displayMediaAttachments = when {
+        activeTurn != null -> activeTurn.mediaAttachments
+        selectedPersisted != null -> selectedPersisted.mediaAttachments
+        else -> liveTurn?.mediaAttachments?.takeIf { it.isNotEmpty() }
+            ?: latestPersisted?.mediaAttachments.orEmpty()
     }
     val displayTotalMs = when {
         activeTurn != null -> activeTurn.totalMs
@@ -612,8 +619,10 @@ fun SolDawnTaskExecutionScreen(
                         }
                     }
 
-                    // Card 1: Active Task Header + Progress Bar
+                    // Card 1: Active Task Header + Live 5-Stage Phase Stepper + Mid-Task Interactive Ask-User Card + Progress Bar
                     item(key = "task_summary_progress") {
+                        val activeAskPrompt by ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.collectAsState()
+                        val liveProg = activeTurn?.liveProgress
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Row(
                                 Modifier
@@ -645,6 +654,8 @@ fun SolDawnTaskExecutionScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val subLine = when {
+                                        isRunning && liveProg != null ->
+                                            "${liveProg.phaseLabel} (${liveProg.currentStepIndex}/${liveProg.totalStepsEstimate}) · ${liveProg.currentActionSummary.ifBlank { cleanStatusHint(activeTurn?.statusHint) }}"
                                         isRunning -> cleanStatusHint(activeTurn?.statusHint)
                                         isStopped -> "已手动停止 · 可随时重新执行"
                                         displayTotalMs != null && displayTotalMs > 0 ->
@@ -662,7 +673,8 @@ fun SolDawnTaskExecutionScreen(
 
                                 val i18nTask = ai.sol.next.i18n.LocalSolStrings.current
                                 val (badgeLabel, badgeBg, badgeFg) = when {
-                                    isRunning -> Triple(i18nTask.statusRunning, DawnRoyalBlueSoft, DawnRoyalBlue)
+                                    activeAskPrompt != null -> Triple("等你回复", DawnAmberSoft, DawnAmber)
+                                    isRunning -> Triple(liveProg?.phaseLabel ?: i18nTask.statusRunning, DawnRoyalBlueSoft, DawnRoyalBlue)
                                     isStopped -> Triple(i18nTask.statusStopped, Color(0xFFEEF1F6), DawnInk2)
                                     !displayError.isNullOrBlank() -> Triple(i18nTask.statusPending, DawnAmberSoft, DawnAmber)
                                     isPartialReport -> Triple(i18nTask.statusPartial, DawnAmberSoft, DawnAmber)
@@ -679,6 +691,198 @@ fun SolDawnTaskExecutionScreen(
                                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                         color = badgeFg,
                                     )
+                                }
+                            }
+
+                            // Crisp 5-Stage Live Execution Phase Stepper (shows exact real-time stage at a glance!)
+                            if (isRunning || liveProg != null) {
+                                val phaseStages = listOf(
+                                    ai.sol.next.interaction.TaskPhase.UNDERSTANDING to "理解",
+                                    ai.sol.next.interaction.TaskPhase.NAVIGATING to "进入",
+                                    ai.sol.next.interaction.TaskPhase.OPERATING to "操控",
+                                    ai.sol.next.interaction.TaskPhase.VERIFYING to "核验",
+                                    ai.sol.next.interaction.TaskPhase.DONE to "完成",
+                                )
+                                val activeStageIdx = when (liveProg?.phase) {
+                                    ai.sol.next.interaction.TaskPhase.UNDERSTANDING,
+                                    ai.sol.next.interaction.TaskPhase.PLANNING -> 0
+                                    ai.sol.next.interaction.TaskPhase.NAVIGATING -> 1
+                                    ai.sol.next.interaction.TaskPhase.OPERATING,
+                                    ai.sol.next.interaction.TaskPhase.WAITING_USER -> 2
+                                    ai.sol.next.interaction.TaskPhase.VERIFYING,
+                                    ai.sol.next.interaction.TaskPhase.SUMMARIZING -> 3
+                                    ai.sol.next.interaction.TaskPhase.DONE -> 4
+                                    else -> if (isRunning) 2 else 4
+                                }
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(DawnCardBg)
+                                        .border(0.85.dp, DawnCardBorder, RoundedCornerShape(16.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    phaseStages.forEachIndexed { idx, (_, shortLabel) ->
+                                        val done = idx < activeStageIdx || (!isRunning && displayError.isNullOrBlank() && !isStopped)
+                                        val active = isRunning && idx == activeStageIdx
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .size(if (active) 9.dp else 7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            done -> DawnEmerald
+                                                            active -> DawnRoyalBlue
+                                                            else -> DawnCardBorder
+                                                        },
+                                                    ),
+                                            )
+                                            Text(
+                                                text = shortLabel,
+                                                style = SolType.Micro.copy(
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = if (active || done) FontWeight.SemiBold else FontWeight.Normal,
+                                                ),
+                                                color = when {
+                                                    active -> DawnRoyalBlue
+                                                    done -> DawnInk
+                                                    else -> DawnInk3
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline Mid-Task Human-in-the-Loop Interactive Ask-User Card
+                            val askPrompt = activeAskPrompt
+                            if (askPrompt != null) {
+                                var inlineReplyDraft by remember(askPrompt.id) { mutableStateOf("") }
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Color(0xFFFFFBF2))
+                                        .border(1.dp, Color(0xFFE5C98B), RoundedCornerShape(18.dp))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = if (askPrompt.needManualAction) "需要你配合操作 · 任务已安全保活" else "Sol 需要你的回复 · 回复后原地继续",
+                                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                            color = DawnAmber,
+                                        )
+                                        Text(
+                                            text = "支持通知栏直回",
+                                            style = SolType.Micro.copy(fontSize = 10.5.sp),
+                                            color = DawnInk3,
+                                        )
+                                    }
+                                    Text(
+                                        text = askPrompt.question,
+                                        style = SolType.BodyStrong.copy(fontSize = 14.5.sp, lineHeight = 20.sp),
+                                        color = DawnInk,
+                                    )
+                                    if (askPrompt.options.isNotEmpty()) {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            askPrompt.options.forEachIndexed { optIdx, opt ->
+                                                Box(
+                                                    Modifier
+                                                        .clip(SolShapes.Pill)
+                                                        .background(if (optIdx == 0) DawnRoyalBlue else Color.White)
+                                                        .border(
+                                                            0.85.dp,
+                                                            if (optIdx == 0) DawnRoyalBlue else DawnCardBorder,
+                                                            SolShapes.Pill,
+                                                        )
+                                                        .dawnPressable(
+                                                            onClick = {
+                                                                ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(
+                                                                    text = opt,
+                                                                    promptId = askPrompt.id,
+                                                                    source = "app",
+                                                                )
+                                                            },
+                                                            pressedScale = 0.95f,
+                                                        )
+                                                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = opt,
+                                                        style = SolType.Micro.copy(
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        ),
+                                                        color = if (optIdx == 0) Color.White else DawnInk,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (askPrompt.allowFreeText) {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            androidx.compose.material3.OutlinedTextField(
+                                                value = inlineReplyDraft,
+                                                onValueChange = { inlineReplyDraft = it },
+                                                modifier = Modifier.weight(1f),
+                                                singleLine = true,
+                                                placeholder = {
+                                                    Text(
+                                                        "输入补充说明或指定要求…",
+                                                        style = SolType.Caption.copy(fontSize = 13.sp),
+                                                        color = DawnInk3,
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(14.dp),
+                                            )
+                                            Box(
+                                                Modifier
+                                                    .clip(SolShapes.Pill)
+                                                    .background(if (inlineReplyDraft.isNotBlank()) DawnRoyalBlue else DawnCardBorder)
+                                                    .dawnPressable(
+                                                        onClick = {
+                                                            val trimmed = inlineReplyDraft.trim()
+                                                            if (trimmed.isNotEmpty()) {
+                                                                ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(
+                                                                    text = trimmed,
+                                                                    promptId = askPrompt.id,
+                                                                    source = "app",
+                                                                )
+                                                                inlineReplyDraft = ""
+                                                            }
+                                                        },
+                                                        pressedScale = 0.94f,
+                                                    )
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            ) {
+                                                Text(
+                                                    "回复",
+                                                    style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -872,6 +1076,41 @@ fun SolDawnTaskExecutionScreen(
                                                 ),
                                                 style = SolType.Body.copy(fontSize = 14.5.sp, lineHeight = 22.sp),
                                                 color = DawnInk,
+                                            )
+                                        }
+                                        if (displayMediaAttachments.isNotEmpty()) {
+                                            val ctx = LocalContext.current
+                                            val taskScope = rememberCoroutineScope()
+                                            val solApp = ctx.applicationContext as? ai.sol.next.SolNextApp
+                                            val mediaPal = ai.sol.next.canvas.orbit.rememberOrbitPalette(isDark = false)
+                                            ai.sol.next.canvas.orbit.OrbitInlineMediaGallery(
+                                                palette = mediaPal,
+                                                mediaList = displayMediaAttachments,
+                                                onPublishXiaohongshu = { att ->
+                                                    solApp?.session?.publishMediaAttachmentToPlatform(att, "xiaohongshu")
+                                                },
+                                                onPublishDouyin = { att ->
+                                                    solApp?.session?.publishMediaAttachmentToPlatform(att, "douyin")
+                                                },
+                                                onSaveToGallery = { att ->
+                                                    if (solApp != null) {
+                                                        taskScope.launch {
+                                                            val res = solApp.fileAssistant.saveEntryToPhoneGallery(att.fileId)
+                                                            android.widget.Toast.makeText(
+                                                                ctx,
+                                                                if (res.isSuccess) "✓ 已保存到手机相册" else "保存失败：${res.exceptionOrNull()?.message ?: "文件不存在"}",
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        }
+                                                    }
+                                                },
+                                                onShareSystem = { att ->
+                                                    if (solApp != null && att.fileId.isNotBlank()) {
+                                                        val (_, msg) = solApp.fileAssistant.shareEntry(att.fileId, targetApp = "", caption = att.prompt)
+                                                        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
+                                                modifier = Modifier.padding(top = 8.dp),
                                             )
                                         }
                                         if (!isRunning && displayReply.isNotBlank()) {

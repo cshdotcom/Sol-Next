@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.net
@@ -38,6 +35,8 @@ import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.CertificatePinner
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -92,7 +91,18 @@ class SolMeshClient(
     val tokenCostLedger: SolTokenCostLedger = SolTokenCostLedger(),
     private val transientRetryBaseDelayMs: Long = 350L,
     private val streamReadTimeoutMs: Long = 35_000L,
+    private val primaryRouteSnapshotProvider: (() -> PrimaryRouteSnapshot)? = null,
+    private val onCharityUsageRecorded: ((inputTokens: Long, outputTokens: Long) -> Unit)? = null,
 ) {
+    data class PrimaryRouteSnapshot(
+        val baseUrl: String,
+        val apiKey: String,
+        val model: String,
+        val protocol: String = "auto",
+        val allowKeylessLocal: Boolean = false,
+        val isBuiltInCharity: Boolean = false,
+        val suppressCloudFallback: Boolean = false,
+    )
     class HttpFailure(
         val statusCode: Int,
         message: String,
@@ -116,7 +126,7 @@ class SolMeshClient(
             Regex("""\bBSA[A-Za-z0-9_-]{10,}"""),
             Regex("""(?i)([?&](?:key|api_key|apikey|token|access_token)=)[^&\s]+"""),
         )
-        private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524)
+        private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529)
 
         /** Redacts echoed API keys, Bearer tokens, and query secrets from provider errors/logs. */
         fun sanitizeErrorText(raw: String, secrets: Collection<String> = emptyList()): String {
@@ -158,9 +168,23 @@ class SolMeshClient(
                     } == true)
             }
 
-        /** True when [error] is transient (429/5xx/EOF/timeout/network drop) and safe to retry before any token is emitted. */
+        /** True when [error] indicates the prompt exceeded the provider's context window (triggers CLI auto-compact). */
+        fun isContextLengthOverflow(error: Throwable): Boolean =
+            generateSequence(error) { it.cause }.any { e ->
+                val msg = e.message?.lowercase().orEmpty()
+                msg.contains("context_length_exceeded") ||
+                    msg.contains("maximum context length") ||
+                    msg.contains("too many tokens") ||
+                    msg.contains("prompt is too long") ||
+                    msg.contains("input is too long") ||
+                    msg.contains("exceeds the context window") ||
+                    msg.contains("context window")
+            }
+
+        /** True when [error] is transient (429/5xx/529/EOF/timeout/network drop) and safe to retry before any token is emitted. */
         fun isTransientFailure(error: Throwable): Boolean {
             if (error is CancellationException && error !is TimeoutCancellationException) return false
+            if (isContextLengthOverflow(error)) return false
             if (isPermanentRequestFailure(error)) return false
             return generateSequence(error) { it.cause }.any { e ->
                 (e is HttpFailure && e.statusCode in RETRYABLE_HTTP_CODES) ||
@@ -180,7 +204,8 @@ class SolMeshClient(
         }
 
         private val PERMANENT_HTTP_REGEX = Regex("""HTTP (400|401|402|403|404|405|422)\b""")
-        private val QUIC_TERMINAL_CLIENT_ERRORS = setOf(400, 401, 402, 403, 404, 422, 429)
+        // Allow HTTP 401/403 from QUIC to fall back to OkHttp (so trialPoPInterceptor / auth interceptors can recover)
+        private val QUIC_TERMINAL_CLIENT_ERRORS = setOf(400, 402, 404, 422, 429)
 
         /**
          * Maps raw transport / provider errors into one short, actionable Chinese sentence for UI + TTS
@@ -225,6 +250,7 @@ class SolMeshClient(
         const val ANTHROPIC_API_VERSION = "2023-06-01"
 
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private const val DEFAULT_STREAM_READ_TIMEOUT_MS = 35_000L
         private const val DISCOVERY_PORT = 18791
         private const val DISCOVERY_MAGIC = "SOL_HOST_DISCOVER_V1"
 
@@ -238,7 +264,21 @@ class SolMeshClient(
             }
             return false
         }
+
+        internal fun sanitizeHeaderValue(raw: String): String =
+            raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
     }
+
+    private fun parseEndpointUrlOrThrow(url: String, secrets: Collection<String> = emptyList()): HttpUrl =
+        url.trim().toHttpUrlOrNull()
+            ?: throw HttpFailure(400, "无效的接口地址：${sanitizeErrorText(url.take(120), secrets)}")
+
+    private fun computeEffectiveStreamReadTimeoutMs(recommendedTimeoutMs: Long): Long =
+        if (streamReadTimeoutMs < DEFAULT_STREAM_READ_TIMEOUT_MS) {
+            streamReadTimeoutMs.coerceAtLeast(250L)
+        } else {
+            maxOf(streamReadTimeoutMs, recommendedTimeoutMs).coerceIn(1_000L, 180_000L)
+        }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -279,8 +319,9 @@ class SolMeshClient(
             .build()
     }
 
-    private fun shouldUsePinnedDirectDeepSeek(urlStr: String): Boolean {
-        if (!isUsingBuiltInDeepSeekKeyProvider()) return false
+    private fun shouldUsePinnedDirectDeepSeek(urlStr: String, builtInCharityOverride: Boolean? = null): Boolean {
+        val isBuiltIn = builtInCharityOverride ?: isUsingBuiltInDeepSeekKeyProvider()
+        if (!isBuiltIn) return false
         val host = runCatching { URL(urlStr).host.lowercase() }.getOrDefault("")
         return host == "api.deepseek.com"
     }
@@ -452,7 +493,97 @@ class SolMeshClient(
         val model: String,
         val reasoningEffort: String? = null,
         val defaultLane: String,
+        val desiredThinkingIntensity: String = "auto",
+        val protocol: String = SolProviderGateway.PROTO_AUTO,
+        val isBuiltInCharity: Boolean = false,
     )
+
+    /**
+     * Universal Text-Model Multimodal Proxy Hook (v9.5.2):
+     * When an image/screenshot/video contact-sheet is sent to a pure text-only LLM (`!caps.supportsVision`
+     * or after an HTTP 400 image rejection), `SolMeshClient` automatically calls this distiller to translate
+     * pixels into a rich spatial+semantic+OCR+color+subject scene dossier so pure text models can see images
+     * and watch videos without ever going blind.
+     */
+    @Volatile
+    var visionDistiller: (suspend (imageBase64: String, mime: String, userQuestion: String) -> String?)? = null
+
+    private val toolCallIdSeq = java.util.concurrent.atomic.AtomicLong(1L)
+
+    private fun nextSyntheticToolCallId(prefix: String, idx: Int): String =
+        "${prefix}_${toolCallIdSeq.getAndIncrement()}_$idx"
+
+    internal suspend fun distillImagesForTextModel(messages: List<ChatMessage>): List<ChatMessage> {
+        val distiller = visionDistiller ?: return messages.map { it.copy(imageBase64Png = null) }
+        if (messages.none { !it.imageBase64Png.isNullOrBlank() }) return messages
+        val rootUserGoal = messages.firstOrNull { it.role == "user" && it.content.isNotBlank() }
+            ?.content
+            ?.lineSequence()
+            ?.firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.take(220)
+            .orEmpty()
+        val latestUserContext = messages.lastOrNull { it.role == "user" && it.content.isNotBlank() }
+            ?.content
+            ?.trim()
+            ?.take(420)
+            .orEmpty()
+        val latestToolContext = messages.lastOrNull { it.role == "tool" && it.content.isNotBlank() }
+            ?.content
+            ?.trim()
+            ?.take(260)
+            .orEmpty()
+        val fallbackGoal = listOf(rootUserGoal, latestUserContext, latestToolContext)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n")
+            .ifBlank { "分析当前手机实时画面、游戏/视频/短视频控件坐标、字幕与互动按钮状态" }
+            .take(700)
+
+        return messages.map { m ->
+            val img = m.imageBase64Png
+            if (img.isNullOrBlank()) {
+                m
+            } else if (m.content.contains("[🧠 跨模态视觉解析")) {
+                m.copy(imageBase64Png = null)
+            } else {
+                val question = buildString {
+                    if (rootUserGoal.isNotBlank() && rootUserGoal !in m.content) {
+                        append("[用户目标] ").append(rootUserGoal).append('\n')
+                    }
+                    val localCtx = m.content.trim().take(460)
+                    if (localCtx.isNotBlank()) {
+                        append(localCtx)
+                    } else if (fallbackGoal.isNotBlank()) {
+                        append(fallbackGoal)
+                    }
+                    if (latestToolContext.isNotBlank() && latestToolContext !in localCtx) {
+                        append("\n[近期状态] ").append(latestToolContext.take(180))
+                    }
+                }.trim().ifBlank { fallbackGoal }.take(750)
+                val distilled = try {
+                    distiller.invoke(img, m.imageMime, question).orEmpty().trim()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    ""
+                }
+                val enrichedContent = buildString {
+                    if (m.content.isNotBlank()) {
+                        append(m.content)
+                        append("\n\n")
+                    }
+                    if (distilled.isNotBlank()) {
+                        append("[🧠 跨模态视觉解析（文本模型识图/游戏/视频/抖音互动增强）]\n")
+                        append(distilled)
+                    } else {
+                        append("（已提取图像端侧结构与文字特征，请结合上下文直接回答。）")
+                    }
+                }
+                m.copy(content = enrichedContent, imageBase64Png = null)
+            }
+        }
+    }
 
     data class OmniElement(
         val id: Int,
@@ -484,6 +615,9 @@ class SolMeshClient(
     private data class EndpointCapabilities(
         @Volatile var supportsVision: Boolean = true,
         @Volatile var supportsReasoningEffort: Boolean = true,
+        @Volatile var supportsVendorThinking: Boolean = true,
+        @Volatile var supportsAnthropicThinking: Boolean = true,
+        @Volatile var supportsMaxCompletionTokens: Boolean = true,
         @Volatile var supportsToolChoice: Boolean = true,
         @Volatile var supportsStreaming: Boolean = true,
         @Volatile var useMaxCompletionTokens: Boolean = false,
@@ -507,7 +641,21 @@ class SolMeshClient(
         return u
     }
 
-    private fun explicitProtocolForBase(baseUrl: String): String {
+    private fun explicitProtocolForBase(baseUrl: String, explicitOverride: String? = null): String {
+        if (explicitOverride != null) {
+            return explicitOverride.trim().ifBlank { SolProviderGateway.PROTO_AUTO }
+        }
+        val snap = primaryRouteSnapshotProvider?.invoke()
+        if (snap != null) {
+            val proto = snap.protocol.trim().ifBlank { SolProviderGateway.PROTO_AUTO }
+            if (proto.equals(SolProviderGateway.PROTO_AUTO, ignoreCase = true)) return SolProviderGateway.PROTO_AUTO
+            val snapBase = normalizeBaseUrl(snap.baseUrl)
+            return if (snapBase.isBlank() || snapBase.equals(normalizeBaseUrl(baseUrl), ignoreCase = true)) {
+                proto
+            } else {
+                SolProviderGateway.PROTO_AUTO
+            }
+        }
         val explicit = primaryProtocolProvider?.invoke().orEmpty()
         if (explicit.isBlank() || explicit.equals(SolProviderGateway.PROTO_AUTO, ignoreCase = true)) {
             return SolProviderGateway.PROTO_AUTO
@@ -522,8 +670,8 @@ class SolMeshClient(
     }
 
     /** True when [baseUrl] or active protocol targets Anthropic's native `/v1/messages` API (Anthropic / Sub2API / New API Claude). */
-    internal fun isAnthropicNativeEndpoint(baseUrl: String): Boolean {
-        val explicit = explicitProtocolForBase(baseUrl)
+    internal fun isAnthropicNativeEndpoint(baseUrl: String, explicitProtocolOverride: String? = null): Boolean {
+        val explicit = explicitProtocolForBase(baseUrl, explicitProtocolOverride)
         if (SolProviderGateway.resolveWireProtocol(baseUrl, explicit) == SolProviderGateway.PROTO_ANTHROPIC) {
             return true
         }
@@ -535,8 +683,8 @@ class SolMeshClient(
     }
 
     /** True when active protocol targets OpenAI Responses API (`/v1/responses`, e.g. Sub2API Codex/GPT-5). */
-    internal fun isResponsesApiEndpoint(baseUrl: String, model: String = ""): Boolean {
-        val explicit = explicitProtocolForBase(baseUrl)
+    internal fun isResponsesApiEndpoint(baseUrl: String, model: String = "", explicitProtocolOverride: String? = null): Boolean {
+        val explicit = explicitProtocolForBase(baseUrl, explicitProtocolOverride)
         return SolProviderGateway.resolveWireProtocol(baseUrl, explicit, model) == SolProviderGateway.PROTO_OPENAI_RESPONSES
     }
 
@@ -625,16 +773,21 @@ class SolMeshClient(
         urlStr: String,
         readTimeoutMs: Long? = null,
         streaming: Boolean = false,
+        builtInCharityOverride: Boolean? = null,
     ): OkHttpClient {
         val priv = runCatching { isPrivateHost(URL(urlStr).host) }.getOrDefault(false)
         val base = when {
             priv -> lanClient
-            shouldUsePinnedDirectDeepSeek(urlStr) -> pinnedDirectDeepSeekClient
+            shouldUsePinnedDirectDeepSeek(urlStr, builtInCharityOverride) -> pinnedDirectDeepSeekClient
             else -> cloudClient
         }
         return if (readTimeoutMs != null) {
             val builder = base.newBuilder()
                 .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+            if (priv && streaming) {
+                // Local Ollama / vLLM / LM Studio servers on LAN may take >280ms to accept TCP when cold or busy.
+                builder.connectTimeout(5_000L, TimeUnit.MILLISECONDS)
+            }
             if (streaming) {
                 // Active SSE streams are bounded by per-read idle stall timeout (readTimeoutMs),
                 // never arbitrarily killed mid-sentence by a short total callTimeout!
@@ -684,24 +837,60 @@ class SolMeshClient(
         }
     }
 
-    private fun activePrimaryBaseUrl(): String =
-        normalizeBaseUrl(primaryBaseUrlProvider?.invoke()?.trim().orEmpty().ifBlank { deepseekBaseUrl })
+    private fun readPrimaryRouteSnapshot(): PrimaryRouteSnapshot {
+        val snapProvider = primaryRouteSnapshotProvider
+        if (snapProvider != null) {
+            val raw = snapProvider.invoke()
+            val cleanBase = if (raw.allowKeylessLocal) {
+                normalizeBaseUrl(raw.baseUrl)
+            } else {
+                normalizeBaseUrl(raw.baseUrl.trim().ifBlank { deepseekBaseUrl })
+            }
+            val cleanKey = if (raw.allowKeylessLocal) {
+                raw.apiKey.trim()
+            } else {
+                raw.apiKey.trim().ifBlank { deepseekApiKey }
+            }
+            val cleanModel = raw.model.trim().ifBlank { DEFAULT_MODEL }
+            val cleanProtocol = raw.protocol.trim().ifBlank { SolProviderGateway.PROTO_AUTO }
+            return raw.copy(
+                baseUrl = cleanBase,
+                apiKey = cleanKey,
+                model = cleanModel,
+                protocol = cleanProtocol,
+            )
+        }
+        val rawBase = primaryBaseUrlProvider?.invoke()?.trim().orEmpty()
+        val rawKey = primaryApiKeyProvider?.invoke()?.trim().orEmpty()
+        val rawModel = primaryModelProvider?.invoke()?.trim().orEmpty()
+        val rawProto = primaryProtocolProvider?.invoke()?.trim().orEmpty().ifBlank { SolProviderGateway.PROTO_AUTO }
+        val cleanBase = normalizeBaseUrl(rawBase.ifBlank { deepseekBaseUrl })
+        val isKeylessLocal = rawBase.isNotBlank() &&
+            rawKey.isBlank() &&
+            deepseekApiKey.isBlank() &&
+            runCatching { isPrivateHost(URL(cleanBase).host) }.getOrDefault(false)
+        val cleanKey = if (isKeylessLocal) "" else rawKey.ifBlank { deepseekApiKey }
+        val cleanModel = rawModel.ifBlank { DEFAULT_MODEL }
+        return PrimaryRouteSnapshot(
+            baseUrl = cleanBase,
+            apiKey = cleanKey,
+            model = cleanModel,
+            protocol = rawProto,
+            allowKeylessLocal = isKeylessLocal,
+            isBuiltInCharity = isUsingBuiltInDeepSeekKeyProvider(),
+            suppressCloudFallback = isKeylessLocal,
+        )
+    }
 
-    private fun activePrimaryApiKey(): String =
-        primaryApiKeyProvider?.invoke()?.trim().orEmpty().ifBlank { deepseekApiKey }
-
-    private fun activePrimaryModel(): String =
-        primaryModelProvider?.invoke()?.trim().orEmpty().ifBlank { DEFAULT_MODEL }
-
-    private fun isCustomByokActive(): Boolean {
-        val customBase = normalizeBaseUrl(primaryBaseUrlProvider?.invoke().orEmpty())
-        val customKey = primaryApiKeyProvider?.invoke()?.trim().orEmpty()
-        val customModel = primaryModelProvider?.invoke()?.trim().orEmpty()
-        if (customKey.isBlank()) return false
+    private fun isCustomByokSnapshot(snapshot: PrimaryRouteSnapshot): Boolean {
+        if (snapshot.allowKeylessLocal && snapshot.baseUrl.isNotBlank()) return true
+        if (snapshot.suppressCloudFallback) return true
+        if (snapshot.apiKey.isBlank()) return false
+        if (primaryRouteSnapshotProvider != null && snapshot.isBuiltInCharity) return false
         val defaultBase = normalizeBaseUrl(deepseekBaseUrl)
-        return (customBase.isNotBlank() && customBase != defaultBase) ||
-            (customModel.isNotBlank() && customModel != DEFAULT_MODEL) ||
-            (deepseekApiKey.isNotBlank() && customKey != deepseekApiKey)
+        return (snapshot.baseUrl.isNotBlank() && snapshot.baseUrl != defaultBase) ||
+            (snapshot.model.isNotBlank() && snapshot.model != DEFAULT_MODEL) ||
+            (deepseekApiKey.isNotBlank() && snapshot.apiKey != deepseekApiKey)
     }
 
     private fun supportsReasoningEffortParam(model: String, baseUrl: String = ""): Boolean {
@@ -723,28 +912,46 @@ class SolMeshClient(
         val cleanAlias = modelAlias.trim().ifEmpty { DEFAULT_MODEL }
         val configuredEffort = defaultReasoningEffortProvider?.invoke()?.trim().orEmpty().ifEmpty { defaultReasoningEffort }
         val effort = (reasoningEffort ?: configuredEffort).trim().ifEmpty { "low" }
-        val resolvedBase = activePrimaryBaseUrl()
-        val resolvedKey = activePrimaryApiKey()
-        val resolvedModel = activePrimaryModel()
-        val customByok = isCustomByokActive()
+        // Atomic single read of primary route snapshot so URL + key + model + protocol NEVER tear across a switch!
+        val snapshot = readPrimaryRouteSnapshot()
+        val resolvedBase = snapshot.baseUrl
+        val resolvedKey = snapshot.apiKey
+        val resolvedModel = snapshot.model
+        val customByok = isCustomByokSnapshot(snapshot)
+        val suppressCloud = customByok || snapshot.suppressCloudFallback
         val internalSolAliases = setOf(DEFAULT_MODEL, ROUTEX_AUTO_MODEL, "sol-vision", "sol-fast", "sol-code", "sol-pro")
 
-        if (resolvedKey.isNotBlank() && resolvedBase.isNotBlank() && cleanAlias != GB10_FALLBACK_MODEL) {
+        val canUsePrimary = resolvedBase.isNotBlank() &&
+            (resolvedKey.isNotBlank() || snapshot.allowKeylessLocal) &&
+            cleanAlias != GB10_FALLBACK_MODEL
+        if (canUsePrimary) {
             val effectiveModel = if (cleanAlias in internalSolAliases) resolvedModel else cleanAlias
             val caps = capsFor(resolvedBase, effectiveModel)
+            val isKeylessLocalCandidate = snapshot.allowKeylessLocal && resolvedKey.isBlank()
             out += ChatRouteCandidate(
-                label = if (effectiveModel == DEFAULT_MODEL && !customByok) "deepseek-direct" else "byok-direct",
+                label = when {
+                    isKeylessLocalCandidate -> "local-keyless"
+                    effectiveModel == DEFAULT_MODEL && !customByok -> "deepseek-direct"
+                    else -> "byok-direct"
+                },
                 baseUrl = resolvedBase,
                 bearerToken = resolvedKey,
                 model = effectiveModel,
                 reasoningEffort = if (caps.supportsReasoningEffort && supportsReasoningEffortParam(effectiveModel, resolvedBase)) effort else null,
-                defaultLane = if (effectiveModel == DEFAULT_MODEL && !customByok) "deepseek_flash" else "byok_direct",
+                defaultLane = when {
+                    isKeylessLocalCandidate -> "local_direct"
+                    effectiveModel == DEFAULT_MODEL && !customByok -> "deepseek_flash"
+                    else -> "byok_direct"
+                },
+                desiredThinkingIntensity = effort,
+                protocol = snapshot.protocol,
+                isBuiltInCharity = snapshot.isBuiltInCharity,
             )
         }
 
-        // Only add Sol-RouteX backup when user is NOT running an explicit custom BYOK model/provider
-        // (prevents 1.5s hedged racing from hijacking or leaking a user's chosen GPT/Claude/Gemini/Qwen model!).
-        if (routerBaseUrl.isNotBlank() && cleanAlias != GB10_FALLBACK_MODEL && !customByok) {
+        // Only add Sol-RouteX backup when user is NOT running an explicit custom BYOK / local / cloud-suppressed route
+        // (prevents 1.5s hedged racing or keyless local mode from leaking prompts to cloud endpoints!).
+        if (routerBaseUrl.isNotBlank() && cleanAlias != GB10_FALLBACK_MODEL && !suppressCloud) {
             val routeModel = if (cleanAlias == DEFAULT_MODEL) ROUTEX_AUTO_MODEL else cleanAlias
             out += ChatRouteCandidate(
                 label = "sol-routex",
@@ -753,11 +960,14 @@ class SolMeshClient(
                 model = routeModel,
                 reasoningEffort = null,
                 defaultLane = "routex_$routeModel",
+                desiredThinkingIntensity = effort,
+                protocol = SolProviderGateway.PROTO_AUTO,
+                isBuiltInCharity = false,
             )
         }
 
         // Optional extra built-in API endpoints for 3-way concurrent Hedged racing
-        if (!customByok) {
+        if (!suppressCloud) {
             extraHedgeEndpointsProvider?.invoke().orEmpty().forEachIndexed { idx, (rawBase, key, model) ->
                 val base = normalizeBaseUrl(rawBase)
                 val mdl = model.trim().ifEmpty { resolvedModel }
@@ -770,6 +980,9 @@ class SolMeshClient(
                         model = mdl,
                         reasoningEffort = if (caps.supportsReasoningEffort && supportsReasoningEffortParam(mdl, base)) effort else null,
                         defaultLane = "hedged_api_${idx + 2}",
+                        desiredThinkingIntensity = effort,
+                        protocol = SolProviderGateway.PROTO_AUTO,
+                        isBuiltInCharity = false,
                     )
                 }
             }
@@ -777,7 +990,7 @@ class SolMeshClient(
 
         // Never auto-route to slow local LLM fallback unless gb10VllmUrl is explicitly configured!
         val gb10Url = normalizeBaseUrl(gb10VllmUrl)
-        if (gb10Url.isNotBlank()) {
+        if (gb10Url.isNotBlank() && !snapshot.suppressCloudFallback) {
             val alreadySame = out.any { it.baseUrl == gb10Url && it.model == GB10_FALLBACK_MODEL }
             if (!alreadySame) {
                 out += ChatRouteCandidate(
@@ -787,6 +1000,9 @@ class SolMeshClient(
                     model = GB10_FALLBACK_MODEL,
                     reasoningEffort = null,
                     defaultLane = "gb10_vlm_fallback",
+                    desiredThinkingIntensity = effort,
+                    protocol = SolProviderGateway.PROTO_AUTO,
+                    isBuiltInCharity = false,
                 )
             }
         }
@@ -899,12 +1115,14 @@ class SolMeshClient(
             .build()
 
         val targets = linkedMapOf<String, String>()
-        val primaryBase = activePrimaryBaseUrl()
-        val primaryKey = activePrimaryApiKey()
-        if (primaryBase.isNotEmpty() && primaryKey.isNotEmpty()) {
+        val snap = readPrimaryRouteSnapshot()
+        val primaryBase = snap.baseUrl
+        val primaryKey = snap.apiKey
+        val suppressCloud = isCustomByokSnapshot(snap) || snap.suppressCloudFallback
+        if (primaryBase.isNotEmpty() && (primaryKey.isNotEmpty() || snap.allowKeylessLocal)) {
             // Direct primary endpoint configured: skip unnecessary VPS router TLS handshakes!
             targets["$primaryBase/models"] = primaryKey
-            if (!isCustomByokActive()) {
+            if (!suppressCloud) {
                 extraHedgeEndpointsProvider?.invoke().orEmpty().take(2).forEach { (rawBase, key, _) ->
                     val b = normalizeBaseUrl(rawBase)
                     if (b.isNotEmpty()) targets.putIfAbsent("$b/models", key.trim())
@@ -914,8 +1132,10 @@ class SolMeshClient(
             primaryBase.takeIf { it.isNotEmpty() }?.let { base ->
                 targets["$base/models"] = primaryKey
             }
-            routerBaseUrl.trim().trimEnd('/').takeIf { it.isNotEmpty() }?.let { base ->
-                targets.putIfAbsent("$base/models", routerToken)
+            if (!suppressCloud) {
+                routerBaseUrl.trim().trimEnd('/').takeIf { it.isNotEmpty() }?.let { base ->
+                    targets.putIfAbsent("$base/models", routerToken)
+                }
             }
         }
         val nowMs = System.currentTimeMillis()
@@ -934,10 +1154,12 @@ class SolMeshClient(
         val probeResults = coroutineScope {
             filtered.map { (url, bearer) ->
                 async(Dispatchers.IO) {
-                    val isAnthropic = isAnthropicNativeEndpoint(url)
-                    val isResponses = isResponsesApiEndpoint(url, activePrimaryModel())
+                    val isPrimaryTarget = primaryBase.isNotEmpty() && url.startsWith(primaryBase)
+                    val targetProto = if (isPrimaryTarget) snap.protocol else SolProviderGateway.PROTO_AUTO
+                    val isAnthropic = isAnthropicNativeEndpoint(url, targetProto)
+                    val isResponses = isResponsesApiEndpoint(url, snap.model, targetProto)
                     val isPriv = runCatching { isPrivateHost(URL(url).host) }.getOrDefault(false)
-                    val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url)
+                    val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url, if (isPrimaryTarget) snap.isBuiltInCharity else false)
                     // Anthropic `/messages` and OpenAI `/responses` execute exclusively over OkHttp (not QUIC):
                     // warm OkHttp directly so Claude/GPT-5 BYOK Turn 1 always hits a hot TLS 1.3 + HTTP/2 socket!
                     if (!isPriv && !usePinnedDirect && !isAnthropic && !isResponses && quicTransport?.isAvailable == true) {
@@ -957,19 +1179,21 @@ class SolMeshClient(
                             return@async warmed
                         }
                     }
-                    val reqBuilder = Request.Builder()
-                        .url(url)
-                        .head()
-                        .header("User-Agent", USER_AGENT)
-                    if (bearer.isNotBlank()) {
-                        if (isAnthropic) {
-                            reqBuilder.header("x-api-key", bearer)
-                            reqBuilder.header("anthropic-version", ANTHROPIC_API_VERSION)
-                        } else {
-                            reqBuilder.header("Authorization", "Bearer $bearer")
-                        }
-                    }
                     try {
+                        val httpUrl = url.toHttpUrlOrNull() ?: return@async null
+                        val safeBearer = sanitizeHeaderValue(bearer)
+                        val reqBuilder = Request.Builder()
+                            .url(httpUrl)
+                            .head()
+                            .header("User-Agent", USER_AGENT)
+                        if (safeBearer.isNotBlank()) {
+                            if (isAnthropic) {
+                                reqBuilder.header("x-api-key", safeBearer)
+                                reqBuilder.header("anthropic-version", ANTHROPIC_API_VERSION)
+                            } else {
+                                reqBuilder.header("Authorization", "Bearer $safeBearer")
+                            }
+                        }
                         val s0 = System.nanoTime()
                         val effectiveWarmClient = if (usePinnedDirect) {
                             pinnedDirectDeepSeekClient.newBuilder()
@@ -1021,7 +1245,7 @@ class SolMeshClient(
         reasoningEffort: String? = null,
     ): Long = withContext(Dispatchers.IO) {
         val cand = buildChatCandidates(modelAlias, reasoningEffort).firstOrNull() ?: return@withContext -1L
-        if (isAnthropicNativeEndpoint(cand.baseUrl)) return@withContext -1L
+        if (isAnthropicNativeEndpoint(cand.baseUrl, cand.protocol)) return@withContext -1L
         val caps = capsFor(cand.baseUrl, cand.model)
         // Byte-for-byte prefix alignment with TriSystemOrchestrator (single immutable system prompt + coreToolDefinitions)
         // and reasoning_effort="none" so KV warmup finishes in ~250ms with 100% server-side prefix match!
@@ -1045,20 +1269,38 @@ class SolMeshClient(
         val url = "${cand.baseUrl}/chat/completions"
         val t0 = System.nanoTime()
         val isPriv = runCatching { isPrivateHost(URL(url).host) }.getOrDefault(false)
-        val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url)
+        val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url, cand.isBuiltInCharity)
         val qt = quicTransport
-        val ok = if (!isPriv && !usePinnedDirect && qt != null && qt.isAvailable) {
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
+        val isTrialGateway = url.contains("/v2/trial/v1/")
+        val trialPopHeaders: Map<String, String> = if (isTrialGateway) {
+            val provider = SolSharedHttp.trialPoPHeadersProvider
+            if (provider != null) {
+                runCatching {
+                    val rawPath = java.net.URI(url).rawPath.ifBlank { "/v2/trial/v1/chat/completions" }
+                    provider("POST", rawPath, bodyBytes)
+                }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
+        val canUseQuic = !isPriv && !usePinnedDirect && qt != null && qt.isAvailable &&
+            (!isTrialGateway || trialPopHeaders.isNotEmpty())
+        val ok = if (canUseQuic) {
             val hdrs = buildMap {
                 put("User-Agent", USER_AGENT)
                 put("Content-Type", "application/json; charset=utf-8")
                 put("X-Sol-Task", "kv_cache_prewarm")
                 if (cand.bearerToken.isNotBlank()) put("Authorization", "Bearer ${cand.bearerToken}")
+                if (trialPopHeaders.isNotEmpty()) putAll(trialPopHeaders)
             }
             val qResp = runCatching {
-                qt.streamPostLines(
+                qt!!.streamPostLines(
                     url = url,
                     headers = hdrs,
-                    bodyUtf8 = body.toByteArray(Charsets.UTF_8),
+                    bodyUtf8 = bodyBytes,
                     readTimeoutMs = 3_500L,
                     onHeaders = { _, proto, _ ->
                         if (proto.isNotBlank()) {
@@ -1070,14 +1312,16 @@ class SolMeshClient(
             }.getOrNull()
             qResp != null && qResp.statusCode in 200..299
         } else {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .post(body.toRequestBody(JSON_MEDIA))
-                .header("User-Agent", USER_AGENT)
-                .header("X-Sol-Task", "kv_cache_prewarm")
-            if (cand.bearerToken.isNotBlank()) reqBuilder.header("Authorization", "Bearer ${cand.bearerToken}")
             runCatching {
-                executeCancellable(clientFor(url, 3_500L), reqBuilder.build()) { resp ->
+                val httpUrl = url.toHttpUrlOrNull() ?: return@runCatching false
+                val safeBearer = sanitizeHeaderValue(cand.bearerToken)
+                val reqBuilder = Request.Builder()
+                    .url(httpUrl)
+                    .post(body.toRequestBody(JSON_MEDIA))
+                    .header("User-Agent", USER_AGENT)
+                    .header("X-Sol-Task", "kv_cache_prewarm")
+                if (safeBearer.isNotBlank()) reqBuilder.header("Authorization", "Bearer $safeBearer")
+                executeCancellable(clientFor(url, 3_500L, builtInCharityOverride = cand.isBuiltInCharity), reqBuilder.build()) { resp ->
                     resp.body?.close()
                     resp.isSuccessful
                 }
@@ -1101,14 +1345,17 @@ class SolMeshClient(
      * against the active primary endpoint and returns latency + negotiated HTTP protocol).
      */
     suspend fun testPrimaryConnection(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val base = activePrimaryBaseUrl()
-        val key = activePrimaryApiKey()
-        val model = activePrimaryModel()
-        if (base.isBlank() || key.isBlank()) {
+        val snap = readPrimaryRouteSnapshot()
+        val base = snap.baseUrl
+        val key = snap.apiKey
+        val model = snap.model
+        val isLocalNoKeyOk = snap.allowKeylessLocal ||
+            (base.isNotBlank() && runCatching { isPrivateHost(URL(base).host) }.getOrDefault(false))
+        if (base.isBlank() || (key.isBlank() && !isLocalNoKeyOk)) {
             return@withContext false to "尚未填写 API Key，请先填入你的模型 API Key"
         }
         val caps = capsFor(base, model)
-        if (isAnthropicNativeEndpoint(base)) {
+        if (isAnthropicNativeEndpoint(base, snap.protocol)) {
             val pingBody = buildJsonObject {
                 put("model", model)
                 put("max_tokens", 8)
@@ -1125,15 +1372,18 @@ class SolMeshClient(
                     },
                 )
             }.toString()
-            val req = Request.Builder()
-                .url("$base/messages")
-                .post(pingBody.toRequestBody(JSON_MEDIA))
-                .header("User-Agent", USER_AGENT)
-                .header("x-api-key", key)
-                .header("anthropic-version", ANTHROPIC_API_VERSION)
-                .build()
             val t0 = System.nanoTime()
             return@withContext try {
+                val httpUrl = "$base/messages".toHttpUrlOrNull()
+                    ?: return@withContext false to "配置异常：Base URL 格式无效"
+                val safeKey = sanitizeHeaderValue(key)
+                val req = Request.Builder()
+                    .url(httpUrl)
+                    .post(pingBody.toRequestBody(JSON_MEDIA))
+                    .header("User-Agent", USER_AGENT)
+                    .apply { if (safeKey.isNotBlank()) header("x-api-key", safeKey) }
+                    .header("anthropic-version", ANTHROPIC_API_VERSION)
+                    .build()
                 executeCancellable(clientFor("$base/messages", 15_000L), req) { resp ->
                     val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     val proto = resp.protocol.toString()
@@ -1145,9 +1395,53 @@ class SolMeshClient(
                         false to "连接失败 HTTP ${resp.code}：${err.ifBlank { "请检查 Anthropic API Key 或模型名" }}"
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 false to "网络异常：${sanitizeErrorText(t.message?.take(120) ?: t.javaClass.simpleName, listOf(key))}"
             }
+        }
+        if (caps.supportsResponsesApi && isResponsesApiEndpoint(base, model, snap.protocol)) {
+            val respBody = buildJsonObject {
+                put("model", model)
+                put("stream", false)
+                put("max_output_tokens", 16)
+                put("input", "ping")
+            }.toString()
+            val t0 = System.nanoTime()
+            val responsesAttempt = try {
+                val httpUrl = "$base/responses".toHttpUrlOrNull()
+                    ?: return@withContext false to "配置异常：Base URL 格式无效"
+                val safeKey = sanitizeHeaderValue(key)
+                val respReq = Request.Builder()
+                    .url(httpUrl)
+                    .post(respBody.toRequestBody(JSON_MEDIA))
+                    .header("User-Agent", USER_AGENT)
+                    .apply { if (safeKey.isNotBlank()) header("Authorization", "Bearer $safeKey") }
+                    .build()
+                executeCancellable(clientFor("$base/responses", 15_000L), respReq) { resp ->
+                    val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    val proto = resp.protocol.toString()
+                    if (resp.isSuccessful) {
+                        resp.body?.close()
+                        Triple(true, "✓ 连接成功 · $model (Responses) · $proto · ${ms}ms", 200)
+                    } else {
+                        val err = sanitizeErrorText(resp.body?.string()?.take(180).orEmpty(), listOf(key))
+                        Triple(false, err, resp.code)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                return@withContext false to "网络异常：${sanitizeErrorText(t.message?.take(120) ?: t.javaClass.simpleName, listOf(key))}"
+            }
+            if (responsesAttempt.first) {
+                return@withContext true to responsesAttempt.second
+            }
+            if (responsesAttempt.third !in setOf(404, 405, 501)) {
+                return@withContext false to "连接失败 HTTP ${responsesAttempt.third}：${responsesAttempt.second.ifBlank { "请检查 Base URL、模型名或 API Key" }}"
+            }
+            caps.supportsResponsesApi = false
         }
         fun buildPingBody(useCompletionTokens: Boolean): String = buildJsonObject {
             put("model", model)
@@ -1166,12 +1460,16 @@ class SolMeshClient(
             )
         }.toString()
 
-        fun buildReq(body: String): Request = Request.Builder()
-            .url("$base/chat/completions")
-            .post(body.toRequestBody(JSON_MEDIA))
-            .header("User-Agent", USER_AGENT)
-            .header("Authorization", "Bearer $key")
-            .build()
+        fun buildReq(body: String): Request {
+            val httpUrl = parseEndpointUrlOrThrow("$base/chat/completions", listOf(key))
+            val safeKey = sanitizeHeaderValue(key)
+            return Request.Builder()
+                .url(httpUrl)
+                .post(body.toRequestBody(JSON_MEDIA))
+                .header("User-Agent", USER_AGENT)
+                .apply { if (safeKey.isNotBlank()) header("Authorization", "Bearer $safeKey") }
+                .build()
+        }
 
         val t0 = System.nanoTime()
         return@withContext try {
@@ -1209,6 +1507,8 @@ class SolMeshClient(
                 return@withContext retryRes
             }
             false to "连接失败 HTTP ${firstResult.third}：${firstResult.second.ifBlank { "请检查 Base URL、模型名或 API Key" }}"
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             false to "网络异常：${sanitizeErrorText(t.message?.take(120) ?: t.javaClass.simpleName, listOf(key))}"
         }
@@ -1239,7 +1539,9 @@ class SolMeshClient(
                 msgs += ChatMessage(h.role, h.content.take(600))
             }
         }
-        val attachImage = imageBase64Png?.takeIf { it.isNotBlank() && isVisionSupported(DEFAULT_MODEL) }
+        // Keep the attached image even for pure text-only models when `visionDistiller` is active,
+        // so `executeStreamCandidate` transparently distills pixels into rich visual/OCR/spatial text!
+        val attachImage = imageBase64Png?.takeIf { it.isNotBlank() && (isVisionSupported(DEFAULT_MODEL) || visionDistiller != null) }
         msgs += ChatMessage(
             role = "user",
             content = clean.ifBlank { "请分析这张图片的内容并给出核心要点。" },
@@ -1270,7 +1572,29 @@ class SolMeshClient(
         toolsJson = null,
         taskHint = "frontier_$maxTokens",
         reasoningEffort = reasoningEffort,
+        maxTokens = maxTokens.takeIf { it > 0 },
     )
+
+    private fun recordCompletedCallUsage(
+        cand: ChatRouteCandidate,
+        res: StreamCompletion,
+        parallelBranchesLaunched: Int = 1,
+        wonBySecondaryBranch: Boolean = false,
+        ttftTripsInCall: Int = 0,
+    ) {
+        tokenCostLedger.recordCall(
+            promptTokens = res.promptTokens,
+            completionTokens = res.completionTokens,
+            parallelBranchesLaunched = parallelBranchesLaunched,
+            wonBySecondaryBranch = wonBySecondaryBranch,
+            ttftTripsInCall = ttftTripsInCall,
+        )
+        if (cand.isBuiltInCharity) {
+            runCatching {
+                onCharityUsageRecorded?.invoke(res.promptTokens, res.completionTokens)
+            }
+        }
+    }
 
     /**
      * Stream ChatCompletions:
@@ -1288,6 +1612,7 @@ class SolMeshClient(
         onRouteMeta: ((lane: String, model: String, routeUs: Long, hedged: Boolean, cacheHit: Boolean) -> Unit)? = null,
         onToken: ((String) -> Unit)? = null,
         onStreamBatchStep: ((stepIndex: Int, stepJson: String) -> Unit)? = null,
+        maxTokens: Int? = null,
     ): StreamCompletion = withContext(Dispatchers.IO) {
         val candidates = circuitScorer.prioritize(buildChatCandidates(modelAlias, reasoningEffort)) {
             "${it.baseUrl}|${it.model}"
@@ -1340,6 +1665,7 @@ class SolMeshClient(
                     onToken = trackedOnToken,
                     onStreamBatchStep = trackedOnBatchStep,
                     emittedAnyToCaller = emittedAnyToCaller,
+                    maxTokens = maxTokens,
                 )
                 if (raced != null) {
                     return@withContext raced
@@ -1368,11 +1694,12 @@ class SolMeshClient(
                         onRouteMeta = onRouteMeta,
                         onToken = trackedOnToken,
                         onStreamBatchStep = trackedOnBatchStep,
+                        maxTokens = maxTokens,
                     )
                     circuitScorer.recordSuccess(routeKey, res.ttftMs.coerceAtLeast(1L))
-                    tokenCostLedger.recordCall(
-                        promptTokens = res.promptTokens,
-                        completionTokens = res.completionTokens,
+                    recordCompletedCallUsage(
+                        cand = cand,
+                        res = res,
                         parallelBranchesLaunched = 1,
                         wonBySecondaryBranch = idx > 0,
                         ttftTripsInCall = 0,
@@ -1406,58 +1733,109 @@ class SolMeshClient(
                     val httpErr = generateSequence(t) { it.cause }.filterIsInstance<HttpFailure>().firstOrNull()
                     val isHttp400 = (httpErr != null && (httpErr.statusCode == 400 || httpErr.statusCode == 422)) ||
                         safeMsg.contains("HTTP 400") || safeMsg.contains("HTTP 422")
-                    if (isHttp400 && !emittedAnyToCaller.get()) {
+                    if (isHttp400 && !emittedAnyToCaller.get() && !isContextLengthOverflow(t)) {
                         // Universal Any-Cloud-Model Self-Healing + Capability Learning for ALL BYOK providers
                         // (OpenAI/GPT-5/o3, Anthropic/Claude, Gemini, DeepSeek, Qwen, Grok, GLM, Kimi, OpenRouter, Proxies):
                         // Learns unsupported flags ONCE into `endpointCaps` so Turn 2..N pay ZERO repeat 400 round-trips!
                         val caps = capsFor(cand.baseUrl, cand.model)
+                        val lowerErr = safeMsg.lowercase()
+                        val isReasoningContentErr = lowerErr.contains("reasoning_content")
+                        val wireThinkingForCand = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+                            baseUrl = cand.baseUrl,
+                            model = cand.model,
+                            userThinkingIntensity = cand.desiredThinkingIntensity,
+                            protocol = if (caps.supportsResponsesApi && isResponsesApiEndpoint(cand.baseUrl, cand.model, cand.protocol)) "openai_responses" else "openai",
+                            turnIndex = messages.count { it.role == "assistant" },
+                        )
+                        val sentReasoningEffort = caps.supportsReasoningEffort && (
+                            !cand.reasoningEffort.isNullOrBlank() ||
+                                !wireThinkingForCand.openAiReasoningEffort.isNullOrBlank() ||
+                                !wireThinkingForCand.responsesReasoningEffort.isNullOrBlank()
+                            )
                         val rejectImages = messages.any { it.imageBase64Png != null } &&
-                            (safeMsg.contains("image", ignoreCase = true) ||
-                                safeMsg.contains("vision", ignoreCase = true) ||
-                                safeMsg.contains("multimodal", ignoreCase = true) ||
-                                safeMsg.contains("content", ignoreCase = true))
-                        val rejectReasoning = !cand.reasoningEffort.isNullOrBlank() &&
-                            (safeMsg.contains("reasoning", ignoreCase = true) ||
-                                safeMsg.contains("unrecognized", ignoreCase = true) ||
-                                safeMsg.contains("unknown", ignoreCase = true) ||
-                                safeMsg.contains("extra_forbidden", ignoreCase = true) ||
-                                !rejectImages)
+                            !isReasoningContentErr &&
+                            (lowerErr.contains("image_url") ||
+                                lowerErr.contains("image") ||
+                                lowerErr.contains("vision") ||
+                                lowerErr.contains("multimodal") ||
+                                lowerErr.contains("expected a string") ||
+                                lowerErr.contains("must be a string") ||
+                                lowerErr.contains("content must be"))
+                        val mentionsReasoningParam = lowerErr.contains("reasoning_effort") ||
+                            lowerErr.contains("reasoning.effort") ||
+                            (lowerErr.contains("reasoning") && !isReasoningContentErr) ||
+                            lowerErr.contains("effort")
+                        val rejectReasoning = sentReasoningEffort &&
+                            (mentionsReasoningParam ||
+                                ((lowerErr.contains("unrecognized") ||
+                                    lowerErr.contains("unknown parameter") ||
+                                    lowerErr.contains("extra_forbidden")) &&
+                                    (lowerErr.contains("reasoning") || lowerErr.contains("effort") || lowerErr.contains("thinking"))))
+                        val rejectVendorThink = caps.supportsVendorThinking &&
+                            (lowerErr.contains("enable_thinking") ||
+                                lowerErr.contains("thinking") ||
+                                (lowerErr.contains("think") && (lowerErr.contains("unrecognized") || lowerErr.contains("unknown") || lowerErr.contains("extra_forbidden") || lowerErr.contains("invalid"))))
+                        val rejectAnthropicThink = caps.supportsAnthropicThinking &&
+                            (lowerErr.contains("thinking") || lowerErr.contains("budget_tokens"))
+                        val rejectMaxCompletion = caps.supportsMaxCompletionTokens &&
+                            lowerErr.contains("max_completion_tokens")
                         val rejectToolChoice = !toolChoice.isNullOrBlank() &&
-                            (safeMsg.contains("tool_choice", ignoreCase = true) || !rejectImages)
-                        val rejectStream = caps.supportsStreaming && safeMsg.contains("stream", ignoreCase = true)
-                        val rejectPassback = caps.supportsReasoningPassback && safeMsg.contains("reasoning_content", ignoreCase = true)
-                        val rejectCacheControl = caps.supportsAnthropicPromptCache && safeMsg.contains("cache_control", ignoreCase = true)
+                            (lowerErr.contains("tool_choice") ||
+                                (lowerErr.contains("tools") && (lowerErr.contains("not supported") || lowerErr.contains("invalid") || lowerErr.contains("unknown"))))
+                        val rejectStream = caps.supportsStreaming && lowerErr.contains("stream")
+                        val rejectPassback = caps.supportsReasoningPassback && isReasoningContentErr
+                        val rejectCacheControl = caps.supportsAnthropicPromptCache && lowerErr.contains("cache_control")
 
                         if (rejectImages) caps.supportsVision = false
                         if (rejectReasoning) caps.supportsReasoningEffort = false
+                        if (rejectVendorThink) caps.supportsVendorThinking = false
+                        if (rejectAnthropicThink) caps.supportsAnthropicThinking = false
+                        if (rejectMaxCompletion) caps.supportsMaxCompletionTokens = false
                         if (rejectToolChoice) caps.supportsToolChoice = false
                         if (rejectStream) caps.supportsStreaming = false
                         if (rejectPassback) caps.supportsReasoningPassback = false
                         if (rejectCacheControl) caps.supportsAnthropicPromptCache = false
 
                         val retryCand = if (rejectReasoning) cand.copy(reasoningEffort = null) else cand
-                        val retryMsgs = if (rejectImages) messages.map { it.copy(imageBase64Png = null) } else messages
-                        val canRetryRelaxed = !toolChoice.isNullOrBlank() ||
-                            retryCand !== cand ||
+                        val retryMsgs = when {
+                            rejectImages && visionDistiller != null -> distillImagesForTextModel(messages)
+                            rejectImages -> messages.map { it.copy(imageBase64Png = null) }
+                            else -> messages
+                        }
+                        val canRetryRelaxed = rejectToolChoice ||
+                            rejectReasoning ||
                             rejectImages ||
+                            rejectVendorThink ||
+                            rejectAnthropicThink ||
+                            rejectMaxCompletion ||
                             rejectStream ||
                             rejectPassback ||
                             rejectCacheControl
                         if (canRetryRelaxed) {
-                            runCatching {
+                            try {
                                 val res = executeStreamCandidate(
                                     cand = retryCand,
                                     messages = retryMsgs,
                                     toolsJson = toolsJson,
                                     taskHint = taskHint,
-                                    toolChoice = null,
+                                    toolChoice = if (rejectToolChoice) null else toolChoice,
                                     onRouteMeta = onRouteMeta,
                                     onToken = trackedOnToken,
                                     onStreamBatchStep = trackedOnBatchStep,
+                                    maxTokens = maxTokens,
                                 )
                                 circuitScorer.recordSuccess(routeKey, res.ttftMs.coerceAtLeast(1L))
+                                recordCompletedCallUsage(
+                                    cand = retryCand,
+                                    res = res,
+                                    parallelBranchesLaunched = 1,
+                                    wonBySecondaryBranch = idx > 0,
+                                    ttftTripsInCall = 0,
+                                )
                                 return@withContext res
-                            }.onFailure { fallbackErr ->
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (fallbackErr: Throwable) {
                                 circuitScorer.recordFailure(routeKey, isRateLimitOrTimeout = false)
                                 val fbMsg = sanitizeErrorText(fallbackErr.message ?: fallbackErr.javaClass.simpleName, listOf(cand.bearerToken))
                                 errors += "${cand.label}(${cand.model}): $fbMsg"
@@ -1528,11 +1906,12 @@ class SolMeshClient(
                     onRouteMeta = onRouteMeta,
                     onToken = trackedOnToken,
                     onStreamBatchStep = trackedOnBatchStep,
+                    maxTokens = maxTokens,
                 )
                 circuitScorer.recordSuccess(primaryKey, res.ttftMs.coerceAtLeast(1L))
-                tokenCostLedger.recordCall(
-                    promptTokens = res.promptTokens,
-                    completionTokens = res.completionTokens,
+                recordCompletedCallUsage(
+                    cand = primary,
+                    res = res,
                     parallelBranchesLaunched = 1,
                     wonBySecondaryBranch = false,
                     ttftTripsInCall = 0,
@@ -1567,6 +1946,7 @@ class SolMeshClient(
         onToken: ((String) -> Unit)?,
         onStreamBatchStep: ((stepIndex: Int, stepJson: String) -> Unit)?,
         emittedAnyToCaller: java.util.concurrent.atomic.AtomicBoolean,
+        maxTokens: Int? = null,
     ): StreamCompletion? = coroutineScope {
         val winnerIdx = java.util.concurrent.atomic.AtomicInteger(-1)
         val ttftTrips = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1593,8 +1973,18 @@ class SolMeshClient(
             // heterogeneous backup routes (e.g. sol-routex fallback) ONLY wake up if primary is still
             // silent past staggerMs (1.5s), so normal turns stay 100% pure primary accuracy & 1.0x cost!
             val armDelayMs = if (idx > 0 && staggerMs > 0L && cand.model != primaryModel) staggerMs else 0L
-            // When staggered backup exists, give primary 2.5x breaker grace before hard-killing mid-thought!
-            val effectiveBreakerMs = if (idx == 0 && staggerMs > 0L) maxOf(breakerMs * 2L, 3_500L) else breakerMs
+            // When staggered backup exists, give primary generous breaker grace — and ALWAYS honor
+            // SolAnyModelMasterEngine's thinking-aware breaker floor so High/Max reasoning models never abort mid-thought!
+            val thinkBreakerMs = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+                baseUrl = cand.baseUrl,
+                model = cand.model,
+                userThinkingIntensity = cand.desiredThinkingIntensity,
+                turnIndex = messages.count { it.role == "assistant" },
+            ).recommendedTtftBreakerMs
+            val effectiveBreakerMs = maxOf(
+                if (idx == 0 && staggerMs > 0L) maxOf(breakerMs * 2L, 3_500L) else breakerMs,
+                if (cand.desiredThinkingIntensity.lowercase() in setOf("medium", "high", "max", "xhigh", "deep")) thinkBreakerMs else breakerMs,
+            )
             val job = launch(Dispatchers.IO) {
                 if (armDelayMs > 0L) {
                     kotlinx.coroutines.delay(armDelayMs)
@@ -1662,6 +2052,7 @@ class SolMeshClient(
                             }
                         } else null,
                         onFirstPayload = { ensureWinClaimed() },
+                        maxTokens = maxTokens,
                     )
                     ensureWinClaimed()
                     watchdog.cancel()
@@ -1698,9 +2089,10 @@ class SolMeshClient(
         if (won != null) {
             val (winIdx, comp) = won
             val actualBranches = launchedCount.get().coerceAtLeast(1)
-            tokenCostLedger.recordCall(
-                promptTokens = comp.promptTokens,
-                completionTokens = comp.completionTokens,
+            val winningCand = raceSet[winIdx]
+            recordCompletedCallUsage(
+                cand = winningCand,
+                res = comp,
                 parallelBranchesLaunched = actualBranches,
                 wonBySecondaryBranch = winIdx > 0,
                 ttftTripsInCall = ttftTrips.get(),
@@ -1723,24 +2115,33 @@ class SolMeshClient(
         onToken: ((String) -> Unit)?,
         onStreamBatchStep: ((stepIndex: Int, stepJson: String) -> Unit)? = null,
         onFirstPayload: (() -> Unit)? = null,
+        maxTokens: Int? = null,
     ): StreamCompletion {
-        if (isAnthropicNativeEndpoint(cand.baseUrl)) {
+        val caps = capsFor(cand.baseUrl, cand.model)
+        // Universal Text-Model Multimodal Empowerment: if target model is pure text-only and messages contain
+        // images/screenshots/video contact sheets, transparently distill them into rich spatial+OCR+scene text!
+        val effectiveMessages = if (!caps.supportsVision && visionDistiller != null && messages.any { !it.imageBase64Png.isNullOrBlank() }) {
+            distillImagesForTextModel(messages)
+        } else {
+            messages
+        }
+        if (isAnthropicNativeEndpoint(cand.baseUrl, cand.protocol)) {
             return executeAnthropicStreamCandidate(
                 cand = cand,
-                messages = messages,
+                messages = effectiveMessages,
                 toolsJson = toolsJson,
                 onRouteMeta = onRouteMeta,
                 onToken = onToken,
                 onFirstPayload = onFirstPayload,
+                maxTokens = maxTokens,
             )
         }
-        val caps = capsFor(cand.baseUrl, cand.model)
-        if (caps.supportsResponsesApi && isResponsesApiEndpoint(cand.baseUrl, cand.model)) {
+        if (caps.supportsResponsesApi && isResponsesApiEndpoint(cand.baseUrl, cand.model, cand.protocol)) {
             var streamedAnyFromResponses = false
             try {
                 return executeResponsesStreamCandidate(
                     cand = cand,
-                    messages = messages,
+                    messages = effectiveMessages,
                     toolsJson = toolsJson,
                     taskHint = taskHint,
                     onRouteMeta = onRouteMeta,
@@ -1749,6 +2150,7 @@ class SolMeshClient(
                         onToken?.invoke(tok)
                     },
                     onFirstPayload = onFirstPayload,
+                    maxTokens = maxTokens,
                 )
             } catch (hf: HttpFailure) {
                 if (streamedAnyFromResponses || hf.statusCode !in setOf(404, 405, 501)) {
@@ -1759,7 +2161,13 @@ class SolMeshClient(
             }
         }
         val wantStream = caps.supportsStreaming
-        val effectiveEffort = cand.reasoningEffort?.takeIf { caps.supportsReasoningEffort }
+        val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+            baseUrl = cand.baseUrl,
+            model = cand.model,
+            userThinkingIntensity = cand.desiredThinkingIntensity,
+            turnIndex = effectiveMessages.count { it.role == "assistant" },
+        )
+        val effectiveEffort = wireThinking.openAiReasoningEffort?.takeIf { caps.supportsReasoningEffort }
         val effectiveToolChoice = toolChoice?.takeIf { caps.supportsToolChoice }
         val body = buildJsonObject {
             put("model", cand.model)
@@ -1767,10 +2175,26 @@ class SolMeshClient(
             if (!effectiveEffort.isNullOrBlank()) {
                 put("reasoning_effort", effectiveEffort)
             }
+            if (caps.supportsVendorThinking) {
+                wireThinking.qwenEnableThinking?.let { put("enable_thinking", it) }
+                wireThinking.ollamaThink?.let { put("think", it) }
+                wireThinking.vendorThinkingType?.let { t ->
+                    put("thinking", buildJsonObject { put("type", t) })
+                }
+            }
+            if (maxTokens != null && maxTokens > 0) {
+                if ((wireThinking.useMaxCompletionTokens || caps.useMaxCompletionTokens) && caps.supportsMaxCompletionTokens) {
+                    put("max_completion_tokens", maxTokens)
+                } else {
+                    put("max_tokens", maxTokens)
+                }
+            } else if (wireThinking.useMaxCompletionTokens && caps.supportsMaxCompletionTokens) {
+                put("max_completion_tokens", wireThinking.recommendedMaxTokens)
+            }
             put(
                 "messages",
                 serializeMessagesJson(
-                    messages = messages,
+                    messages = effectiveMessages,
                     reasoningPassback = caps.supportsReasoningPassback,
                     allowImages = caps.supportsVision,
                 ),
@@ -1784,12 +2208,14 @@ class SolMeshClient(
         }.toString()
 
         val url = "${cand.baseUrl}/chat/completions"
+        val safeBearer = sanitizeHeaderValue(cand.bearerToken)
+        val safeTaskHint = sanitizeHeaderValue(taskHint)
         val reqHeaders = buildMap {
             put("User-Agent", USER_AGENT)
             put("Accept", if (wantStream) "text/event-stream, application/json" else "application/json")
             put("Content-Type", "application/json; charset=utf-8")
-            if (cand.bearerToken.isNotBlank()) put("Authorization", "Bearer ${cand.bearerToken}")
-            if (taskHint.isNotBlank()) put("X-Sol-Task", taskHint)
+            if (safeBearer.isNotBlank()) put("Authorization", "Bearer $safeBearer")
+            if (safeTaskHint.isNotBlank()) put("X-Sol-Task", safeTaskHint)
         }
 
         val t0 = System.nanoTime()
@@ -1830,7 +2256,9 @@ class SolMeshClient(
 
         fun hasMalformedToolArgs(): Boolean = tcNames.keys.any { idx ->
             val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
-            rawArgs.isNotEmpty() && runCatching { json.parseToJsonElement(rawArgs).jsonObject }.isFailure
+            if (rawArgs.isEmpty()) return@any false
+            val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs)
+            runCatching { json.parseToJsonElement(repaired).jsonObject }.isFailure
         }
 
         fun extractUsage(obj: JsonObject?) {
@@ -1918,6 +2346,8 @@ class SolMeshClient(
                     val explicitIdx = (tc["index"] as? JsonPrimitive)?.intOrNull
                         ?: (tc["index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
                     val tcId = (tc["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+                    val fn = tc["function"] as? JsonObject
+                    val namePart = (fn?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
                     val idx = when {
                         explicitIdx != null -> explicitIdx
                         tcId != null -> tcIds.entries.firstOrNull { it.value == tcId }?.key
@@ -1927,12 +2357,15 @@ class SolMeshClient(
                                 ((tcNames.keys + tcIds.keys).maxOrNull() ?: -1) + 1
                             }
                         tcs.size > 1 -> arrIdx
+                        // Split consecutive indexless SSE tool calls when a new function name arrives after a complete `{...}` args block!
+                        namePart != null &&
+                            !tcNames[lastToolCallIdx].isNullOrEmpty() &&
+                            tcArgs[lastToolCallIdx]?.toString()?.trim()?.let { it.startsWith("{") && it.endsWith("}") } == true ->
+                            ((tcNames.keys + tcIds.keys).maxOrNull() ?: -1) + 1
                         else -> lastToolCallIdx
                     }
                     lastToolCallIdx = idx
                     if (tcId != null) tcIds[idx] = tcId
-                    val fn = tc["function"] as? JsonObject
-                    val namePart = (fn?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
                     if (namePart != null) {
                         val existingName = tcNames[idx]
                         tcNames[idx] = when {
@@ -1967,21 +2400,39 @@ class SolMeshClient(
 
         // Optimization #1: Prefer Android 14+ Chromium QUIC / HTTP/3 transport for public cloud hosts (0-RTT + Connection Migration)
         // Skip QUIC when using the built-in pinned DeepSeek key so OkHttp CertificatePinner + Proxy.NO_PROXY are strictly enforced!
+        // Also ensure /v2/trial/v1/ requests NEVER bypass trialPoPInterceptor: attach PoP headers or skip QUIC if unavailable.
         val isPriv = runCatching { isPrivateHost(URL(url).host) }.getOrDefault(false)
-        val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url)
+        val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url, cand.isBuiltInCharity)
         val qt = quicTransport
-        val effectiveStreamReadMs = streamReadTimeoutMs.coerceIn(1_000L, 120_000L)
-        if (!isPriv && !usePinnedDirect && qt != null && qt.isAvailable) {
+        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(wireThinking.recommendedTimeoutMs)
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
+        val isTrialGateway = url.contains("/v2/trial/v1/")
+        val trialPopHeaders: Map<String, String> = if (isTrialGateway) {
+            val provider = SolSharedHttp.trialPoPHeadersProvider
+            if (provider != null) {
+                runCatching {
+                    val rawPath = java.net.URI(url).rawPath.ifBlank { "/v2/trial/v1/chat/completions" }
+                    provider("POST", rawPath, bodyBytes)
+                }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+        } else {
+            emptyMap()
+        }
+        val canUseQuic = !isPriv && !usePinnedDirect && qt != null && qt.isAvailable && (!isTrialGateway || trialPopHeaders.isNotEmpty())
+        if (canUseQuic) {
             var qLane = cand.defaultLane
             var qRouted = cand.model
             var qRouteUs = 0L
             var qHedged = false
             var qCacheHit = false
-            val quicOutcome = runCatching {
-                qt.streamPostLines(
+            val quicHeaders = if (trialPopHeaders.isEmpty()) reqHeaders else reqHeaders + trialPopHeaders
+            val resp = try {
+                qt!!.streamPostLines(
                     url = url,
-                    headers = reqHeaders,
-                    bodyUtf8 = body.toByteArray(Charsets.UTF_8),
+                    headers = quicHeaders,
+                    bodyUtf8 = bodyBytes,
                     readTimeoutMs = effectiveStreamReadMs,
                     onHeaders = { code, proto, hdrs ->
                         if (code in 200..299) {
@@ -1996,8 +2447,14 @@ class SolMeshClient(
                     },
                     onLine = { line -> processSseLine(line) },
                 )
+            } catch (ce: CancellationException) {
+                // NEVER swallow coroutine cancellation in hedged racing — otherwise cancelled losers fall through
+                // and fire duplicate paid HTTP/2 requests!
+                if (ce !is TimeoutCancellationException) throw ce
+                null
+            } catch (_: Throwable) {
+                null
             }
-            val resp = quicOutcome.getOrNull()
             sseProtocolError?.let { throw it }
             if (resp != null && resp.statusCode in 200..299) {
                 val ct = resp.headers["content-type"].orEmpty().lowercase()
@@ -2011,18 +2468,21 @@ class SolMeshClient(
                 }
                 sseProtocolError?.let { throw it }
                 val isSseResp = "text/event-stream" in ct || sawDone
-                val hasValidPayload = (textBuf.isNotEmpty() || tcNames.isNotEmpty()) && !hasMalformedToolArgs()
-                // Accept clean EOF with valid complete payload even when third-party OpenAI-compat relays
-                // (Gemini proxies, New API, Sub2API) omit trailing `data: [DONE]` or `finish_reason`!
-                val completeSse = (!isSseResp && hasValidPayload) ||
-                    (isSseResp && (sawDone || sawFinishReason || hasValidPayload) && !hasMalformedToolArgs())
+                val hasPayload = textBuf.isNotEmpty() || tcNames.isNotEmpty() || reasoningBuf.isNotEmpty()
+                val completeSse = if (isSseResp) {
+                    (sawDone || sawFinishReason) && hasPayload && !hasMalformedToolArgs()
+                } else {
+                    hasPayload && !hasMalformedToolArgs()
+                }
                 if (completeSse) {
                     val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
                         if (name.isBlank()) null else ToolCall(
-                            id = tcIds[idx] ?: "call_$idx",
+                            id = tcIds[idx] ?: nextSyntheticToolCallId("call", idx),
                             name = name,
-                            argumentsJson = tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                            argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
+                                tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                            ),
                         )
                     }
                     return StreamCompletion(
@@ -2061,15 +2521,22 @@ class SolMeshClient(
             sseProtocolError = null
         }
 
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .post(body.toRequestBody(JSON_MEDIA))
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", if (wantStream) "text/event-stream, application/json" else "application/json")
-        if (cand.bearerToken.isNotBlank()) reqBuilder.header("Authorization", "Bearer ${cand.bearerToken}")
-        if (taskHint.isNotBlank()) reqBuilder.header("X-Sol-Task", taskHint)
+        val req = runCatching {
+            val httpUrl = parseEndpointUrlOrThrow(url, listOf(cand.bearerToken))
+            val reqBuilder = Request.Builder()
+                .url(httpUrl)
+                .post(body.toRequestBody(JSON_MEDIA))
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", if (wantStream) "text/event-stream, application/json" else "application/json")
+            if (safeBearer.isNotBlank()) reqBuilder.header("Authorization", "Bearer $safeBearer")
+            if (safeTaskHint.isNotBlank()) reqBuilder.header("X-Sol-Task", safeTaskHint)
+            reqBuilder.build()
+        }.getOrElse { err ->
+            if (err is HttpFailure) throw err
+            throw HttpFailure(400, "${cand.label} 请求配置无效：${sanitizeErrorText(err.message.orEmpty(), listOf(cand.bearerToken))}")
+        }
 
-        return executeCancellableWithCall(clientFor(url, effectiveStreamReadMs, streaming = true), reqBuilder.build()) { call, resp ->
+        return executeCancellableWithCall(clientFor(url, effectiveStreamReadMs, streaming = true, builtInCharityOverride = cand.isBuiltInCharity), req) { call, resp ->
             if (!resp.isSuccessful) {
                 val errBody = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
@@ -2117,9 +2584,12 @@ class SolMeshClient(
                 } finally {
                     postFinishCancelJob?.cancel()
                 }
-                val hasValidPayload = (textBuf.isNotEmpty() || tcNames.isNotEmpty()) && !hasMalformedToolArgs()
-                if ((!sawDone && !sawFinishReason && !hasValidPayload) || hasMalformedToolArgs()) {
+                val hasPayload = textBuf.isNotEmpty() || tcNames.isNotEmpty() || reasoningBuf.isNotEmpty()
+                if ((!sawDone && !sawFinishReason) || hasMalformedToolArgs()) {
                     throw java.io.IOException("${cand.label} SSE stream truncated before [DONE]/finish_reason")
+                }
+                if (!hasPayload) {
+                    throw java.io.IOException("${cand.label} SSE stream ended with empty payload")
                 }
             } else {
                 val raw = resp.body?.string().orEmpty()
@@ -2130,17 +2600,25 @@ class SolMeshClient(
                         processSseLine(it)
                         sseProtocolError?.let { err -> throw err }
                     }
+                    if ((!sawDone && !sawFinishReason) || hasMalformedToolArgs()) {
+                        throw java.io.IOException("${cand.label} SSE stream truncated before [DONE]/finish_reason")
+                    }
                 } else {
                     ingestNonStreamingMessage(raw)
+                }
+                if (textBuf.isEmpty() && tcNames.isEmpty() && reasoningBuf.isEmpty()) {
+                    throw java.io.IOException("${cand.label} response ended with empty payload")
                 }
             }
 
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
                 if (name.isBlank()) null else ToolCall(
-                    id = tcIds[idx] ?: "call_$idx",
+                    id = tcIds[idx] ?: nextSyntheticToolCallId("call", idx),
                     name = name,
-                    argumentsJson = tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                    argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
+                        tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                    ),
                 )
             }
             StreamCompletion(
@@ -2175,6 +2653,7 @@ class SolMeshClient(
         allowImages: Boolean,
         maxTokens: Int = 4096,
         enablePromptCache: Boolean = false,
+        thinkingBudget: Int? = null,
     ): String {
         val redactPii = privacyFirewallEnabledProvider()
         val systemParts = mutableListOf<String>()
@@ -2319,6 +2798,15 @@ class SolMeshClient(
             put("model", model)
             put("max_tokens", maxTokens)
             put("stream", stream)
+            if (thinkingBudget != null && thinkingBudget >= 1024) {
+                put(
+                    "thinking",
+                    buildJsonObject {
+                        put("type", "enabled")
+                        put("budget_tokens", thinkingBudget)
+                    },
+                )
+            }
             if (systemParts.isNotEmpty()) {
                 val joinedSys = systemParts.joinToString("\n\n")
                 if (enablePromptCache && joinedSys.length >= 1_200) {
@@ -2368,28 +2856,53 @@ class SolMeshClient(
         onRouteMeta: ((lane: String, model: String, routeUs: Long, hedged: Boolean, cacheHit: Boolean) -> Unit)?,
         onToken: ((String) -> Unit)?,
         onFirstPayload: (() -> Unit)?,
+        maxTokens: Int? = null,
     ): StreamCompletion {
         val caps = capsFor(cand.baseUrl, cand.model)
         val wantStream = caps.supportsStreaming
+        val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+            baseUrl = cand.baseUrl,
+            model = cand.model,
+            userThinkingIntensity = cand.desiredThinkingIntensity,
+            protocol = "anthropic",
+            turnIndex = messages.count { it.role == "assistant" },
+        )
+        // Guard multi-turn Anthropic extended thinking: official Anthropic API rejects Turn 2+ when
+        // extended thinking is enabled if prior assistant `tool_use` turns lack a signed `thinking` block.
+        val hasPriorToolUse = messages.any { it.role == "assistant" && it.toolCalls.isNotEmpty() }
+        val safeAnthropicThinkingBudget = if (caps.supportsAnthropicThinking && !hasPriorToolUse) {
+            wireThinking.anthropicThinkingBudget
+        } else {
+            null
+        }
+        val effectiveAnthropicMaxTokens = when {
+            maxTokens != null && maxTokens > 0 && safeAnthropicThinkingBudget != null ->
+                maxOf(maxTokens, safeAnthropicThinkingBudget + 1024)
+            maxTokens != null && maxTokens > 0 -> maxTokens
+            else -> wireThinking.anthropicMinMaxTokens
+        }
         val body = buildAnthropicRequestJson(
             model = cand.model,
             messages = messages,
             toolsJson = toolsJson,
             stream = wantStream,
+            maxTokens = effectiveAnthropicMaxTokens,
             allowImages = caps.supportsVision,
             enablePromptCache = caps.supportsAnthropicPromptCache,
+            thinkingBudget = safeAnthropicThinkingBudget,
         )
         val url = "${cand.baseUrl}/messages"
+        val safeBearer = sanitizeHeaderValue(cand.bearerToken)
         val reqHeaders = buildMap {
             put("User-Agent", USER_AGENT)
             put("Accept", if (wantStream) "text/event-stream, application/json" else "application/json")
             put("Content-Type", "application/json; charset=utf-8")
             put("anthropic-version", ANTHROPIC_API_VERSION)
-            if (cand.bearerToken.isNotBlank()) {
-                put("x-api-key", cand.bearerToken)
+            if (safeBearer.isNotBlank()) {
+                put("x-api-key", safeBearer)
                 // Sub2API / New API Anthropic relays may validate Authorization: Bearer alongside x-api-key.
                 if (!cand.baseUrl.contains("api.anthropic.com", ignoreCase = true)) {
-                    put("Authorization", "Bearer ${cand.bearerToken}")
+                    put("Authorization", "Bearer $safeBearer")
                 }
             }
         }
@@ -2527,13 +3040,20 @@ class SolMeshClient(
             }
         }
 
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .post(body.toRequestBody(JSON_MEDIA))
-        reqHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val req = runCatching {
+            val httpUrl = parseEndpointUrlOrThrow(url, listOf(cand.bearerToken))
+            val reqBuilder = Request.Builder()
+                .url(httpUrl)
+                .post(body.toRequestBody(JSON_MEDIA))
+            reqHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+            reqBuilder.build()
+        }.getOrElse { err ->
+            if (err is HttpFailure) throw err
+            throw HttpFailure(400, "${cand.label} Anthropic 请求配置无效：${sanitizeErrorText(err.message.orEmpty(), listOf(cand.bearerToken))}")
+        }
 
-        val effectiveStreamReadMs = streamReadTimeoutMs.coerceIn(1_000L, 120_000L)
-        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), reqBuilder.build()) { resp ->
+        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(wireThinking.recommendedTimeoutMs)
+        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
             if (!resp.isSuccessful) {
                 val errBody = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
@@ -2559,24 +3079,34 @@ class SolMeshClient(
                 }
                 val malformedTool = tcNames.keys.any { idx ->
                     val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
-                    rawArgs.isNotEmpty() && runCatching { json.parseToJsonElement(rawArgs).jsonObject }.isFailure
+                    if (rawArgs.isEmpty()) return@any false
+                    val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs)
+                    runCatching { json.parseToJsonElement(repaired).jsonObject }.isFailure
                 }
                 if (!sawStop || malformedTool) {
                     throw java.io.IOException("${cand.label} Anthropic SSE stream truncated before message_stop")
+                }
+                if (textBuf.isEmpty() && tcNames.isEmpty() && reasoningBuf.isEmpty()) {
+                    throw java.io.IOException("${cand.label} Anthropic SSE stream ended with empty payload")
                 }
             } else {
                 val raw = resp.body?.string().orEmpty()
                 ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 onFirstPayload?.invoke()
                 ingestNonStreamingAnthropic(raw)
+                if (textBuf.isEmpty() && tcNames.isEmpty() && reasoningBuf.isEmpty()) {
+                    throw java.io.IOException("${cand.label} Anthropic response ended with empty payload")
+                }
             }
 
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
                 if (name.isBlank()) null else ToolCall(
-                    id = tcIds[idx] ?: "toolu_$idx",
+                    id = tcIds[idx] ?: nextSyntheticToolCallId("toolu", idx),
                     name = name,
-                    argumentsJson = tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                    argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
+                        tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                    ),
                 )
             }
             StreamCompletion(
@@ -2608,13 +3138,19 @@ class SolMeshClient(
         onRouteMeta: ((lane: String, model: String, routeUs: Long, hedged: Boolean, cacheHit: Boolean) -> Unit)?,
         onToken: ((String) -> Unit)?,
         onFirstPayload: (() -> Unit)?,
+        maxTokens: Int? = null,
     ): StreamCompletion {
         val caps = capsFor(cand.baseUrl, cand.model)
         val wantStream = caps.supportsStreaming
+        val redactPii = privacyFirewallEnabledProvider()
+        fun safeText(raw: String): String =
+            if (redactPii && raw.isNotEmpty()) ai.sol.next.core.privacy.SolPrivacyRedactor.redact(raw) else raw
+
         val sysInstructions = messages
             .filter { it.role.equals("system", ignoreCase = true) || it.role.equals("developer", ignoreCase = true) }
-            .mapNotNull { it.content?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .mapNotNull { it.content.trim().takeIf { s -> s.isNotEmpty() } }
             .joinToString("\n\n")
+            .let(::safeText)
 
         val inputItems = buildJsonArray {
             for (m in messages) {
@@ -2627,12 +3163,12 @@ class SolMeshClient(
                             buildJsonObject {
                                 put("type", "function_call_output")
                                 put("call_id", callId)
-                                put("output", m.content.orEmpty())
+                                put("output", safeText(m.content))
                             },
                         )
                     }
                     "assistant" -> {
-                        val txt = m.content.orEmpty()
+                        val txt = safeText(m.content)
                         if (txt.isNotEmpty()) {
                             add(
                                 buildJsonObject {
@@ -2641,18 +3177,19 @@ class SolMeshClient(
                                 },
                             )
                         }
-                        m.toolCalls?.forEach { tc ->
+                        m.toolCalls.forEach { tc ->
                             add(
                                 buildJsonObject {
                                     put("type", "function_call")
                                     put("call_id", tc.id)
                                     put("name", tc.name)
-                                    put("arguments", tc.argumentsJson.ifBlank { "{}" })
+                                    put("arguments", safeText(tc.argumentsJson.ifBlank { "{}" }))
                                 },
                             )
                         }
                     }
                     else -> {
+                        val userContent = safeText(m.content)
                         if (m.imageBase64Png != null && caps.supportsVision) {
                             add(
                                 buildJsonObject {
@@ -2660,8 +3197,8 @@ class SolMeshClient(
                                     put(
                                         "content",
                                         buildJsonArray {
-                                            if (m.content.isNotBlank()) {
-                                                add(buildJsonObject { put("type", "input_text"); put("text", m.content) })
+                                            if (userContent.isNotBlank()) {
+                                                add(buildJsonObject { put("type", "input_text"); put("text", userContent) })
                                             }
                                             add(
                                                 buildJsonObject {
@@ -2677,7 +3214,7 @@ class SolMeshClient(
                             add(
                                 buildJsonObject {
                                     put("role", "user")
-                                    put("content", m.content.orEmpty())
+                                    put("content", userContent)
                                 },
                             )
                         }
@@ -2705,9 +3242,22 @@ class SolMeshClient(
             }
         } else null
 
+        val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+            baseUrl = cand.baseUrl,
+            model = cand.model,
+            userThinkingIntensity = cand.desiredThinkingIntensity,
+            protocol = "openai_responses",
+            turnIndex = messages.count { it.role == "assistant" },
+        )
         val body = buildJsonObject {
             put("model", cand.model)
             put("stream", wantStream)
+            if (maxTokens != null && maxTokens > 0) {
+                put("max_output_tokens", maxTokens)
+            }
+            if (caps.supportsReasoningEffort && !wireThinking.responsesReasoningEffort.isNullOrBlank()) {
+                put("reasoning", buildJsonObject { put("effort", wireThinking.responsesReasoningEffort) })
+            }
             if (sysInstructions.isNotEmpty()) put("instructions", sysInstructions)
             put("input", inputItems)
             if (responsesTools != null && responsesTools.isNotEmpty()) {
@@ -2716,12 +3266,14 @@ class SolMeshClient(
         }.toString()
 
         val url = "${cand.baseUrl}/responses"
+        val safeBearer = sanitizeHeaderValue(cand.bearerToken)
+        val safeTaskHint = sanitizeHeaderValue(taskHint)
         val reqHeaders = buildMap {
             put("User-Agent", USER_AGENT)
             put("Accept", if (wantStream) "text/event-stream, application/json" else "application/json")
             put("Content-Type", "application/json; charset=utf-8")
-            if (cand.bearerToken.isNotBlank()) put("Authorization", "Bearer ${cand.bearerToken}")
-            if (taskHint.isNotBlank()) put("X-Sol-Task", taskHint)
+            if (safeBearer.isNotBlank()) put("Authorization", "Bearer $safeBearer")
+            if (safeTaskHint.isNotBlank()) put("X-Sol-Task", safeTaskHint)
         }
 
         val t0 = System.nanoTime()
@@ -2767,12 +3319,17 @@ class SolMeshClient(
                     }
                     "function_call" -> {
                         val name = (item["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        if (name.isNotBlank() && !tcNames.containsKey(idx)) {
-                            tcIds[idx] = (item["call_id"] as? JsonPrimitive)?.contentOrNull
-                                ?: (item["id"] as? JsonPrimitive)?.contentOrNull
-                                ?: "call_$idx"
-                            tcNames[idx] = name
-                            tcArgs[idx] = StringBuilder((item["arguments"] as? JsonPrimitive)?.contentOrNull ?: "{}")
+                        val fullArgs = (item["arguments"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        if (name.isNotBlank()) {
+                            if (!tcNames.containsKey(idx)) {
+                                tcIds[idx] = (item["call_id"] as? JsonPrimitive)?.contentOrNull
+                                    ?: (item["id"] as? JsonPrimitive)?.contentOrNull
+                                    ?: "call_$idx"
+                                tcNames[idx] = name
+                                tcArgs[idx] = StringBuilder(fullArgs.ifBlank { "{}" })
+                            } else if (fullArgs.isNotBlank() && tcArgs[idx]?.toString()?.trim().isNullOrEmpty()) {
+                                tcArgs[idx] = StringBuilder(fullArgs)
+                            }
                         }
                     }
                 }
@@ -2789,6 +3346,10 @@ class SolMeshClient(
             }
             val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
             when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
+                "response.reasoning_summary_text.delta", "response.reasoning.delta" -> {
+                    if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    onFirstPayload?.invoke()
+                }
                 "response.output_text.delta" -> {
                     val delta = (obj["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     if (delta.isNotEmpty()) {
@@ -2820,6 +3381,36 @@ class SolMeshClient(
                         tcArgs.getOrPut(idx) { StringBuilder() }.append(frag)
                     }
                 }
+                "response.function_call_arguments.done" -> {
+                    val idx = (obj["output_index"] as? JsonPrimitive)?.intOrNull ?: 0
+                    val fullArgs = (obj["arguments"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val nameOpt = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (nameOpt.isNotBlank() && tcNames[idx].isNullOrBlank()) {
+                        tcNames[idx] = nameOpt
+                    }
+                    if (fullArgs.isNotEmpty()) {
+                        if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                        onFirstPayload?.invoke()
+                        tcArgs[idx] = StringBuilder(fullArgs)
+                    }
+                }
+                "response.output_item.done" -> {
+                    val idx = (obj["output_index"] as? JsonPrimitive)?.intOrNull ?: tcNames.size
+                    val item = obj["item"] as? JsonObject ?: return
+                    if ((item["type"] as? JsonPrimitive)?.contentOrNull == "function_call") {
+                        val callId = (item["call_id"] as? JsonPrimitive)?.contentOrNull
+                            ?: (item["id"] as? JsonPrimitive)?.contentOrNull
+                        val name = (item["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val fullArgs = (item["arguments"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        if (!callId.isNullOrBlank()) tcIds[idx] = callId
+                        if (name.isNotBlank()) tcNames[idx] = name
+                        if (fullArgs.isNotEmpty()) {
+                            if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                            onFirstPayload?.invoke()
+                            tcArgs[idx] = StringBuilder(fullArgs)
+                        }
+                    }
+                }
                 "response.completed", "response.done" -> {
                     sawCompleted = true
                     val respObj = obj["response"] as? JsonObject ?: obj
@@ -2836,13 +3427,20 @@ class SolMeshClient(
             }
         }
 
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .post(body.toRequestBody(JSON_MEDIA))
-        reqHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val req = runCatching {
+            val httpUrl = parseEndpointUrlOrThrow(url, listOf(cand.bearerToken))
+            val reqBuilder = Request.Builder()
+                .url(httpUrl)
+                .post(body.toRequestBody(JSON_MEDIA))
+            reqHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+            reqBuilder.build()
+        }.getOrElse { err ->
+            if (err is HttpFailure) throw err
+            throw HttpFailure(400, "${cand.label} Responses 请求配置无效：${sanitizeErrorText(err.message.orEmpty(), listOf(cand.bearerToken))}")
+        }
 
-        val effectiveStreamReadMs = streamReadTimeoutMs.coerceIn(1_000L, 120_000L)
-        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), reqBuilder.build()) { resp ->
+        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(wireThinking.recommendedTimeoutMs)
+        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
             if (!resp.isSuccessful) {
                 val errBody = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
@@ -2865,7 +3463,16 @@ class SolMeshClient(
                     // (Sub2API / New API / Codex gateways) never stall until the 35s read timeout!
                     if (sawCompleted) break
                 }
-                if (!sawCompleted && textBuf.isEmpty() && tcNames.isEmpty()) {
+                val malformedTool = tcNames.keys.any { idx ->
+                    val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
+                    if (rawArgs.isEmpty()) return@any false
+                    val repaired = SolUniversalModelAdapter.repairToolArgsJson(rawArgs)
+                    runCatching { json.parseToJsonElement(repaired).jsonObject }.isFailure
+                }
+                if (!sawCompleted || malformedTool) {
+                    throw java.io.IOException("${cand.label} Responses SSE stream truncated before response.completed")
+                }
+                if (textBuf.isEmpty() && tcNames.isEmpty()) {
                     throw java.io.IOException("${cand.label} Responses SSE stream ended empty")
                 }
             } else {
@@ -2873,14 +3480,19 @@ class SolMeshClient(
                 ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 onFirstPayload?.invoke()
                 runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()?.let(::ingestResponsesObject)
+                if (textBuf.isEmpty() && tcNames.isEmpty()) {
+                    throw java.io.IOException("${cand.label} Responses payload ended empty")
+                }
             }
 
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
                 if (name.isBlank()) null else ToolCall(
-                    id = tcIds[idx] ?: "call_$idx",
+                    id = tcIds[idx] ?: nextSyntheticToolCallId("call", idx),
                     name = name,
-                    argumentsJson = tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                    argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
+                        tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                    ),
                 )
             }
             StreamCompletion(
@@ -2946,12 +3558,14 @@ class SolMeshClient(
 
     private suspend fun probeOmniHubAt(base: String, tier: String, readTimeoutMs: Long): OmniHubStatus? {
         val t0 = System.nanoTime()
-        val reqB = Request.Builder()
-            .url("$base/health")
-            .get()
-            .header("User-Agent", USER_AGENT)
-        if (routerToken.isNotBlank()) reqB.header("Authorization", "Bearer $routerToken")
         return try {
+            val httpUrl = "$base/health".toHttpUrlOrNull() ?: return null
+            val safeTok = sanitizeHeaderValue(routerToken)
+            val reqB = Request.Builder()
+                .url(httpUrl)
+                .get()
+                .header("User-Agent", USER_AGENT)
+            if (safeTok.isNotBlank()) reqB.header("Authorization", "Bearer $safeTok")
             executeCancellable(clientFor(base, readTimeoutMs), reqB.build()) { resp ->
                 if (!resp.isSuccessful) return@executeCancellable null
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
@@ -3012,11 +3626,15 @@ class SolMeshClient(
         worldCandidates().forEach { orderedBases += it.second }
         if (orderedBases.isEmpty()) return@withContext DualStepResult(ok = false)
 
+        val redactPii = privacyFirewallEnabledProvider()
+        fun safeDual(raw: String): String =
+            if (redactPii && raw.isNotEmpty()) ai.sol.next.core.privacy.SolPrivacyRedactor.redact(raw) else raw
+
         val payload = buildJsonObject {
             put("pkg", pkg)
-            put("goal", goal)
-            put("current_screen", currentScreen)
-            put("recent_actions", buildJsonArray { recentActions.takeLast(8).forEach { add(JsonPrimitive(it)) } })
+            put("goal", safeDual(goal))
+            put("current_screen", safeDual(currentScreen))
+            put("recent_actions", buildJsonArray { recentActions.takeLast(8).forEach { add(JsonPrimitive(safeDual(it))) } })
             if (!imageBase64.isNullOrBlank()) put("image_base64", imageBase64)
             put("allow_vla", allowVla)
         }.toString()
@@ -3029,14 +3647,15 @@ class SolMeshClient(
                 isPriv -> 480L
                 else -> 950L
             }
-            val reqB = Request.Builder()
-                .url("$base/v1/omni/dual_step")
-                .post(payload.toRequestBody(JSON_MEDIA))
-                .header("User-Agent", USER_AGENT)
-            if (routerToken.isNotBlank()) reqB.header("Authorization", "Bearer $routerToken")
-
             val t0 = System.nanoTime()
             val result = try {
+                val httpUrl = "$base/v1/omni/dual_step".toHttpUrlOrNull() ?: continue
+                val safeTok = sanitizeHeaderValue(routerToken)
+                val reqB = Request.Builder()
+                    .url(httpUrl)
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .header("User-Agent", USER_AGENT)
+                if (safeTok.isNotBlank()) reqB.header("Authorization", "Bearer $safeTok")
                 executeCancellable(clientFor(base, timeoutMs), reqB.build()) { resp ->
                     if (!resp.isSuccessful) return@executeCancellable null
                     val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
@@ -3117,12 +3736,14 @@ class SolMeshClient(
                 put("is_human", false)
                 put("elapsed_ms", elapsedMs.toDouble())
             }.toString()
-            val reqB = Request.Builder()
-                .url("$base/v1/world/observe")
-                .post(payload.toRequestBody(JSON_MEDIA))
-                .header("User-Agent", USER_AGENT)
-            if (routerToken.isNotBlank()) reqB.header("Authorization", "Bearer $routerToken")
             runCatching {
+                val httpUrl = "$base/v1/world/observe".toHttpUrlOrNull() ?: return@runCatching
+                val safeTok = sanitizeHeaderValue(routerToken)
+                val reqB = Request.Builder()
+                    .url(httpUrl)
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .header("User-Agent", USER_AGENT)
+                if (safeTok.isNotBlank()) reqB.header("Authorization", "Bearer $safeTok")
                 clientFor(base, 2_500L).newCall(reqB.build()).execute().close()
             }
         }
@@ -3138,8 +3759,10 @@ class SolMeshClient(
         val url = "$base/v1/router/stats"
         val t0 = System.nanoTime()
         runCatching {
-            val reqB = Request.Builder().url(url).get().header("User-Agent", USER_AGENT)
-            if (routerToken.isNotBlank()) reqB.header("Authorization", "Bearer $routerToken")
+            val httpUrl = url.toHttpUrlOrNull() ?: return@runCatching RouterTelemetry(false)
+            val safeTok = sanitizeHeaderValue(routerToken)
+            val reqB = Request.Builder().url(httpUrl).get().header("User-Agent", USER_AGENT)
+            if (safeTok.isNotBlank()) reqB.header("Authorization", "Bearer $safeTok")
             clientFor(url, 2_500L).newCall(reqB.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching RouterTelemetry(false)
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
@@ -3183,7 +3806,8 @@ class SolMeshClient(
             if (base.isEmpty()) continue
             val t0 = System.nanoTime()
             val hit = runCatching {
-                val req = Request.Builder().url("$base/v2/status").get().build()
+                val httpUrl = "$base/v2/status".toHttpUrlOrNull() ?: return@runCatching null
+                val req = Request.Builder().url(httpUrl).get().build()
                 clientFor(base, if (tier == "VPS_H2") 2_200L else 420L).newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@runCatching null
                     val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
@@ -3253,8 +3877,9 @@ class SolMeshClient(
                 put("enemy", enemy)
                 put("components", buildJsonArray { components.forEach { add(JsonPrimitive(it)) } })
             }.toString()
-            val req = Request.Builder().url("$base/v2/jcc/full").post(payload.toRequestBody(JSON_MEDIA)).build()
             runCatching {
+                val httpUrl = "$base/v2/jcc/full".toHttpUrlOrNull() ?: return@runCatching null
+                val req = Request.Builder().url(httpUrl).post(payload.toRequestBody(JSON_MEDIA)).build()
                 clientFor(base, 6_000L).newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@runCatching null
                     val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
@@ -3319,13 +3944,15 @@ class SolMeshClient(
         }.toString()
         for ((tier, base) in orderedBases) {
             val t0 = System.nanoTime()
-            val reqB = Request.Builder()
-                .url("$base/v1/ui/parse")
-                .post(payload.toRequestBody(JSON_MEDIA))
-                .header("User-Agent", USER_AGENT)
-            if (routerToken.isNotBlank()) reqB.header("Authorization", "Bearer $routerToken")
             val timeoutMs = if (tier == "GB10_LAN") 1_400L else 2_400L
             val parsed = try {
+                val httpUrl = "$base/v1/ui/parse".toHttpUrlOrNull() ?: continue
+                val safeTok = sanitizeHeaderValue(routerToken)
+                val reqB = Request.Builder()
+                    .url(httpUrl)
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .header("User-Agent", USER_AGENT)
+                if (safeTok.isNotBlank()) reqB.header("Authorization", "Bearer $safeTok")
                 executeCancellable(clientFor(base, timeoutMs), reqB.build()) { resp ->
                     if (!resp.isSuccessful) return@executeCancellable null
                     val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject

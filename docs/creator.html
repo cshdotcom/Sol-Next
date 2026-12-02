@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>重阳 (Chongyang) · Creator of Sol Next</title>
+  <meta name="description" content="Personal website of 重阳 (Chongyang) — independent builder, mobile AI researcher, and creator of Sol Next, your pocket productivity agent for Android 10–17.">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbf7f3">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181218">
+  <link rel="canonical" href="https://chongyangzhang92-hub.github.io/Sol-Next/creator.html">
+  <link rel="icon" sizes="32x32" href="media/v030/sol-next-pink-favicon-32.png">
+  <link rel="icon" sizes="16x16" href="media/v030/sol-next-pink-favicon-16.png">
+  <link rel="apple-touch-icon" href="media/v030/sol-next-pink-icon-192.png">
+  <meta property="og:type" content="profile">
+  <meta property="og:site_name" content="Sol Next">
+  <meta property="og:title" content="重阳 (Chongyang) · Creator of Sol Next">
+  <meta property="og:description" content="Independent builder & mobile AI researcher building Sol Next — four private virtual phones on your own Android handset, zero cloud-phone rent.">
+  <meta property="og:url" content="https://chongyangzhang92-hub.github.io/Sol-Next/creator.html">
+  <meta property="og:image" content="https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/hero-v030-light.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="重阳 (Chongyang) · Creator of Sol Next">
+  <meta name="twitter:description" content="Independent builder & creator of Sol Next — your pocket productivity agent.">
+  <meta name="twitter:image" content="https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/hero-v030-light.png">
+  <script>
+    (() => {
+      let theme = new URLSearchParams(location.search).get('theme');
+      try { theme = theme || localStorage.getItem('sol-theme'); } catch {}
+      document.documentElement.dataset.theme = ['dark', 'light'].includes(theme)
+        ? theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    })();
+  </script>
+  <style>
+  :root {
+    color-scheme: light;
+    --paper: #fbf7f3;
+    --surface: #fffdfa;
+    --tint: #f6e8e8;
+    --ink: #2b1b24;
+    --muted: #68545f;
+    --line: #dfd2d5;
+    --accent: #98385a;
+    --button: #762945;
+    --button-ink: #fff8f9;
+    --wash: #f3e1df;
+    --spot: #f5bfc9;
+    --serif: "Iowan Old Style", "Baskerville", Georgia, "Songti SC", serif;
+    --sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --paper: #181218;
+    --surface: #251c23;
+    --tint: #33232d;
+    --ink: #fff3f1;
+    --muted: #d0b9c1;
+    --line: #4c3a45;
+    --accent: #ffa7bf;
+    --button: #ffc0cf;
+    --button-ink: #341422;
+    --wash: #39242f;
+    --spot: #754252;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 86px; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  :is(h1, h2, h3, h4, p, figure, dl, dd, blockquote) { margin: 0; }
+  img { display: block; max-width: 100%; height: auto; }
+  a { color: var(--accent); text-underline-offset: .21em; }
+  button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; }
+  a, button { -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+  .wrap { width: min(1152px, calc(100% - 72px)); margin-inline: auto; }
+  .skip { position: absolute; left: 12px; top: -100px; z-index: 20; background: var(--surface); padding: 10px 18px; }
+  .skip:focus { top: 8px; }
+  .bar { position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--line); background: var(--paper); }
+  .nav, .brand, .nav-links, .tools, .action-row { display: flex; align-items: center; }
+  .nav { min-height: 66px; gap: 26px; }
+  .brand { gap: 9px; font-weight: 760; font-size: 1.12rem; text-decoration: none; color: var(--ink); letter-spacing: -.04em; white-space: nowrap; }
+  .brand img { width: 34px; height: 34px; border-radius: 10px; }
+  .nav-links { margin-left: auto; gap: clamp(14px, 2vw, 28px); }
+  .nav-links a { font-size: .86rem; font-weight: 620; color: var(--muted); text-decoration: none; }
+  .nav-links a:hover, .nav-links a:focus-visible, .nav-links a[aria-current="page"] { color: var(--accent); }
+  .nav-links a[aria-current="page"] { font-weight: 700; }
+  .nav-links .nav-download { padding: 7px 13px; border-radius: 9px; background: var(--button); color: var(--button-ink); font-weight: 680; }
+  .nav-links .nav-download:hover { color: var(--button-ink); opacity: .92; }
+  .tools { gap: 4px; }
+  .tools > button { min-width: 40px; min-height: 40px; display: grid; place-items: center; padding: 0 9px; border-radius: 9px; font-size: .86rem; font-weight: 640; }
+  .tools > button:hover { background: var(--tint); }
+  .icon { width: 18px; height: 18px; flex-shrink: 0; }
+  [data-theme="light"] .sun, [data-theme="dark"] .moon { display: none; }
+
+  .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: clamp(28px, 5vw, 72px); align-items: center; padding-block: clamp(54px, 6.5vw, 96px) clamp(40px, 5vw, 70px); }
+  .kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--accent); font-size: .78rem; font-weight: 720; letter-spacing: .09em; text-transform: uppercase; }
+  .kicker .dot { width: 7px; height: 7px; border-radius: 50%; background: #538169; }
+  h1 { font-size: clamp(2.85rem, 5.2vw, 4.7rem); line-height: 1.02; letter-spacing: -.06em; font-weight: 660; margin: 18px 0 18px; }
+  h1 em { display: block; color: var(--accent); font-family: var(--serif); font-style: normal; font-weight: 500; letter-spacing: -.045em; line-height: 1.1; }
+  html:lang(zh) h1 { line-height: 1.16; letter-spacing: -.038em; }
+  .lede { max-width: 56ch; color: var(--muted); font-size: clamp(1.02rem, 1.32vw, 1.15rem); }
+  .lede strong { color: var(--ink); font-weight: 640; }
+  .action-row { flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+  .btn { min-height: 44px; padding: 10px 18px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); font-weight: 680; text-decoration: none; color: var(--ink); font-size: .9rem; }
+  .btn.primary { background: var(--button); color: var(--button-ink); border-color: var(--button); }
+  .btn:hover { box-shadow: 0 3px 12px #38202c22; transform: translateY(-1px); }
+
+  .idcard { border: 1px solid var(--line); border-radius: 22px; background: var(--surface); padding: 26px; box-shadow: 0 20px 54px -28px #2c132433; }
+  .idhead { display: flex; align-items: center; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+  .idhead img { width: 72px; height: 72px; border-radius: 18px; border: 1px solid var(--line); }
+  .idhead h2 { font-size: 1.35rem; letter-spacing: -.03em; }
+  .idhead p { font-size: .86rem; color: var(--muted); margin-top: 3px; }
+  .idmeta { margin-top: 14px; }
+  .idrow { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; border-top: 1px solid var(--line); font-size: .84rem; }
+  .idrow:first-child { border-top: 0; }
+  .idrow dt { color: var(--muted); }
+  .idrow dd { text-align: end; font-weight: 620; }
+
+  .section { padding-block: clamp(50px, 6vw, 88px); }
+  .section + .section { border-top: 1px solid var(--line); }
+  .section-head { max-width: 760px; margin-bottom: 28px; }
+  .section-head .kicker { margin-bottom: 12px; }
+  h2 { font-size: clamp(2rem, 3.6vw, 3.1rem); line-height: 1.08; letter-spacing: -.05em; font-weight: 630; text-wrap: balance; }
+  h3 { line-height: 1.2; letter-spacing: -.03em; }
+  html:lang(zh) :is(h2, h3) { line-height: 1.25; letter-spacing: -.03em; }
+  .section-head p { margin-top: 12px; color: var(--muted); max-width: 64ch; }
+
+  .principles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .pcard { padding: 24px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
+  .pcard .num { font-size: .74rem; font-weight: 740; letter-spacing: .1em; color: var(--accent); margin-bottom: 10px; }
+  .pcard h3 { font-size: 1.18rem; margin-bottom: 9px; }
+  .pcard p { font-size: .92rem; color: var(--muted); }
+
+  .flagship { border: 1px solid var(--line); border-radius: 22px; background: var(--surface); overflow: hidden; }
+  .flagship picture img { width: 100%; border-bottom: 1px solid var(--line); }
+  .flagship-body { display: grid; grid-template-columns: 1.2fr .8fr; gap: 28px 44px; padding: clamp(22px, 3vw, 36px); align-items: start; }
+  .flagship-body p { color: var(--muted); margin-top: 10px; }
+  .flagship-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .stat { padding: 14px 16px; border-radius: 14px; background: var(--tint); }
+  .stat strong { display: block; font-size: 1.35rem; letter-spacing: -.04em; color: var(--ink); }
+  .stat span { font-size: .8rem; color: var(--muted); }
+
+  .timeline { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .mile { padding: 22px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
+  .mile .ver { display: inline-block; padding: 3px 10px; border-radius: 100px; background: var(--tint); color: var(--accent); font-size: .76rem; font-weight: 720; margin-bottom: 12px; }
+  .mile h3 { font-size: 1.08rem; margin-bottom: 8px; }
+  .mile p { font-size: .9rem; color: var(--muted); }
+
+  .twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .panel { padding: 28px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); }
+  .panel.tinted { background: var(--tint); }
+  .panel h3 { font-size: 1.35rem; margin: 10px 0 12px; }
+  .panel p { color: var(--muted); font-size: .94rem; }
+  .panel p + p { margin-top: 10px; }
+  .mail-link { display: inline-block; margin-top: 14px; font-size: 1.1rem; font-weight: 680; letter-spacing: -.02em; overflow-wrap: anywhere; }
+
+  .footer { border-top: 1px solid var(--line); padding: 28px 0 38px; font-size: .82rem; color: var(--muted); }
+  .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-bottom: 10px; }
+  .footer small { display: block; max-width: 96ch; font-size: .8rem; }
+
+  .toast { position: fixed; left: 50%; bottom: 26px; z-index: 30; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; padding: 10px 18px; border-radius: 100px; background: var(--ink); color: var(--paper); font-size: .83rem; font-weight: 620; box-shadow: 0 12px 32px #110a1344; transition: opacity .18s, transform .18s; }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 920px) {
+    .hero, .flagship-body, .twocol { grid-template-columns: 1fr; }
+    .principles, .timeline { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 740px) {
+    .wrap { width: min(100% - 36px, 590px); }
+    .nav { min-height: 56px; gap: 10px; }
+    .nav-links { display: none; }
+    .tools { margin-left: auto; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    html { scroll-behavior: smooth; }
+    .btn { transition: background-color .15s, transform .15s; }
+  }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main"><span data-zh="跳至正文">Skip to content</span></a>
+  <header class="bar">
+    <nav class="nav wrap" aria-label="Primary navigation" data-zh-label="主导航">
+      <a class="brand" href="index.html"><img src="media/v030/sol-next-pink-logo-512.png" width="34" height="34" alt="">Sol Next</a>
+      <div class="nav-links">
+        <a href="index.html"><span data-zh="产品主页">Product</span></a>
+        <a href="creator.html" aria-current="page"><span data-zh="创作者">Creator</span></a>
+        <a href="press.html"><span data-zh="媒体与发布">Press &amp; Launch</span></a>
+        <a href="https://github.com/chongyangzhang92-hub/Sol-Next" rel="noopener">GitHub</a>
+        <a class="nav-download" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0" rel="noopener"><span data-zh="下载 v0.3.0">Download v0.3.0</span></a>
+      </div>
+      <div class="tools">
+        <button id="langBtn" type="button" lang="zh-CN" aria-label="切换至简体中文">中文</button>
+        <button type="button" id="themeBtn" aria-label="Use dark theme">
+          <svg class="icon moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 14.4A8.7 8.7 0 0 1 9.6 3.5a8.7 8.7 0 1 0 11 10.9Z"/></svg>
+          <svg class="icon sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2m0-14-2 2M7 17l-2 2"/></svg>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="creatorTitle">
+      <div>
+        <p class="kicker"><span class="dot" aria-hidden="true"></span><span data-zh="独立系统研究者 · SOL NEXT 创作者">Independent Systems Researcher · Creator of Sol Next</span></p>
+        <h1 id="creatorTitle"><span data-zh="重阳 (Chongyang)">Chongyang (重阳)</span><em data-zh="把真正的行动力，装进口袋。">Putting real agency in every pocket.</em></h1>
+        <p class="lede" data-zh="我是重阳，Sol Next 的唯一作者。我相信一部手机不该只是让你一遍遍手动点按的屏幕，也不该把你的账号和生活租给云端机房——它应该是一台真正听懂你、在后台替你把事办妥、同时把主屏与隐私完整留给你的口袋生产力智能体。">I am Chongyang, the independent creator of <strong>Sol Next</strong>. I believe a smartphone should not force you to repeat the same taps all day — nor rent your accounts out to a remote cloud farm. It should act on your behalf quietly in the background while keeping your screen, your sign-ins and your choice of model firmly in your own hands.</p>
+        <div class="action-row">
+          <a class="btn primary" href="index.html"><span data-zh="探索 Sol Next v0.3.0">Explore Sol Next v0.3.0</span></a>
+          <a class="btn" href="paper.html"><span data-zh="阅读加密研究论文">Encrypted Monograph</span></a>
+          <a class="btn" href="press.html"><span data-zh="全球媒体资料包">Press Kit</span></a>
+          <a class="btn" href="https://github.com/chongyangzhang92-hub" rel="noopener">GitHub</a>
+        </div>
+      </div>
+
+      <aside class="idcard" aria-label="Creator profile card" data-zh-label="创作者名片">
+        <div class="idhead">
+          <img src="media/v030/sol-next-pink-logo-512.png" width="72" height="72" alt="Sol Next mark">
+          <div>
+            <h2 data-zh="重阳 · Chongyang">Chongyang · 重阳</h2>
+            <p data-zh="Sol Next 作者 · 端侧自主移动智能体研究">Creator of Sol Next · On-Device Autonomous Agents</p>
+          </div>
+        </div>
+        <dl class="idmeta">
+          <div class="idrow"><dt data-zh="代表作品">Flagship</dt><dd>Sol Next v0.3.0 (Build 1005)</dd></div>
+          <div class="idrow"><dt data-zh="产品定位">Focus</dt><dd data-zh="口袋里的生产力智能体">Pocket Productivity Agent</dd></div>
+          <div class="idrow"><dt data-zh="支持平台">Platform</dt><dd>Android 10–17</dd></div>
+          <div class="idrow"><dt data-zh="研究方向">Research</dt><dd data-zh="端侧自主执行 · 多虚拟屏协同">On-Device Execution · Multi-Screen</dd></div>
+          <div class="idrow"><dt data-zh="联系邮箱">Email</dt><dd><a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a></dd></div>
+        </dl>
+      </aside>
+    </section>
+
+    <section class="section wrap" aria-labelledby="principlesTitle">
+      <div class="section-head">
+        <p class="kicker"><span data-zh="01 · 产品信条">01 · Principles</span></p>
+        <h2 id="principlesTitle" data-zh="三条从第一行代码就没有动摇过的原则">Three commitments written into every build</h2>
+        <p data-zh="商业软件往往在增长与控制之间妥协。Sol Next 从第一版起，就坚持把控制权、选择权和隐私留在普通用户手里。">Most mobile software trades user control for lock-in. Sol Next is built around keeping ownership, privacy and choice squarely with the person holding the phone.</p>
+      </div>
+      <div class="principles">
+        <article class="pcard">
+          <p class="num">01</p>
+          <h3 data-zh="用户至上">Users First</h3>
+          <p data-zh="不做只给步骤清单的“聊天玩具”，不做霸占主屏让你干等的前台脚本。你的时间比演示噱头更重要，所以 Sol 在后台把活干完，把主屏原封不动留给你。">No chat bubbles that hand you homework, and no foreground scripts that hold your phone hostage. Sol works quietly behind your screen so you can keep living your day.</p>
+        </article>
+        <article class="pcard">
+          <p class="num">02</p>
+          <h3 data-zh="用户隐私至上">User Privacy First</h3>
+          <p data-zh="所有虚拟手机都在你自己的实体机上运行，账号登录不进云机房，无广告、无行为追踪。你可以自带任意模型密钥，也可以用 54+ 项零消耗本地工具离线完成工作。">Every virtual phone runs locally on your handset. No cloud-phone server holding your logins, no ads, no behavioral tracking, full model freedom, and 54+ tools that run offline.</p>
+        </article>
+        <article class="pcard">
+          <p class="num">03</p>
+          <h3 data-zh="尊重世界各国法律法规">Respecting Laws Worldwide</h3>
+          <p data-zh="明确的安全红线：日常操作少打扰，真实付款、转账与结账必须本人滑动确认，验证码交还本人，游戏代玩自动锁死充值入口，录音等能力始终遵循当地法规。">Clear safety boundaries built in: slide-to-confirm only on real payments, transfers and checkouts; CAPTCHAs handed straight back to you; in-game top-ups locked during auto-play.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap" aria-labelledby="workTitle">
+      <div class="section-head">
+        <p class="kicker"><span data-zh="02 · 代表作品">02 · Flagship Work</span></p>
+        <h2 id="workTitle" data-zh="Sol Next v0.3.0 · 口袋里的生产力智能体">Sol Next v0.3.0 · Your pocket productivity agent</h2>
+      </div>
+      <article class="flagship">
+        <picture data-art="cover" data-en-light="media/v030/hero-v030-light.png" data-en-dark="media/v030/hero-v030-dark.png" data-zh-light="media/v030/hero-v030-zh-light.png" data-zh-dark="media/v030/hero-v030-zh-dark.png">
+          <source media="(prefers-color-scheme: dark)" srcset="media/v030/hero-v030-dark.png">
+          <img src="media/v030/hero-v030-light.png" width="2400" height="1013" alt="Sol Next v0.3.0 cover artwork" data-zh-alt="Sol Next v0.3.0 官方封面">
+        </picture>
+        <div class="flagship-body">
+          <div>
+            <h3 data-zh="四部手机在后台替你干活，你的主屏一寸不让。">Four phones work in the background. Your screen stays yours.</h3>
+            <p data-zh="在一部 Android 10–17 手机上并行运行最多四部独立的 1080p 虚拟手机：不挑游戏、放大画中画左手摇杆右手放技能；460+ 应用极速跨软件办事；一句话生成离线闪应用；AI 接打电话、车机投屏、本地办公与 36 种全球语言一应俱全。">Run up to four isolated 1080p virtual phones inside your Android 10–17 handset: play or co-drive any mobile game in enlarged picture-in-picture, run cross-app errands across 460+ workflows, generate offline mini-apps in one sentence, handle AI phone calls, project navigation to car dashboards, and work across 36 languages.</p>
+            <div class="action-row">
+              <a class="btn primary" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk"><span data-zh="下载 ARM64 (82.3 MB)">Download ARM64 (82.3 MB)</span></a>
+              <a class="btn" href="index.html"><span data-zh="查看完整产品页">Full Product Site</span></a>
+              <a class="btn" href="https://github.com/chongyangzhang92-hub/Sol-Next" rel="noopener"><span data-zh="查看源码仓库">Source Repository</span></a>
+            </div>
+          </div>
+          <div class="flagship-stats">
+            <div class="stat"><strong>4 × 1080p</strong><span data-zh="独立后台虚拟屏">Isolated background phones</span></div>
+            <div class="stat"><strong>460+</strong><span data-zh="应用工作流覆盖">Verified app workflows</span></div>
+            <div class="stat"><strong>54+</strong><span data-zh="零消耗离线工具">Zero-token offline tools</span></div>
+            <div class="stat"><strong>¥0</strong><span data-zh="云手机月租">Monthly cloud-phone rent</span></div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="section wrap" aria-labelledby="journeyTitle">
+      <div class="section-head">
+        <p class="kicker"><span data-zh="03 · 演进历程">03 · Milestones</span></p>
+        <h2 id="journeyTitle" data-zh="每一次发布，都只拿真机说话">Every release ships with real-device proof</h2>
+      </div>
+      <div class="timeline">
+        <article class="mile">
+          <span class="ver">v0.1.0-beta</span>
+          <h3 data-zh="首段 26.2 秒 20 步原速真机实录">First unaccelerated 26.2s, 20-step proof</h3>
+          <p data-zh="公开首个测试版本，在真实手机上无加速完成 20 步跨页面淘宝筛选与讲价任务，证明端侧智能体可以真正快起来。">Shipped the first public beta with an unaccelerated 26.2-second, 20-step real-phone recording — proving an on-device agent can act fast instead of stalling.</p>
+        </article>
+        <article class="mile">
+          <span class="ver">v0.2.0</span>
+          <h3 data-zh="全自研端侧套件与 54 项离线工具">Clean-room on-device suite &amp; 54 offline tools</h3>
+          <p data-zh="补齐本地无损音频、离线语音与朗读、离线地图、本地办公文档编辑与车机互联，让手机在断网或零额度下同样强大。">Built out local Hi-Res audio, offline voice, offline maps, local Office editing and car projection so the companion stays genuinely useful even with zero model tokens.</p>
+        </article>
+        <article class="mile">
+          <span class="ver">v0.3.0 · Latest</span>
+          <h3 data-zh="四屏并行、全游戏共驾与 Android 17 双实机通过">Four virtual phones, any-game co-play &amp; Android 17</h3>
+          <p data-zh="实现任何手游横竖屏与画中画五指共驾、四虚拟屏并行零抢屏、闪应用工坊与仅付款确认守卫，通过 Android 13 与 Android 17 真机验收与 559/559 测试全绿。">Delivered universal any-game co-play, four concurrent background virtual phones with zero keyboard theft, Flash Mini-App Studio and payment-only guard — live verified on Android 13 &amp; Android 17 with 559/559 tests green.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section wrap" aria-labelledby="researchGrantsTitle">
+      <div class="section-head">
+        <p class="kicker"><span data-zh="04 · 研究与公益">04 · Research &amp; Public-Welfare Grants</span></p>
+        <h2 id="researchGrantsTitle" data-zh="学术交流，以及面向全球师生的公益资助">Research exchange &amp; direct compute grants</h2>
+      </div>
+      <div class="twocol">
+        <article class="panel">
+          <p class="kicker"><span data-zh="加密研究专著">Encrypted Research Monograph</span></p>
+          <h3 data-zh="底层设计原理归档">Companion Technical Monograph</h3>
+          <p data-zh="Sol Next 背后的系统架构与核心设计研究以 AES-256-GCM 加密专著形式归档保存。欢迎高校研究者、系统工程师与行业同行联系交流阅读授权。">The deeper architectural principles behind Sol Next are archived in an AES-256-GCM encrypted companion monograph. Researchers and systems engineers are welcome to request reading credentials directly.</p>
+          <div class="action-row">
+            <a class="btn primary" href="paper.html"><span data-zh="打开加密阅读页">Open Encrypted Reader</span></a>
+            <a class="btn" href="https://github.com/chongyangzhang92-hub/Sol-Next/discussions" rel="noopener"><span data-zh="GitHub 讨论区">GitHub Discussions</span></a>
+          </div>
+        </article>
+
+        <article class="panel tinted">
+          <p class="kicker"><span data-zh="全球算力资助通道">Worldwide Compute Grants</span></p>
+          <h3 data-zh="给最需要帮助的孩子、老师和学生">For underprivileged children, teachers &amp; students</h3>
+          <p data-zh="每位用户都可以按需选用独立的 ¥5.00 公益体验额度（与自备密钥完全隔离）。在此之外，专属公益算力资助严格面向全球处境困难的未满 16 岁儿童、教师与学生。">Everyone can try the separate ¥5.00 starter credit independently of their own API key. Beyond that, dedicated compute grants are reserved strictly for underprivileged children under 16, teachers and students worldwide.</p>
+          <p data-zh="支持用世界任意语言直接给我写信，说说你想学什么或想教什么：">Write in any language and tell me what you want to learn or teach:</p>
+          <a class="mail-link" href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>
+          <div class="action-row">
+            <button type="button" class="btn primary" id="copyEmailBtn"><span data-zh="复制联系邮箱">Copy Email Address</span></button>
+            <a class="btn" href="press.html#guide"><span data-zh="媒体采访与合作">Press &amp; Interviews</span></a>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <footer class="footer"><div class="wrap">
+    <div class="footer-links">
+      <strong>重阳 (Chongyang)</strong>
+      <a href="index.html"><span data-zh="Sol Next 产品主页">Sol Next Product</span></a>
+      <a href="press.html"><span data-zh="媒体资料包">Press Kit</span></a>
+      <a href="paper.html"><span data-zh="加密论文">Monograph</span></a>
+      <a href="https://github.com/chongyangzhang92-hub" rel="noopener">GitHub</a>
+      <a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE" rel="noopener"><span data-zh="许可协议">License</span></a>
+    </div>
+    <small data-zh="© 2026 重阳（Chongyang）。Sol Next 以 Sol Next Source-Available License v1.0 发布：个人非商业使用、安装官方版本、学习与隐私安全审计免费；修改、衍生开发、再分发、集成或商业使用须事先取得作者书面同意。">© 2026 重阳 (Chongyang). Sol Next is published under the Sol Next Source-Available License v1.0: personal non-commercial use, official installation, study and privacy or security audits are free; modification, derivative development, redistribution, integration and commercial use require prior written consent from the author.</small>
+  </div></footer>
+
+  <script>
+  (() => {
+    const root = document.documentElement;
+    const langBtn = document.getElementById('langBtn');
+    const themeBtn = document.getElementById('themeBtn');
+    const copyEmailBtn = document.getElementById('copyEmailBtn');
+    const toast = document.getElementById('toast');
+    const params = new URLSearchParams(location.search);
+    const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+    const translations = Array.from(document.querySelectorAll('[data-zh]'), n => [n, n.textContent]);
+    const labels = Array.from(document.querySelectorAll('[data-zh-label]'), n => [n, n.getAttribute('aria-label')]);
+    const alts = Array.from(document.querySelectorAll('[data-zh-alt]'), n => [n, n.alt]);
+    const art = Array.from(document.querySelectorAll('[data-art]'));
+    const enTitle = document.title;
+    const validTheme = v => v === 'light' || v === 'dark';
+    const validLang = v => ['zh', 'zh-CN', 'en'].includes(v);
+    const read = k => { try { return localStorage.getItem(k); } catch { return null; } };
+    const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+
+    function updateArt() {
+      const zh = root.lang === 'zh-CN';
+      for (const pic of art) {
+        const src = pic.querySelector('source');
+        src.media = root.dataset.theme === 'dark' ? 'all' : 'not all';
+        src.srcset = zh ? pic.dataset.zhDark : pic.dataset.enDark;
+        pic.querySelector('img').src = zh ? pic.dataset.zhLight : pic.dataset.enLight;
+      }
+    }
+    function syncThemeLabel() {
+      const dark = root.dataset.theme === 'dark';
+      const zh = root.lang === 'zh-CN';
+      themeBtn.setAttribute('aria-label', zh ? (dark ? '切换至浅色' : '切换至深色') : (dark ? 'Use light theme' : 'Use dark theme'));
+    }
+    function setTheme(v) { root.dataset.theme = v; syncThemeLabel(); updateArt(); }
+    function setLang(v) {
+      const zh = v === 'zh' || v === 'zh-CN';
+      root.lang = zh ? 'zh-CN' : 'en';
+      translations.forEach(([n, en]) => { n.textContent = zh ? n.dataset.zh : en; });
+      labels.forEach(([n, en]) => { n.setAttribute('aria-label', zh ? n.dataset.zhLabel : en); });
+      alts.forEach(([n, en]) => { n.alt = zh ? n.dataset.zhAlt : en; });
+      langBtn.textContent = zh ? 'EN' : '中文';
+      langBtn.setAttribute('aria-label', zh ? 'Switch to English' : '切换至简体中文');
+      langBtn.lang = zh ? 'en' : 'zh-CN';
+      document.title = zh ? '重阳 (Chongyang) · Sol Next 创作者个人主页' : enTitle;
+      syncThemeLabel();
+      updateArt();
+    }
+    const initLang = validLang(params.get('lang')) ? params.get('lang') : read('sol-lang');
+    const initTheme = validTheme(params.get('theme')) ? params.get('theme') : read('sol-theme');
+    setLang(validLang(initLang) ? initLang : 'en');
+    setTheme(validTheme(initTheme) ? initTheme : (systemTheme.matches ? 'dark' : 'light'));
+
+    langBtn.addEventListener('click', () => {
+      const next = root.lang === 'zh-CN' ? 'en' : 'zh';
+      setLang(next);
+      save('sol-lang', next);
+    });
+    themeBtn.addEventListener('click', () => {
+      const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      setTheme(next);
+      save('sol-theme', next);
+    });
+    let toastTimer;
+    function showToast(msg) {
+      toast.textContent = msg;
+      toast.classList.add('on');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('on'), 2200);
+    }
+    copyEmailBtn.addEventListener('click', async () => {
+      const email = 'chongyangzhang92@gmail.com';
+      try { await navigator.clipboard.writeText(email); } catch {}
+      showToast(root.lang === 'zh-CN' ? '已复制：' + email : 'Copied: ' + email);
+    });
+  })();
+  </script>
+</body>
+</html>

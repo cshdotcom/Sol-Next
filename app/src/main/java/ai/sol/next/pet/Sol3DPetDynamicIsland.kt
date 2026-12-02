@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.pet
@@ -36,7 +33,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +49,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -78,6 +75,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -109,7 +107,7 @@ object SolDynamicIslandPrefs {
     @Volatile
     private var hydrated = false
 
-    private val _enabledFlow = MutableStateFlow(true)
+    private val _enabledFlow = MutableStateFlow(false)
     val enabledFlow: StateFlow<Boolean> = _enabledFlow.asStateFlow()
 
     fun hydrate(context: Context) {
@@ -117,7 +115,7 @@ object SolDynamicIslandPrefs {
         synchronized(this) {
             if (hydrated) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            _enabledFlow.value = prefs.getBoolean(KEY_ENABLED, true)
+            _enabledFlow.value = prefs.getBoolean(KEY_ENABLED, false)
             hydrated = true
         }
     }
@@ -431,21 +429,23 @@ private fun CollapsedStrollingIslandContent(
     val curAudioPlaying by rememberUpdatedState(isAudioPlaying)
     val curCelebrating by rememberUpdatedState(isCelebrating)
 
-    // Patrol state machine variables driven smoothly by withFrameNanos
-    var patrolPhase by remember { mutableStateOf(IslandPatrolPhase.WALK_RIGHT) }
-    var xFraction by remember { mutableFloatStateOf(0.08f) }
-    var facingTarget by remember { mutableFloatStateOf(1f) }
-    var stepPhase by remember { mutableFloatStateOf(0f) }
-    var pauseTimer by remember { mutableFloatStateOf(0f) }
-    var ambientClock by remember { mutableFloatStateOf(0f) }
-    var bounceAmp by remember { mutableFloatStateOf(0f) }
-    var tiltDeg by remember { mutableFloatStateOf(0f) }
-    var squashX by remember { mutableFloatStateOf(1f) }
-    var squashY by remember { mutableFloatStateOf(1f) }
-    var peekRotY by remember { mutableFloatStateOf(0f) }
+    // Patrol state machine variables stored as State holders (NEVER delegated with `by` in composition!)
+    // so per-frame updates ONLY invalidate layout/draw phases — zero 60-120Hz recomposition or SubcomposeLayout!
+    val patrolPhaseState = remember { mutableStateOf(IslandPatrolPhase.WALK_RIGHT) }
+    val xFractionState = remember { mutableFloatStateOf(0.08f) }
+    val facingTargetState = remember { mutableFloatStateOf(1f) }
+    val pauseTimerState = remember { mutableFloatStateOf(0f) }
+    val ambientClockState = remember { mutableFloatStateOf(0f) }
+    val bounceAmpState = remember { mutableFloatStateOf(0f) }
+    val tiltDegState = remember { mutableFloatStateOf(0f) }
+    val squashXState = remember { mutableFloatStateOf(1f) }
+    val squashYState = remember { mutableFloatStateOf(1f) }
+    val peekRotYState = remember { mutableFloatStateOf(0f) }
+    var pillWidthPx by remember { mutableFloatStateOf(0f) }
 
-    val facingScaleX by animateFloatAsState(
-        targetValue = facingTarget,
+    // Only triggers recomposition when the pet turns around (~once every 6 seconds), never per frame.
+    val facingScaleState = animateFloatAsState(
+        targetValue = facingTargetState.floatValue,
         animationSpec = if (reduceMotion) {
             snap()
         } else {
@@ -457,17 +457,18 @@ private fun CollapsedStrollingIslandContent(
     // Continuous 60fps patrol choreography loop (cleanly paused when reduceMotion is true)
     LaunchedEffect(reduceMotion) {
         if (reduceMotion) {
-            xFraction = 0.08f
-            facingTarget = 1f
-            bounceAmp = 0f
-            tiltDeg = 0f
-            squashX = 1f
-            squashY = 1f
-            peekRotY = 0f
+            xFractionState.floatValue = 0.08f
+            facingTargetState.floatValue = 1f
+            bounceAmpState.floatValue = 0f
+            tiltDegState.floatValue = 0f
+            squashXState.floatValue = 1f
+            squashYState.floatValue = 1f
+            peekRotYState.floatValue = 0f
             return@LaunchedEffect
         }
 
         var lastNanos = 0L
+        var stepPhase = 0f
         while (isActive) {
             withFrameNanos { frameNanos ->
                 if (lastNanos == 0L) {
@@ -476,18 +477,19 @@ private fun CollapsedStrollingIslandContent(
                 }
                 val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 lastNanos = frameNanos
-                ambientClock += dt
+                val clock = ambientClockState.floatValue + dt
+                ambientClockState.floatValue = clock
 
                 if (curSleeping) {
                     // Gently curl up near the left side while snoozing
-                    xFraction += (0.09f - xFraction) * (dt * 3.5f).coerceAtMost(1f)
-                    facingTarget = 1f
-                    val sleepBreath = sin(ambientClock * 1.9f)
-                    bounceAmp = 0f
-                    tiltDeg = sleepBreath * 1.8f
-                    squashX = 1f + sleepBreath * 0.025f
-                    squashY = 1f - sleepBreath * 0.02f
-                    peekRotY = sleepBreath * 4f
+                    xFractionState.floatValue += (0.09f - xFractionState.floatValue) * (dt * 3.5f).coerceAtMost(1f)
+                    facingTargetState.floatValue = 1f
+                    val sleepBreath = sin(clock * 1.9f)
+                    bounceAmpState.floatValue = 0f
+                    tiltDegState.floatValue = sleepBreath * 1.8f
+                    squashXState.floatValue = 1f + sleepBreath * 0.025f
+                    squashYState.floatValue = 1f - sleepBreath * 0.02f
+                    peekRotYState.floatValue = sleepBreath * 4f
                     return@withFrameNanos
                 }
 
@@ -502,71 +504,76 @@ private fun CollapsedStrollingIslandContent(
                     else -> 9.2f
                 }
 
-                when (patrolPhase) {
+                when (patrolPhaseState.value) {
                     IslandPatrolPhase.WALK_RIGHT -> {
-                        facingTarget = 1f
-                        xFraction += walkSpeed * dt
+                        facingTargetState.floatValue = 1f
+                        val nextX = xFractionState.floatValue + walkSpeed * dt
                         stepPhase += dt * stepFreq
                         val s = sin(stepPhase)
                         val c = cos(stepPhase * 2f)
-                        bounceAmp = abs(s)
-                        tiltDeg = s * 4.5f
-                        squashX = 1f - c * 0.042f
-                        squashY = 1f + c * 0.046f
-                        peekRotY = 6f * s * 0.35f
-                        if (xFraction >= 0.86f) {
-                            xFraction = 0.86f
-                            patrolPhase = IslandPatrolPhase.PAUSE_RIGHT
-                            pauseTimer = 0f
+                        bounceAmpState.floatValue = abs(s)
+                        tiltDegState.floatValue = s * 4.5f
+                        squashXState.floatValue = 1f - c * 0.042f
+                        squashYState.floatValue = 1f + c * 0.046f
+                        peekRotYState.floatValue = 6f * s * 0.35f
+                        if (nextX >= 0.86f) {
+                            xFractionState.floatValue = 0.86f
+                            patrolPhaseState.value = IslandPatrolPhase.PAUSE_RIGHT
+                            pauseTimerState.floatValue = 0f
+                        } else {
+                            xFractionState.floatValue = nextX
                         }
                     }
 
                     IslandPatrolPhase.PAUSE_RIGHT -> {
-                        pauseTimer += dt
+                        val pt = pauseTimerState.floatValue + dt
+                        pauseTimerState.floatValue = pt
                         val decay = (1f - dt * 9f).coerceIn(0f, 1f)
-                        bounceAmp *= decay
-                        tiltDeg *= decay
-                        val breath = sin(pauseTimer * 3.2f)
-                        squashX = 1f + breath * 0.022f
-                        squashY = 1f - breath * 0.018f
-                        // Gently peek curiously at the user while resting on the right edge
-                        peekRotY = sin(pauseTimer * 2.8f) * 14f
-                        if (pauseTimer >= 1.6f) {
-                            patrolPhase = IslandPatrolPhase.WALK_LEFT
-                            facingTarget = -1f
+                        bounceAmpState.floatValue *= decay
+                        tiltDegState.floatValue *= decay
+                        val breath = sin(pt * 3.2f)
+                        squashXState.floatValue = 1f + breath * 0.022f
+                        squashYState.floatValue = 1f - breath * 0.018f
+                        peekRotYState.floatValue = sin(pt * 2.8f) * 14f
+                        if (pt >= 1.6f) {
+                            patrolPhaseState.value = IslandPatrolPhase.WALK_LEFT
+                            facingTargetState.floatValue = -1f
                         }
                     }
 
                     IslandPatrolPhase.WALK_LEFT -> {
-                        facingTarget = -1f
-                        xFraction -= walkSpeed * dt
+                        facingTargetState.floatValue = -1f
+                        val nextX = xFractionState.floatValue - walkSpeed * dt
                         stepPhase += dt * stepFreq
                         val s = sin(stepPhase)
                         val c = cos(stepPhase * 2f)
-                        bounceAmp = abs(s)
-                        tiltDeg = -s * 4.5f
-                        squashX = 1f - c * 0.042f
-                        squashY = 1f + c * 0.046f
-                        peekRotY = -6f * s * 0.35f
-                        if (xFraction <= 0.06f) {
-                            xFraction = 0.06f
-                            patrolPhase = IslandPatrolPhase.PAUSE_LEFT
-                            pauseTimer = 0f
+                        bounceAmpState.floatValue = abs(s)
+                        tiltDegState.floatValue = -s * 4.5f
+                        squashXState.floatValue = 1f - c * 0.042f
+                        squashYState.floatValue = 1f + c * 0.046f
+                        peekRotYState.floatValue = -6f * s * 0.35f
+                        if (nextX <= 0.06f) {
+                            xFractionState.floatValue = 0.06f
+                            patrolPhaseState.value = IslandPatrolPhase.PAUSE_LEFT
+                            pauseTimerState.floatValue = 0f
+                        } else {
+                            xFractionState.floatValue = nextX
                         }
                     }
 
                     IslandPatrolPhase.PAUSE_LEFT -> {
-                        pauseTimer += dt
+                        val pt = pauseTimerState.floatValue + dt
+                        pauseTimerState.floatValue = pt
                         val decay = (1f - dt * 9f).coerceIn(0f, 1f)
-                        bounceAmp *= decay
-                        tiltDeg *= decay
-                        val breath = sin(pauseTimer * 3.2f)
-                        squashX = 1f + breath * 0.022f
-                        squashY = 1f - breath * 0.018f
-                        peekRotY = -sin(pauseTimer * 2.8f) * 14f
-                        if (pauseTimer >= 1.6f) {
-                            patrolPhase = IslandPatrolPhase.WALK_RIGHT
-                            facingTarget = 1f
+                        bounceAmpState.floatValue *= decay
+                        tiltDegState.floatValue *= decay
+                        val breath = sin(pt * 3.2f)
+                        squashXState.floatValue = 1f + breath * 0.022f
+                        squashYState.floatValue = 1f - breath * 0.018f
+                        peekRotYState.floatValue = -sin(pt * 2.8f) * 14f
+                        if (pt >= 1.6f) {
+                            patrolPhaseState.value = IslandPatrolPhase.WALK_RIGHT
+                            facingTargetState.floatValue = 1f
                         }
                     }
                 }
@@ -575,34 +582,34 @@ private fun CollapsedStrollingIslandContent(
     }
 
     val interactionSource = remember { MutableInteractionSource() }
-    val pulse = if (reduceMotion) 0.75f else (sin(ambientClock * 3.8f) * 0.5f + 0.5f)
-    val normalizedPatrol = ((xFraction - 0.06f) / 0.80f).coerceIn(0f, 1f)
-    // Softly duck center micro-indicator alpha only as the 3D figurine trots right across the center
-    val centerDist = abs(normalizedPatrol - 0.5f)
-    val hudAlpha = (0.38f + ((centerDist - 0.06f) / 0.24f).coerceIn(0f, 1f) * 0.58f)
+    val pillHeightPx = with(localDensity) { 42.dp.toPx() }
+    val petSizeDp = 34.dp
+    val petSizePx = with(localDensity) { petSizeDp.toPx() }
+    val sideInsetPx = with(localDensity) { 9.dp.toPx() }
+    val maxTravelPx = (pillWidthPx - petSizePx - sideInsetPx * 2f).coerceAtLeast(0f)
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(42.dp)
+            .onSizeChanged { sz -> pillWidthPx = sz.width.toFloat() }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onExpand,
             ),
     ) {
-        val pillWidthPx = with(localDensity) { maxWidth.toPx() }
-        val pillHeightPx = with(localDensity) { 42.dp.toPx() }
-        val petSizeDp = 34.dp
-        val petSizePx = with(localDensity) { petSizeDp.toPx() }
-        val sideInsetPx = with(localDensity) { 9.dp.toPx() }
-        val maxTravelPx = (pillWidthPx - petSizePx - sideInsetPx * 2f).coerceAtLeast(0f)
-        val petOffsetXPx = sideInsetPx + maxTravelPx * normalizedPatrol
-        val petCenterXPx = petOffsetXPx + petSizePx * 0.5f
-        val hopOffsetPx = -bounceAmp * 3.5f * localDensity.density
-
         // 1. Subtle recessed ambient glow + ground contact shadow + footstep stardust / pause sparkle
+        // Reads per-frame kinematics strictly inside DrawScope (zero recomposition!)
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val normalizedPatrol = ((xFractionState.floatValue - 0.06f) / 0.80f).coerceIn(0f, 1f)
+            val liveMaxTravel = (size.width - petSizePx - sideInsetPx * 2f).coerceAtLeast(0f)
+            val petOffsetXPx = sideInsetPx + liveMaxTravel * normalizedPatrol
+            val petCenterXPx = petOffsetXPx + petSizePx * 0.5f
+            val bounceAmp = bounceAmpState.floatValue
+            val patrolPhase = patrolPhaseState.value
+            val pauseTimer = pauseTimerState.floatValue
+
             // Soft ambient obsidian aura following the strolling pet
             drawCircle(
                 brush = Brush.radialGradient(
@@ -630,7 +637,6 @@ private fun CollapsedStrollingIslandContent(
             val isWalking = !reduceMotion && !isSleeping &&
                 (patrolPhase == IslandPatrolPhase.WALK_RIGHT || patrolPhase == IslandPatrolPhase.WALK_LEFT)
             if (isWalking) {
-                // Playful tiny trailing footstep stardust puff behind the paws
                 val dir = if (patrolPhase == IslandPatrolPhase.WALK_RIGHT) -1f else 1f
                 val stepTrailAlpha = ((1f - bounceAmp) * 0.55f).coerceIn(0f, 0.55f)
                 val puffX = petCenterXPx + dir * (petSizePx * 0.34f + bounceAmp * 4.dp.toPx())
@@ -648,7 +654,6 @@ private fun CollapsedStrollingIslandContent(
             } else if (!reduceMotion && !isSleeping &&
                 (patrolPhase == IslandPatrolPhase.PAUSE_RIGHT || patrolPhase == IslandPatrolPhase.PAUSE_LEFT)
             ) {
-                // Tiny floating curiosity sparkle when pausing at the pill edge
                 val sparkleAlpha = (sin(pauseTimer * 3.8f) * 0.45f + 0.45f).coerceIn(0f, 0.9f)
                 val sparkSide = if (patrolPhase == IslandPatrolPhase.PAUSE_RIGHT) -1f else 1f
                 val sx = petCenterXPx + sparkSide * (petSizePx * 0.46f)
@@ -671,19 +676,23 @@ private fun CollapsedStrollingIslandContent(
             }
         }
 
-        // 2. Subtle Live Activity micro-indicator in the pill HUD layer
+        // 2. Subtle Live Activity micro-indicator in the pill HUD layer (reads xFraction inside graphicsLayer!)
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
                 .padding(horizontal = 16.dp)
-                .graphicsLayer { alpha = hudAlpha },
+                .graphicsLayer {
+                    val norm = ((xFractionState.floatValue - 0.06f) / 0.80f).coerceIn(0f, 1f)
+                    val centerDist = abs(norm - 0.5f)
+                    alpha = (0.38f + ((centerDist - 0.06f) / 0.24f).coerceIn(0f, 1f) * 0.58f)
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             when {
                 isAudioPlaying -> {
                     LiveAudioEqualizerBars(
-                        clockSec = ambientClock,
+                        clockState = ambientClockState,
                         reduceMotion = reduceMotion,
                         barColor = ISLAND_MINT,
                     )
@@ -698,7 +707,7 @@ private fun CollapsedStrollingIslandContent(
                 }
 
                 hasApproval -> {
-                    PulsingStatusDot(color = ISLAND_AMBER, pulse = pulse)
+                    PulsingStatusDot(color = ISLAND_AMBER, clockState = ambientClockState, reduceMotion = reduceMotion)
                     Text(
                         text = "待你确认",
                         color = ISLAND_AMBER,
@@ -709,7 +718,7 @@ private fun CollapsedStrollingIslandContent(
                 }
 
                 isTaskRunning -> {
-                    PulsingStatusDot(color = ISLAND_CYAN, pulse = pulse)
+                    PulsingStatusDot(color = ISLAND_CYAN, clockState = ambientClockState, reduceMotion = reduceMotion)
                     Text(
                         text = "执行中",
                         color = ISLAND_INK,
@@ -720,7 +729,7 @@ private fun CollapsedStrollingIslandContent(
                 }
 
                 isFocusing -> {
-                    PulsingStatusDot(color = ISLAND_BLUE, pulse = pulse)
+                    PulsingStatusDot(color = ISLAND_BLUE, clockState = ambientClockState, reduceMotion = reduceMotion)
                     Text(
                         text = "专注 $focusLabel",
                         color = ISLAND_INK,
@@ -731,7 +740,7 @@ private fun CollapsedStrollingIslandContent(
                 }
 
                 isListening -> {
-                    PulsingStatusDot(color = ISLAND_CYAN, pulse = pulse)
+                    PulsingStatusDot(color = ISLAND_CYAN, clockState = ambientClockState, reduceMotion = reduceMotion)
                     Text(
                         text = "倾听中",
                         color = ISLAND_INK,
@@ -742,7 +751,7 @@ private fun CollapsedStrollingIslandContent(
                 }
 
                 isSleeping -> {
-                    PulsingStatusDot(color = Color(0xFF8FB4FF), pulse = pulse * 0.6f)
+                    PulsingStatusDot(color = Color(0xFF8FB4FF), clockState = ambientClockState, reduceMotion = reduceMotion, dimFactor = 0.6f)
                     Text(
                         text = "${petState.skin.shortNameZh} · 静息 zZ",
                         color = ISLAND_INK_SUB,
@@ -753,12 +762,10 @@ private fun CollapsedStrollingIslandContent(
                 }
 
                 else -> {
-                    Box(
-                        modifier = Modifier
-                            .size(5.5.dp)
-                            .clip(CircleShape)
-                            .background(statusAccent.copy(alpha = 0.72f + 0.25f * pulse)),
-                    )
+                    Canvas(modifier = Modifier.size(5.5.dp)) {
+                        val pulse = if (reduceMotion) 0.75f else (sin(ambientClockState.floatValue * 3.8f) * 0.5f + 0.5f)
+                        drawCircle(color = statusAccent.copy(alpha = 0.72f + 0.25f * pulse))
+                    }
                     Text(
                         text = petState.name.ifBlank { petState.skin.labelZh },
                         color = ISLAND_INK_SUB,
@@ -771,24 +778,28 @@ private fun CollapsedStrollingIslandContent(
             }
         }
 
-        // 3. Strolling 3D Living Companion Figurine (foreground layer with horizontal turn flip + hop)
-        val safeFacingX = when {
-            abs(facingScaleX) >= 0.06f -> facingScaleX
-            facingScaleX >= 0f -> 0.06f
-            else -> -0.06f
-        }
+        // 3. Strolling 3D Living Companion Figurine (all kinematics deferred to layout/draw phase!)
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(bottom = 2.dp)
-                .offset { IntOffset(petOffsetXPx.roundToInt(), 0) }
+                .offset {
+                    val norm = ((xFractionState.floatValue - 0.06f) / 0.80f).coerceIn(0f, 1f)
+                    IntOffset((sideInsetPx + maxTravelPx * norm).roundToInt(), 0)
+                }
                 .size(petSizeDp)
                 .graphicsLayer {
-                    translationY = hopOffsetPx
-                    scaleX = safeFacingX * squashX
-                    scaleY = squashY
-                    rotationZ = tiltDeg
-                    rotationY = peekRotY
+                    val rawFacing = facingScaleState.value
+                    val safeFacingX = when {
+                        abs(rawFacing) >= 0.06f -> rawFacing
+                        rawFacing >= 0f -> 0.06f
+                        else -> -0.06f
+                    }
+                    translationY = -bounceAmpState.floatValue * 3.5f * density
+                    scaleX = safeFacingX * squashXState.floatValue
+                    scaleY = squashYState.floatValue
+                    rotationZ = tiltDegState.floatValue
+                    rotationY = peekRotYState.floatValue
                     cameraDistance = 12f * density
                     transformOrigin = TransformOrigin(0.5f, 0.85f)
                 },
@@ -808,21 +819,26 @@ private fun CollapsedStrollingIslandContent(
             }
         }
 
-        // Tiny drifting zZ badge right beside the snoozing figurine
+        // Tiny drifting zZ badge right beside the snoozing figurine (deferred to offset + graphicsLayer!)
         if (isSleeping && !reduceMotion) {
-            val drift = (ambientClock * 0.55f) % 1f
             Text(
                 text = "zZ",
-                color = Color(0xFFA7D3FF).copy(alpha = (1f - drift) * 0.88f),
+                color = Color(0xFFA7D3FF),
                 fontSize = 9.5.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .offset {
+                        val norm = ((xFractionState.floatValue - 0.06f) / 0.80f).coerceIn(0f, 1f)
+                        val drift = (ambientClockState.floatValue * 0.55f) % 1f
                         IntOffset(
-                            (petOffsetXPx + petSizePx * 0.82f).roundToInt(),
+                            (sideInsetPx + maxTravelPx * norm + petSizePx * 0.82f).roundToInt(),
                             (10.dp.toPx() - drift * 8.dp.toPx()).roundToInt(),
                         )
+                    }
+                    .graphicsLayer {
+                        val drift = (ambientClockState.floatValue * 0.55f) % 1f
+                        alpha = (1f - drift) * 0.88f
                     },
             )
         }
@@ -849,15 +865,14 @@ private fun ExpandedDynamicIslandCard(
     onOpenPetCenter: () -> Unit,
     onHideIsland: () -> Unit,
 ) {
-    val localDensity = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var swayClock by remember { mutableFloatStateOf(0f) }
+    val swayClockState = remember { mutableFloatStateOf(0f) }
     var petToast by remember { mutableStateOf("") }
     val petJump = remember { Animatable(0f) }
 
     LaunchedEffect(reduceMotion) {
         if (reduceMotion) {
-            swayClock = 0f
+            swayClockState.floatValue = 0f
             return@LaunchedEffect
         }
         var lastNanos = 0L
@@ -869,7 +884,7 @@ private fun ExpandedDynamicIslandCard(
                 }
                 val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 lastNanos = frameNanos
-                swayClock += dt
+                swayClockState.floatValue += dt
             }
         }
     }
@@ -949,11 +964,6 @@ private fun ExpandedDynamicIslandCard(
                     )
                 }
 
-                val jumpVal = petJump.value
-                val rotY = if (reduceMotion) 0f else sin(swayClock * 1.25f) * 11f
-                val floatY = if (reduceMotion) 0f else -sin(swayClock * 2.1f) * 2.2f
-                val breathScale = if (reduceMotion) 1f else 1f + sin(swayClock * 2.1f) * 0.025f
-
                 Crossfade(
                     targetState = petDrawableRes,
                     animationSpec = if (reduceMotion) snap() else tween(220),
@@ -966,7 +976,12 @@ private fun ExpandedDynamicIslandCard(
                         modifier = Modifier
                             .size(60.dp)
                             .graphicsLayer {
-                                translationY = (floatY - jumpVal * 6f) * localDensity.density
+                                val clock = swayClockState.floatValue
+                                val jumpVal = petJump.value
+                                val rotY = if (reduceMotion) 0f else sin(clock * 1.25f) * 11f
+                                val floatY = if (reduceMotion) 0f else -sin(clock * 2.1f) * 2.2f
+                                val breathScale = if (reduceMotion) 1f else 1f + sin(clock * 2.1f) * 0.025f
+                                translationY = (floatY - jumpVal * 6f) * density
                                 scaleX = breathScale * (1f - jumpVal * 0.06f)
                                 scaleY = breathScale * (1f + jumpVal * 0.08f)
                                 rotationY = rotY
@@ -1029,7 +1044,7 @@ private fun ExpandedDynamicIslandCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             LiveAudioEqualizerBars(
-                                clockSec = swayClock,
+                                clockState = swayClockState,
                                 reduceMotion = reduceMotion,
                                 barColor = ISLAND_MINT,
                             )
@@ -1199,34 +1214,31 @@ private fun ExpandedDynamicIslandCard(
 @Composable
 private fun PulsingStatusDot(
     color: Color,
-    pulse: Float,
+    clockState: State<Float>,
+    reduceMotion: Boolean,
+    dimFactor: Float = 1f,
 ) {
-    Box(
-        modifier = Modifier.size(9.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(9.dp)
-                .clip(CircleShape)
-                .background(color.copy(alpha = 0.22f + 0.28f * pulse)),
+    Canvas(modifier = Modifier.size(9.dp)) {
+        val pulse = (if (reduceMotion) 0.75f else (sin(clockState.value * 3.8f) * 0.5f + 0.5f)) * dimFactor
+        drawCircle(
+            color = color.copy(alpha = 0.22f + 0.28f * pulse),
+            radius = size.minDimension * 0.5f,
         )
-        Box(
-            modifier = Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(color),
+        drawCircle(
+            color = color,
+            radius = size.minDimension * 0.28f,
         )
     }
 }
 
 @Composable
 private fun LiveAudioEqualizerBars(
-    clockSec: Float,
+    clockState: State<Float>,
     reduceMotion: Boolean,
     barColor: Color,
 ) {
     Canvas(modifier = Modifier.size(width = 16.dp, height = 12.dp)) {
+        val clockSec = clockState.value
         val barCount = 4
         val gap = 1.6.dp.toPx()
         val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(1.5f)

@@ -255,13 +255,20 @@ fun SolGitHubSheet(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString().orEmpty().trim()
-                                    if (clip.length >= 16) {
-                                        tokenDraft = clip
-                                        showBanner("已从剪贴板填入，点击「立即安全关联」即可")
-                                    } else {
-                                        showBanner("剪贴板里还没有检测到有效令牌哦", isError = true)
+                                    val clipRes = runCatching {
+                                        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val clipData = cm?.primaryClip?.takeIf { it.itemCount > 0 }
+                                        clipData?.getItemAt(0)?.coerceToText(app)?.toString().orEmpty().trim()
+                                    }
+                                    clipRes.onSuccess { clip ->
+                                        if (clip.length >= 16) {
+                                            tokenDraft = clip
+                                            showBanner("已从剪贴板填入，点击「立即安全关联」即可")
+                                        } else {
+                                            showBanner("剪贴板里还没有检测到有效令牌哦", isError = true)
+                                        }
+                                    }.onFailure {
+                                        showBanner("当前无法读取系统剪贴板，请长按输入框手动粘贴", isError = true)
                                     }
                                 },
                             ) {
@@ -329,10 +336,16 @@ fun SolGitHubSheet(
                         color = palette.ink,
                     )
                     OutlinedButton(
+                        enabled = !state.loading,
                         onClick = {
                             scope.launch {
-                                app.githubHub.refreshAccountAndRepos()
-                                showBanner("已同步最新仓库动态")
+                                app.githubHub.refreshAccountAndReposWithStatus()
+                                    .onSuccess { repos ->
+                                        showBanner("已同步最新仓库动态（共 ${repos.size} 个）", isError = false)
+                                    }
+                                    .onFailure { err ->
+                                        showBanner(err.message ?: "同步仓库失败，请检查网络连接", isError = true)
+                                    }
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
@@ -360,7 +373,14 @@ fun SolGitHubSheet(
                         val selected = repo.fullName == state.selectedRepo
                         val isCheckingThis = checkingReleaseRepo == repo.fullName
                         Surface(
-                            onClick = { scope.launch { app.githubHub.loadRepoIssues(repo.fullName) } },
+                            onClick = {
+                                scope.launch {
+                                    app.githubHub.loadRepoIssuesWithStatus(repo.fullName)
+                                        .onFailure { err ->
+                                            showBanner(err.message ?: "拉取 ${repo.fullName} 动态失败，请检查网络连接", isError = true)
+                                        }
+                                }
+                            },
                             shape = RoundedCornerShape(16.dp),
                             color = if (selected) palette.blueContainer else palette.surface,
                             border = BorderStroke(
@@ -553,13 +573,16 @@ fun SolGitHubSheet(
 
             // Selected Repo Issues & PRs
             if (state.connected && state.selectedRepo.isNotBlank()) {
+                val visibleIssues = state.issues.filter {
+                    it.repoFullName.isBlank() || it.repoFullName == state.selectedRepo
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "${state.selectedRepo} · 待处理动态（${state.issues.size}）",
+                        text = "${state.selectedRepo} · 待处理动态（${visibleIssues.size}）",
                         style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                         color = palette.ink,
                         maxLines = 1,
@@ -574,7 +597,7 @@ fun SolGitHubSheet(
                         Text("查最新 APK", fontSize = 11.5.sp, color = palette.blue)
                     }
                 }
-                if (state.issues.isEmpty()) {
+                if (visibleIssues.isEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = palette.surface,
@@ -582,14 +605,19 @@ fun SolGitHubSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "太棒了，当前仓库没有待处理的 Issue 或 PR。点击上方其他仓库可随时切换查看。",
+                            text = if (state.loading) {
+                                "正在加载 ${state.selectedRepo} 的待处理 Issue 与 PR…"
+                            } else {
+                                "太棒了，当前仓库没有待处理的 Issue 或 PR。点击上方其他仓库可随时切换查看。"
+                            },
                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                             color = palette.ink2,
                             modifier = Modifier.padding(12.dp),
                         )
                     }
                 } else {
-                    state.issues.take(6).forEach { issue ->
+                    visibleIssues.take(6).forEach { issue ->
+                        val issueRepo = issue.repoFullName.ifBlank { state.selectedRepo }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = palette.surface,
@@ -645,7 +673,7 @@ fun SolGitHubSheet(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val taskPrompt = "请针对 GitHub 仓库 ${state.selectedRepo} 的 #${issue.number}（${issue.title}）进行代码排查与修复并运行测试。详情：${issue.bodySnippet.take(180)}"
+                                        val taskPrompt = "请针对 GitHub 仓库 $issueRepo 的 #${issue.number}（${issue.title}）进行代码排查与修复并运行测试。详情：${issue.bodySnippet.take(180)}"
                                         onDismiss()
                                         onHandoffToDesktopCli(taskPrompt)
                                     },

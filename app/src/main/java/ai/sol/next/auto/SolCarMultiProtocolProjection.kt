@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Multi-Protocol Car Projection Hub)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.auto
@@ -14,6 +11,7 @@ import ai.sol.next.os.SolAudioDeviceDetector
 import ai.sol.next.plugins.SolQrEngine
 import ai.sol.next.voice.SolLiveVoiceEngine
 import android.app.Activity
+import android.app.Application
 import android.app.Presentation
 import android.app.UiModeManager
 import android.content.ComponentName
@@ -29,6 +27,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -41,6 +40,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +56,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.lang.ref.WeakReference
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -63,15 +64,93 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
+
+internal data class CarReplySnapshot(
+    val query: String = "",
+    val reply: String = "",
+    val updatedAtMs: Long = 0L,
+)
+
+/**
+ * Shared latest car-command/briefing reply cache across all 4 car surfaces
+ * (Android Auto, Phone Driving Sheet, External Display Presentation, and Web Cockpit)
+ * so stale `liveVoice.state.liveAiText` never shadows newer car briefs or quick replies.
+ */
+internal object SolCarReplyCache {
+    private val _latest = MutableStateFlow(CarReplySnapshot())
+    val latest: StateFlow<CarReplySnapshot> = _latest.asStateFlow()
+
+    fun update(query: String = "", reply: String) {
+        val cleanReply = reply.replace('\n', ' ').trim()
+        if (cleanReply.isEmpty()) return
+        val cleanQuery = query.replace('\n', ' ').trim()
+        _latest.value = CarReplySnapshot(
+            query = cleanQuery.ifBlank { _latest.value.query },
+            reply = cleanReply,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    fun resolveReply(
+        voice: SolLiveVoiceEngine.VoiceState,
+        liveTurnReply: String?,
+        presetReply: String = "",
+        presetBusy: Boolean = false,
+    ): String {
+        val liveVoiceActive = voice.active && (
+            voice.phase == SolLiveVoiceEngine.VoicePhase.SPEAKING ||
+                voice.phase == SolLiveVoiceEngine.VoicePhase.LISTENING ||
+                voice.phase == SolLiveVoiceEngine.VoicePhase.EXECUTING
+            )
+        val voiceText = voice.liveAiText.replace('\n', ' ').trim()
+        val turnText = liveTurnReply.orEmpty().replace('\n', ' ').trim()
+        val presetText = presetReply.replace('\n', ' ').trim()
+        val cachedText = _latest.value.reply
+
+        if (liveVoiceActive && !presetBusy && voiceText.isNotBlank()) {
+            return voiceText
+        }
+        return presetText
+            .ifBlank { turnText }
+            .ifBlank { cachedText }
+            .ifBlank { if (voice.active) voiceText else "" }
+    }
+
+    fun resolveUserText(
+        voice: SolLiveVoiceEngine.VoiceState,
+        presetQuery: String = "",
+        presetBusy: Boolean = false,
+    ): String {
+        val liveVoiceActive = voice.active && (
+            voice.phase == SolLiveVoiceEngine.VoicePhase.LISTENING ||
+                voice.phase == SolLiveVoiceEngine.VoicePhase.SPEAKING ||
+                voice.phase == SolLiveVoiceEngine.VoicePhase.EXECUTING
+            )
+        val liveSpoken = voice.partialUserText.ifBlank { voice.lastUserText }.replace('\n', ' ').trim()
+        val preset = presetQuery.replace('\n', ' ').trim()
+        val cached = _latest.value.query
+        if (liveVoiceActive && !presetBusy && liveSpoken.isNotBlank()) {
+            return liveSpoken
+        }
+        return preset
+            .ifBlank { cached }
+            .ifBlank { if (voice.active) liveSpoken else "" }
+    }
+}
 
 // =================================================================================================
 // 1. Wired Dual Type-C (DP Alt Mode / USB-C -> HDMI) & Wireless Miracast External Display Projector
@@ -123,6 +202,9 @@ object SolCarExternalDisplayProjector {
     private var activePresentation: SolCarDashboardPresentation? = null
     private var activeDisplayManager: DisplayManager? = null
     private var activeUnplugListener: DisplayManager.DisplayListener? = null
+    private var hostActivityRef: WeakReference<Activity>? = null
+    private var hostAppForLifecycle: Application? = null
+    private var hostActivityLifecycleCallback: Application.ActivityLifecycleCallbacks? = null
 
     fun refreshDisplays(context: Context): ExternalDisplayState {
         val appCtx = context.applicationContext
@@ -211,41 +293,57 @@ object SolCarExternalDisplayProjector {
         }
 
         val hostActivity = findHostActivity(context)
-        val useOverlayWindow = hostActivity == null
-        if (useOverlayWindow && !Settings.canDrawOverlays(appCtx)) {
+        val canOverlay = Settings.canDrawOverlays(appCtx)
+        // Prefer Application overlay Presentation when overlay permission is granted so we never
+        // bind the projection lifecycle to an Activity; otherwise bind via WeakReference + lifecycle teardown.
+        val useOverlayWindow = canOverlay || hostActivity == null
+        if (useOverlayWindow && !canOverlay) {
             return "请在应用前台打开驾驶舱或授予悬浮窗权限后再启动外接副屏投射"
         }
 
-        val hostContext: Context = hostActivity ?: appCtx
+        val activityWeakRef = if (!useOverlayWindow && hostActivity != null) WeakReference(hostActivity) else null
         var resultMsg = "正在启动外接副屏投射…"
 
         val startTask = Runnable {
             synchronized(lock) {
                 dismissActiveLocked()
-                val presentation = runCatching {
-                    SolCarDashboardPresentation(hostContext, chosen, app).apply {
-                        if (useOverlayWindow) {
-                            window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-                        }
-                        setOnDismissListener {
-                            synchronized(lock) {
-                                if (activePresentation === this) {
-                                    activePresentation = null
-                                    unregisterInternalListenerLocked()
-                                }
+                val resolvedHostContext: Context? = if (useOverlayWindow) {
+                    appCtx
+                } else {
+                    activityWeakRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                }
+                if (resolvedHostContext == null) {
+                    resultMsg = "启动副屏投射失败：宿主界面已关闭，请重试"
+                } else {
+                    val presentation = runCatching {
+                        SolCarDashboardPresentation(resolvedHostContext, chosen, app).apply {
+                            if (useOverlayWindow) {
+                                window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                             }
-                            refreshDisplays(appCtx)
+                            setOnDismissListener {
+                                synchronized(lock) {
+                                    if (activePresentation === this) {
+                                        activePresentation = null
+                                        clearHostActivityBindingLocked()
+                                        unregisterInternalListenerLocked()
+                                    }
+                                }
+                                refreshDisplays(appCtx)
+                            }
+                            show()
                         }
-                        show()
-                    }
-                }.onFailure { err ->
-                    resultMsg = "启动副屏投射失败：${err.message?.take(48) ?: "外接屏暂不可用"}"
-                }.getOrNull()
+                    }.onFailure { err ->
+                        resultMsg = "启动副屏投射失败：${err.message?.take(48) ?: "外接屏暂不可用"}"
+                    }.getOrNull()
 
-                if (presentation != null) {
-                    activePresentation = presentation
-                    registerInternalUnplugListenerLocked(dm, appCtx, chosen.displayId)
-                    resultMsg = "✓ 已向「${chosen.name.ifBlank { "外接车机屏" }}」投射宽屏车载仪表盘"
+                    if (presentation != null) {
+                        activePresentation = presentation
+                        if (!useOverlayWindow && resolvedHostContext is Activity) {
+                            bindHostActivityLifecycleLocked(app, resolvedHostContext)
+                        }
+                        registerInternalUnplugListenerLocked(dm, appCtx, chosen.displayId)
+                        resultMsg = "✓ 已向「${chosen.name.ifBlank { "外接车机屏" }}」投射宽屏车载仪表盘"
+                    }
                 }
             }
             refreshDisplays(appCtx)
@@ -284,9 +382,44 @@ object SolCarExternalDisplayProjector {
     }
 
     private fun dismissActiveLocked() {
+        clearHostActivityBindingLocked()
         activePresentation?.let { pres ->
             activePresentation = null
             runCatching { pres.dismiss() }
+        }
+    }
+
+    private fun bindHostActivityLifecycleLocked(application: Application, activity: Activity) {
+        clearHostActivityBindingLocked()
+        val ref = WeakReference(activity)
+        hostActivityRef = ref
+        val cb = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityResumed(a: Activity) {}
+            override fun onActivityPaused(a: Activity) {}
+            override fun onActivityStopped(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(a: Activity) {
+                if (ref.get() === a || ref.get() == null) {
+                    stopProjection("宿主界面已关闭，已自动停止副屏投射")
+                }
+            }
+        }
+        hostAppForLifecycle = application
+        hostActivityLifecycleCallback = cb
+        runCatching { application.registerActivityLifecycleCallbacks(cb) }
+    }
+
+    private fun clearHostActivityBindingLocked() {
+        val app = hostAppForLifecycle
+        val cb = hostActivityLifecycleCallback
+        hostAppForLifecycle = null
+        hostActivityLifecycleCallback = null
+        hostActivityRef?.clear()
+        hostActivityRef = null
+        if (app != null && cb != null) {
+            runCatching { app.unregisterActivityLifecycleCallbacks(cb) }
         }
     }
 
@@ -360,11 +493,21 @@ object SolCarExternalDisplayProjector {
         if (!display.isValid) return false
         if (display.state == Display.STATE_OFF) return false
         val flags = display.flags
+        // Exclude all private virtual displays (including Sol's OWN_CONTENT_ONLY|PRESENTATION displays)
         val isPrivate = (flags and Display.FLAG_PRIVATE) != 0
-        val isPresentation = (flags and Display.FLAG_PRESENTATION) != 0
-        if (isPrivate && !isPresentation) return false
+        if (isPrivate) return false
         val nameLower = display.name.orEmpty().lowercase(Locale.US)
-        if (nameLower.contains("solvirtual") || nameLower.contains("sol_virtual") || nameLower.contains("sol-vdisplay")) {
+        if (
+            nameLower.contains("sol-next-bg") ||
+            nameLower.contains("sol-next-harmony") ||
+            nameLower.contains("sol-next-local") ||
+            nameLower.contains("sol-next-vdisplay") ||
+            nameLower.contains("solvirtual") ||
+            nameLower.contains("sol_virtual") ||
+            nameLower.contains("sol-vdisplay") ||
+            nameLower.contains("sol_vdisplay") ||
+            nameLower.contains("scrcpy")
+        ) {
             return false
         }
         return true
@@ -652,6 +795,7 @@ private class SolCarDashboardPresentation(
             launch { app.settings.notificationVoiceReadout.collect { renderSnapshot() } }
             launch { app.personalPerception.livePerception.collect { renderSnapshot() } }
             launch { app.session.liveTurn.collect { renderSnapshot() } }
+            launch { SolCarReplyCache.latest.collect { renderSnapshot() } }
             launch {
                 while (isActive) {
                     renderClockAndMeta()
@@ -693,12 +837,9 @@ private class SolCarDashboardPresentation(
             voice.active -> "🎙️ 实时语音对话运行中"
             else -> "🎙️ Sol 车载语音待命（手机端或方向盘可随时唤醒）"
         }
-        val userText = voice.partialUserText.ifBlank { voice.lastUserText }.trim()
+        val userText = SolCarReplyCache.resolveUserText(voice)
         voiceUserView.text = if (userText.isNotBlank()) "你：$userText" else "你：等待语音指令…"
-        val aiReply = voice.liveAiText
-            .ifBlank { liveTurn?.streamedReply.orEmpty() }
-            .replace('\n', ' ')
-            .trim()
+        val aiReply = SolCarReplyCache.resolveReply(voice, liveTurn?.streamedReply)
         voiceReplyView.text = aiReply.ifBlank {
             "支持语音问答、播放开源音乐、播报路线、今日简报与来消息自动播报（自动隐藏验证码）。"
         }
@@ -726,10 +867,11 @@ private class SolCarDashboardPresentation(
             "🎵 开源车载音乐（曲库 ${media.audioLibrary.size} 首）"
         }
         mediaSubView.text = track?.artistOrSource ?: "点击手机驾驶舱或方向盘按键即可播放开源电台"
-        notifBadgeView.text = if (notifOn) {
-            "🔔 开车通知语音朗读：已开启（自动隐藏验证码）"
-        } else {
-            "🔕 开车通知语音朗读：未开启"
+        val hasNotifPerm = NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName)
+        notifBadgeView.text = when {
+            notifOn && hasNotifPerm -> "🔔 开车通知语音朗读：已开启（自动隐藏验证码）"
+            notifOn -> "⚠️ 开车通知语音朗读：需在手机端授予通知使用权"
+            else -> "🔕 开车通知语音朗读：未开启"
         }
     }
 
@@ -775,28 +917,126 @@ data class WebCockpitState(
 /**
  * Lightweight zero-dependency local HTTP Server (`java.net.ServerSocket`, port `18990..18995`) for
  * universal all-vehicle browser projection over Wi-Fi, Phone Hotspot, or Wired Dual Type-C USB
- * Tethering (`rndis*`/`usb*`/`ncm*`), secured with a 4-digit random pairing PIN + SolQrEngine QR Code.
+ * Tethering (`rndis*`/`usb*`/`ncm*`), secured with a 6-char high-entropy pairing PIN + session token,
+ * per-IP brute-force lockout, POST-only mutating actions, bounded worker pool, and SolQrEngine QR Code.
  */
 object SolCarWebCockpitServer {
 
     const val DEFAULT_PORT = 18990
     private const val MAX_PORT_TRIES = 6
-    private const val MAX_REQUEST_BYTES = 8 * 1024
+    private const val MAX_REQUEST_BYTES = 16 * 1024
+    private const val PIN_LENGTH = 6
+    private const val PIN_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    private const val MAX_FAILED_ATTEMPTS = 5
+    private const val LOCKOUT_DURATION_MS = 5 * 60_000L
+    private const val FAILURE_WINDOW_MS = 5 * 60_000L
+    private const val MAX_TRACKED_IPS = 256
+    private const val MAX_WORKER_THREADS = 8
+    private const val MAX_WORKER_QUEUE = 32
+    private const val CLIENT_SOCKET_TIMEOUT_MS = 4_000
+
+    private data class IpAuthThrottle(
+        var failedCount: Int = 0,
+        var firstFailureMs: Long = 0L,
+        var lockedUntilMs: Long = 0L,
+    )
 
     private val lock = Any()
     private val runningFlag = AtomicBoolean(false)
     private val random = SecureRandom()
     private val requestCounter = AtomicInteger(0)
+    private val remoteConverseSeq = AtomicInteger(0)
+    private val ipThrottles = ConcurrentHashMap<String, IpAuthThrottle>()
 
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var workerPool: ExecutorService? = null
     @Volatile private var boundApp: SolNextApp? = null
     @Volatile private var currentPin: String = ""
+    @Volatile private var currentSessionToken: String = ""
     @Volatile private var boundPort: Int = DEFAULT_PORT
 
     private val _state = MutableStateFlow(WebCockpitState())
     val state: StateFlow<WebCockpitState> = _state.asStateFlow()
+
+    private fun generateSecurePin(): String {
+        val chars = CharArray(PIN_LENGTH) {
+            PIN_ALPHABET[random.nextInt(PIN_ALPHABET.length)]
+        }
+        return String(chars)
+    }
+
+    private fun generateSessionToken(): String {
+        val bytes = ByteArray(24)
+        random.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(Locale.US, it) }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.isEmpty() || b.isEmpty()) return false
+        return MessageDigest.isEqual(
+            a.toByteArray(StandardCharsets.UTF_8),
+            b.toByteArray(StandardCharsets.UTF_8),
+        )
+    }
+
+    private fun isTokenValid(supplied: String): Boolean {
+        val clean = supplied.trim()
+        if (clean.isEmpty()) return false
+        val pinMatch = constantTimeEquals(clean.uppercase(Locale.US), currentPin)
+        val tokenMatch = constantTimeEquals(clean, currentSessionToken)
+        return pinMatch || tokenMatch
+    }
+
+    private fun checkIpLockoutRemainingSec(ip: String): Long {
+        val now = System.currentTimeMillis()
+        val entry = ipThrottles[ip] ?: return 0L
+        synchronized(entry) {
+            if (entry.lockedUntilMs > now) {
+                return ((entry.lockedUntilMs - now) / 1_000L).coerceAtLeast(1L)
+            }
+            if (entry.lockedUntilMs > 0L && now >= entry.lockedUntilMs) {
+                entry.lockedUntilMs = 0L
+                entry.failedCount = 0
+                entry.firstFailureMs = 0L
+            }
+            return 0L
+        }
+    }
+
+    private fun recordAuthFailure(ip: String): Long {
+        val now = System.currentTimeMillis()
+        if (ipThrottles.size >= MAX_TRACKED_IPS) {
+            ipThrottles.entries.removeIf { (_, v) ->
+                synchronized(v) { v.lockedUntilMs <= now && (now - v.firstFailureMs) > FAILURE_WINDOW_MS }
+            }
+            if (ipThrottles.size >= MAX_TRACKED_IPS) {
+                ipThrottles.clear()
+            }
+        }
+        val entry = ipThrottles.computeIfAbsent(ip) { IpAuthThrottle() }
+        synchronized(entry) {
+            if (entry.lockedUntilMs > now) {
+                return ((entry.lockedUntilMs - now) / 1_000L).coerceAtLeast(1L)
+            }
+            if (entry.firstFailureMs == 0L || (now - entry.firstFailureMs) > FAILURE_WINDOW_MS) {
+                entry.firstFailureMs = now
+                entry.failedCount = 1
+            } else {
+                entry.failedCount += 1
+            }
+            if (entry.failedCount >= MAX_FAILED_ATTEMPTS) {
+                entry.lockedUntilMs = now + LOCKOUT_DURATION_MS
+                entry.failedCount = 0
+                return LOCKOUT_DURATION_MS / 1_000L
+            }
+            return 0L
+        }
+    }
+
+    private fun clearAuthFailures(ip: String) {
+        ipThrottles.remove(ip)
+    }
 
     fun discoverNetworkEndpoints(): List<NetworkEndpoint> {
         val list = mutableListOf<NetworkEndpoint>()
@@ -847,7 +1087,8 @@ object SolCarWebCockpitServer {
                 return "车机浏览器投屏服务已在运行：${_state.value.primaryUrl}"
             }
 
-            val pin = String.format(Locale.US, "%04d", 1000 + random.nextInt(9000))
+            val pin = generateSecurePin()
+            val sessionToken = generateSessionToken()
             var opened: ServerSocket? = null
             var chosenPort = DEFAULT_PORT
             for (offset in 0 until MAX_PORT_TRIES) {
@@ -871,11 +1112,23 @@ object SolCarWebCockpitServer {
             }
 
             currentPin = pin
+            currentSessionToken = sessionToken
+            ipThrottles.clear()
             boundPort = chosenPort
             serverSocket = opened
             runningFlag.set(true)
-            val pool = Executors.newCachedThreadPool { r ->
-                Thread(r, "sol-car-web-worker").apply { isDaemon = true }
+            val pool = ThreadPoolExecutor(
+                2,
+                MAX_WORKER_THREADS,
+                30L,
+                TimeUnit.SECONDS,
+                ArrayBlockingQueue(MAX_WORKER_QUEUE),
+                ThreadFactory { r ->
+                    Thread(r, "sol-car-web-worker").apply { isDaemon = true }
+                },
+                ThreadPoolExecutor.AbortPolicy(),
+            ).apply {
+                allowCoreThreadTimeOut(true)
             }
             workerPool = pool
 
@@ -888,7 +1141,22 @@ object SolCarWebCockpitServer {
                         continue
                     }
                     runCatching {
-                        pool.execute { handleClient(client) }
+                        client.soTimeout = CLIENT_SOCKET_TIMEOUT_MS
+                        pool.execute {
+                            runCatching {
+                                handleClient(client)
+                            }.onFailure {
+                                runCatching {
+                                    writeHttp(
+                                        client,
+                                        500,
+                                        "application/json; charset=utf-8",
+                                        """{"ok":false,"error":"internal_error"}""",
+                                    )
+                                }
+                                runCatching { client.close() }
+                            }
+                        }
                     }.onFailure {
                         runCatching { client.close() }
                     }
@@ -902,7 +1170,7 @@ object SolCarWebCockpitServer {
 
         val updated = refreshEndpoints()
         return if (updated.primaryUrl.isNotBlank()) {
-            "✓ 车机浏览器投屏已开启：${updated.primaryUrl}（配对码 ${updated.pin}）"
+            "✓ 车机浏览器投屏已开启：${updated.primaryUrl}（安全配对码 ${updated.pin}）"
         } else {
             "✓ 服务已在端口 ${updated.port} 启动，请开启手机热点、连同一 Wi-Fi 或开启有线 Type-C USB 网络共享后刷新网址"
         }
@@ -911,6 +1179,9 @@ object SolCarWebCockpitServer {
     fun stop(): String {
         synchronized(lock) {
             runningFlag.set(false)
+            currentPin = ""
+            currentSessionToken = ""
+            ipThrottles.clear()
             runCatching { serverSocket?.close() }
             serverSocket = null
             runCatching { workerPool?.shutdownNow() }
@@ -940,13 +1211,13 @@ object SolCarWebCockpitServer {
         } else {
             emptyList()
         }
-        val primary = urls.firstOrNull()?.second
-            ?: if (isRunning) "http://127.0.0.1:$port/?pin=$pin" else ""
+        // Never emit a dead loopback URL (127.0.0.1) when no LAN / hotspot / USB-tethering IPv4 exists.
+        val primary = urls.firstOrNull()?.second.orEmpty()
         val msg = when {
             isRunning && endpoints.isNotEmpty() ->
-                "车机浏览器扫码或输入下方网址即可零装包投屏（配对码 $pin）"
+                "车机浏览器扫码或输入下方网址即可零装包投屏（6位安全配对码 $pin）"
             isRunning ->
-                "服务已就绪（端口 $port），请开启手机个人热点或有线 Type-C USB 网络共享后点「刷新 IP」"
+                "服务已就绪（端口 $port），未检测到局域网或热点 IP，请开启手机个人热点或有线 Type-C USB 网络共享后点「重新探测」"
             else ->
                 "零车机装包：特斯拉/比亚迪/理想/蔚来/小鹏/鸿蒙/任意车机浏览器打开即投屏"
         }
@@ -967,6 +1238,10 @@ object SolCarWebCockpitServer {
     fun generatePairingQr(url: String, sizePx: Int = 440): Bitmap? {
         val clean = url.trim()
         if (clean.isEmpty()) return null
+        val host = runCatching { Uri.parse(clean).host.orEmpty().lowercase(Locale.US) }.getOrDefault("")
+        if (host.isBlank() || host == "localhost" || host == "::1" || host == "0.0.0.0" || host.startsWith("127.") || host.startsWith("169.254.")) {
+            return null
+        }
         return SolQrEngine.renderStyledQrBitmap(
             content = clean,
             sizePx = sizePx,
@@ -979,50 +1254,147 @@ object SolCarWebCockpitServer {
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
-            s.soTimeout = 5_000
+            runCatching { s.soTimeout = CLIENT_SOCKET_TIMEOUT_MS }
+            val clientIp = runCatching { s.inetAddress?.hostAddress }.getOrNull().orEmpty().ifBlank { "unknown" }
             val rawReq = readHttpRequest(s) ?: return
-            val firstLine = rawReq.lineSequence().firstOrNull()?.trim().orEmpty()
+            val headerEndIdx = rawReq.indexOf("\r\n\r\n").let { idx ->
+                if (idx >= 0) idx else rawReq.indexOf("\n\n")
+            }
+            val headerSection = if (headerEndIdx >= 0) rawReq.substring(0, headerEndIdx) else rawReq
+            val bodySection = if (headerEndIdx >= 0) {
+                val delimLen = if (rawReq.startsWith("\r\n\r\n", headerEndIdx)) 4 else 2
+                rawReq.substring((headerEndIdx + delimLen).coerceAtMost(rawReq.length))
+            } else {
+                ""
+            }
+
+            val firstLine = headerSection.lineSequence().firstOrNull()?.trim().orEmpty()
             val parts = firstLine.split(' ')
             if (parts.size < 2) {
                 writeHttp(s, 400, "text/plain; charset=utf-8", "Bad Request")
                 return
             }
 
+            val method = parts[0].uppercase(Locale.US)
             val rawTarget = parts[1]
             val path = rawTarget.substringBefore('?')
             val queryStr = rawTarget.substringAfter('?', "")
             val params = parseQueryParams(queryStr)
 
-            // Parse optional `X-Sol-Pin` header
-            var headerPin = ""
-            rawReq.lineSequence().drop(1).forEach { line ->
-                if (line.startsWith("x-sol-pin:", ignoreCase = true)) {
-                    headerPin = line.substringAfter(':').trim()
+            // Parse `X-Sol-Pin` / `X-Sol-Token` / `Authorization: Bearer ...` headers
+            var headerAuth = ""
+            headerSection.lineSequence().drop(1).forEach { line ->
+                when {
+                    line.startsWith("x-sol-token:", ignoreCase = true) -> {
+                        headerAuth = line.substringAfter(':').trim()
+                    }
+                    line.startsWith("x-sol-pin:", ignoreCase = true) && headerAuth.isBlank() -> {
+                        headerAuth = line.substringAfter(':').trim()
+                    }
+                    line.startsWith("authorization:", ignoreCase = true) && headerAuth.isBlank() -> {
+                        val v = line.substringAfter(':').trim()
+                        if (v.startsWith("Bearer ", ignoreCase = true)) {
+                            headerAuth = v.substring(7).trim()
+                        }
+                    }
                 }
             }
-            val suppliedPin = params["pin"].orEmpty().ifBlank { headerPin }
-            val pinValid = suppliedPin.isNotEmpty() && suppliedPin == currentPin
+
+            val lockedSec = checkIpLockoutRemainingSec(clientIp)
+            if (lockedSec > 0L) {
+                writeHttp(
+                    s,
+                    429,
+                    "application/json; charset=utf-8",
+                    """{"ok":false,"error":"rate_limited","retryAfterSec":$lockedSec}""",
+                )
+                return
+            }
 
             when (path) {
                 "/", "/index.html" -> {
-                    writeHttp(s, 200, "text/html; charset=utf-8", buildCarCockpitHtml(if (pinValid) suppliedPin else ""))
+                    val queryPin = params["pin"].orEmpty().trim()
+                    var initialSession = ""
+                    if (queryPin.isNotEmpty()) {
+                        if (isTokenValid(queryPin)) {
+                            clearAuthFailures(clientIp)
+                            initialSession = currentSessionToken
+                        } else {
+                            val retryAfter = recordAuthFailure(clientIp)
+                            if (retryAfter > 0L) {
+                                writeHttp(
+                                    s,
+                                    429,
+                                    "text/plain; charset=utf-8",
+                                    "Too many failed pairing attempts. Try again in ${retryAfter}s.",
+                                )
+                                return
+                            }
+                        }
+                    }
+                    writeHttp(s, 200, "text/html; charset=utf-8", buildCarCockpitHtml(initialSession))
+                }
+
+                "/api/pair" -> {
+                    if (method != "POST") {
+                        writeHttp(s, 405, "application/json; charset=utf-8", """{"ok":false,"error":"method_not_allowed"}""")
+                        return
+                    }
+                    val bodyParams = parseQueryParams(bodySection)
+                    val supplied = headerAuth.ifBlank { bodyParams["pin"].orEmpty() }
+                    if (!isTokenValid(supplied)) {
+                        val retryAfter = recordAuthFailure(clientIp)
+                        if (retryAfter > 0L) {
+                            writeHttp(s, 429, "application/json; charset=utf-8", """{"ok":false,"error":"rate_limited","retryAfterSec":$retryAfter}""")
+                        } else {
+                            writeHttp(s, 403, "application/json; charset=utf-8", """{"ok":false,"error":"invalid_pin"}""")
+                        }
+                        return
+                    }
+                    clearAuthFailures(clientIp)
+                    val tokenJson = buildJsonObject {
+                        put("ok", true)
+                        put("token", currentSessionToken)
+                    }.toString()
+                    writeHttp(s, 200, "application/json; charset=utf-8", tokenJson)
                 }
 
                 "/api/status" -> {
-                    if (!pinValid) {
-                        writeHttp(s, 403, "application/json; charset=utf-8", """{"ok":false,"error":"invalid_pin"}""")
+                    if (method != "GET") {
+                        writeHttp(s, 405, "application/json; charset=utf-8", """{"ok":false,"error":"method_not_allowed"}""")
                         return
                     }
+                    if (!isTokenValid(headerAuth)) {
+                        val retryAfter = recordAuthFailure(clientIp)
+                        if (retryAfter > 0L) {
+                            writeHttp(s, 429, "application/json; charset=utf-8", """{"ok":false,"error":"rate_limited","retryAfterSec":$retryAfter}""")
+                        } else {
+                            writeHttp(s, 403, "application/json; charset=utf-8", """{"ok":false,"error":"invalid_auth"}""")
+                        }
+                        return
+                    }
+                    clearAuthFailures(clientIp)
                     writeHttp(s, 200, "application/json; charset=utf-8", buildStatusJson())
                 }
 
                 "/api/action" -> {
-                    if (!pinValid) {
-                        writeHttp(s, 403, "application/json; charset=utf-8", """{"ok":false,"error":"invalid_pin"}""")
+                    if (method != "POST") {
+                        writeHttp(s, 405, "application/json; charset=utf-8", """{"ok":false,"error":"method_not_allowed"}""")
                         return
                     }
-                    val cmd = params["cmd"].orEmpty().trim()
-                    val text = params["text"].orEmpty().trim()
+                    if (!isTokenValid(headerAuth)) {
+                        val retryAfter = recordAuthFailure(clientIp)
+                        if (retryAfter > 0L) {
+                            writeHttp(s, 429, "application/json; charset=utf-8", """{"ok":false,"error":"rate_limited","retryAfterSec":$retryAfter}""")
+                        } else {
+                            writeHttp(s, 403, "application/json; charset=utf-8", """{"ok":false,"error":"invalid_auth"}""")
+                        }
+                        return
+                    }
+                    clearAuthFailures(clientIp)
+                    val bodyParams = parseQueryParams(bodySection)
+                    val cmd = bodyParams["cmd"].orEmpty().ifBlank { params["cmd"].orEmpty() }.trim()
+                    val text = bodyParams["text"].orEmpty().ifBlank { params["text"].orEmpty() }.trim()
                     val msg = executeRemoteAction(cmd, text)
                     val json = buildJsonObject {
                         put("ok", true)
@@ -1038,22 +1410,56 @@ object SolCarWebCockpitServer {
         }
     }
 
-    private fun readHttpRequest(socket: Socket): String? {
+    private fun readHttpRequest(socket: Socket): String? = runCatching {
         val input = BufferedInputStream(socket.getInputStream())
         val out = ByteArrayOutputStream()
         val buf = ByteArray(1024)
         var total = 0
+        var headerEndByte = -1
+        var expectedTotalBytes = -1
         while (total < MAX_REQUEST_BYTES) {
             val n = runCatching { input.read(buf) }.getOrDefault(-1)
             if (n <= 0) break
             out.write(buf, 0, n)
             total += n
-            val str = out.toString(StandardCharsets.UTF_8.name())
-            if (str.contains("\r\n\r\n") || str.contains("\n\n")) {
-                return str
+            val bytes = out.toByteArray()
+            if (headerEndByte < 0) {
+                headerEndByte = findHeaderEnd(bytes)
+                if (headerEndByte >= 0) {
+                    val headerText = String(bytes, 0, headerEndByte, StandardCharsets.UTF_8)
+                    val contentLen = headerText.lineSequence()
+                        .firstOrNull { it.startsWith("content-length:", ignoreCase = true) }
+                        ?.substringAfter(':')
+                        ?.trim()
+                        ?.toIntOrNull()
+                        ?.coerceIn(0, MAX_REQUEST_BYTES - headerEndByte)
+                        ?: 0
+                    expectedTotalBytes = (headerEndByte + contentLen).coerceAtMost(MAX_REQUEST_BYTES)
+                }
+            }
+            if (expectedTotalBytes > 0 && total >= expectedTotalBytes) {
+                break
             }
         }
-        return out.takeIf { it.size() > 0 }?.toString(StandardCharsets.UTF_8.name())
+        out.takeIf { it.size() > 0 }?.toString(StandardCharsets.UTF_8.name())
+    }.getOrNull()
+
+    private fun findHeaderEnd(bytes: ByteArray): Int {
+        for (i in 0 until bytes.size - 3) {
+            if (bytes[i] == '\r'.code.toByte() &&
+                bytes[i + 1] == '\n'.code.toByte() &&
+                bytes[i + 2] == '\r'.code.toByte() &&
+                bytes[i + 3] == '\n'.code.toByte()
+            ) {
+                return i + 4
+            }
+        }
+        for (i in 0 until bytes.size - 1) {
+            if (bytes[i] == '\n'.code.toByte() && bytes[i + 1] == '\n'.code.toByte()) {
+                return i + 2
+            }
+        }
+        return -1
     }
 
     private fun parseQueryParams(query: String): Map<String, String> {
@@ -1077,6 +1483,9 @@ object SolCarWebCockpitServer {
             400 -> "Bad Request"
             403 -> "Forbidden"
             404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            429 -> "Too Many Requests"
+            500 -> "Internal Server Error"
             else -> "Error"
         }
         val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
@@ -1095,13 +1504,13 @@ object SolCarWebCockpitServer {
         }
     }
 
-    private fun buildStatusJson(): String {
+    private fun buildStatusJson(): String = runCatching {
         val app = boundApp
         val now = Date()
         val timeText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
         val dateText = SimpleDateFormat("MM月dd日 EEEE", Locale.CHINA).format(now)
         if (app == null) {
-            return buildJsonObject {
+            return@runCatching buildJsonObject {
                 put("ok", true)
                 put("time", timeText)
                 put("date", dateText)
@@ -1126,15 +1535,15 @@ object SolCarWebCockpitServer {
             else -> "语音待命 · 点击下方大按钮唤醒"
         }
 
-        return buildJsonObject {
+        buildJsonObject {
             put("ok", true)
             put("time", timeText)
             put("date", dateText)
             put("voiceActive", voice.active)
             put("voicePhase", voice.phase.name)
             put("voiceStatus", voicePhaseLabel)
-            put("userText", voice.partialUserText.ifBlank { voice.lastUserText }.take(160))
-            put("aiReply", voice.liveAiText.ifBlank { liveTurn?.streamedReply.orEmpty() }.take(320))
+            put("userText", SolCarReplyCache.resolveUserText(voice).take(160))
+            put("aiReply", SolCarReplyCache.resolveReply(voice, liveTurn?.streamedReply).take(320))
             put("speakerSpeaking", app.voiceSpeaker.speaking.value)
             put("mediaTitle", media.currentAudio?.title ?: "开源车载音乐 / 电台待命")
             put("mediaArtist", media.currentAudio?.artistOrSource ?: "曲库 ${media.audioLibrary.size} 首")
@@ -1144,128 +1553,190 @@ object SolCarWebCockpitServer {
             put("navDuration", route?.let { SolOpenMapEngine.formatDurationZh(it.durationSeconds) }.orEmpty())
             put("navStep", navStep.ifBlank { map.statusNote })
             put("navActive", route != null)
-            put("notifReadout", notifOn)
+            put("notifReadout", notifOn && NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName))
             put("batteryPct", perception.batteryPct)
             put("isCharging", perception.isCharging)
             put("audioRoute", SolAudioDeviceDetector.outputRouteLabel(app))
         }.toString()
+    }.getOrElse {
+        """{"ok":false,"error":"status_unavailable"}"""
     }
 
     private fun executeRemoteAction(cmd: String, text: String): String {
         val app = boundApp ?: return "Sol Next 尚未就绪"
         val seq = requestCounter.incrementAndGet()
-        val reply = when (cmd) {
-            "voice_toggle" -> {
-                if (!app.liveVoice.hasRecordAudioPermission()) {
-                    app.voiceSpeaker.speak("请先在手机端开启麦克风权限。", force = true)
-                    "请先在手机端授予麦克风权限"
-                } else {
-                    app.voiceSpeaker.stop()
-                    app.openMedia.pauseAudioIfPlaying()
-                    if (app.liveVoice.state.value.active) {
-                        app.liveVoice.toggleOrbVoice()
-                        "已触发打断 / 发送语音"
+        val reply = runCatching {
+            when (cmd) {
+                "voice_toggle" -> {
+                    if (!app.liveVoice.hasRecordAudioPermission()) {
+                        app.voiceSpeaker.speak("请先在手机端开启麦克风权限。", force = true)
+                        "请先在手机端授予麦克风权限"
                     } else {
-                        app.liveVoice.start(continuous = true)
-                        "已开启免提连续语音对话"
+                        app.voiceSpeaker.stop()
+                        app.openMedia.pauseAudioIfPlaying()
+                        if (app.liveVoice.state.value.active) {
+                            app.liveVoice.toggleOrbVoice()
+                            "已触发打断 / 发送语音"
+                        } else {
+                            app.liveVoice.start(continuous = true)
+                            "已开启免提连续语音对话"
+                        }
                     }
                 }
-            }
 
-            "voice_stop" -> {
-                app.liveVoice.stop()
-                app.voiceSpeaker.stop()
-                app.notificationReader.stop()
-                "已停止语音与播报"
-            }
-
-            "daily_brief" -> {
-                app.openMedia.pauseAudioIfPlaying()
-                app.session.converse(
-                    text = "简短播报当前时间、今日安排与一条实用建议（60字内，适合开车听）",
-                    speakReply = true,
-                    voiceMode = true,
-                )
-                "正在手机/车载音响播报今日简报"
-            }
-
-            "media_toggle" -> {
-                app.openMedia.togglePlayPause()
-                val st = app.openMedia.state.value
-                st.statusMessage.ifBlank { "已切换播放状态" }
-            }
-
-            "media_next" -> {
-                app.openMedia.nextAudio()
-                "已切换下一首"
-            }
-
-            "media_prev" -> {
-                app.openMedia.prevAudio()
-                "已切换上一首"
-            }
-
-            "nav_speak" -> {
-                val map = app.openMap.state.value
-                val route = map.activeRoute
-                if (route != null) {
-                    val step = route.steps.getOrNull(map.activeStepIndex)?.instructionZh.orEmpty()
-                    if (!map.navigating) {
-                        app.openMap.startNavigation { app.voiceSpeaker.speak(it, force = true) }
-                    } else if (step.isNotBlank()) {
-                        app.voiceSpeaker.speak(step, force = true)
-                    }
-                    "正在播报当前导航步骤"
-                } else {
-                    app.voiceSpeaker.speak("当前尚未规划路线，请用语音说出目的地。", force = true)
-                    "暂无规划路线，请用语音说出目的地"
-                }
-            }
-
-            "nav_next" -> {
-                val route = app.openMap.state.value.activeRoute
-                if (route != null) {
-                    app.openMap.nextStep { app.voiceSpeaker.speak(it, force = true) }
-                    "已推进并播报下一步导航指引"
-                } else {
-                    "当前暂无规划路线"
-                }
-            }
-
-            "toggle_notif" -> {
-                val next = !app.settings.notificationVoiceReadout.value
-                app.settings.setNotificationVoiceReadout(next)
-                if (next) {
-                    app.voiceSpeaker.speak("已开启开车通知语音朗读，自动隐藏验证码。", force = true)
-                    "已开启开车通知语音朗读"
-                } else {
+                "voice_stop" -> {
+                    app.liveVoice.stop()
+                    app.voiceSpeaker.stop()
                     app.notificationReader.stop()
-                    "已关闭通知语音朗读"
+                    "已停止语音与播报"
                 }
-            }
 
-            "ask" -> {
-                val clean = text.trim().take(200)
-                if (clean.isEmpty()) {
-                    "请输入指令内容"
-                } else {
+                "daily_brief" -> {
+                    val reqId = remoteConverseSeq.incrementAndGet()
+                    val replyBuilder = StringBuilder()
                     app.openMedia.pauseAudioIfPlaying()
+                    SolCarReplyCache.update(query = "今日简报", reply = "正在生成今日驾驶简报…")
                     app.session.converse(
-                        text = clean,
+                        text = "简短播报当前时间、今日安排与一条实用建议（60字内，适合开车听）",
                         speakReply = true,
                         voiceMode = true,
+                        onToken = onToken@{ chunk ->
+                            if (reqId != remoteConverseSeq.get()) return@onToken
+                            if (chunk.isNotEmpty()) {
+                                val accumulated = synchronized(replyBuilder) {
+                                    replyBuilder.append(chunk)
+                                    replyBuilder.toString().replace('\n', ' ').trim()
+                                }
+                                if (accumulated.isNotBlank()) {
+                                    SolCarReplyCache.update(query = "今日简报", reply = accumulated)
+                                }
+                            }
+                        },
+                        onFinished = onFinished@{ replyText, err ->
+                            if (reqId != remoteConverseSeq.get()) return@onFinished
+                            val accumulated = synchronized(replyBuilder) {
+                                replyBuilder.toString().replace('\n', ' ').trim()
+                            }
+                            val finalMsg = replyText.replace('\n', ' ').trim()
+                                .ifBlank { accumulated }
+                                .ifBlank { err?.let { "简报获取失败：$it" } ?: "今日简报已播报" }
+                            SolCarReplyCache.update(query = "今日简报", reply = finalMsg)
+                        },
                     )
-                    "已发送指令：$clean"
+                    "正在手机/车载音响播报今日简报"
                 }
-            }
 
-            else -> "未知指令：$cmd"
+                "media_toggle" -> {
+                    app.openMedia.togglePlayPause()
+                    val st = app.openMedia.state.value
+                    st.statusMessage.ifBlank { "已切换播放状态" }
+                }
+
+                "media_next" -> {
+                    app.openMedia.nextAudio()
+                    "已切换下一首"
+                }
+
+                "media_prev" -> {
+                    app.openMedia.prevAudio()
+                    "已切换上一首"
+                }
+
+                "nav_speak" -> {
+                    val map = app.openMap.state.value
+                    val route = map.activeRoute
+                    if (route != null) {
+                        val step = route.steps.getOrNull(map.activeStepIndex)?.instructionZh.orEmpty()
+                        if (!map.navigating) {
+                            app.openMap.startNavigation { app.voiceSpeaker.speak(it, force = true) }
+                        } else if (step.isNotBlank()) {
+                            app.voiceSpeaker.speak(step, force = true)
+                        }
+                        "正在播报当前导航步骤"
+                    } else {
+                        app.voiceSpeaker.speak("当前尚未规划路线，请用语音说出目的地。", force = true)
+                        "暂无规划路线，请用语音说出目的地"
+                    }
+                }
+
+                "nav_next" -> {
+                    val route = app.openMap.state.value.activeRoute
+                    if (route != null) {
+                        app.openMap.nextStep { app.voiceSpeaker.speak(it, force = true) }
+                        "已推进并播报下一步导航指引"
+                    } else {
+                        "当前暂无规划路线"
+                    }
+                }
+
+                "toggle_notif" -> {
+                    val hasPerm = NotificationManagerCompat.getEnabledListenerPackages(app).contains(app.packageName)
+                    val currentlyEffective = app.settings.notificationVoiceReadout.value && hasPerm
+                    val next = !currentlyEffective
+                    if (next && !hasPerm) {
+                        "请先在手机系统「通知使用权」中授权 Sol Next 后再开启播报"
+                    } else {
+                        app.settings.setNotificationVoiceReadout(next)
+                        if (next) {
+                            app.voiceSpeaker.speak("已开启开车通知语音朗读，自动隐藏验证码。", force = true)
+                            "已开启开车通知语音朗读"
+                        } else {
+                            app.notificationReader.stop()
+                            "已关闭通知语音朗读"
+                        }
+                    }
+                }
+
+                "ask" -> {
+                    val clean = text.trim().take(200)
+                    if (clean.isEmpty()) {
+                        "请输入指令内容"
+                    } else {
+                        val reqId = remoteConverseSeq.incrementAndGet()
+                        val replyBuilder = StringBuilder()
+                        app.openMedia.pauseAudioIfPlaying()
+                        SolCarReplyCache.update(query = clean, reply = "正在思考回复…")
+                        app.session.converse(
+                            text = clean,
+                            speakReply = true,
+                            voiceMode = true,
+                            onToken = onToken@{ chunk ->
+                                if (reqId != remoteConverseSeq.get()) return@onToken
+                                if (chunk.isNotEmpty()) {
+                                    val accumulated = synchronized(replyBuilder) {
+                                        replyBuilder.append(chunk)
+                                        replyBuilder.toString().replace('\n', ' ').trim()
+                                    }
+                                    if (accumulated.isNotBlank()) {
+                                        SolCarReplyCache.update(query = clean, reply = accumulated)
+                                    }
+                                }
+                            },
+                            onFinished = onFinished@{ replyText, err ->
+                                if (reqId != remoteConverseSeq.get()) return@onFinished
+                                val accumulated = synchronized(replyBuilder) {
+                                    replyBuilder.toString().replace('\n', ' ').trim()
+                                }
+                                val finalMsg = replyText.replace('\n', ' ').trim()
+                                    .ifBlank { accumulated }
+                                    .ifBlank { err?.let { "执行失败：$it" } ?: "已完成指令" }
+                                SolCarReplyCache.update(query = clean, reply = finalMsg)
+                            },
+                        )
+                        "已发送指令：$clean"
+                    }
+                }
+
+                else -> "未知指令：$cmd"
+            }
+        }.getOrElse { err ->
+            "指令执行异常：${err.message?.take(60) ?: err.javaClass.simpleName}"
         }
         _state.update { it.copy(lastClientAction = "#$seq · $reply") }
         return reply
     }
 
-    private fun buildCarCockpitHtml(initialPin: String): String = """<!DOCTYPE html>
+    private fun buildCarCockpitHtml(initialToken: String): String = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -1300,8 +1771,8 @@ object SolCarWebCockpitServer {
 <body>
 <div id="pinGate" class="card" style="display:none;">
   <div class="label">🔐 Sol Next 车机浏览器配对</div>
-  <div class="sub">请输入手机端显示的 4 位安全配对码</div>
-  <input id="pinInput" type="tel" maxlength="4" placeholder="输入 4 位配对码" />
+  <div class="sub">请输入手机端显示的 6 位安全配对码</div>
+  <input id="pinInput" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="输入 6 位安全配对码" style="text-transform:uppercase;letter-spacing:3px;text-align:center;" />
   <button class="primary" onclick="unlockWithPin()">立即连接驾驶舱</button>
 </div>
 <div id="cockpit" style="display:none;">
@@ -1353,24 +1824,50 @@ object SolCarWebCockpitServer {
 </div>
 <div id="toast"></div>
 <script>
-let PIN = ${if (initialPin.isNotEmpty()) "\"$initialPin\"" else "\"\""};
+let TOKEN = ${if (initialToken.isNotEmpty()) "\"$initialToken\"" else "\"\""};
+try { if (window.location.search.indexOf('pin=') >= 0) history.replaceState(null, '', '/'); } catch (e) {}
 function showToast(m) {
   const el = document.getElementById('toast');
   el.textContent = m; el.style.display = 'block';
-  clearTimeout(window._tt); window._tt = setTimeout(() => el.style.display = 'none', 2400);
+  clearTimeout(window._tt); window._tt = setTimeout(() => el.style.display = 'none', 2600);
 }
-function unlockWithPin() {
-  const v = (document.getElementById('pinInput').value || '').trim();
-  if (v.length < 4) { showToast('请输入 4 位配对码'); return; }
-  PIN = v;
-  poll();
+async function unlockWithPin() {
+  const v = (document.getElementById('pinInput').value || '').trim().toUpperCase();
+  if (v.length < 6) { showToast('请输入 6 位安全配对码'); return; }
+  try {
+    const r = await fetch('/api/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Sol-Pin': v },
+      body: 'pin=' + encodeURIComponent(v)
+    });
+    if (r.status === 429) {
+      const d = await r.json().catch(() => ({}));
+      showToast('尝试次数过多，请 ' + (d.retryAfterSec || 300) + ' 秒后重试');
+      return;
+    }
+    if (!r.ok) { showToast('配对码错误，请核对手机端'); return; }
+    const d = await r.json();
+    if (d && d.token) {
+      TOKEN = d.token;
+      poll();
+    }
+  } catch (e) { showToast('连接手机超时，请检查热点或 USB 共享'); }
 }
 async function act(cmd, text) {
+  if (!TOKEN) { showPinGate(); return; }
   try {
-    let u = '/api/action?pin=' + encodeURIComponent(PIN) + '&cmd=' + encodeURIComponent(cmd);
-    if (text) u += '&text=' + encodeURIComponent(text);
-    const r = await fetch(u, { method: 'POST' });
-    if (r.status === 403) { showPinGate(); return; }
+    let body = 'cmd=' + encodeURIComponent(cmd);
+    if (text) body += '&text=' + encodeURIComponent(text);
+    const r = await fetch('/api/action', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Sol-Token': TOKEN
+      },
+      body: body
+    });
+    if (r.status === 429) { showToast('操作受限，请稍后重试'); return; }
+    if (r.status === 403) { TOKEN = ''; showPinGate(); return; }
     const d = await r.json();
     if (d.message) showToast(d.message);
     poll();
@@ -1388,10 +1885,14 @@ function showPinGate() {
   document.getElementById('pinGate').style.display = 'flex';
 }
 async function poll() {
-  if (!PIN) { showPinGate(); return; }
+  if (!TOKEN) { showPinGate(); return; }
   try {
-    const r = await fetch('/api/status?pin=' + encodeURIComponent(PIN));
-    if (r.status === 403) { showPinGate(); return; }
+    const r = await fetch('/api/status', {
+      method: 'GET',
+      headers: { 'X-Sol-Token': TOKEN }
+    });
+    if (r.status === 429) { showToast('请求受限，请稍后重试'); return; }
+    if (r.status === 403) { TOKEN = ''; showPinGate(); return; }
     const d = await r.json();
     document.getElementById('pinGate').style.display = 'none';
     document.getElementById('cockpit').style.display = 'block';

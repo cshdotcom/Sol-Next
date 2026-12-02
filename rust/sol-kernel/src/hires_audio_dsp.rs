@@ -1,8 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
-// License: Sol Next Source-Available License v1.0 (see LICENSE).
-// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
-// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
-// re-implementing, or generating derivative code/works (including via AI coding assistants).
+// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Apache-2.0)
 
 //! Sol-Next Zero-Dependency 64-bit (`f64`) Hi-Res Audio DSP Kernel (`hires_audio_dsp`).
 //!
@@ -498,8 +494,10 @@ impl KWeightedLufsMeter64 {
     fn push_sample(&mut self, l: f64, r: f64) {
         let kl = self.rlb_l.process(self.pre_l.process(l));
         let kr = self.rlb_r.process(self.pre_r.process(r));
-        // Stereo channel-mean energy (0 dBFS 1 kHz stereo sine -> -3.01 LUFS)
-        self.cur_energy += 0.5 * (kl * kl + kr * kr);
+        // ITU-R BS.1770-5 stereo loudness: sum K-weighted channel energies with unit weights
+        // (g_L = g_R = 1.0, NO 0.5 halving: 0 dBFS 1 kHz stereo sine -> ~0.0 LUFS;
+        // -14 dBFS stereo -> -14.0 LUFS; -23 dBFS stereo -> -23.0 LUFS; single-channel 0 dBFS -> -3.01 LUFS).
+        self.cur_energy += kl * kl + kr * kr;
         self.cur_count += 1;
         if self.cur_count >= self.subblock_frames {
             self.ring_energy[self.ring_idx] = self.cur_energy;
@@ -538,7 +536,7 @@ impl KWeightedLufsMeter64 {
             // Gate near-silence so background noise isn't pumped
             self.norm_gain_linear
         } else {
-            let delta_db = (target_lufs - self.momentary_in_lufs).clamp(-18.0, 12.0);
+            let delta_db = (target_lufs - self.momentary_in_lufs).clamp(-30.0, 12.0);
             10.0_f64.powf(delta_db / 20.0)
         };
         let coeff = if target_gain < self.norm_gain_linear {
@@ -1735,6 +1733,7 @@ mod tests {
         // Limiter disabled so 0 dBFS sine isn't attenuated by -0.3 dBFS ceiling
         dsp.configure(&[0.0; 10], 0.0, 1.0, 0.0, false, -14.0, false, 0);
 
+        // ITU-R BS.1770-5 stereo (g_L = g_R = 1.0): 0 dBFS 1 kHz stereo sine -> ~0.0 LUFS
         let mut pcm = gen_stereo_sine(sr, 1000.0, 48_000, 1.0, 1.0);
         let mut last_lufs = -70.0_f32;
         for c in pcm.chunks_mut(1024 * 2) {
@@ -1742,11 +1741,49 @@ mod tests {
             last_lufs = tel.lufs_momentary;
         }
         assert!(
-            (last_lufs - (-3.0)).abs() <= 0.8,
-            "Expected ~-3.0 LUFS (±0.8 dB) for 0 dBFS 1 kHz stereo sine, got {last_lufs:.3} LUFS"
+            last_lufs.abs() <= 0.35,
+            "Expected ~0.0 LUFS (±0.35 LU) for 0 dBFS 1 kHz stereo sine per ITU-R BS.1770-5, got {last_lufs:.3} LUFS"
         );
 
-        // Also verify smooth automatic loudness normalization toward -14.0 LUFS
+        // Single-channel (mono-in-stereo) 0 dBFS 1 kHz sine -> ~-3.01 LUFS
+        dsp.reset_state();
+        let mut mono_l = gen_stereo_sine(sr, 1000.0, 48_000, 1.0, 0.0);
+        let mut mono_lufs = -70.0_f32;
+        for c in mono_l.chunks_mut(1024 * 2) {
+            mono_lufs = dsp.process_interleaved_stereo_in_place(c).lufs_momentary;
+        }
+        assert!(
+            (mono_lufs - (-3.01)).abs() <= 0.35,
+            "Expected ~-3.01 LUFS (±0.35 LU) for single-channel 0 dBFS 1 kHz sine, got {mono_lufs:.3} LUFS"
+        );
+
+        // Reference -14 dBFS stereo 1 kHz sine -> -14.0 LUFS (±0.25 LU)
+        dsp.reset_state();
+        let amp_m14 = 10.0_f64.powf(-14.0 / 20.0);
+        let mut pcm_m14 = gen_stereo_sine(sr, 1000.0, 48_000, amp_m14, amp_m14);
+        let mut lufs_m14 = -70.0_f32;
+        for c in pcm_m14.chunks_mut(1024 * 2) {
+            lufs_m14 = dsp.process_interleaved_stereo_in_place(c).lufs_momentary;
+        }
+        assert!(
+            (lufs_m14 - (-14.0)).abs() <= 0.25,
+            "Expected -14.0 LUFS (±0.25 LU) for -14 dBFS stereo 1 kHz reference sine, got {lufs_m14:.3} LUFS"
+        );
+
+        // EBU R128 / ITU-R BS.1770-5 reference -23 dBFS stereo 1 kHz sine -> -23.0 LUFS (±0.25 LU)
+        dsp.reset_state();
+        let amp_m23 = 10.0_f64.powf(-23.0 / 20.0);
+        let mut pcm_m23 = gen_stereo_sine(sr, 1000.0, 48_000, amp_m23, amp_m23);
+        let mut lufs_m23 = -70.0_f32;
+        for c in pcm_m23.chunks_mut(1024 * 2) {
+            lufs_m23 = dsp.process_interleaved_stereo_in_place(c).lufs_momentary;
+        }
+        assert!(
+            (lufs_m23 - (-23.0)).abs() <= 0.25,
+            "Expected -23.0 LUFS (±0.25 LU) for -23 dBFS stereo 1 kHz reference sine, got {lufs_m23:.3} LUFS"
+        );
+
+        // Verify smooth automatic loudness normalization toward -14.0 LUFS (quiet input)
         let mut norm_dsp = HiResDspPipeline::new(sr);
         norm_dsp.configure(&[0.0; 10], 0.0, 1.0, 0.0, true, -14.0, true, 24);
         let mut quiet = gen_stereo_sine(sr, 1000.0, 48_000 * 3, 0.08, 0.08);
@@ -1755,8 +1792,21 @@ mod tests {
             norm_lufs = norm_dsp.process_interleaved_stereo_in_place(c).lufs_momentary;
         }
         assert!(
-            (norm_lufs - (-14.0)).abs() <= 2.0,
+            (norm_lufs - (-14.0)).abs() <= 1.5,
             "Expected LUFS normalizer to pull quiet tone near -14 LUFS, got {norm_lufs:.2} LUFS"
+        );
+
+        // Verify smooth automatic loudness attenuation toward -23.0 LUFS (0 dBFS stereo input)
+        let mut norm_m23 = HiResDspPipeline::new(sr);
+        norm_m23.configure(&[0.0; 10], 0.0, 1.0, 0.0, true, -23.0, false, 0);
+        let mut loud = gen_stereo_sine(sr, 1000.0, 48_000 * 3, 1.0, 1.0);
+        let mut atten_lufs = -70.0_f32;
+        for c in loud.chunks_mut(1024 * 2) {
+            atten_lufs = norm_m23.process_interleaved_stereo_in_place(c).lufs_momentary;
+        }
+        assert!(
+            (atten_lufs - (-23.0)).abs() <= 1.5,
+            "Expected LUFS normalizer to attenuate 0 dBFS stereo tone near -23 LUFS, got {atten_lufs:.2} LUFS"
         );
     }
 

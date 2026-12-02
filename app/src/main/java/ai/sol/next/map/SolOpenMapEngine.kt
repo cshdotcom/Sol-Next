@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v10.0 Native Pure-Kotlin Quadtree Navigation Map Engine)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.map
@@ -16,8 +13,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Looper
 import android.util.LruCache
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
@@ -161,6 +161,7 @@ data class OpenMapState(
     val myLat: Double = 39.9042,
     val myLon: Double = 116.4074,
     val hasGpsFix: Boolean = false,
+    val selectedOrigin: MapPlace? = null,
     val activeLayer: OpenMapLayer = OpenMapLayer.OSM_STANDARD,
     val travelMode: MapTravelMode = MapTravelMode.DRIVING,
     val searching: Boolean = false,
@@ -514,6 +515,14 @@ class SolOpenMapEngine(private val context: Context) {
     @Volatile
     private var userManuallyToggledNight: Boolean = false
 
+    private val navLocationLock = Any()
+    private var navLocationManager: LocationManager? = null
+    private var navLocationListener: LocationListener? = null
+    @Volatile
+    private var navSpeakCallback: ((String) -> Unit)? = null
+    @Volatile
+    private var lastPreAnnouncedStepIndex: Int = -1
+
     val state: StateFlow<OpenMapState> = sharedState.asStateFlow()
 
     init {
@@ -620,13 +629,199 @@ class SolOpenMapEngine(private val context: Context) {
     private fun applyLocationFix(loc: Location) {
         val accMeters = loc.accuracy.takeIf { it > 0f }?.roundToInt()?.coerceAtLeast(1)
         val accPart = if (accMeters != null) " · 精度约 ${accMeters}m" else ""
-        sharedState.update {
-            it.copy(
+        val wasNavigating = sharedState.value.navigating
+        sharedState.update { cur ->
+            cur.copy(
                 myLat = loc.latitude,
                 myLon = loc.longitude,
                 hasGpsFix = true,
-                statusNote = "已定位 (${formatCoord(loc.latitude)}, ${formatCoord(loc.longitude)})$accPart",
+                statusNote = if (cur.navigating) {
+                    cur.statusNote
+                } else {
+                    "已定位 (${formatCoord(loc.latitude)}, ${formatCoord(loc.longitude)})$accPart"
+                },
             )
+        }
+        if (wasNavigating || sharedState.value.navigating) {
+            evaluateNavigationProgress(loc.latitude, loc.longitude, loc.accuracy)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startNavigationLocationUpdates(mode: MapTravelMode) {
+        stopNavigationLocationUpdates()
+        if (!hasLocationPermission()) return
+        val lm = runCatching {
+            appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        }.getOrNull() ?: return
+
+        val minTimeMs = when (mode) {
+            MapTravelMode.DRIVING -> 1_500L
+            MapTravelMode.CYCLING -> 2_000L
+            MapTravelMode.WALKING -> 2_500L
+        }
+        val minDistanceMeters = when (mode) {
+            MapTravelMode.DRIVING -> 5f
+            MapTravelMode.CYCLING -> 3f
+            MapTravelMode.WALKING -> 2f
+        }
+
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                applyLocationFix(location)
+            }
+
+            @Deprecated("Deprecated in Android API 29")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+
+        val availableProviders = runCatching { lm.allProviders }.getOrNull().orEmpty()
+        val providers = buildList {
+            if (LocationManager.GPS_PROVIDER in availableProviders) add(LocationManager.GPS_PROVIDER)
+            if (LocationManager.NETWORK_PROVIDER in availableProviders) add(LocationManager.NETWORK_PROVIDER)
+        }
+        if (providers.isEmpty()) return
+
+        synchronized(navLocationLock) {
+            navLocationManager = lm
+            navLocationListener = listener
+        }
+
+        var registeredAny = false
+        for (provider in providers) {
+            val ok = runCatching {
+                lm.requestLocationUpdates(
+                    provider,
+                    minTimeMs,
+                    minDistanceMeters,
+                    listener,
+                    Looper.getMainLooper(),
+                )
+                true
+            }.getOrDefault(false)
+            if (ok) registeredAny = true
+        }
+        if (!registeredAny) {
+            stopNavigationLocationUpdates()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopNavigationLocationUpdates() {
+        val lm: LocationManager?
+        val listener: LocationListener?
+        synchronized(navLocationLock) {
+            lm = navLocationManager
+            listener = navLocationListener
+            navLocationManager = null
+            navLocationListener = null
+        }
+        if (lm != null && listener != null) {
+            runCatching { lm.removeUpdates(listener) }
+        }
+    }
+
+    private fun evaluateNavigationProgress(lat: Double, lon: Double, accuracyMeters: Float) {
+        val snap = sharedState.value
+        val route = snap.activeRoute ?: return
+        if (!snap.navigating || route.steps.isEmpty()) return
+        // Ignore low-accuracy jitter fixes (> 80m) so cell-tower / urban-canyon jumps never corrupt maneuvers.
+        if (accuracyMeters > MAX_NAV_FIX_ACCURACY_METERS) return
+
+        val arrivalThresholdM = when (route.mode) {
+            MapTravelMode.DRIVING -> 40.0
+            MapTravelMode.CYCLING -> 30.0
+            MapTravelMode.WALKING -> 22.0
+        }
+        val stepAdvanceThresholdM = when (route.mode) {
+            MapTravelMode.DRIVING -> 45.0
+            MapTravelMode.CYCLING -> 30.0
+            MapTravelMode.WALKING -> 22.0
+        }
+        val preAnnounceThresholdM = when (route.mode) {
+            MapTravelMode.DRIVING -> 150.0
+            MapTravelMode.CYCLING -> 80.0
+            MapTravelMode.WALKING -> 45.0
+        }
+
+        val curIdx = snap.activeStepIndex.coerceIn(0, route.steps.lastIndex)
+        val distToDest = haversineDistanceMeters(lat, lon, route.destination.lat, route.destination.lon)
+        // Only trigger automatic arrival near the end of the maneuver sequence so loop/round-trip routes
+        // never prematurely terminate right after starting near the origin/destination.
+        val nearEndOfRoute = route.steps.size <= 2 || curIdx >= (route.steps.lastIndex - MAX_STEP_LOOKAHEAD_WINDOW).coerceAtLeast(0)
+        if (nearEndOfRoute && distToDest <= arrivalThresholdM) {
+            val speak = navSpeakCallback
+            stopNavigationLocationUpdates()
+            navSpeakCallback = null
+            lastPreAnnouncedStepIndex = -1
+            sharedState.update { cur ->
+                cur.copy(
+                    navigating = false,
+                    activeStepIndex = route.steps.lastIndex.coerceAtLeast(0),
+                    statusNote = "已到达目的地「${route.destination.name}」 · 导航结束",
+                )
+            }
+            runCatching { speak?.invoke("已到达目的地${route.destination.name}，本次语音导航结束。") }
+            return
+        }
+
+        // Advance sequentially forward within a bounded index lookahead window instead of scanning
+        // all remaining steps (prevents jumping across self-intersecting / loop routes).
+        val windowEnd = (curIdx + MAX_STEP_LOOKAHEAD_WINDOW).coerceAtMost(route.steps.lastIndex)
+        var reachedIdx: Int? = null
+        var bestReachedDist = Double.POSITIVE_INFINITY
+        for (i in (curIdx + 1)..windowEnd) {
+            val step = route.steps[i]
+            val dist = haversineDistanceMeters(lat, lon, step.lat, step.lon)
+            if (dist <= stepAdvanceThresholdM && dist < bestReachedDist) {
+                bestReachedDist = dist
+                reachedIdx = i
+            }
+        }
+
+        if (reachedIdx != null) {
+            if (reachedIdx >= route.steps.lastIndex) {
+                val speak = navSpeakCallback
+                stopNavigationLocationUpdates()
+                navSpeakCallback = null
+                lastPreAnnouncedStepIndex = -1
+                sharedState.update { cur ->
+                    cur.copy(
+                        navigating = false,
+                        activeStepIndex = route.steps.lastIndex,
+                        statusNote = "已到达目的地「${route.destination.name}」 · 导航结束",
+                    )
+                }
+                runCatching { speak?.invoke("已到达目的地${route.destination.name}，本次语音导航结束。") }
+            } else {
+                val step = route.steps[reachedIdx]
+                lastPreAnnouncedStepIndex = reachedIdx
+                sharedState.update { cur ->
+                    if (!cur.navigating) cur
+                    else cur.copy(
+                        activeStepIndex = reachedIdx,
+                        statusNote = "语音导航中 · 第 ${reachedIdx + 1}/${route.steps.size} 步 · ${step.instructionZh}",
+                    )
+                }
+                runCatching { navSpeakCallback?.invoke(step.instructionZh) }
+            }
+            return
+        }
+
+        val nextIdx = (curIdx + 1).coerceAtMost(route.steps.lastIndex)
+        val nextStep = route.steps[nextIdx]
+        val distToNext = haversineDistanceMeters(lat, lon, nextStep.lat, nextStep.lon)
+        sharedState.update { cur ->
+            if (!cur.navigating) cur
+            else cur.copy(
+                statusNote = "语音导航中 · 第 ${curIdx + 1}/${route.steps.size} 步 · 距下一路口 ${formatDistanceZh(distToNext)} · 距终点 ${formatDistanceZh(distToDest)}",
+            )
+        }
+        if (nextIdx > curIdx && nextIdx < route.steps.lastIndex && distToNext <= preAnnounceThresholdM && lastPreAnnouncedStepIndex < nextIdx) {
+            lastPreAnnouncedStepIndex = nextIdx
+            runCatching { navSpeakCallback?.invoke("前方${formatDistanceZh(distToNext)}，${nextStep.instructionZh}") }
         }
     }
 
@@ -711,9 +906,8 @@ class SolOpenMapEngine(private val context: Context) {
     }
 
     /**
-     * Walks ancestor quadtree levels `z-1..z-3` to find a cached parent tile (checking L1 first,
-     * and promoting L2 disk hits on cold offline opens) so Compose Canvas stretches cached parent
-     * imagery smoothly instead of flashing blank squares while loading or offline.
+     * Walks ancestor quadtree levels `z-1..z-3` to find a cached parent tile from L1 memory ONLY (0ms, zero disk I/O
+     * or PNG decode inside the Compose Canvas draw pass!). Missing ancestor tiles are promoted asynchronously on `tileScope`.
      */
     fun resolveCachedParentTile(layerId: String, z: Int, x: Int, y: Int): ParentTileFallback? {
         if (z !in 1..20) return null
@@ -730,20 +924,9 @@ class SolOpenMapEngine(private val context: Context) {
             val py = y shr delta
             val key = tileKey(layer.id, parentZ, px, py)
 
-            var bmp = l1BitmapCache.get(key)
+            val bmp = l1BitmapCache.get(key)
             if (bmp == null && !diskMissKeys.containsKey(key)) {
-                val diskBytes = tileCache.get(layer.id, parentZ, px, py)
-                if (diskBytes != null) {
-                    bmp = decodeTileBitmap(diskBytes)
-                    if (bmp != null) {
-                        l1BitmapCache.put(key, bmp)
-                    }
-                } else {
-                    if (diskMissKeys.size > MAX_NEGATIVE_CACHE_ENTRIES) {
-                        diskMissKeys.clear()
-                    }
-                    diskMissKeys[key] = true
-                }
+                promoteTileFromDiskAsync(layer.id, parentZ, px, py, key)
             }
 
             if (bmp != null) {
@@ -768,6 +951,49 @@ class SolOpenMapEngine(private val context: Context) {
             }
         }
         return null
+    }
+
+    /** Asynchronously promotes an L2 disk-cached ancestor tile into L1 memory off the UI draw thread. */
+    private fun promoteTileFromDiskAsync(layerId: String, z: Int, x: Int, y: Int, key: String) {
+        val shouldLaunch = synchronized(inFlightLock) {
+            if (inFlightCallbacks.containsKey(key)) {
+                false
+            } else {
+                inFlightCallbacks[key] = mutableListOf()
+                true
+            }
+        }
+        if (!shouldLaunch) return
+        tileScope.launch {
+            var bmp: Bitmap? = null
+            try {
+                val diskBytes = tileCache.get(layerId, z, x, y)
+                if (diskBytes != null) {
+                    bmp = decodeTileBitmap(diskBytes)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                bmp = null
+            } finally {
+                if (bmp != null) {
+                    l1BitmapCache.put(key, bmp)
+                    diskMissKeys.remove(key)
+                    tileFrameCounter.update { it + 1 }
+                } else {
+                    if (diskMissKeys.size > MAX_NEGATIVE_CACHE_ENTRIES) {
+                        diskMissKeys.clear()
+                    }
+                    diskMissKeys[key] = true
+                }
+                val callbacks = synchronized(inFlightLock) {
+                    inFlightCallbacks.remove(key)
+                }.orEmpty()
+                for (cb in callbacks) {
+                    runCatching { cb(bmp) }
+                }
+            }
+        }
     }
 
     /**
@@ -803,6 +1029,7 @@ class SolOpenMapEngine(private val context: Context) {
 
         val failedAt = failedTileAtMs[key]
         if (failedAt != null && System.currentTimeMillis() - failedAt < TILE_RETRY_BACKOFF_MS) {
+            onReady(null)
             return
         }
 
@@ -995,7 +1222,15 @@ class SolOpenMapEngine(private val context: Context) {
             val nameL = entry.name.lowercase(Locale.US)
             val dispL = entry.displayName.lowercase(Locale.US)
             val aliasL = entry.aliases.lowercase(Locale.US)
-            val aliasParts = aliasL.split(' ')
+            val aliasParts = aliasL.split(' ').filter { it.isNotEmpty() }
+            val isCityEntry = entry.category == "城市" || entry.category == "国际城市"
+            // Never allow bare city names to hijack multi-word or qualified POI searches via loose reverse-containment.
+            val allowReverseContain = !isCityEntry &&
+                tokens.size == 1 &&
+                nameL.length >= 3 &&
+                compact.length >= nameL.length &&
+                norm.contains(nameL) &&
+                (nameL.length.toDouble() / compact.length.toDouble()) >= 0.65
 
             val score = when {
                 nameL == norm || nameL == compact -> 100
@@ -1003,12 +1238,12 @@ class SolOpenMapEngine(private val context: Context) {
                 nameL.startsWith(norm) || nameL.startsWith(compact) -> 88
                 aliasParts.any { it.startsWith(norm) || (compact.length >= 2 && it.startsWith(compact)) } -> 82
                 nameL.contains(norm) || (compact.length >= 2 && nameL.contains(compact)) -> 74
-                aliasL.contains(norm) || (compact.length >= 2 && aliasL.contains(compact)) -> 66
+                aliasL.contains(norm) || (tokens.size == 1 && compact.length >= 2 && aliasL.contains(compact)) -> 66
                 dispL.contains(norm) -> 56
                 tokens.size > 1 && tokens.all { tok ->
                     nameL.contains(tok) || aliasL.contains(tok) || dispL.contains(tok)
                 } -> 52
-                nameL.length >= 2 && norm.contains(nameL) -> 44 + (nameL.length * 2).coerceAtMost(14)
+                allowReverseContain -> 44 + (nameL.length * 2).coerceAtMost(14)
                 else -> 0
             }
 
@@ -1109,7 +1344,7 @@ class SolOpenMapEngine(private val context: Context) {
                 }
             }
 
-            val merged = mergeSearchResults(offlineMatches, onlineResults)
+            val merged = mergeSearchResults(offlineMatches, onlineResults, trimmed)
 
             sharedState.update { cur ->
                 cur.copy(
@@ -1156,27 +1391,35 @@ class SolOpenMapEngine(private val context: Context) {
     private fun mergeSearchResults(
         offline: List<MapPlace>,
         online: List<MapPlace>,
+        query: String = "",
     ): List<MapPlace> {
         if (offline.isEmpty()) return online.take(10)
         if (online.isEmpty()) return offline.take(10)
 
-        val merged = ArrayList<MapPlace>(10)
-        // Put high-confidence offline landmark matches first, then deduplicated online matches
-        for (p in offline) {
-            if (merged.size >= 10) break
-            merged.add(p)
+        val normQ = query.trim().lowercase(Locale.US)
+        val compactQ = normQ.replace(" ", "")
+        val exactOffline = offline.filter { p ->
+            val n = p.name.lowercase(Locale.US)
+            n == normQ || n == compactQ || "${n}市" == compactQ
         }
-        for (on in online) {
-            if (merged.size >= 10) break
+        val otherOffline = offline.filterNot { it in exactOffline }
+
+        val merged = ArrayList<MapPlace>(10)
+        fun appendIfUnique(place: MapPlace) {
+            if (merged.size >= 10) return
             val duplicate = merged.any { existing ->
-                val dist = haversineDistanceMeters(existing.lat, existing.lon, on.lat, on.lon)
+                val dist = haversineDistanceMeters(existing.lat, existing.lon, place.lat, place.lon)
                 dist < 1_200.0 ||
-                    (dist < 6_000.0 && existing.name.equals(on.name, ignoreCase = true))
+                    (dist < 6_000.0 && existing.name.equals(place.name, ignoreCase = true))
             }
             if (!duplicate) {
-                merged.add(on)
+                merged.add(place)
             }
         }
+        // Keep exact offline landmark/city matches first, then specific online POI matches, then secondary offline hits.
+        for (p in exactOffline) appendIfUnique(p)
+        for (on in online) appendIfUnique(on)
+        for (p in otherOffline) appendIfUnique(p)
         return merged
     }
 
@@ -1186,10 +1429,13 @@ class SolOpenMapEngine(private val context: Context) {
     suspend fun planRoute(
         dest: MapPlace,
         mode: MapTravelMode = sharedState.value.travelMode,
-    ): NavRoute? = planRouteTo(dest, mode)
+        explicitOrigin: MapPlace? = null,
+    ): NavRoute? = planRouteTo(dest, mode, explicitOrigin)
 
     /**
-     * Plans a turn-by-turn route from the user's current position to [dest]:
+     * Plans a turn-by-turn route from a verified GPS fix or explicitly selected origin to [dest]:
+     * - Requires either a real GPS fix (`hasGpsFix`) or an explicitly selected origin ([explicitOrigin] / [OpenMapState.selectedOrigin]);
+     *   never silently routes from hardcoded Beijing fallback coordinates.
      * - Online: uses full OSRM road-snapped geometry & turn-by-turn Chinese voice instructions.
      * - Offline / Timeout: automatically synthesizes a geodesic multi-waypoint estimated fallback route
      *   (Vincenty distance × 1.24 road-tortuosity factor, realistic mode ETA, compass bearing instruction, dashed track).
@@ -1197,21 +1443,47 @@ class SolOpenMapEngine(private val context: Context) {
     suspend fun planRouteTo(
         dest: MapPlace,
         mode: MapTravelMode = sharedState.value.travelMode,
+        explicitOrigin: MapPlace? = null,
     ): NavRoute? = withContext(Dispatchers.IO) {
-        val snap = sharedState.value
-        val origLat = snap.myLat
-        val origLon = snap.myLon
-        val origin = MapPlace(
-            name = if (snap.hasGpsFix) "我的位置" else "当前起点",
-            displayName = "${formatCoord(origLat)}, ${formatCoord(origLon)}",
-            lat = origLat,
-            lon = origLon,
+        var snap = sharedState.value
+        if (explicitOrigin == null && snap.selectedOrigin == null && !snap.hasGpsFix && hasLocationPermission()) {
+            refreshMyLocation()
+            snap = sharedState.value
+        }
+        val chosenOrigin = explicitOrigin ?: snap.selectedOrigin
+        if (chosenOrigin == null && !snap.hasGpsFix) {
+            val promptHint = if (hasLocationPermission()) {
+                "尚未获取本机 GPS 定位，请先点击右侧定位按钮获取当前位置，或在搜索地点后点击「设为起点」再规划路线"
+            } else {
+                "未授予系统定位权限且未选择起点，请先授权定位或将任意地点「设为起点」后再规划路线"
+            }
+            sharedState.update {
+                it.copy(
+                    routing = false,
+                    travelMode = mode,
+                    selectedPlace = dest,
+                    statusNote = promptHint,
+                )
+            }
+            return@withContext null
+        }
+
+        val origin = chosenOrigin ?: MapPlace(
+            name = "我的位置",
+            displayName = "${formatCoord(snap.myLat)}, ${formatCoord(snap.myLon)}",
+            lat = snap.myLat,
+            lon = snap.myLon,
             category = "origin",
         )
+        val origLat = origin.lat
+        val origLon = origin.lon
         val straightMeters = vincentyDistanceMeters(origLat, origLon, dest.lat, dest.lon)
         val bearing = bearingDegrees(origLat, origLon, dest.lat, dest.lon)
         val compassZh = bearingToCompassZh(bearing)
 
+        stopNavigationLocationUpdates()
+        navSpeakCallback = null
+        lastPreAnnouncedStepIndex = -1
         sharedState.update {
             it.copy(
                 routing = true,
@@ -1464,12 +1736,35 @@ class SolOpenMapEngine(private val context: Context) {
 
     fun selectPlace(place: MapPlace) {
         val snap = sharedState.value
-        val dist = vincentyDistanceMeters(snap.myLat, snap.myLon, place.lat, place.lon)
-        val dir = bearingToCompassZh(bearingDegrees(snap.myLat, snap.myLon, place.lat, place.lon))
+        val refOrigin = snap.selectedOrigin ?: if (snap.hasGpsFix) {
+            MapPlace(name = "我的位置", displayName = "", lat = snap.myLat, lon = snap.myLon)
+        } else {
+            null
+        }
+        val note = if (refOrigin != null) {
+            val dist = vincentyDistanceMeters(refOrigin.lat, refOrigin.lon, place.lat, place.lon)
+            val dir = bearingToCompassZh(bearingDegrees(refOrigin.lat, refOrigin.lon, place.lat, place.lon))
+            "已选中「${place.name}」 · 距${refOrigin.name}${dir}方向约 ${formatDistanceZh(dist)}"
+        } else {
+            "已选中「${place.name}」 · 可设为起点或定位后规划路线 (${formatCoord(place.lat)}, ${formatCoord(place.lon)})"
+        }
         sharedState.update {
             it.copy(
                 selectedPlace = place,
-                statusNote = "已选中「${place.name}」 · ${dir}方向约 ${formatDistanceZh(dist)} (${formatCoord(place.lat)}, ${formatCoord(place.lon)})",
+                statusNote = note,
+            )
+        }
+    }
+
+    fun setOrigin(place: MapPlace?) {
+        sharedState.update {
+            it.copy(
+                selectedOrigin = place,
+                statusNote = if (place != null) {
+                    "已设起点「${place.name}」 · 请再搜索或选择目的地规划路线"
+                } else {
+                    "已清除自定义起点，将使用实时 GPS 定位作为起点"
+                },
             )
         }
     }
@@ -1555,6 +1850,9 @@ class SolOpenMapEngine(private val context: Context) {
     }
 
     fun clearRoute() {
+        stopNavigationLocationUpdates()
+        navSpeakCallback = null
+        lastPreAnnouncedStepIndex = -1
         sharedState.update {
             it.copy(
                 activeRoute = null,
@@ -1569,6 +1867,7 @@ class SolOpenMapEngine(private val context: Context) {
         val route = sharedState.value.activeRoute ?: return
         if (index !in route.steps.indices) return
         val step = route.steps[index]
+        lastPreAnnouncedStepIndex = index
         sharedState.update {
             it.copy(
                 activeStepIndex = index,
@@ -1583,6 +1882,8 @@ class SolOpenMapEngine(private val context: Context) {
     fun startNavigation(speak: (String) -> Unit) {
         val route = sharedState.value.activeRoute ?: return
         val firstStep = route.steps.firstOrNull()?.instructionZh.orEmpty()
+        navSpeakCallback = speak
+        lastPreAnnouncedStepIndex = 0
         sharedState.update {
             it.copy(
                 navigating = true,
@@ -1594,6 +1895,7 @@ class SolOpenMapEngine(private val context: Context) {
                 },
             )
         }
+        startNavigationLocationUpdates(route.mode)
         val opening = if (route.isOfflineEstimate) {
             buildString {
                 append("当前离线，已为你估算直线导航方案。")
@@ -1621,6 +1923,9 @@ class SolOpenMapEngine(private val context: Context) {
         if (route.steps.isEmpty()) return
         val nextIdx = snap.activeStepIndex + 1
         if (nextIdx >= route.steps.size) {
+            stopNavigationLocationUpdates()
+            navSpeakCallback = null
+            lastPreAnnouncedStepIndex = -1
             sharedState.update {
                 it.copy(
                     navigating = false,
@@ -1631,6 +1936,7 @@ class SolOpenMapEngine(private val context: Context) {
             speak("已到达目的地${route.destination.name}，本次语音导航结束。")
         } else {
             val step = route.steps[nextIdx]
+            lastPreAnnouncedStepIndex = nextIdx
             sharedState.update {
                 it.copy(
                     navigating = true,
@@ -1643,12 +1949,22 @@ class SolOpenMapEngine(private val context: Context) {
     }
 
     fun stopNavigation() {
+        stopNavigationLocationUpdates()
+        navSpeakCallback = null
+        lastPreAnnouncedStepIndex = -1
         sharedState.update {
             it.copy(
                 navigating = false,
                 statusNote = "已结束语音导航",
             )
         }
+    }
+
+    /** Releases active navigation GPS/network listeners cleanly. */
+    fun cleanup() {
+        stopNavigationLocationUpdates()
+        navSpeakCallback = null
+        lastPreAnnouncedStepIndex = -1
     }
 
     /**
@@ -1902,6 +2218,11 @@ class SolOpenMapEngine(private val context: Context) {
             return singleton ?: synchronized(this) {
                 singleton ?: SolOpenMapEngine(context.applicationContext).also { singleton = it }
             }
+        }
+
+        /** Evicts decoded L1 tile bitmaps if initialized (preserves L2 disk cache, never constructs singleton). */
+        fun trimInMemoryCacheIfInitialized() {
+            runCatching { singleton?.l1BitmapCache?.evictAll() }
         }
 
         private fun tileKey(layerId: String, z: Int, x: Int, y: Int): String = "$layerId/$z/$x/$y"
@@ -2284,6 +2605,9 @@ class SolOpenMapEngine(private val context: Context) {
                 }
             }
         }
+
+        private const val MAX_NAV_FIX_ACCURACY_METERS = 80f
+        private const val MAX_STEP_LOOKAHEAD_WINDOW = 2
 
         val OFFLINE_LANDMARK_COUNT: Int
             get() = OFFLINE_GEO_INDEX.size

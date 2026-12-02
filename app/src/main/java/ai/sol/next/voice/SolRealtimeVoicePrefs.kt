@@ -111,13 +111,26 @@ data class SolRealtimeVoiceConfig(
             SolCloudAsrClient.isAllowedAsrUrl(cloudTtsBaseUrl) &&
             cloudTtsApiKey.trim().isNotEmpty()
 
-    fun toVoiceAsrConfig(): VoiceAsrConfig = VoiceAsrConfig(
-        baseUrl = asrBaseUrl.ifBlank { asrProvider.defaultEndpoint },
-        apiKey = asrApiKey,
-        model = asrModel.ifBlank { asrProvider.defaultModel },
-        provider = asrProvider,
-        language = asrLanguage,
-    )
+    fun toVoiceAsrConfig(): VoiceAsrConfig {
+        val effectiveAsrKey = if (
+            asrProvider == SolAsrProvider.DOUBAO_STREAMING &&
+            asrApiKey.isNotBlank() &&
+            !asrApiKey.contains(':') &&
+            !asrApiKey.contains('|') &&
+            volcAppId.isNotBlank()
+        ) {
+            "${volcAppId.trim()}:${asrApiKey.trim()}"
+        } else {
+            asrApiKey
+        }
+        return VoiceAsrConfig(
+            baseUrl = asrBaseUrl.ifBlank { asrProvider.defaultEndpoint },
+            apiKey = effectiveAsrKey,
+            model = asrModel.ifBlank { asrProvider.defaultModel },
+            provider = asrProvider,
+            language = asrLanguage,
+        )
+    }
 
     override fun toString(): String =
         "SolRealtimeVoiceConfig(mode=$engineMode, proto=$protocol, endpoint=$wsEndpoint, model=$model, voice=$voice, key=${if (apiKey.isBlank()) "none" else "***"}, asr=$asrProvider/${if (asrApiKey.isBlank()) "none" else "***"}, cloudTts=$cloudTtsEnabled/$cloudTtsProvider/${if (cloudTtsApiKey.isBlank()) "none" else "***"}, wake=$wakeWordEnabled/$wakePhrase, btMic=$wakeBluetoothMicEnabled, sens=$wakeSensitivity)"
@@ -217,7 +230,9 @@ class SolRealtimeVoicePrefs(context: Context) {
     private val keyLock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile private var keyHydrated = false
+    @Volatile private var rtKeyHydrated = false
+    @Volatile private var asrKeyHydrated = false
+    @Volatile private var ttsKeyHydrated = false
     @Volatile private var pendingEncryptedKey = ""
     @Volatile private var pendingEncryptedAsrKey = ""
     @Volatile private var pendingEncryptedTtsKey = ""
@@ -230,43 +245,53 @@ class SolRealtimeVoicePrefs(context: Context) {
     val configVersion: StateFlow<Long> = _configVersion.asStateFlow()
 
     init {
-        if (!keyHydrated && (pendingEncryptedKey.isNotBlank() || pendingEncryptedAsrKey.isNotBlank() || pendingEncryptedTtsKey.isNotBlank())) {
+        if (!allSlotsHydrated()) {
             ioScope.launch { hydrateKeysOffMain() }
         }
     }
 
+    private fun allSlotsHydrated(): Boolean = rtKeyHydrated && asrKeyHydrated && ttsKeyHydrated
+
     /** Ensures any stored KeyStore-encrypted keys are decrypted (safe off Main thread; never blocks Main thread). */
     fun ensureKeyLoaded() {
-        if (keyHydrated || isMainThread()) return
+        if (allSlotsHydrated() || isMainThread()) return
         hydrateKeysOffMain()
     }
 
     private fun hydrateKeysOffMain() {
-        val (snapRt, snapAsr, snapTts) = synchronized(keyLock) {
-            if (keyHydrated) return
-            Triple(pendingEncryptedKey, pendingEncryptedAsrKey, pendingEncryptedTtsKey)
+        val snapRt: String?
+        val snapAsr: String?
+        val snapTts: String?
+        synchronized(keyLock) {
+            snapRt = if (!rtKeyHydrated) pendingEncryptedKey else null
+            snapAsr = if (!asrKeyHydrated) pendingEncryptedAsrKey else null
+            snapTts = if (!ttsKeyHydrated) pendingEncryptedTtsKey else null
         }
-        if (snapRt.isBlank() && snapAsr.isBlank() && snapTts.isBlank()) {
-            synchronized(keyLock) { keyHydrated = true }
-            return
-        }
-        val decRt = decryptQuietly(snapRt)
-        val decAsr = decryptQuietly(snapAsr)
-        val decTts = decryptQuietly(snapTts)
+        if (snapRt == null && snapAsr == null && snapTts == null) return
+
+        val decRt: String? = snapRt?.let { if (it.isBlank()) "" else decryptOrNull(it) }
+        val decAsr: String? = snapAsr?.let { if (it.isBlank()) "" else decryptOrNull(it) }
+        val decTts: String? = snapTts?.let { if (it.isBlank()) "" else decryptOrNull(it) }
+
         var updated = false
         synchronized(keyLock) {
-            if (!keyHydrated && pendingEncryptedKey == snapRt && pendingEncryptedAsrKey == snapAsr && pendingEncryptedTtsKey == snapTts) {
-                keyHydrated = true
-                val cur = _state.value
-                val next = cur.copy(
-                    apiKey = if (decRt.isNotEmpty()) decRt else cur.apiKey,
-                    asrApiKey = if (decAsr.isNotEmpty()) decAsr else cur.asrApiKey,
-                    cloudTtsApiKey = if (decTts.isNotEmpty()) decTts else cur.cloudTtsApiKey,
-                )
-                if (next != cur) {
-                    _state.value = next
-                    updated = true
-                }
+            val cur = _state.value
+            var next = cur
+            if (snapRt != null && !rtKeyHydrated && pendingEncryptedKey == snapRt && decRt != null) {
+                rtKeyHydrated = true
+                if (decRt.isNotEmpty()) next = next.copy(apiKey = decRt)
+            }
+            if (snapAsr != null && !asrKeyHydrated && pendingEncryptedAsrKey == snapAsr && decAsr != null) {
+                asrKeyHydrated = true
+                if (decAsr.isNotEmpty()) next = next.copy(asrApiKey = decAsr)
+            }
+            if (snapTts != null && !ttsKeyHydrated && pendingEncryptedTtsKey == snapTts && decTts != null) {
+                ttsKeyHydrated = true
+                if (decTts.isNotEmpty()) next = next.copy(cloudTtsApiKey = decTts)
+            }
+            if (next != cur) {
+                _state.value = next
+                updated = true
             }
         }
         if (updated) {
@@ -274,11 +299,11 @@ class SolRealtimeVoicePrefs(context: Context) {
         }
     }
 
-    private fun decryptQuietly(enc: String): String {
+    private fun decryptOrNull(enc: String): String? {
         if (enc.isBlank()) return ""
         return runCatching {
             cipher.decrypt(Base64.decode(enc, Base64.NO_WRAP)).toString(Charsets.UTF_8)
-        }.getOrDefault("")
+        }.getOrNull()
     }
 
     private fun encryptQuietly(plain: String): String? {
@@ -290,7 +315,9 @@ class SolRealtimeVoicePrefs(context: Context) {
 
     fun setEngineMode(mode: SolVoiceEngineMode) {
         prefs.edit().putString(K_MODE, mode.id).apply()
-        _state.value = _state.value.copy(engineMode = mode)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(engineMode = mode)
+        }
         _configVersion.value = _configVersion.value + 1L
     }
 
@@ -330,7 +357,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             .apply()
         synchronized(keyLock) {
             pendingEncryptedKey = encKey
-            keyHydrated = true
+            rtKeyHydrated = true
             _state.value = _state.value.copy(
                 engineMode = nextMode,
                 protocol = protocol,
@@ -353,7 +380,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             .apply()
         synchronized(keyLock) {
             pendingEncryptedKey = ""
-            keyHydrated = true
+            rtKeyHydrated = true
             _state.value = _state.value.copy(
                 engineMode = SolVoiceEngineMode.AUTO,
                 apiKey = "",
@@ -398,6 +425,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             .apply()
         synchronized(keyLock) {
             pendingEncryptedAsrKey = encAsrKey
+            asrKeyHydrated = true
             _state.value = _state.value.copy(
                 asrProvider = provider,
                 asrBaseUrl = effectiveUrl,
@@ -431,6 +459,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             .apply()
         synchronized(keyLock) {
             pendingEncryptedAsrKey = ""
+            asrKeyHydrated = true
             _state.value = _state.value.copy(
                 asrProvider = SolAsrProvider.SYSTEM_NATIVE,
                 asrBaseUrl = "",
@@ -446,7 +475,9 @@ class SolRealtimeVoicePrefs(context: Context) {
     fun setAsrLanguage(language: String) {
         val cleanLang = SolCloudAsrEngine.normalizeLanguageCode(language)
         prefs.edit().putString(K_ASR_LANG, cleanLang).apply()
-        _state.value = _state.value.copy(asrLanguage = cleanLang)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(asrLanguage = cleanLang)
+        }
         runCatching { (appContext as? ai.sol.next.SolNextApp)?.liveVoice?.asrPrefs?.setLanguage(cleanLang) }
     }
 
@@ -464,10 +495,12 @@ class SolRealtimeVoicePrefs(context: Context) {
             .putBoolean(K_CLOUD_TTS_ENABLED, enabled)
             .putString(K_CLOUD_TTS_PROVIDER, nextProvider.id)
             .apply()
-        _state.value = _state.value.copy(
-            cloudTtsEnabled = enabled,
-            cloudTtsProvider = nextProvider,
-        )
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(
+                cloudTtsEnabled = enabled,
+                cloudTtsProvider = nextProvider,
+            )
+        }
         _configVersion.value = _configVersion.value + 1L
     }
 
@@ -501,6 +534,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             .apply()
         synchronized(keyLock) {
             pendingEncryptedTtsKey = encKey
+            ttsKeyHydrated = true
             _state.value = _state.value.copy(
                 cloudTtsEnabled = enabled,
                 cloudTtsProvider = provider,
@@ -522,6 +556,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             .apply()
         synchronized(keyLock) {
             pendingEncryptedTtsKey = ""
+            ttsKeyHydrated = true
             _state.value = _state.value.copy(
                 cloudTtsEnabled = false,
                 cloudTtsProvider = SolTtsProvider.SYSTEM_BUILTIN,
@@ -534,43 +569,57 @@ class SolRealtimeVoicePrefs(context: Context) {
     fun setTtsSpeechRate(rate: Float) {
         val clamped = rate.coerceIn(0.6f, 1.8f)
         prefs.edit().putFloat(K_TTS_RATE, clamped).apply()
-        _state.value = _state.value.copy(ttsSpeechRate = clamped)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(ttsSpeechRate = clamped)
+        }
     }
 
     fun setTtsPitch(pitch: Float) {
         val clamped = pitch.coerceIn(0.6f, 1.6f)
         prefs.edit().putFloat(K_TTS_PITCH, clamped).apply()
-        _state.value = _state.value.copy(ttsPitch = clamped)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(ttsPitch = clamped)
+        }
     }
 
     // ------------------------------------------------------------------ Wake-Word Helpers
 
     fun setWakeWordEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(K_WAKE_ENABLED, enabled).apply()
-        _state.value = _state.value.copy(wakeWordEnabled = enabled)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(wakeWordEnabled = enabled)
+        }
     }
 
     fun setWakePhrase(phrase: String) {
         val clean = phrase.trim().take(80).ifBlank { SolRealtimeVoiceConfig.DEFAULT_WAKE_PHRASE }
         prefs.edit().putString(K_WAKE_PHRASE, clean).apply()
-        _state.value = _state.value.copy(wakePhrase = clean)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(wakePhrase = clean)
+        }
         runCatching { SolWakeWordService.updateNotification(clean) }
     }
 
     fun setWakeOneShotEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(K_WAKE_ONESHOT, enabled).apply()
-        _state.value = _state.value.copy(wakeOneShotEnabled = enabled)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(wakeOneShotEnabled = enabled)
+        }
     }
 
     fun setWakeBluetoothMicEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_WAKE_BT_MIC, enabled).apply()
-        _state.value = _state.value.copy(wakeBluetoothMicEnabled = enabled)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(wakeBluetoothMicEnabled = enabled)
+        }
     }
 
     fun setWakeSensitivity(threshold: Float) {
         val clamped = threshold.coerceIn(0.10f, 0.60f)
         prefs.edit().putFloat(KEY_WAKE_SENSITIVITY, clamped).apply()
-        _state.value = _state.value.copy(wakeSensitivity = clamped)
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(wakeSensitivity = clamped)
+        }
     }
 
     private fun loadInitial(): SolRealtimeVoiceConfig {
@@ -583,29 +632,28 @@ class SolRealtimeVoicePrefs(context: Context) {
         val encRt = prefs.getString(K_KEY_ENC, "").orEmpty()
         val encAsr = prefs.getString(K_ASR_KEY_ENC, "").orEmpty()
         val encTts = prefs.getString(K_CLOUD_TTS_KEY_ENC, "").orEmpty()
-        val hasAnyEnc = encRt.isNotBlank() || encAsr.isNotBlank() || encTts.isNotBlank()
+
+        pendingEncryptedKey = encRt
+        pendingEncryptedAsrKey = encAsr
+        pendingEncryptedTtsKey = encTts
 
         val key: String
         val asrKey: String
         val ttsKey: String
-        if (!hasAnyEnc) {
-            keyHydrated = true
-            key = ""
-            asrKey = ""
-            ttsKey = ""
-        } else if (!isMainThread()) {
-            keyHydrated = true
-            pendingEncryptedKey = encRt
-            pendingEncryptedAsrKey = encAsr
-            pendingEncryptedTtsKey = encTts
-            key = decryptQuietly(encRt)
-            asrKey = decryptQuietly(encAsr)
-            ttsKey = decryptQuietly(encTts)
+        if (!isMainThread()) {
+            val decRt = if (encRt.isBlank()) "" else decryptOrNull(encRt)
+            val decAsr = if (encAsr.isBlank()) "" else decryptOrNull(encAsr)
+            val decTts = if (encTts.isBlank()) "" else decryptOrNull(encTts)
+            rtKeyHydrated = decRt != null
+            asrKeyHydrated = decAsr != null
+            ttsKeyHydrated = decTts != null
+            key = decRt.orEmpty()
+            asrKey = decAsr.orEmpty()
+            ttsKey = decTts.orEmpty()
         } else {
-            pendingEncryptedKey = encRt
-            pendingEncryptedAsrKey = encAsr
-            pendingEncryptedTtsKey = encTts
-            keyHydrated = false
+            rtKeyHydrated = encRt.isBlank()
+            asrKeyHydrated = encAsr.isBlank()
+            ttsKeyHydrated = encTts.isBlank()
             key = ""
             asrKey = ""
             ttsKey = ""

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -35,7 +32,11 @@ import android.provider.AlarmClock
 import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
 import java.net.URLEncoder
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -74,13 +75,83 @@ class SolSystemApiBridge(
                 elapsedMs = ms,
             )
         }
-        // The general planner owns compound writes and mixed requests. Do not run an
-        // early clause while the rest of the request is still unresolved.
-        if (COMPOUND_SPLIT_REGEX.containsMatchIn(raw)) return@withContext null
+        // Compound pure-OS executor (< 60ms, 0 LLM): executes locally ONLY if EVERY clause resolves to a
+        // pure OS read/control/alarm/timer/calc/clipboard op (never half-executes mixed app+OS tasks!).
+        if (COMPOUND_SPLIT_REGEX.containsMatchIn(raw)) {
+            val clauses = raw.split(COMPOUND_SPLIT_REGEX)
+                .map { it.trim().trim('，', ',', '。', '；', ';', '、') }
+                .filter { it.length >= 2 }
+            if (clauses.size in 2..5) {
+                val planned = clauses.map { c -> planPureOsClause(c) }
+                if (planned.all { it != null }) {
+                    val results = mutableListOf<Triple<String, String, List<String>>>()
+                    var allOk = true
+                    for (action in planned) {
+                        val r = action?.invoke()
+                        if (r == null) {
+                            allOk = false
+                            break
+                        }
+                        results += r
+                    }
+                    if (allOk && results.size == clauses.size) {
+                        val ms = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                        return@withContext DirectSystemApiOutcome(
+                            title = results.joinToString(" + ") { it.first },
+                            summary = results.joinToString("\n") { "• ${it.second}" } + "\n（Android 系统底层组合直操 · ${ms}ms）",
+                            domains = results.flatMap { it.third }.distinct(),
+                            elapsedMs = ms,
+                        )
+                    }
+                }
+            }
+            return@withContext null
+        }
         tryDirectSingle(raw)?.let { (title, summary, resolvedDomains) ->
             val ms = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
             DirectSystemApiOutcome(title, "$summary（Android 系统底层接口直操 · ${ms}ms）", resolvedDomains, ms)
         }
+    }
+
+    /** Dry-plans a single clause strictly for pure OS operations (no UI app navigation). */
+    private fun planPureOsClause(clause: String): (suspend () -> Triple<String, String, List<String>>?)? {
+        val readDomains = SolSystemReadIntent.parse(clause)
+        if (readDomains != null) {
+            return {
+                Triple(
+                    readDomains.joinToString(" + ", transform = ::domainLabel),
+                    readDomains.joinToString("\n", transform = ::readDomain),
+                    readDomains,
+                )
+            }
+        }
+        parseDirectMathExpression(clause)?.let { (expr, ans) ->
+            return { Triple("极速计算", "$expr = **$ans**", listOf("calculator")) }
+        }
+        if (NOTIFICATION_SUMMARY_QUERY_REGEX.matches(clause)) {
+            return { readRecentNotificationsSummary()?.let { Triple("通知栏直读", it, listOf("notifications")) } }
+        }
+        if (CLIPBOARD_READ_QUERY_REGEX.matches(clause)) {
+            return { Triple("剪贴板直读", control("clipboard_read"), listOf("clipboard")) }
+        }
+        parseDirectSystemOperation(clause)?.let { (action, value, title) ->
+            return {
+                val res = control(action, value)
+                if (!res.startsWith("需要") && !res.startsWith("不支持") && !res.startsWith("未找到")) {
+                    Triple(title, res, listOf("control"))
+                } else null
+            }
+        }
+        parseDirectAudioControl(clause)?.let { (action, value, title) ->
+            return {
+                val res = control(action, value)
+                if (res.startsWith("已")) Triple(title, res, listOf("audio")) else null
+            }
+        }
+        parseAlarmSpec(clause)?.let { spec ->
+            return { executeAlarmSpec(spec)?.let { (t, s) -> Triple(t, s, listOf("alarm")) } }
+        }
+        return null
     }
 
     private suspend fun tryDirectSingle(raw: String): Triple<String, String, List<String>>? {
@@ -89,6 +160,24 @@ class SolSystemApiBridge(
             ai.sol.next.personal.SolNoticeListenerService.replyToNotification(app, sender, msg)?.let { out ->
                 return Triple("通知零界面直回 → $sender", out, listOf("notification_reply"))
             }
+        }
+
+        // -1A2. <1ms Instant Local Calculator & Chinese Discount Evaluator (0 UI, 0 LLM!)
+        parseDirectMathExpression(raw)?.let { (expr, ans) ->
+            return Triple("本机极速计算", "$expr = **$ans**", listOf("calculator"))
+        }
+
+        // -1A3. <20ms Direct Active Notifications Summary Read
+        if (NOTIFICATION_SUMMARY_QUERY_REGEX.matches(raw)) {
+            readRecentNotificationsSummary()?.let { out ->
+                return Triple("通知栏直读", out, listOf("notifications"))
+            }
+        }
+
+        // -1A4. <15ms Direct Clipboard Read
+        if (CLIPBOARD_READ_QUERY_REGEX.matches(raw)) {
+            val clipOut = control("clipboard_read")
+            return Triple("剪贴板直读", clipOut, listOf("clipboard"))
         }
 
         // -1B. Zero-UI Direct OTP Verification Code Read (Notification + SMS ContentProvider, <10ms, offline!)
@@ -309,66 +398,158 @@ class SolSystemApiBridge(
         }
     }
 
-    private fun parseDirectAlarmIntent(raw: String): Pair<String, String>? {
-        val m = Regex("^(?:请|帮我)?(?:设|设置|定|调|建)一个?(?:明天|今天|早上|上午|下午|晚上)?\\s*(\\d{1,2})\\s*(?:[:：点时])\\s*(半|\\d{1,2})?分?(?:的)?闹钟[。！!]?$").find(raw)
-            ?: return null
-        var hour = m.groupValues[1].toIntOrNull() ?: return null
-        val minToken = m.groupValues[2]
-        val minute = when {
-            minToken == "半" -> 30
-            minToken.isBlank() -> 0
-            else -> minToken.toIntOrNull() ?: return null
-        }
-        if ((raw.contains("下午") || raw.contains("晚上")) && hour in 1..11) hour += 12
-        if (hour !in 0..23 || minute !in 0..59) return null
-        val ok = runCatching {
-            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                putExtra(AlarmClock.EXTRA_HOUR, hour)
-                putExtra(AlarmClock.EXTRA_MINUTES, minute)
-                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private data class AlarmSpec(
+        val hour: Int,
+        val minute: Int,
+        val label: String,
+        val days: ArrayList<Int>?,
+    )
+
+    private fun startActivitySafely(intent: Intent, preferBg: Boolean = false): Boolean {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (preferBg) {
+            val uriStr = intent.dataString.orEmpty()
+            if (uriStr.isNotBlank() && launchUriPreferringBg?.invoke(intent.action ?: Intent.ACTION_VIEW, uriStr) == true) {
+                return true
             }
-            app.startActivity(intent)
-            true
-        }.getOrDefault(false)
-        if (!ok) return null
-        val hhmm = String.format(Locale.US, "%02d:%02d", hour, minute)
-        return "设置闹钟 $hhmm" to "已直接调用系统 AlarmClock 接口创建 $hhmm 闹钟（跳过冗余界面）"
+        }
+        // Android 14-17 BAL-safe: AccessibilityService context is exempt when active, falling back to Application
+        val a11y = SolOsAccessibilityService.instance
+        if (a11y != null && runCatching { a11y.startActivity(intent); true }.getOrDefault(false)) return true
+        return runCatching { app.startActivity(intent); true }.getOrDefault(false)
     }
 
+    private fun parseCnOrArabicInt(token: String): Int? {
+        val clean = token.trim()
+        clean.toIntOrNull()?.let { return it }
+        if (clean.isEmpty()) return null
+        if (clean == "十") return 10
+        if ('十' in clean) {
+            val parts = clean.split('十', limit = 2)
+            val tens = if (parts[0].isEmpty()) 1 else (CN_NUM_MAP[parts[0][0]] ?: return null)
+            val ones = if (parts[1].isEmpty()) 0 else (CN_NUM_MAP[parts[1][0]] ?: return null)
+            return tens * 10 + ones
+        }
+        var acc = 0
+        for (ch in clean) {
+            val d = CN_NUM_MAP[ch] ?: return null
+            acc = acc * 10 + d
+        }
+        return acc
+    }
+
+    private fun parseAlarmSpec(raw: String): AlarmSpec? {
+        val m = Regex(
+            "^(?:请|帮我|给我|麻烦)?(?:设|设置|定|调|建|新建|加)(?:一个|个)?\\s*" +
+                "((?:明天|明早|明晚|今天|今早|今晚|后天|每天|工作日|周末|早上|早晨|清晨|上午|凌晨|中午|下午|傍晚|晚上){0,3})\\s*" +
+                "([0-9一二两三四五六七八九十]{1,3})\\s*(?:[:：点时])\\s*(半|一刻|三刻|[0-9零〇一二两三四五六七八九十]{1,3})?分?" +
+                "(?:的)?\\s*([^，,。；;！!]{0,16}?)\\s*(?:的)?闹钟[。！!]?$",
+        ).find(raw.trim()) ?: return null
+
+        val dayPart = m.groupValues[1]
+        var hour = parseCnOrArabicInt(m.groupValues[2]) ?: return null
+        val minToken = m.groupValues[3]
+        val label = m.groupValues[4].trim().removePrefix("叫我").removePrefix("提醒我").trim()
+        val minute = when (minToken) {
+            "半" -> 30
+            "一刻" -> 15
+            "三刻" -> 45
+            "" -> 0
+            else -> parseCnOrArabicInt(minToken) ?: return null
+        }
+        val isPm = dayPart.contains("下午") || dayPart.contains("晚上") || dayPart.contains("明晚") ||
+            dayPart.contains("今晚") || dayPart.contains("傍晚")
+        val isNoon = dayPart.contains("中午")
+        if ((isPm && hour in 1..11) || (isNoon && hour in 1..5)) hour += 12
+        if (dayPart.contains("凌晨") && hour == 12) hour = 0
+        if (hour !in 0..23 || minute !in 0..59) return null
+
+        val days = when {
+            dayPart.contains("工作日") -> arrayListOf(
+                Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY,
+            )
+            dayPart.contains("每天") -> arrayListOf(
+                Calendar.SUNDAY, Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY,
+                Calendar.THURSDAY, Calendar.FRIDAY, Calendar.SATURDAY,
+            )
+            else -> null
+        }
+        return AlarmSpec(hour, minute, label, days)
+    }
+
+    private fun executeAlarmSpec(spec: AlarmSpec): Pair<String, String>? {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, spec.hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, spec.minute)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (spec.label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, spec.label)
+            if (spec.days != null) putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, spec.days)
+        }
+        if (!startActivitySafely(intent)) return null
+        val hhmm = String.format(Locale.US, "%02d:%02d", spec.hour, spec.minute)
+        val labelSuffix = if (spec.label.isNotBlank()) "（标签：${spec.label}）" else ""
+        return "设置闹钟 $hhmm" to "已通过系统 AlarmClock 接口创建 $hhmm 闹钟$labelSuffix"
+    }
+
+    private fun parseDirectAlarmIntent(raw: String): Pair<String, String>? =
+        parseAlarmSpec(raw)?.let(::executeAlarmSpec)
+
     private fun parseDirectDeepLinkIntent(raw: String): Pair<String, String>? {
-        val dialMatch = Regex("^(?:请|帮我)?(?:给|拨打|打电话给?)\\s*([+\\d][\\d\\s-]{2,16})(?:打电话)?[。！!]?$").find(raw)
+        val clean = raw.trim()
+        val dialMatch = Regex("^(?:请|帮我)?(?:给|拨打|打电话给?)\\s*([+\\d][\\d\\s-]{2,16})(?:打电话)?[。！!]?$").find(clean)
         if (dialMatch != null) {
             val num = dialMatch.groupValues[1].filter { it.isDigit() || it == '+' }
-            if (num.length >= 3) {
-                val ok = runCatching {
-                    app.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    true
-                }.getOrDefault(false)
-                if (ok) return "拨号 $num" to "已通过系统 ACTION_DIAL 接口调起拨号盘 ($num)"
+            if (num.length >= 3 && startActivitySafely(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")))) {
+                return "拨号 $num" to "已通过系统 ACTION_DIAL 接口调起拨号盘 ($num)"
             }
         }
-        val navMatch = Regex("^(?:请|帮我)?(?:导航到|地图搜索|高德地图搜|百度地图搜)(.{2,30}?)[。！!]?$").find(raw)
+        val navMatch = Regex(
+            "^(?:请|帮我)?(?:用|打开)?(高德(?:地图)?|百度(?:地图)?|腾讯(?:地图)?)?(?:直接)?(?:导航到|导航去|开车去|路线规划到|去往|地图搜索|搜路线)(.{2,36}?)[。！!]?$",
+        ).find(clean)
         if (navMatch != null) {
-            val place = navMatch.groupValues[1].trim()
+            val mapVendor = navMatch.groupValues[1]
+            val place = navMatch.groupValues[2].trim()
             val encoded = URLEncoder.encode(place, "UTF-8")
-            val ok = runCatching {
-                app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            }.getOrDefault(false)
-            if (ok) return "地图直达 $place" to "已通过系统 geo Deep-Link 接口直达地图定位「$place」"
+            val uri = when {
+                mapVendor.startsWith("百度") -> "baidumap://map/direction?destination=$encoded&mode=driving&src=sol.next"
+                mapVendor.startsWith("腾讯") -> "qqmap://map/routeplan?type=drive&to=$encoded&referer=solnext"
+                mapVendor.startsWith("高德") || resolvePackageWithBridgeAliases("高德地图") != null ->
+                    "amapuri://route/plan/?sourceApplication=solnext&dname=$encoded&dev=0&t=0"
+                else -> "geo:0,0?q=$encoded"
+            }
+            if (startActivitySafely(Intent(Intent.ACTION_VIEW, Uri.parse(uri)), preferBg = true)) {
+                val label = if (mapVendor.isNotBlank()) "$mapVendor 导航 → $place" else "地图导航 → $place"
+                return label to "已通过路由 Deep-Link 直达导航至「$place」($uri)"
+            }
         }
-        val urlMatch = Regex("^(?:请|帮我)?(?:打开网址|访问网址|打开网页|访问)\\s*(https?://\\S+|[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(?:/\\S*)?)[。！!]?$", RegexOption.IGNORE_CASE).find(raw)
+        val urlMatch = Regex("^(?:请|帮我)?(?:打开网址|访问网址|打开网页|访问)\\s*(https?://\\S+|[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(?:/\\S*)?)[。！!]?$", RegexOption.IGNORE_CASE).find(clean)
         if (urlMatch != null) {
             val rawUrl = urlMatch.groupValues[1].trim()
             val fullUrl = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) rawUrl else "https://$rawUrl"
-            val ok = launchUriPreferringBg?.invoke(Intent.ACTION_VIEW, fullUrl) == true || runCatching {
-                app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            }.getOrDefault(false)
-            if (ok) return "打开网页" to "已通过系统 ACTION_VIEW 接口直达 $fullUrl"
+            if (startActivitySafely(Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)), preferBg = true)) {
+                return "打开网页" to "已通过系统 ACTION_VIEW 接口直达 $fullUrl"
+            }
         }
         return null
+    }
+
+    /**
+     * Resolves package names including missing aliases (`问道`, `盒马` -> `com.wudaokou.hippo`, `拼夕夕`, `b站`,
+     * `xhs`, `高德`, `美团外卖`, OEM Clock / SMS / Dialer / Notes) before falling back to Accessibility service.
+     */
+    private fun resolvePackageWithBridgeAliases(rawTarget: String): Pair<String, String>? {
+        val clean = rawTarget.trim()
+        val low = clean.lowercase(Locale.ROOT)
+        val directCandidates = BRIDGE_APP_ALIAS_CANDIDATES[low]
+        if (directCandidates != null) {
+            val pm = app.packageManager
+            for ((pkg, display) in directCandidates) {
+                val installed = runCatching { pm.getPackageInfo(pkg, 0) != null }.getOrDefault(false)
+                if (installed) return pkg to display
+            }
+        }
+        val canonicalAlias = BRIDGE_CANONICAL_REMAP[low] ?: clean
+        return SolOsAccessibilityService.resolveInstalledPackage(app, canonicalAlias, allowPartial = false)
     }
 
     private fun parseDirectAppOrSettingsIntent(raw: String): Pair<String, String>? {
@@ -376,7 +557,7 @@ class SolSystemApiBridge(
         if (stopMatch != null) {
             val target = stopMatch.groupValues[1].trim()
             if (target.lowercase(Locale.ROOT) !in SYSTEM_TOGGLE_WORDS) {
-                val pkg = SolOsAccessibilityService.resolveInstalledPackage(app, target, allowPartial = false)
+                val pkg = resolvePackageWithBridgeAliases(target)
                 if (pkg != null && pkg.first != app.packageName && SAFE_PACKAGE_NAME_REGEX.matches(pkg.first)) {
                     val res = shellRunner("am force-stop ${pkg.first}")
                     if (res != null && res.first == 0) {
@@ -416,7 +597,7 @@ class SolSystemApiBridge(
             if (target.isNotEmpty() && target.lowercase(Locale.ROOT) !in SYSTEM_TOGGLE_WORDS &&
                 !target.contains("并") && !target.contains("然后") && !target.contains("查") && !target.contains("看")
             ) {
-                val resolved = SolOsAccessibilityService.resolveInstalledPackage(app, target, allowPartial = false)
+                val resolved = resolvePackageWithBridgeAliases(target)
                 if (resolved != null) {
                     val bgMsg = launchAppPreferringBg?.invoke(resolved.first)
                     if (!bgMsg.isNullOrBlank()) {
@@ -462,9 +643,8 @@ class SolSystemApiBridge(
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, seconds)
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        app.startActivity(intent)
+        if (!startActivitySafely(intent)) return "调用系统时钟倒计时接口失败"
         val label = if (seconds >= 60 && seconds % 60 == 0) "${seconds / 60} 分钟" else "${seconds} 秒"
         "已直接调用手机系统时钟接口创建 $label 倒计时（跳过冗余界面）"
     }.getOrElse { "调用系统时钟倒计时接口失败：${it.javaClass.simpleName}" }
@@ -472,8 +652,152 @@ class SolSystemApiBridge(
     private fun readClipboard(): String = runCatching {
         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()?.trim().orEmpty()
-        if (txt.isBlank()) "系统剪贴板当前为空或受后台隐私保护限制" else "当前剪贴板内容：${txt.take(240)}"
+        if (txt.isNotBlank()) return "当前剪贴板内容：${txt.take(240)}"
+        val shellClip = shellRunner("service call clipboard 2 i32 0")?.takeIf { it.first == 0 }?.second.orEmpty()
+        val parsed = Regex("""'([^']{1,160})'""").findAll(shellClip).joinToString("") { it.groupValues[1] }
+            .replace(".", "").trim()
+        if (parsed.isNotBlank()) "当前剪贴板内容：${parsed.take(240)}"
+        else "系统剪贴板当前为空或受后台隐私保护限制"
     }.getOrElse { "剪贴板读取异常" }
+
+    private fun readRecentNotificationsSummary(): String? = runCatching {
+        val senders = ai.sol.next.personal.SolNoticeListenerService.listReplyableSenders()
+        val latest = ai.sol.next.personal.SolNoticeListenerService.peekLatestNoticeHint().trim()
+        val parts = mutableListOf<String>()
+        if (latest.isNotBlank()) parts += "• 最新通知：$latest"
+        if (senders.isNotEmpty()) parts += "• 可快速回复联系人：${senders.take(6).joinToString("、")}"
+        if (parts.isNotEmpty()) return parts.joinToString("\n")
+        val connected = ai.sol.next.personal.SolNoticeListenerService.connected.value
+        if (connected) return "当前通知栏暂无新的未读消息通知。"
+        null
+    }.getOrNull()
+
+    /**
+     * `< 1ms` local BigDecimal calculator supporting arithmetic (`+ - * / × ÷ () %`) and
+     * natural Chinese discounts (`"3580打85折是多少"` / `"199打8折"`).
+     */
+    private fun parseDirectMathExpression(raw: String): Pair<String, String>? {
+        val clean = raw.trim()
+        val discountMatch = Regex(
+            """^(?:请|帮我)?(?:算一下|计算|求)?\s*(\d+(?:\.\d+)?)\s*(?:元|块)?\s*打\s*(\d+(?:\.\d+)?)\s*折(?:是多少|等于多少|多少钱)?[？?。！!]?$""",
+        ).find(clean)
+        if (discountMatch != null) {
+            val price = discountMatch.groupValues[1].toBigDecimalOrNull() ?: return null
+            val rawDisc = discountMatch.groupValues[2]
+            val discVal = rawDisc.toBigDecimalOrNull() ?: return null
+            val factor = when {
+                discVal > BigDecimal.ZERO && discVal < BigDecimal.TEN -> discVal.divide(BigDecimal.TEN, MathContext.DECIMAL64)
+                discVal >= BigDecimal.TEN && discVal < BigDecimal(100) -> discVal.divide(BigDecimal(100), MathContext.DECIMAL64)
+                else -> return null
+            }
+            val result = price.multiply(factor, MathContext.DECIMAL64)
+                .setScale(2, RoundingMode.HALF_UP)
+                .stripTrailingZeros()
+                .toPlainString()
+            return "${price.toPlainString()} × ${rawDisc}折" to result
+        }
+
+        val mathMatch = Regex(
+            """^(?:请|帮我)?(?:算一下|计算|算|求)(?:一下)?\s*([0-9.+\-*/×÷()（）%\s]{3,80})(?:等于多少|是多少|=)?[？?。！!]?$""",
+        ).find(clean) ?: return null
+        val exprRaw = mathMatch.groupValues[1].trim()
+        if (!Regex("[+\\-*/×÷%]").containsMatchIn(exprRaw)) return null
+        val normalized = exprRaw
+            .replace('×', '*')
+            .replace('÷', '/')
+            .replace('（', '(')
+            .replace('）', ')')
+            .replace(" ", "")
+        val evaluated = evalBigDecimalExpr(normalized) ?: return null
+        val formatted = evaluated.setScale(6, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+        return exprRaw to formatted
+    }
+
+    private class BigDecimalExprParser(private val expr: String) {
+        private var pos = 0
+        private fun peek(): Char = if (pos < expr.length) expr[pos] else '\u0000'
+        fun parseAll(): BigDecimal? {
+            val res = parseExpr()
+            return if (pos != expr.length) null else res
+        }
+        private fun parseExpr(): BigDecimal {
+            var left = parseTerm()
+            while (peek() == '+' || peek() == '-') {
+                val op = expr[pos++]
+                val right = parseTerm()
+                left = if (op == '+') left.add(right, MathContext.DECIMAL64) else left.subtract(right, MathContext.DECIMAL64)
+            }
+            return left
+        }
+        private fun parseTerm(): BigDecimal {
+            var left = parseFactor()
+            while (peek() == '*' || peek() == '/') {
+                val op = expr[pos++]
+                val right = parseFactor()
+                left = if (op == '*') left.multiply(right, MathContext.DECIMAL64)
+                else {
+                    if (right.compareTo(BigDecimal.ZERO) == 0) throw ArithmeticException("div0")
+                    left.divide(right, MathContext.DECIMAL64)
+                }
+            }
+            return left
+        }
+        private fun parseFactor(): BigDecimal {
+            if (peek() == '+') { pos++; return parseFactor() }
+            if (peek() == '-') { pos++; return parseFactor().negate() }
+            var v = if (peek() == '(') {
+                pos++
+                val inner = parseExpr()
+                if (peek() != ')') throw IllegalArgumentException("unclosed")
+                pos++
+                inner
+            } else {
+                val start = pos
+                while (peek().isDigit() || peek() == '.') pos++
+                if (pos == start) throw IllegalArgumentException("nan")
+                BigDecimal(expr.substring(start, pos))
+            }
+            if (peek() == '%') {
+                pos++
+                v = v.divide(BigDecimal(100), MathContext.DECIMAL64)
+            }
+            return v
+        }
+    }
+
+    private fun evalBigDecimalExpr(expr: String): BigDecimal? = runCatching {
+        BigDecimalExprParser(expr).parseAll()
+    }.getOrNull()
+
+    private fun parseNaturalTimerSeconds(raw: String): Int? {
+        val clean = raw.trim()
+        if (Regex("^(?:请|帮我)?(?:设|设置|定|开|来)(?:一个|个)?\\s*半\\s*小时(?:的)?(?:倒计时|计时器|后叫我|后提醒我)[。！!]?$").matches(clean)) {
+            return 1800
+        }
+        val m = Regex(
+            """^(?:请|帮我)?(?:(?:设|设置|定|开|来|开启)(?:一个|个)?\s*)?([0-9一二两三四五六七八九十]{1,3})\s*(小时|分钟|分|秒)(半)?(?:(?:零)?([0-9一二两三四五六七八九十]{1,3})\s*(分钟|分|秒))?(?:钟)?(?:(?:的)?(?:倒计时|计时器|定时)|后(?:叫我|提醒我))[。！!]?$""",
+        ).find(clean) ?: return null
+        val v1 = parseCnOrArabicInt(m.groupValues[1]) ?: return null
+        val u1 = m.groupValues[2]
+        val hasHalf = m.groupValues[3] == "半"
+        var total = when (u1) {
+            "小时" -> v1 * 3600 + if (hasHalf) 1800 else 0
+            "分钟", "分" -> v1 * 60 + if (hasHalf) 30 else 0
+            "秒" -> v1
+            else -> return null
+        }
+        val v2Tok = m.groupValues[4]
+        val u2 = m.groupValues[5]
+        if (v2Tok.isNotBlank() && u2.isNotBlank()) {
+            val v2 = parseCnOrArabicInt(v2Tok) ?: return null
+            total += when (u2) {
+                "分钟", "分" -> v2 * 60
+                "秒" -> v2
+                else -> 0
+            }
+        }
+        return total.takeIf { it in 1..86_400 }
+    }
 
     private fun parseDirectSystemOperation(raw: String): Triple<String, Int?, String>? {
         val brightMatch = Regex("^(?:请|帮我)?(?:把|将)?(?:屏幕)?亮度(?:调到|设为|设置为|调整到|调至)\\s*(\\d{1,3})%?[。！!]?$").find(raw)
@@ -481,25 +805,19 @@ class SolSystemApiBridge(
             val pct = brightMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 100) ?: return null
             return Triple("brightness_set", pct, "亮度设为 $pct%")
         }
-        val minMatch = Regex("^(?:请|帮我)?(?:设|设置|定|开启|来)一个?\\s*(\\d{1,3})\\s*分钟(?:的)?(?:倒计时|计时器)[。！!]?$").find(raw)
-        if (minMatch != null) {
-            val mins = minMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 720) ?: return null
-            return Triple("timer_seconds", mins * 60, "原生倒计时 ${mins}分钟")
-        }
-        val secMatch = Regex("^(?:请|帮我)?(?:设|设置|定|开启|来)一个?\\s*(\\d{1,4})\\s*秒(?:的)?(?:倒计时|计时器)[。！!]?$").find(raw)
-        if (secMatch != null) {
-            val secs = secMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 86_400) ?: return null
-            return Triple("timer_seconds", secs, "原生倒计时 ${secs}秒")
+        parseNaturalTimerSeconds(raw)?.let { secs ->
+            val label = if (secs >= 60 && secs % 60 == 0) "${secs / 60}分钟" else "${secs}秒"
+            return Triple("timer_seconds", secs, "原生倒计时 $label")
         }
         return when {
-            Regex("^(?:请|帮我)?(?:打开|开启)(?:wifi|wi-fi|wlan|无线网络)[。！!]?$", RegexOption.IGNORE_CASE).matches(raw) -> Triple("wifi_on", null, "开启 Wi-Fi")
-            Regex("^(?:请|帮我)?(?:关闭|关掉)(?:wifi|wi-fi|wlan|无线网络)[。！!]?$", RegexOption.IGNORE_CASE).matches(raw) -> Triple("wifi_off", null, "关闭 Wi-Fi")
-            Regex("^(?:请|帮我)?(?:打开|开启)蓝牙[。！!]?$").matches(raw) -> Triple("bluetooth_on", null, "开启蓝牙")
-            Regex("^(?:请|帮我)?(?:关闭|关掉)蓝牙[。！!]?$").matches(raw) -> Triple("bluetooth_off", null, "关闭蓝牙")
-            Regex("^(?:请|帮我)?(?:打开|开启)(?:移动数据|流量|蜂窝网络)[。！!]?$").matches(raw) -> Triple("data_on", null, "开启移动数据")
-            Regex("^(?:请|帮我)?(?:关闭|关掉)(?:移动数据|流量|蜂窝网络)[。！!]?$").matches(raw) -> Triple("data_off", null, "关闭移动数据")
-            Regex("^(?:请|帮我)?(?:打开|开启)飞行模式[。！!]?$").matches(raw) -> Triple("airplane_on", null, "开启飞行模式")
-            Regex("^(?:请|帮我)?(?:关闭|关掉)飞行模式[。！!]?$").matches(raw) -> Triple("airplane_off", null, "关闭飞行模式")
+            Regex("^(?:请|帮我)?(?:打开|开启|开)(?:wifi|wi-fi|wlan|无线网络)[。！!]?$", RegexOption.IGNORE_CASE).matches(raw) -> Triple("wifi_on", null, "开启 Wi-Fi")
+            Regex("^(?:请|帮我)?(?:关闭|关掉|关)(?:wifi|wi-fi|wlan|无线网络)[。！!]?$", RegexOption.IGNORE_CASE).matches(raw) -> Triple("wifi_off", null, "关闭 Wi-Fi")
+            Regex("^(?:请|帮我)?(?:打开|开启|开)蓝牙[。！!]?$").matches(raw) -> Triple("bluetooth_on", null, "开启蓝牙")
+            Regex("^(?:请|帮我)?(?:关闭|关掉|关)蓝牙[。！!]?$").matches(raw) -> Triple("bluetooth_off", null, "关闭蓝牙")
+            Regex("^(?:请|帮我)?(?:打开|开启|开)(?:移动数据|流量|蜂窝网络)[。！!]?$").matches(raw) -> Triple("data_on", null, "开启移动数据")
+            Regex("^(?:请|帮我)?(?:关闭|关掉|关)(?:移动数据|流量|蜂窝网络)[。！!]?$").matches(raw) -> Triple("data_off", null, "关闭移动数据")
+            Regex("^(?:请|帮我)?(?:打开|开启|开)飞行模式[。！!]?$").matches(raw) -> Triple("airplane_on", null, "开启飞行模式")
+            Regex("^(?:请|帮我)?(?:关闭|关掉|关)飞行模式[。！!]?$").matches(raw) -> Triple("airplane_off", null, "关闭飞行模式")
             Regex("^(?:请|帮我)?(?:打开|开启|切到|切换为?)(?:深色模式|暗黑模式|夜间模式)[。！!]?$").matches(raw) -> Triple("dark_mode_on", null, "开启深色模式")
             Regex("^(?:请|帮我)?(?:关闭|关掉)(?:深色模式|暗黑模式|夜间模式)[。！!]?$").matches(raw) -> Triple("dark_mode_off", null, "切换浅色模式")
             Regex("^(?:请|帮我)?(?:打开|开启|切到|切换为?)(?:浅色模式|日间模式|亮色模式)[。！!]?$").matches(raw) -> Triple("dark_mode_off", null, "切换浅色模式")
@@ -790,8 +1108,98 @@ class SolSystemApiBridge(
             """^(?:请|帮我)?(?:读取|查看|获取|告诉我|查一下)?(?:最新|刚才|刚刚)?(?:短信|通知)?(?:验证码|校验码|动态码|otp)(?:是多少|是什么)?[？?]?$""",
             RegexOption.IGNORE_CASE,
         )
+        private val CN_NUM_MAP = mapOf(
+            '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3,
+            '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+        )
+        private val NOTIFICATION_SUMMARY_QUERY_REGEX = Regex(
+            """^(?:请|帮我)?(?:看|查看|读|念|查)(?:一下)?(?:最新|最近|手机)?通知(?:栏)?(?:有什么(?:新)?消息|消息|内容)?[。？?]?$""",
+        )
+        private val CLIPBOARD_READ_QUERY_REGEX = Regex(
+            """^(?:请|帮我)?(?:看|查|读|查看|读取)(?:一下)?(?:我的)?(?:剪贴板|剪切板)(?:里|内容)?(?:是什么|有什么)?[？?。]?$""",
+        )
+        private val BRIDGE_APP_ALIAS_CANDIDATES: Map<String, List<Pair<String, String>>> = mapOf(
+            "问道" to listOf("com.gbits.atm" to "问道"),
+            "问道手游" to listOf("com.gbits.atm" to "问道"),
+            "盒马" to listOf("com.wudaokou.hippo" to "盒马"),
+            "盒马鲜生" to listOf("com.wudaokou.hippo" to "盒马"),
+            "时钟" to listOf(
+                "com.google.android.deskclock" to "时钟",
+                "com.miui.clock" to "时钟",
+                "com.oplus.alarmclock" to "时钟",
+                "com.coloros.alarmclock" to "时钟",
+                "com.hihonor.deskclock" to "时钟",
+                "com.huawei.deskclock" to "时钟",
+                "com.sec.android.app.clockpackage" to "时钟",
+                "com.meizu.flyme.alarmclock" to "时钟",
+                "com.android.deskclock" to "时钟",
+            ),
+            "闹钟" to listOf(
+                "com.google.android.deskclock" to "时钟",
+                "com.miui.clock" to "时钟",
+                "com.oplus.alarmclock" to "时钟",
+                "com.coloros.alarmclock" to "时钟",
+                "com.hihonor.deskclock" to "时钟",
+                "com.huawei.deskclock" to "时钟",
+                "com.sec.android.app.clockpackage" to "时钟",
+                "com.meizu.flyme.alarmclock" to "时钟",
+                "com.android.deskclock" to "时钟",
+            ),
+            "短信" to listOf(
+                "com.google.android.apps.messaging" to "短信",
+                "com.android.mms" to "短信",
+                "com.samsung.android.messaging" to "短信",
+                "com.miui.mms" to "短信",
+                "com.huawei.message" to "短信",
+            ),
+            "信息" to listOf(
+                "com.google.android.apps.messaging" to "短信",
+                "com.android.mms" to "短信",
+                "com.samsung.android.messaging" to "短信",
+                "com.miui.mms" to "短信",
+                "com.huawei.message" to "短信",
+            ),
+            "电话" to listOf(
+                "com.google.android.dialer" to "电话",
+                "com.android.dialer" to "电话",
+                "com.samsung.android.dialer" to "电话",
+                "com.android.contacts" to "电话",
+            ),
+            "拨号" to listOf(
+                "com.google.android.dialer" to "电话",
+                "com.android.dialer" to "电话",
+                "com.samsung.android.dialer" to "电话",
+            ),
+            "备忘录" to listOf(
+                "com.miui.notes" to "备忘录",
+                "com.coloros.note" to "备忘录",
+                "com.huawei.notepad" to "备忘录",
+                "com.hihonor.notepad" to "备忘录",
+                "com.samsung.android.app.notes" to "备忘录",
+                "com.google.android.keep" to "备忘录",
+            ),
+            "便签" to listOf(
+                "com.miui.notes" to "便签",
+                "com.coloros.note" to "便签",
+                "com.huawei.notepad" to "便签",
+                "com.hihonor.notepad" to "便签",
+            ),
+        )
+        private val BRIDGE_CANONICAL_REMAP: Map<String, String> = mapOf(
+            "拼夕夕" to "拼多多",
+            "b站" to "哔哩哔哩",
+            "小破站" to "哔哩哔哩",
+            "xhs" to "小红书",
+            "高德" to "高德地图",
+            "美团外卖" to "美团外卖",
+            "闲鱼" to "闲鱼",
+            "日历" to "日历",
+        )
         private val SAFE_PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_.]+$")
-        private val COMPOUND_SPLIT_REGEX = Regex("\\s*(?:[，,;；、]|并且|然后|同时|顺便|以及|并按|并查|并在|并告诉|再(?:打开|查看|关闭)|\\band\\b)\\s*", RegexOption.IGNORE_CASE)
+        private val COMPOUND_SPLIT_REGEX = Regex(
+            "\\s*(?:[，,;；、]|并且|然后|同时|顺便|以及|(?<=.{2})并(?=(?:把|将|开|打|关|调|设|定|静|切|查|看|读|按|在|告诉))|再(?=(?:打开|开启|查看|查|关闭|关掉|静音|调|设|定))|\\band\\b)\\s*",
+            RegexOption.IGNORE_CASE,
+        )
         private val SYSTEM_TOGGLE_WORDS = setOf(
             "wifi", "wi-fi", "wlan", "蓝牙", "手电筒", "飞行模式", "移动数据", "流量",
             "深色模式", "暗黑模式", "浅色模式", "免打扰", "省电模式", "自动旋转", "自动亮度",

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.v8
@@ -140,32 +137,32 @@ import kotlin.math.sin
 // screen, sheet, dialog, drawer, PiP, capsule, and home-screen widget.
 // ─────────────────────────────────────────────────────────────────────────────
 internal object DawnTokens {
-    val PearlOpaque = Color(0xFFFFFFFF)
-    val PearlSheetEnd = Color(0xFFF5F7FB)
-    val Pearl = Color(0xF5FFFFFF)
-    val PearlStrong = Color(0xFCFFFFFF)
-    val PearlSoft = Color(0xCCFFFFFF)
-    val Silver = Color(0xFFD8E0EE)
-    val SilverSoft = Color(0xB3FFFFFF)
-    val Divider = Color(0xFFE8ECF3)
-    val Ink = Color(0xFF1C222D)
-    val Ink2 = Color(0xFF5D6778)
-    val Ink3 = Color(0xFF8C96A8)
-    val Blue = Color(0xFF3E78E0)
-    val BlueSoft = Color(0xFFE3EDFF)
-    val Gold = Color(0xFFD9A441)
-    val GoldSoft = Color(0xFFFFF3DC)
-    val Green = Color(0xFF3DA862)
-    val GreenSoft = Color(0xFFDDF5E6)
-    val Red = Color(0xFFDC483E)
-    val RedSoft = Color(0xFFFDE6E3)
-    val Amber = Color(0xFFD48418)
-    val BgTop = Color(0xFFEAEEF5)
-    val BgMid = Color(0xFFF4F6FA)
-    val BgBot = Color(0xFFE7ECF4)
-    val Scrim = Color(0x66161E2E)
-    // Cool-slate diffused shadow (never muddy black)
-    val Shadow = Color(0x2B1E293B)
+    val PearlOpaque = Color(0xFFFFFAFB)
+    val PearlSheetEnd = Color(0xFFFFF0F4)
+    val Pearl = Color(0xF5FFFAFB)
+    val PearlStrong = Color(0xFCFFFAFB)
+    val PearlSoft = Color(0xCCFFF6F8)
+    val Silver = Color(0xFFF2CEDB)
+    val SilverSoft = Color(0xB3FFF8FA)
+    val Divider = Color(0xFFF9E0E8)
+    val Ink = Color(0xFF2A161F)
+    val Ink2 = Color(0xFF6B4B58)
+    val Ink3 = Color(0xFF9B7B88)
+    val Blue = Color(0xFFC83E6B)
+    val BlueSoft = Color(0xFFFFE4ED)
+    val Gold = Color(0xFFD99A4E)
+    val GoldSoft = Color(0xFFFFF3E2)
+    val Green = Color(0xFF258C5A)
+    val GreenSoft = Color(0xFFE2F6EB)
+    val Red = Color(0xFFD44350)
+    val RedSoft = Color(0xFFFDE6E9)
+    val Amber = Color(0xFFC97A22)
+    val BgTop = Color(0xFFFFEEF3)
+    val BgMid = Color(0xFFFFF6F8)
+    val BgBot = Color(0xFFFFE8F0)
+    val Scrim = Color(0x662B131E)
+    // Soft rose-velvet diffused shadow (never muddy black)
+    val Shadow = Color(0x2B591E35)
 }
 
 /** Live task hint shown near the top of Screen 1 so users can jump straight to `任务报告`. */
@@ -285,6 +282,7 @@ internal fun DawnBottomSheet(
                         onClick = {},
                     )
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -1349,7 +1347,12 @@ private fun DawnVoiceTranscriptCard(
                                 .padding(horizontal = 5.5.dp, vertical = 2.dp),
                         )
                         Text(
-                            text = prevAi,
+                            text = rememberSolMarkdown(
+                                raw = prevAi,
+                                accentColor = DawnTokens.Blue,
+                                inkColor = DawnTokens.Ink2,
+                                codeBgColor = Color(0xFFEFF2F7),
+                            ),
                             style = SolType.Body.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
                             color = DawnTokens.Ink2,
                             modifier = Modifier.weight(1f),
@@ -2949,9 +2952,9 @@ internal fun DawnTextField(
                 imeAction = imeAction,
             ),
             keyboardActions = KeyboardActions(
-                onDone = { onImeAction?.invoke() },
-                onNext = { onImeAction?.invoke() },
-                onSend = { onImeAction?.invoke() },
+                onDone = onImeAction?.let { cb -> { cb() } },
+                onNext = onImeAction?.let { cb -> { cb() } },
+                onSend = onImeAction?.let { cb -> { cb() } },
             ),
             trailingIcon = if (password) {
                 {

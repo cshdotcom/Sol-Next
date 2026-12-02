@@ -52,16 +52,17 @@ class SolI18nTest {
 
     @Test
     fun orderedLocaleListFallsBackToEnglishForUnlistedLanguage() {
-        assertEquals(SolLanguage.EN, SolLanguage.resolveFromLocales(listOf(Locale("sw", "KE"))))
+        assertEquals(SolLanguage.EN, SolLanguage.resolveFromLocales(listOf(Locale("is", "IS"))))
         assertEquals(
             SolLanguage.FR,
-            SolLanguage.resolveFromLocales(listOf(Locale("sw", "KE"), Locale("fr", "FR"))),
+            SolLanguage.resolveFromLocales(listOf(Locale("is", "IS"), Locale("fr", "FR"))),
         )
     }
 
     @Test
-    fun allTwentyLanguagesHaveCompleteNonBlankStrings() {
-        assertEquals(20, SolLanguage.entries.size)
+    fun allThirtySixLanguagesHaveCompleteNonBlankStrings() {
+        assertEquals(36, SolLanguage.entries.size)
+        val rtlLangs = setOf(SolLanguage.AR, SolLanguage.HE, SolLanguage.FA, SolLanguage.UR)
         for (lang in SolLanguage.entries) {
             val s = SolI18n.stringsFor(lang)
             assertTrue("heroTagline blank for $lang", s.heroTagline.isNotBlank())
@@ -69,7 +70,7 @@ class SolI18nTest {
             assertTrue("otaWhatsNew blank for $lang", s.otaWhatsNew.isNotBlank())
             assertTrue("otaUpdateNow blank for $lang", s.otaUpdateNow.isNotBlank())
             assertTrue("languagePickerTitle blank for $lang", s.languagePickerTitle.isNotBlank())
-            if (lang != SolLanguage.AR) assertFalse(lang.isRtl)
+            assertEquals(lang in rtlLangs, lang.isRtl)
         }
     }
 }

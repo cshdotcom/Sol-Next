@@ -6,6 +6,7 @@ package ai.sol.next.core.hyper
 
 import ai.sol.next.core.net.SolMeshClient
 import ai.sol.next.core.net.SolSharedHttp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -17,6 +18,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -141,6 +144,8 @@ object SolBrowserSafetyGuard {
         RegexOption.IGNORE_CASE,
     )
 
+    private val NUMERIC_IPV4_LITERAL_REGEX = Regex("""^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$""", RegexOption.IGNORE_CASE)
+
     fun validateUrl(rawUrl: String): BrowserBlocker? {
         val clean = rawUrl.trim()
         if (clean.isEmpty()) return BrowserBlocker("INVALID_URL", "URL 为空")
@@ -150,15 +155,85 @@ object SolBrowserSafetyGuard {
         if (scheme != "http" && scheme != "https") {
             return BrowserBlocker("SSRF_BLOCKED", "安全策略仅允许 http/https 协议，已拦截：$scheme")
         }
-        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val rawHost = uri.host?.trim().orEmpty()
+        if (rawHost.isEmpty()) return BrowserBlocker("INVALID_URL", "URL 缺少主机名")
+        // Strip IPv6 brackets `[...]` and any `%zone` scope identifier before inspection!
+        val host = rawHost
+            .removePrefix("[")
+            .removeSuffix("]")
+            .substringBefore('%')
+            .trimEnd('.')
+            .lowercase(Locale.ROOT)
         if (host.isEmpty()) return BrowserBlocker("INVALID_URL", "URL 缺少主机名")
-        if (host == "localhost" || host == "0.0.0.0" || host == "::1" ||
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") ||
+            host == "0.0.0.0" || host == "::1" || host == "::" ||
             host.startsWith("127.") || host.startsWith("169.254.") ||
-            SolMeshClient.isPrivateHost(host)
+            SolMeshClient.isPrivateHost(host) ||
+            isBlockedIpLiteral(host)
         ) {
-            return BrowserBlocker("SSRF_BLOCKED", "安全策略禁止浏览器工具访问内网/环回地址：$host")
+            return BrowserBlocker("SSRF_BLOCKED", "安全策略禁止浏览器工具访问内网/环回地址：$rawHost")
         }
         return null
+    }
+
+    /**
+     * Pure-literal (zero DNS) IPv4/IPv6 SSRF classifier blocking loopback (`::1`, `127/8`),
+     * unspecified (`::`, `0/8`), IPv4-mapped IPv6 (`::ffff:127.0.0.1`, `::ffff:10.0.0.1`, `::ffff:7f00:1`),
+     * IPv6 ULA (`fc00::/7`), IPv6 link-local (`fe80::/10`), multicast, private RFC1918, CGNAT (`100.64/10`),
+     * and obfuscated decimal/hex single-integer IPv4 addresses.
+     */
+    internal fun isBlockedIpLiteral(host: String): Boolean {
+        val clean = host.trim().removePrefix("[").removeSuffix("]").substringBefore('%').lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return true
+        // Block obfuscated single-integer / hex / octal IPv4 literals (e.g. `2130706433`, `0x7f000001`, `0177.0.0.1`)
+        if (NUMERIC_IPV4_LITERAL_REGEX.matches(clean)) {
+            val parts = clean.split('.')
+            if (parts.size != 4 || parts.any { it.startsWith("0x") || (it.length > 1 && it.startsWith("0")) }) {
+                return true
+            }
+        }
+        val isIpLiteral = clean.contains(':') || clean.all { it.isDigit() || it == '.' }
+        if (!isIpLiteral) return false
+        val addr = runCatching { InetAddress.getByName(clean) }.getOrNull() ?: return true
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val b = addr.address
+        if (b.size == 4) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            return b0 == 0 ||
+                b0 == 10 ||
+                b0 == 127 ||
+                (b0 == 169 && b1 == 254) ||
+                (b0 == 172 && b1 in 16..31) ||
+                (b0 == 192 && b1 == 168) ||
+                (b0 == 100 && b1 in 64..127)
+        }
+        if (b.size == 16) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            // IPv6 ULA fc00::/7 (fc00..fdff) or Link-Local fe80::/10 or Site-Local fec0::/10
+            if ((b0 and 0xFE) == 0xFC) return true
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return true
+            // IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d)
+            val prefixZero10 = (0 until 10).all { b[it] == 0.toByte() }
+            val isMapped = prefixZero10 && b[10] == 0xFF.toByte() && b[11] == 0xFF.toByte()
+            val isCompat = prefixZero10 && b[10] == 0.toByte() && b[11] == 0.toByte()
+            if (isMapped || isCompat) {
+                val v4_0 = b[12].toInt() and 0xFF
+                val v4_1 = b[13].toInt() and 0xFF
+                return v4_0 == 0 || v4_0 == 10 || v4_0 == 127 ||
+                    (v4_0 == 169 && v4_1 == 254) ||
+                    (v4_0 == 172 && v4_1 in 16..31) ||
+                    (v4_0 == 192 && v4_1 == 168) ||
+                    (v4_0 == 100 && v4_1 in 64..127)
+            }
+        }
+        return false
     }
 
     fun inspectPageContent(url: String, title: String, bodyText: String): BrowserBlocker? {
@@ -212,11 +287,35 @@ object SolBrowserStepParser {
 class SolFastHttpBrowserPort(
     private val allowLoopbackForTests: Boolean = false,
 ) : SolHyperBrowserPort {
+    companion object {
+        private const val MAX_REDIRECT_HOPS = 5
+        private const val MAX_RESPONSE_BODY_BYTES = 2 * 1024 * 1024 // 2 MiB hard stream cap against OOM
+    }
+
+    // Disable automatic redirects so EVERY 3xx Location target is SSRF-validated before following!
     private val client = SolSharedHttp.baseClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
+
+    private fun readBoundedBodyUtf8(body: okhttp3.ResponseBody?): String {
+        if (body == null) return ""
+        return body.byteStream().use { stream ->
+            val out = ByteArrayOutputStream(minOf(65_536, MAX_RESPONSE_BODY_BYTES))
+            val buf = ByteArray(8_192)
+            var total = 0
+            while (total < MAX_RESPONSE_BODY_BYTES) {
+                val want = minOf(buf.size, MAX_RESPONSE_BODY_BYTES - total)
+                val n = stream.read(buf, 0, want)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
 
     private val titleRegex = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val stripBlockRegex = Regex("""<(script|style|noscript|svg)[^>]*>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE)
@@ -254,68 +353,128 @@ class SolFastHttpBrowserPort(
         } else {
             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         }
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", ua)
-            .header("Accept", "text/html,application/json,application/xml;q=0.9,*/*;q=0.8")
-            .build()
 
-        runCatching {
-            client.newCall(req).execute().use { resp ->
-                val code = resp.code
-                url = resp.request.url.toString()
-                logs += "http_fetch($code)"
-                if (code == 429) {
+        try {
+            var currentUrl = url
+            var hops = 0
+            while (hops <= MAX_REDIRECT_HOPS) {
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", ua)
+                    .header("Accept", "text/html,application/json,application/xml;q=0.9,*/*;q=0.8")
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    url = resp.request.url.toString()
+                    logs += "http_fetch($code)"
+
+                    if (code in setOf(301, 302, 303, 307, 308)) {
+                        val location = resp.header("Location")?.trim().orEmpty()
+                        if (location.isBlank() || hops >= MAX_REDIRECT_HOPS) {
+                            return@withContext BrowserBatchResult(
+                                ok = false,
+                                tabId = request.tabId,
+                                finalUrl = url,
+                                domSummary = if (hops >= MAX_REDIRECT_HOPS) "重定向次数过多（>$MAX_REDIRECT_HOPS）" else "空重定向目标",
+                                elapsedMs = elapsedMs(t0),
+                                stepLogs = logs + "redirect_limit",
+                                usedHttpFastPath = true,
+                            )
+                        }
+                        val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull().orEmpty()
+                        if (nextUrl.isBlank()) {
+                            return@withContext BrowserBatchResult(
+                                ok = false,
+                                tabId = request.tabId,
+                                finalUrl = url,
+                                blocker = BrowserBlocker("INVALID_URL", "无效重定向地址：$location"),
+                                elapsedMs = elapsedMs(t0),
+                                stepLogs = logs + "blocked:INVALID_URL",
+                                usedHttpFastPath = true,
+                            )
+                        }
+                        if (!allowLoopbackForTests) {
+                            SolBrowserSafetyGuard.validateUrl(nextUrl)?.let { blocked ->
+                                return@withContext BrowserBatchResult(
+                                    ok = false,
+                                    tabId = request.tabId,
+                                    finalUrl = nextUrl,
+                                    blocker = blocked,
+                                    elapsedMs = elapsedMs(t0),
+                                    stepLogs = logs + "redirect_blocked:${blocked.kind}",
+                                    usedHttpFastPath = true,
+                                )
+                            }
+                        }
+                        currentUrl = nextUrl
+                        hops++
+                        return@use
+                    }
+
+                    if (code == 429) {
+                        return@withContext BrowserBatchResult(
+                            ok = false,
+                            tabId = request.tabId,
+                            finalUrl = url,
+                            blocker = BrowserBlocker("RATE_LIMITED", "HTTP 429 请求过于频繁"),
+                            elapsedMs = elapsedMs(t0),
+                            stepLogs = logs,
+                            usedHttpFastPath = true,
+                        )
+                    }
+                    val body = readBoundedBodyUtf8(resp.body).take(350_000)
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                    val title = titleRegex.find(body)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)?.trim().orEmpty()
+                    val cleaned = if (contentType.contains("json") || contentType.contains("text/plain")) {
+                        body.take(4_000)
+                    } else {
+                        cleanHtmlToText(body).take(4_000)
+                    }
+                    SolBrowserSafetyGuard.inspectPageContent(url, title, cleaned)?.let { blocker ->
+                        return@withContext BrowserBatchResult(
+                            ok = false,
+                            tabId = request.tabId,
+                            finalUrl = url,
+                            title = title,
+                            blocker = blocker,
+                            elapsedMs = elapsedMs(t0),
+                            stepLogs = logs + "blocked:${blocker.kind}",
+                            usedHttpFastPath = true,
+                        )
+                    }
+
+                    val wantsLinks = request.steps.any { it.op.equals("extract_links", ignoreCase = true) }
+                    val extracted = if (wantsLinks) {
+                        val maxLinks = request.steps.firstOrNull { it.op.equals("extract_links", ignoreCase = true) }?.maxItems ?: 25
+                        extractLinks(body, maxLinks)
+                    } else ""
+
                     return@withContext BrowserBatchResult(
-                        ok = false,
+                        ok = code in 200..399,
                         tabId = request.tabId,
                         finalUrl = url,
-                        blocker = BrowserBlocker("RATE_LIMITED", "HTTP 429 请求过于频繁"),
+                        title = title,
+                        domSummary = cleaned,
+                        extractedJson = extracted,
                         elapsedMs = elapsedMs(t0),
                         stepLogs = logs,
                         usedHttpFastPath = true,
                     )
                 }
-                val body = resp.body?.string().orEmpty().take(350_000)
-                val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-                val title = titleRegex.find(body)?.groupValues?.getOrNull(1)?.let(::decodeHtmlEntities)?.trim().orEmpty()
-                val cleaned = if (contentType.contains("json") || contentType.contains("text/plain")) {
-                    body.take(4_000)
-                } else {
-                    cleanHtmlToText(body).take(4_000)
-                }
-                SolBrowserSafetyGuard.inspectPageContent(url, title, cleaned)?.let { blocker ->
-                    return@withContext BrowserBatchResult(
-                        ok = false,
-                        tabId = request.tabId,
-                        finalUrl = url,
-                        title = title,
-                        blocker = blocker,
-                        elapsedMs = elapsedMs(t0),
-                        stepLogs = logs + "blocked:${blocker.kind}",
-                        usedHttpFastPath = true,
-                    )
-                }
-
-                val wantsLinks = request.steps.any { it.op.equals("extract_links", ignoreCase = true) }
-                val extracted = if (wantsLinks) {
-                    val maxLinks = request.steps.firstOrNull { it.op.equals("extract_links", ignoreCase = true) }?.maxItems ?: 25
-                    extractLinks(body, maxLinks)
-                } else ""
-
-                BrowserBatchResult(
-                    ok = code in 200..399,
-                    tabId = request.tabId,
-                    finalUrl = url,
-                    title = title,
-                    domSummary = cleaned,
-                    extractedJson = extracted,
-                    elapsedMs = elapsedMs(t0),
-                    stepLogs = logs,
-                    usedHttpFastPath = true,
-                )
             }
-        }.getOrElse { err ->
+            BrowserBatchResult(
+                ok = false,
+                tabId = request.tabId,
+                finalUrl = url,
+                domSummary = "重定向次数过多（>$MAX_REDIRECT_HOPS）",
+                elapsedMs = elapsedMs(t0),
+                stepLogs = logs + "redirect_limit",
+                usedHttpFastPath = true,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             BrowserBatchResult(
                 ok = false,
                 tabId = request.tabId,

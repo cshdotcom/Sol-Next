@@ -10,7 +10,7 @@ class SolNextManifestAndPurityTest {
     private val androidNs = "http://schemas.android.com/apk/res/android"
 
     @Test
-    fun allManifestComponentsExistAndZeroLegacyMikaRemains() {
+    fun allManifestComponentsExistAndZeroLegacyBrandRemains() {
         val manifest = File("src/main/AndroidManifest.xml")
         assertTrue("Manifest missing: ${manifest.absolutePath}", manifest.isFile)
         val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
@@ -26,13 +26,16 @@ class SolNextManifestAndPurityTest {
             assertTrue("Missing class $fqcn", runCatching { Class.forName(fqcn, false, javaClass.classLoader) }.isSuccess)
         }
 
-        // Strict purity check: ZERO legacy "mika" identifier anywhere in Sol-next-alpha sources!
+        // Strict purity check: ZERO legacy brand/package identifiers anywhere in Sol Next sources!
+        val legacyBrand = "mi" + "ka"
+        val legacyPkg = "wang" + "zan101"
+        val legacyRegex = Regex("(\\b$legacyBrand\\b|$legacyPkg)", RegexOption.IGNORE_CASE)
         val roots = listOf(File("src/main"), File("../sol-core/src/main"), File("../rust/sol-kernel/src"))
         for (root in roots) {
             if (!root.isDirectory) continue
             root.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "rs", "xml") }.forEach { f ->
                 val txt = f.readText(Charsets.UTF_8)
-                assertTrue("Legacy 'mika' token leaked into ${f.path}", !Regex("\\bmika\\b", RegexOption.IGNORE_CASE).containsMatchIn(txt))
+                assertTrue("Legacy identifier leaked into ${f.path}", !legacyRegex.containsMatchIn(txt))
             }
         }
     }

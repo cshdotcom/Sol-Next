@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -15,6 +12,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -22,7 +22,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.Base64
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -82,7 +84,7 @@ enum class SolAsrProvider(
     CUSTOM_OPENAI_COMPAT(
         id = "custom_openai_compat",
         labelZh = "自定义 OpenAI 兼容 ASR",
-        subtitleZh = "支持 SiliconFlow SenseVoiceSmall、自建 Whisper 或任意中转",
+        subtitleZh = "支持硅基流动、自建 Whisper 或任意 OpenAI 兼容语音转写接口",
         defaultEndpoint = "https://api.siliconflow.cn/v1/audio/transcriptions",
         defaultModel = "FunAudioLLM/SenseVoiceSmall",
     ),
@@ -220,7 +222,7 @@ class SolCloudAsrEngine(
         if (provider == SolAsrProvider.SYSTEM_NATIVE) {
             return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "system_native")
         }
-        val apiKey = config.apiKey.trim()
+        val apiKey = SolCloudAsrClient.sanitizeHeaderToken(config.apiKey)
         if (apiKey.isEmpty()) {
             return SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "missing_key")
         }
@@ -276,15 +278,25 @@ class SolCloudAsrEngine(
                 language = language,
             )
             SolAsrProvider.DOUBAO_STREAMING -> {
-                // Delegate cleanly to existing SolCloudVoicePipeline (OpenAI-compatible / Doubao HTTP bridge)
-                val base = SolCloudAsrClient.normalizeBaseUrl(endpoint)
-                legacyClient.transcribe(
-                    wav = wav,
-                    baseUrl = base,
-                    apiKey = apiKey,
-                    chatModel = primaryModel,
-                    preferredModel = primaryModel,
-                )
+                if (isDoubaoNativeAsrEndpoint(endpoint)) {
+                    transcribeDoubaoFlash(
+                        wav = wav,
+                        endpoint = endpoint,
+                        apiKey = apiKey,
+                        model = primaryModel,
+                        language = language,
+                    )
+                } else {
+                    // User configured an OpenAI-compatible relay endpoint for Doubao
+                    transcribeOpenAiMultipartCascade(
+                        wav = wav,
+                        endpoint = resolveTranscriptionsUrl(endpoint),
+                        apiKey = apiKey,
+                        models = listOf(primaryModel.ifBlank { "whisper-1" }),
+                        language = language,
+                        viaPrefix = "doubao_compat",
+                    )
+                }
             }
             SolAsrProvider.CUSTOM_OPENAI_COMPAT -> {
                 val direct = transcribeOpenAiMultipartCascade(
@@ -320,25 +332,35 @@ class SolCloudAsrEngine(
         language: String,
         viaPrefix: String,
     ): SolAsrResult {
+        val parsedUrl = endpoint.toHttpUrlOrNull()
+            ?: return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_url")
+        val safeKey = SolCloudAsrClient.sanitizeHeaderToken(apiKey)
+        if (safeKey.isEmpty()) {
+            return SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "invalid_key")
+        }
         var lastFailure: SolAsrResult.Failure = SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "no_models")
         for (model in models) {
-            val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
-                .addFormDataPart("file", "voice.wav", wav.toRequestBody(WAV_MEDIA_TYPE))
-                .addFormDataPart("model", model)
-                .addFormDataPart("response_format", "json")
-            if (language.isNotEmpty() && language != "auto") {
-                builder.addFormDataPart("language", language)
-            }
-            if (model.contains("whisper", ignoreCase = true) || model.contains("transcribe", ignoreCase = true)) {
-                if (language.isEmpty() || language == "auto" || language.startsWith("zh")) {
-                    builder.addFormDataPart("prompt", ZH_PROMPT)
+            val req = runCatching {
+                val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("file", "voice.wav", wav.toRequestBody(WAV_MEDIA_TYPE))
+                    .addFormDataPart("model", model)
+                    .addFormDataPart("response_format", "json")
+                if (language.isNotEmpty() && language != "auto") {
+                    builder.addFormDataPart("language", language)
                 }
+                if (model.contains("whisper", ignoreCase = true) || model.contains("transcribe", ignoreCase = true)) {
+                    if (language.isEmpty() || language == "auto" || language.startsWith("zh")) {
+                        builder.addFormDataPart("prompt", ZH_PROMPT)
+                    }
+                }
+                Request.Builder()
+                    .url(parsedUrl)
+                    .header("Authorization", "Bearer $safeKey")
+                    .post(builder.build())
+                    .build()
+            }.getOrElse { err ->
+                return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
             }
-            val req = Request.Builder()
-                .url(endpoint)
-                .header("Authorization", "Bearer $apiKey")
-                .post(builder.build())
-                .build()
             when (val res = executeRequest(req, "$viaPrefix:$model") { raw -> parseOpenAiTranscript(raw) }) {
                 is SolAsrResult.Text -> return res
                 is SolAsrResult.Failure -> {
@@ -356,6 +378,107 @@ class SolCloudAsrEngine(
         return lastFailure
     }
 
+    private fun transcribeDoubaoFlash(
+        wav: ByteArray,
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        language: String,
+    ): SolAsrResult {
+        val parsedUrl = endpoint.toHttpUrlOrNull()
+            ?: return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_url")
+        val (rawAppId, rawAccessToken) = parseDoubaoAppAndToken(apiKey)
+        val appId = SolCloudAsrClient.sanitizeHeaderToken(rawAppId)
+        val accessToken = SolCloudAsrClient.sanitizeHeaderToken(rawAccessToken)
+        if (appId.isEmpty() || accessToken.isEmpty()) {
+            return SolAsrResult.Failure(
+                SolAsrResult.Kind.AUTH,
+                "doubao_asr_requires_appid_colon_token",
+            )
+        }
+        val resourceId = SolCloudAsrClient.sanitizeHeaderToken(
+            model.trim().takeIf { it.startsWith("volc.", ignoreCase = true) } ?: "volc.bigasr.auc_turbo",
+        ).ifEmpty { "volc.bigasr.auc_turbo" }
+        val modelName = model.trim().takeIf { it.isNotEmpty() && !it.startsWith("volc.", ignoreCase = true) }
+            ?: "bigmodel"
+        val audioB64 = Base64.getEncoder().encodeToString(wav)
+        val payload = buildJsonObject {
+            putJsonObject("user") {
+                put("uid", "sol_next_user")
+            }
+            putJsonObject("audio") {
+                put("data", audioB64)
+            }
+            putJsonObject("request") {
+                put("model_name", modelName)
+                put("enable_itn", true)
+                put("enable_punc", true)
+                if (language.isNotEmpty() && language != "auto") {
+                    put("language", language)
+                }
+            }
+        }.toString()
+        val req = runCatching {
+            Request.Builder()
+                .url(parsedUrl)
+                .header("X-Api-App-Key", appId)
+                .header("X-Api-Access-Key", accessToken)
+                .header("X-Api-Resource-Id", resourceId)
+                .header("X-Api-Request-Id", UUID.randomUUID().toString())
+                .header("X-Api-Sequence", "-1")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        }.getOrElse { err ->
+            return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
+        }
+        return try {
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val apiStatus = resp.header("X-Api-Status-Code").orEmpty().trim()
+                val apiMsg = resp.header("X-Api-Message").orEmpty().trim()
+                when {
+                    resp.code == 401 || resp.code == 403 || apiStatus.startsWith("450") || apiStatus == "40000001" ->
+                        SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "doubao_auth_${apiStatus.ifBlank { resp.code.toString() }}")
+                    resp.code == 429 || apiStatus == "45000029" ->
+                        SolAsrResult.Failure(SolAsrResult.Kind.RATE_LIMITED, "doubao_rate_limit")
+                    resp.code in 500..599 ->
+                        SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "doubao_http_${resp.code}")
+                    !resp.isSuccessful ->
+                        SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "doubao_http_${resp.code}_${apiMsg.take(40)}")
+                    apiStatus.isNotEmpty() && apiStatus != "20000000" && apiStatus != "20000003" ->
+                        SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "doubao_status_${apiStatus}_${apiMsg.take(40)}")
+                    else -> {
+                        val parsed = parseDoubaoTranscript(raw)?.trim()
+                        when {
+                            parsed == null -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "doubao_unparseable")
+                            parsed.isEmpty() -> SolAsrResult.Failure(SolAsrResult.Kind.EMPTY, "empty")
+                            else -> SolAsrResult.Text(SolCloudAsrClient.cleanTranscript(parsed), "doubao:$modelName")
+                        }
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, e.javaClass.simpleName)
+        }
+    }
+
+    internal fun parseDoubaoTranscript(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val obj = runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return null
+        val resultObj = obj["result"] as? JsonObject
+        val directText = (resultObj?.get("text") as? JsonPrimitive)?.content
+            ?: (obj["text"] as? JsonPrimitive)?.content
+        if (!directText.isNullOrBlank()) return directText
+        val utterances = resultObj?.get("utterances") as? JsonArray
+        if (utterances != null) {
+            return utterances.mapNotNull { el ->
+                ((el as? JsonObject)?.get("text") as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+            }.joinToString("")
+        }
+        return if (resultObj != null) "" else null
+    }
+
     private fun transcribeDeepgram(
         wav: ByteArray,
         endpoint: String,
@@ -364,12 +487,22 @@ class SolCloudAsrEngine(
         language: String,
     ): SolAsrResult {
         val finalUrl = buildDeepgramUrl(endpoint, model, language)
-        val req = Request.Builder()
-            .url(finalUrl)
-            .header("Authorization", "Token $apiKey")
-            .header("Content-Type", "audio/wav")
-            .post(wav.toRequestBody(WAV_MEDIA_TYPE))
-            .build()
+        val parsedUrl = finalUrl.toHttpUrlOrNull()
+            ?: return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_url")
+        val safeKey = SolCloudAsrClient.sanitizeHeaderToken(apiKey)
+        if (safeKey.isEmpty()) {
+            return SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "invalid_key")
+        }
+        val req = runCatching {
+            Request.Builder()
+                .url(parsedUrl)
+                .header("Authorization", "Token $safeKey")
+                .header("Content-Type", "audio/wav")
+                .post(wav.toRequestBody(WAV_MEDIA_TYPE))
+                .build()
+        }.getOrElse { err ->
+            return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
+        }
         return executeRequest(req, "deepgram:${model.ifBlank { "nova-3" }}") { raw ->
             parseDeepgramTranscript(raw)
         }
@@ -425,7 +558,26 @@ class SolCloudAsrEngine(
 
     companion object {
         private val WAV_MEDIA_TYPE = "audio/wav".toMediaType()
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val ZH_PROMPT = "以下是普通话的句子，使用简体中文。"
+
+        internal fun isDoubaoNativeAsrEndpoint(rawEndpoint: String): Boolean {
+            val lower = rawEndpoint.trim().lowercase(Locale.ROOT)
+            if (lower.contains("/audio/transcriptions") || lower.contains("/compatible-mode")) return false
+            return lower.contains("openspeech.bytedance.com") ||
+                lower.contains("/api/v3/auc") ||
+                lower.contains("/api/v1/asr")
+        }
+
+        internal fun parseDoubaoAppAndToken(rawApiKey: String): Pair<String, String> {
+            val clean = rawApiKey.trim()
+            val sep = clean.indexOfFirst { it == ':' || it == '|' || it == ',' }
+            return if (sep > 0 && sep < clean.lastIndex) {
+                clean.substring(0, sep).trim() to clean.substring(sep + 1).trim()
+            } else {
+                "" to clean
+            }
+        }
 
         private val defaultHttp: OkHttpClient by lazy {
             SolCloudAsrClient.sharedVoiceHttp.newBuilder()

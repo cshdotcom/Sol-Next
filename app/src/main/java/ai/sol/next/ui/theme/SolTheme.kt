@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.ui.theme
@@ -12,6 +9,8 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -61,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,7 +99,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -107,7 +108,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -156,76 +156,76 @@ class SolColors(
 )
 
 val SolLightColors = SolColors(
-    bg = Color(0xFFFFFFFF),
-    surface = Color(0xFFFFFFFF),
-    fill = Color(0xFFF2F2F4),
-    ink = Color(0xFF1F1F1F),
-    ink2 = Color(0xFF444746),
-    ink3 = Color(0xFF747775),
-    hair = Color(0xFFECEEF1),
-    edge = Color(0xFFE3E6EA),
-    accent = Color(0xFF1A73E8),
-    accentSoft = Color(0xFFD3E3FD),
+    bg = Color(0xFFFFF7F9),
+    surface = Color(0xFFFFFAFB),
+    fill = Color(0xFFFFEDF2),
+    ink = Color(0xFF2A161F),
+    ink2 = Color(0xFF5E3F4D),
+    ink3 = Color(0xFF8C6B79),
+    hair = Color(0xFFF9E2EA),
+    edge = Color(0xFFF4D2DE),
+    accent = Color(0xFFC83E6B),
+    accentSoft = Color(0xFFFFE2EC),
     onAccent = Color(0xFFFFFFFF),
-    ok = Color(0xFF137333),
-    okSoft = Color(0xFFE6F4EA),
-    warn = Color(0xFFB06000),
+    ok = Color(0xFF197A4B),
+    okSoft = Color(0xFFE4F6EC),
+    warn = Color(0xFFB55A14),
     warnSolid = Color(0xFFF59E0B),
-    warnSoft = Color(0xFFFEF7E0),
-    bad = Color(0xFFD93025),
-    badSoft = Color(0xFFFCE8E6),
-    violet = Color(0xFF7B68EE),
-    violetSoft = Color(0xFFEDE7F6),
-    cyan = Color(0xFF1A73E8),
-    cyanSoft = Color(0xFFD3E3FD),
-    neutralSoft = Color(0xFFF2F2F4),
-    answer = Color(0xFFFFFFFF),
-    greySoft = Color(0xFFE8EAED),
-    glass = Color(0xE8FFFFFF),
-    glassEdge = Color(0xFFE3E6EA),
-    cardShadow = Color(0xFF1A73E8),
-    floatShadow = Color(0xFF0F172A),
+    warnSoft = Color(0xFFFFF2DE),
+    bad = Color(0xFFC9323B),
+    badSoft = Color(0xFFFEE7E9),
+    violet = Color(0xFFB85490),
+    violetSoft = Color(0xFFFBE6F3),
+    cyan = Color(0xFFE05784),
+    cyanSoft = Color(0xFFFFE2EC),
+    neutralSoft = Color(0xFFFFEDF2),
+    answer = Color(0xFFFFFAFB),
+    greySoft = Color(0xFFF9E2EA),
+    glass = Color(0xEBFFF8FA),
+    glassEdge = Color(0xFFF4D2DE),
+    cardShadow = Color(0xFFC83E6B),
+    floatShadow = Color(0xFF4A182B),
     thumb = Color(0xFFFFFFFF),
-    series = listOf(Color(0xFF1A73E8), Color(0xFF137333), Color(0xFF7B68EE)),
-    seriesOther = Color(0xFF94A3B8),
-    grid = Color(0xFFECEEF1),
+    series = listOf(Color(0xFFC83E6B), Color(0xFFE87A9E), Color(0xFFB85490)),
+    seriesOther = Color(0xFFB895A3),
+    grid = Color(0xFFF9E2EA),
     isDark = false,
 )
 
 val SolDarkColors = SolColors(
-    bg = Color(0xFF0E0F11),
-    surface = Color(0xFF1A1B1E),
-    fill = Color(0xFF26282C),
-    ink = Color(0xFFE8EAED),
-    ink2 = Color(0xFFC4C7C5),
-    ink3 = Color(0xFF8E918F),
-    hair = Color(0xFF26282C),
-    edge = Color(0xFF2E3035),
-    accent = Color(0xFFA8C7FA),
-    accentSoft = Color(0xFF1A3478),
-    onAccent = Color(0xFF062E6F),
-    ok = Color(0xFF6DD58C),
-    okSoft = Color(0xFF0F3822),
-    warn = Color(0xFFFDD663),
+    bg = Color(0xFF160E12),
+    surface = Color(0xFF22151C),
+    fill = Color(0xFF301D27),
+    ink = Color(0xFFFFF2F6),
+    ink2 = Color(0xFFDFC0CB),
+    ink3 = Color(0xFFA98895),
+    hair = Color(0xFF371F2C),
+    edge = Color(0xFF4B2B3C),
+    accent = Color(0xFFFF8EB3),
+    accentSoft = Color(0xFF4D1D32),
+    onAccent = Color(0xFF3D0A1E),
+    ok = Color(0xFF72D69A),
+    okSoft = Color(0xFF133622),
+    warn = Color(0xFFF6C667),
     warnSolid = Color(0xFFF59E0B),
-    warnSoft = Color(0xFF3F2E00),
-    bad = Color(0xFFF2B8B5),
-    badSoft = Color(0xFF4F1D1B),
-    violet = Color(0xFFB39DDB),
-    violetSoft = Color(0xFF2B2246),
-    cyan = Color(0xFFA8C7FA),
-    cyanSoft = Color(0xFF1A3478),
-    neutralSoft = Color(0xFF26282C),
-    answer = Color(0xFF1A1B1E),
-    greySoft = Color(0xFF2E3035),
-    glass = Color(0xE01A1B1E),
-    glassEdge = Color(0xFF2E3035),
+    warnSoft = Color(0xFF3F2D10),
+    bad = Color(0xFFFF8C94),
+    badSoft = Color(0xFF4F1D22),
+    violet = Color(0xFFE3A2D4),
+    violetSoft = Color(0xFF3D1E3B),
+    cyan = Color(0xFFFF8EB3),
+    cyanSoft = Color(0xFF4D1D32),
+    neutralSoft = Color(0xFF301D27),
+    answer = Color(0xFF22151C),
+    greySoft = Color(0xFF3B2430),
+    glass = Color(0xE022151C),
+    glassEdge = Color(0xFF4B2B3C),
     cardShadow = Color.Transparent,
     floatShadow = Color(0xFF000000),
     thumb = Color(0xFFFFFFFF),
-    series = listOf(Color(0xFFA8C7FA), Color(0xFF6DD58C), Color(0xFFB39DDB)),
-    seriesOther = Color(0xFF5F6368),
-    grid = Color(0xFF26282C),
+    series = listOf(Color(0xFFFF8EB3), Color(0xFF72D69A), Color(0xFFE3A2D4)),
+    seriesOther = Color(0xFF8C6B79),
+    grid = Color(0xFF371F2C),
     isDark = true,
 )
 
@@ -341,18 +341,24 @@ fun SolTheme(
     uiStyle: SolUiStyle = SolUiStyle.STANDARD,
     content: @Composable () -> Unit,
 ) {
-    val openSpec = remember(themePreset, dark, uiStyle) {
-        SolOpenSourceThemeEngine.resolvePalette(themePreset, dark, uiStyle)
+    val context = LocalContext.current
+    remember(context) {
+        SolOpticsThemeEngine.hydrateEyeCareWarmth(context)
+        true
+    }
+    val eyeCareWarmth by SolOpticsThemeEngine.eyeCareWarmthFlow.collectAsState()
+    val openSpec = remember(themePreset, dark, uiStyle, eyeCareWarmth) {
+        SolOpenSourceThemeEngine.resolvePalette(
+            preset = themePreset,
+            isDark = dark,
+            style = uiStyle,
+            eyeCareWarmth = eyeCareWarmth,
+        )
     }
     val colors = remember(openSpec) { SolOpenSourceThemeEngine.toSolColors(openSpec) }
     val materialColors = remember(colors, openSpec) { solMaterialScheme(colors, openSpec.onAccentContainer) }
-    val layoutDirection = if (LocalContext.current.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
-        LayoutDirection.Rtl
-    } else {
-        LayoutDirection.Ltr
-    }
+    // Preserve LocalLayoutDirection supplied by ProvideSolI18n (or platform config) so RTL languages mirror properly.
     CompositionLocalProvider(
-        LocalLayoutDirection provides layoutDirection,
         LocalSolColors provides colors,
         LocalSolReduceMotion provides reduceMotion,
         LocalSolThemePreset provides themePreset,
@@ -696,15 +702,46 @@ fun SolKeyboardDismissArea(
 ) {
     val keeper = remember { SolKeyboardKeeper() }
     val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
+
+    fun clearFocusAndHideIme() {
+        focus.clearFocus(force = true)
+        keyboard?.hide()
+        val nativeFocused = hostView.rootView?.findFocus()
+        val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (nativeFocused != null) {
+            imm?.hideSoftInputFromWindow(nativeFocused.windowToken, 0)
+            nativeFocused.clearFocus()
+        } else {
+            imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        }
+    }
+
+    fun isInsideNativeFocusedEditText(rootPoint: Offset, focused: View?): Boolean {
+        if (focused !is EditText || !focused.isAttachedToWindow) return false
+        val rootLoc = IntArray(2)
+        val viewLoc = IntArray(2)
+        hostView.getLocationInWindow(rootLoc)
+        focused.getLocationInWindow(viewLoc)
+        val left = (viewLoc[0] - rootLoc[0]).toFloat()
+        val top = (viewLoc[1] - rootLoc[1]).toFloat()
+        val right = left + focused.width.toFloat()
+        val bottom = top + focused.height.toFloat()
+        return rootPoint.x in left..right && rootPoint.y in top..bottom
+    }
+
     Box(
         modifier
             .onGloballyPositioned { keeper.area = it }
-            .pointerInput(keeper) {
+            .pointerInput(keeper, hostView) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-                    if (keeper.focused.isEmpty()) return@awaitEachGesture
+                    val nativeFocused = hostView.rootView?.findFocus()
+                    val hasActiveInput = keeper.focused.isNotEmpty() || nativeFocused is EditText
+                    if (!hasActiveInput) return@awaitEachGesture
                     val at = keeper.area?.takeIf { it.isAttached }?.localToRoot(down.position) ?: return@awaitEachGesture
-                    if (keeper.contains(at)) return@awaitEachGesture
+                    if (keeper.contains(at) || isInsideNativeFocusedEditText(at, nativeFocused)) return@awaitEachGesture
                     var draggedFar = false
                     var consumedByChild = down.isConsumed
                     while (true) {
@@ -715,13 +752,13 @@ fun SolKeyboardDismissArea(
                         if (dist > viewConfiguration.touchSlop * 1.5f) {
                             draggedFar = true
                             // Only dismiss on an active scroll/drag outside the input area (matches Google ChatPanel)
-                            focus.clearFocus()
+                            clearFocusAndHideIme()
                             break
                         }
                         if (!change.pressed) {
                             // Unconsumed tap on empty background clears keyboard; clickable buttons inside keep focus stable!
                             if (!consumedByChild && !draggedFar) {
-                                focus.clearFocus()
+                                clearFocusAndHideIme()
                             }
                             break
                         }

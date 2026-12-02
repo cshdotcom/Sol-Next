@@ -50,6 +50,7 @@ class SolKnowledgeSkillCompiler(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val lock = Any()
+    private val skillBookSyncLock = Any()
     private val _skills = MutableStateFlow<List<CompiledKnowledgeSkill>>(emptyList())
     val skills: StateFlow<List<CompiledKnowledgeSkill>> = _skills.asStateFlow()
 
@@ -123,11 +124,23 @@ class SolKnowledgeSkillCompiler(
     }
 
     fun toggleEnabled(id: String, enabled: Boolean) {
+        var toggledEntry: CompiledKnowledgeSkill? = null
         synchronized(lock) {
-            val next = _skills.value.map { if (it.id == id) it.copy(enabled = enabled) else it }
+            val next = _skills.value.map {
+                if (it.id == id) it.copy(enabled = enabled).also { updated -> toggledEntry = updated }
+                else it
+            }
             _skills.value = next
             rebuildIndexLocked(next)
             saveToDiskLocked(next)
+        }
+        val entry = toggledEntry ?: return
+        if (enabled) {
+            registerInSkillBook(entry)
+        } else if (id.startsWith(KB_ID_PREFIX)) {
+            synchronized(skillBookSyncLock) {
+                skillBook?.handleToolCall(op = "delete", skillId = id)
+            }
         }
     }
 
@@ -140,7 +153,11 @@ class SolKnowledgeSkillCompiler(
             rebuildIndexLocked(next)
             saveToDiskLocked(next)
         }
-        skillBook?.handleToolCall(op = "delete", skillId = id)
+        if (id.startsWith(KB_ID_PREFIX)) {
+            synchronized(skillBookSyncLock) {
+                skillBook?.handleToolCall(op = "delete", skillId = id)
+            }
+        }
         return true
     }
 
@@ -153,8 +170,14 @@ class SolKnowledgeSkillCompiler(
         if (q.length < 2 || invertedIndex.isEmpty()) return emptyList()
         val scoreMap = HashMap<String, Int>(4)
 
-        // Tokenize query into English/numeric words + CJK 2-4 char windows for O(1) hash probe
-        val probeTokens = LinkedHashSet<String>(24)
+        // Tokenize query into mixed tokens + English/numeric words + CJK 2-4 char windows for O(1) hash probe
+        val probeTokens = LinkedHashSet<String>(32)
+        if (q.length in 2..24) probeTokens += q
+        q.split(' ', '\t', '\n', '\r', ',', '，', ';', '；', '、', '。', '!', '！', '?', '？', ':', '：')
+            .forEach { rawTok ->
+                val tok = rawTok.trim().trimStart('#')
+                if (tok.length in 2..24) probeTokens += tok
+            }
         ASCII_WORD_REGEX.findAll(q).forEach { m ->
             val w = m.value
             if (w.length >= 2) probeTokens += w
@@ -208,18 +231,70 @@ class SolKnowledgeSkillCompiler(
 
     private fun registerInSkillBook(entry: CompiledKnowledgeSkill) {
         if (!entry.enabled) return
-        skillBook?.handleToolCall(
-            op = "learn",
-            skillId = entry.id,
-            title = entry.title,
-            triggersCsv = entry.triggers.joinToString(","),
-            summary = entry.distilledRule.take(80),
-            playbook = entry.distilledRule,
-        )
+        val sb = skillBook ?: return
+        synchronized(skillBookSyncLock) {
+            // Protect user `/learn` skills in SolSkillBookEngine's 32-slot custom store:
+            // NEVER overwrite a non-`kb_` skill and NEVER let kb_ mirrors push customSkills past 32
+            // (which would evict earlier user `/learn` skills via takeLast(32))!
+            val existing = sb.getSkill(entry.id)
+            if (existing != null && (!existing.id.startsWith(KB_ID_PREFIX) || existing.builtIn)) return
+            val allCustom = sb.allSkills().filter { !it.builtIn }
+            val userCustomCount = allCustom.count { !it.id.startsWith(KB_ID_PREFIX) }
+            val kbCustoms = allCustom.filter { it.id.startsWith(KB_ID_PREFIX) }
+            val maxKbSlots = minOf(MAX_SKILLBOOK_KB_SLOTS, (SKILLBOOK_CUSTOM_CAPACITY - userCustomCount).coerceAtLeast(0))
+            if (maxKbSlots <= 0) return
+
+            val alreadyPresent = kbCustoms.any { it.id == entry.id }
+            val targetKbCountBeforeInsert = if (alreadyPresent) maxKbSlots else maxKbSlots - 1
+            if (kbCustoms.size > targetKbCountBeforeInsert) {
+                val excess = kbCustoms.size - targetKbCountBeforeInsert
+                kbCustoms
+                    .filterNot { it.id == entry.id }
+                    .sortedWith(compareBy<SolSkillBookEngine.OperationalSkill> { it.usageCount }.thenBy { it.updatedAtMs })
+                    .take(excess)
+                    .forEach { oldKb ->
+                        sb.deleteCustomSkill(oldKb.id)
+                    }
+            }
+            sb.handleToolCall(
+                op = "learn",
+                skillId = entry.id,
+                title = entry.title,
+                triggersCsv = entry.triggers.joinToString(","),
+                summary = entry.distilledRule.take(80),
+                playbook = entry.distilledRule,
+            )
+        }
     }
 
     private fun syncToSkillBook(list: List<CompiledKnowledgeSkill>) {
-        list.filter { it.enabled }.forEach { registerInSkillBook(it) }
+        val sb = skillBook ?: return
+        synchronized(skillBookSyncLock) {
+            val allCustom = sb.allSkills().filter { !it.builtIn }
+            val userCustomCount = allCustom.count { !it.id.startsWith(KB_ID_PREFIX) }
+            val maxKbSlots = minOf(MAX_SKILLBOOK_KB_SLOTS, (SKILLBOOK_CUSTOM_CAPACITY - userCustomCount).coerceAtLeast(0))
+            val desired = if (maxKbSlots <= 0) {
+                emptyList()
+            } else {
+                list.filter { it.enabled }
+                    .sortedWith(compareByDescending<CompiledKnowledgeSkill> { it.hitCount }.thenByDescending { it.createdAtMs })
+                    .take(maxKbSlots)
+            }
+            val desiredIds = desired.mapTo(HashSet()) { it.id }
+            // Prune stale/excess kb_ entries first so user `/learn` skills are NEVER evicted!
+            allCustom.filter { it.id.startsWith(KB_ID_PREFIX) && it.id !in desiredIds }
+                .forEach { stale -> sb.deleteCustomSkill(stale.id) }
+            desired.forEach { entry ->
+                sb.handleToolCall(
+                    op = "learn",
+                    skillId = entry.id,
+                    title = entry.title,
+                    triggersCsv = entry.triggers.joinToString(","),
+                    summary = entry.distilledRule.take(80),
+                    playbook = entry.distilledRule,
+                )
+            }
+        }
     }
 
     private fun rebuildIndexLocked(list: List<CompiledKnowledgeSkill>) {
@@ -254,6 +329,9 @@ class SolKnowledgeSkillCompiler(
 
     companion object {
         private const val FILE_NAME = "knowledge_skills_v1.json"
+        private const val KB_ID_PREFIX = "kb_"
+        private const val SKILLBOOK_CUSTOM_CAPACITY = 32
+        private const val MAX_SKILLBOOK_KB_SLOTS = 12
         private val ASCII_WORD_REGEX = Regex("""[a-z0-9][a-z0-9_.\-]{1,24}""")
         private val CJK_RUN_REGEX = Regex("""[\u4e00-\u9fff]{2,16}""")
         private val TAG_REGEX = Regex("""#([\u4e00-\u9fffA-Za-z0-9_\-]{2,16})""")

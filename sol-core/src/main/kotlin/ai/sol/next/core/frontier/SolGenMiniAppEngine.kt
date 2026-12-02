@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.frontier
@@ -28,6 +25,7 @@ object SolGenMiniAppEngine {
         val subtitle: String,
         val category: String,
         val html: String,
+        val generated: Boolean = true,
     )
 
     val BUILT_IN_APPS: List<MiniAppSpec> = listOf(
@@ -43,7 +41,7 @@ object SolGenMiniAppEngine {
             title = "复利与房贷实时测算器",
             subtitle = "等额本息月供 / 复利终值动态计算 · 离线即开即用",
             category = "金融计算",
-            html = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>复利与房贷测算器</title><style>body{margin:0;font-family:-apple-system,sans-serif;background:#F4F6FA;color:#1C222D;padding:20px}.card{max-width:420px;margin:0 auto;background:#fff;border-radius:24px;padding:22px;box-shadow:0 10px 28px rgba(28,34,45,.08)}label{display:block;font-size:13px;color:#5D6778;margin-top:12px}input{width:100%;box-sizing:border-box;margin-top:4px;padding:10px 12px;border:1px solid #D8E0EE;border-radius:12px;font-size:15px}.res{margin-top:18px;padding:14px;border-radius:16px;background:#EEF4FF;color:#1C222D;line-height:1.8;font-size:14px}b{color:#3E78E0}</style></head><body><div class="card"><h2 style="margin:0 0 6px">💰 房贷 & 复利测算器</h2><label>本金 / 贷款总额（万元）</label><input id="p" type="number" value="100" oninput="calc()"><label>年利率（%）</label><input id="r" type="number" step="0.1" value="3.2" oninput="calc()"><label>年限（年）</label><input id="y" type="number" value="30" oninput="calc()"><div class="res" id="out"></div></div><script>function calc(){let P=(+p.value||0)*10000,r=(+r.value||0)/100/12,n=(+y.value||1)*12;let m=r>0?P*r*Math.pow(1+r,n)/(Math.pow(1+r,n)-1):P/n;let tot=m*n,ci=P*Math.pow(1+(+r.value||0)/100,+y.value||1);out.innerHTML='等额本息月供：<b>¥'+m.toFixed(2)+'</b><br>还款总额：<b>¥'+(tot/10000).toFixed(2)+' 万</b>（利息 ¥'+((tot-P)/10000).toFixed(2)+' 万）<br>同利率复利终值：<b>¥'+(ci/10000).toFixed(2)+' 万</b>'}calc()</script></body></html>""",
+            html = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>复利与房贷测算器</title><style>body{margin:0;font-family:-apple-system,sans-serif;background:#F4F6FA;color:#1C222D;padding:20px}.card{max-width:420px;margin:0 auto;background:#fff;border-radius:24px;padding:22px;box-shadow:0 10px 28px rgba(28,34,45,.08)}label{display:block;font-size:13px;color:#5D6778;margin-top:12px}input{width:100%;box-sizing:border-box;margin-top:4px;padding:10px 12px;border:1px solid #D8E0EE;border-radius:12px;font-size:15px}.res{margin-top:18px;padding:14px;border-radius:16px;background:#EEF4FF;color:#1C222D;line-height:1.8;font-size:14px}b{color:#3E78E0}</style></head><body><div class="card"><h2 style="margin:0 0 6px">💰 房贷 & 复利测算器</h2><label>本金 / 贷款总额（万元）</label><input id="p" type="number" value="100" oninput="calc()"><label>年利率（%）</label><input id="r" type="number" step="0.1" value="3.2" oninput="calc()"><label>年限（年）</label><input id="y" type="number" value="30" oninput="calc()"><div class="res" id="out"></div></div><script>function calc(){const pEl=document.getElementById('p'),rEl=document.getElementById('r'),yEl=document.getElementById('y'),outEl=document.getElementById('out');const P=(+pEl.value||0)*10000,annualRate=(+rEl.value||0)/100,years=Math.max(1,+yEl.value||1),monthlyRate=annualRate/12,n=years*12;const m=monthlyRate>0?P*monthlyRate*Math.pow(1+monthlyRate,n)/(Math.pow(1+monthlyRate,n)-1):P/n;const tot=m*n,ci=P*Math.pow(1+annualRate,years);outEl.innerHTML='等额本息月供：<b>¥'+m.toFixed(2)+'</b><br>还款总额：<b>¥'+(tot/10000).toFixed(2)+' 万</b>（利息 ¥'+((tot-P)/10000).toFixed(2)+' 万）<br>同利率复利终值：<b>¥'+(ci/10000).toFixed(2)+' 万</b>'}calc()</script></body></html>""",
         ),
         MiniAppSpec(
             id = "mini_bill_split",
@@ -90,15 +88,20 @@ object SolGenMiniAppEngine {
         }?.text.orEmpty()
 
         val safeTitle = escapeHtml(clean.ifBlank { "AI 生成小应用" })
-        val html = extractHtmlDocument(resp).ifBlank {
+        val extracted = extractHtmlDocument(resp)
+        val isCompleteHtml = extracted.length >= 64 && extracted.contains("</html>", ignoreCase = true)
+        val html = if (isCompleteHtml) {
+            extracted
+        } else {
             "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$safeTitle</title></head><body style=\"font-family:sans-serif;padding:24px\"><h2>$safeTitle</h2><p>请配置模型 API 后即可生成完整交互小应用。</p></body></html>"
         }
         MiniAppSpec(
             id = "mini_ai_" + System.currentTimeMillis().toString().takeLast(6),
             title = clean.take(22).ifBlank { "AI 生成小应用" },
-            subtitle = "由 Sol Next Generative Studio 一句话生成",
+            subtitle = if (isCompleteHtml) "由 Sol Next Generative Studio 一句话生成" else "生成失败：模型未返回完整有效的 HTML5 页面，请检查模型配置后重试",
             category = "AI 生成",
             html = html,
+            generated = isCompleteHtml,
         )
     }
 

@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="ota_updates" path="ota/" />
+    <cache-path name="sol_updates" path="sol-updates/" />
     <cache-path name="exported_reports" path="exports/" />
     <cache-path name="office_docs_cache" path="office_docs/" />
     <files-path name="office_docs" path="office_docs/" />
     <files-path name="recordings" path="recordings/" />
+    <files-path name="sol_files" path="sol_files/" />
+    <files-path name="sol_sandbox" path="sol_sandbox/" />
 </paths>

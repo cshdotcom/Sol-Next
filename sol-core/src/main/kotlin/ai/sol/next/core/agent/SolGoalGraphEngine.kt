@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.agent
@@ -35,6 +32,7 @@ class SolGoalGraphEngine(
         var status: MilestoneStatus = MilestoneStatus.PENDING,
         var evidence: String = "",
         var roundsSpent: Int = 0,
+        val triedRecoveryBranches: MutableList<String> = mutableListOf(),
     )
 
     val milestones: List<Milestone> = buildMilestones(rootGoal, clauses)
@@ -53,7 +51,9 @@ class SolGoalGraphEngine(
 
     /**
      * Advances the DAG using live tool outputs, notes, and screen observations.
-     * Returns newly completed milestone descriptions (if any) for crisp telemetry!
+     * Separates static pre-existing `screenText` from real post-action delta (`diffChanged` +
+     * `diffAddedLabels` + `diffStateChanges`) so static keywords on screen NEVER trigger
+     * false-positive milestone completion without actual UI mutation or tool confirmation.
      */
     fun observeProgress(
         toolName: String,
@@ -63,10 +63,18 @@ class SolGoalGraphEngine(
         currentPkg: String,
         screenText: String,
         notesText: String,
+        diffChanged: Boolean = true,
+        diffAddedLabels: List<String> = emptyList(),
+        diffStateChanges: List<String> = emptyList(),
     ): List<String> {
         if (milestones.isEmpty()) return emptyList()
         val newlyDone = mutableListOf<String>()
-        val combined = "$toolName $toolArgs $toolOutput $currentPkg $screenText $notesText".lowercase(Locale.ROOT)
+        val deltaBlock = buildString {
+            if (diffAddedLabels.isNotEmpty()) append(diffAddedLabels.joinToString(" ")).append(' ')
+            if (diffStateChanges.isNotEmpty()) append(diffStateChanges.joinToString(" "))
+        }
+        val actionAndDeltaProof = "$toolName $toolArgs $toolOutput $currentPkg $deltaBlock $notesText".lowercase(Locale.ROOT)
+        val fullCombined = "$actionAndDeltaProof $screenText".lowercase(Locale.ROOT)
         val allowMultiAdvance = toolName == "ui_action_chain" || toolName == "sys_action" || toolName == "ui_scroll_collect"
         var nonDeliveryMarkedThisCall = false
 
@@ -77,20 +85,37 @@ class SolGoalGraphEngine(
             // sequential milestone (e.g. reverting dark mode OFF) DONE in the very same tool call!
             if (!allowMultiAdvance && nonDeliveryMarkedThisCall && !isDelivery) break
 
+            val isUiMutationTool = toolName in UI_MUTATION_TOOLS
             val satisfied = when {
                 !toolOk -> false
                 isDelivery -> isDeliverySatisfied(m.description, toolName, toolArgs, toolOutput)
                 m.targetPkg.isNotBlank() && m.requiredKeywords.isEmpty() -> {
                     currentPkg.equals(m.targetPkg, ignoreCase = true) ||
-                        (toolName == "app_open" && combined.contains(m.targetApp.lowercase(Locale.ROOT)))
+                        (toolName == "app_open" && actionAndDeltaProof.contains(m.targetApp.lowercase(Locale.ROOT)))
                 }
                 else -> {
                     val appOk = m.targetPkg.isBlank() ||
                         currentPkg.equals(m.targetPkg, ignoreCase = true) ||
-                        combined.contains(m.targetApp.lowercase(Locale.ROOT)) ||
-                        combined.contains(m.targetPkg.lowercase(Locale.ROOT))
-                    val kwOk = m.requiredKeywords.isEmpty() ||
-                        m.requiredKeywords.any { matchesKeywordWithSynonyms(it, combined) }
+                        actionAndDeltaProof.contains(m.targetApp.lowercase(Locale.ROOT)) ||
+                        actionAndDeltaProof.contains(m.targetPkg.lowercase(Locale.ROOT))
+                    // For UI-mutation actions (`ui_click`/`ui_type`/`ui_scroll`...), require EITHER an actual
+                    // post-action UI diff (`diffChanged`) OR explicit keyword match in action/delta/notes —
+                    // never accept a zero-change tap merely because static background `screenText` mentions a keyword!
+                    val proofSource = if (isUiMutationTool && !diffChanged) {
+                        ""
+                    } else if (isUiMutationTool && (diffAddedLabels.isNotEmpty() || diffStateChanges.isNotEmpty())) {
+                        actionAndDeltaProof
+                    } else if (isUiMutationTool) {
+                        actionAndDeltaProof
+                    } else {
+                        fullCombined
+                    }
+                    val kwOk = if (proofSource.isEmpty()) {
+                        false
+                    } else {
+                        m.requiredKeywords.isEmpty() ||
+                            m.requiredKeywords.any { matchesKeywordWithSynonyms(it, proofSource) }
+                    }
                     val realToolAction = toolName in VERIFYING_TOOLS
                     appOk && kwOk && realToolAction
                 }
@@ -113,6 +138,20 @@ class SolGoalGraphEngine(
             }
         }
         return newlyDone
+    }
+
+    /** Records an attempted recovery branch for the active milestone so ToT escalation never repeats failed strategies. */
+    fun markRecoveryBranchTried(branchId: String) {
+        val active = activeMilestone() ?: return
+        if (branchId.isNotBlank() && branchId !in active.triedRecoveryBranches) {
+            active.triedRecoveryBranches += branchId
+        }
+    }
+
+    /** Picks the next untried Tree-of-Thought recovery branch for the active milestone. */
+    fun nextUntriedRecoveryBranch(): String {
+        val active = activeMilestone() ?: return RECOVERY_BRANCH_ORDER.first()
+        return RECOVERY_BRANCH_ORDER.firstOrNull { it !in active.triedRecoveryBranches } ?: "NEED_USER_OR_REPLAN"
     }
 
     /**
@@ -174,7 +213,8 @@ class SolGoalGraphEngine(
             }
             if (active != null && active.roundsSpent >= 3) {
                 val strategy = escalationAdviceFor(active.roundsSpent)
-                append("⚡ [阶段升级策略 · 子目标#").append(active.index).append("] ").append(strategy)
+                val nextBranch = nextUntriedRecoveryBranch()
+                append("⚡ [阶段升级策略 · 子目标#").append(active.index).append(" · 下一步分支=").append(nextBranch).append("] ").append(strategy)
             }
         }.trimEnd()
     }
@@ -189,6 +229,18 @@ class SolGoalGraphEngine(
     }
 
     companion object {
+        private val UI_MUTATION_TOOLS = setOf(
+            "ui_click", "ui_action_chain", "ui_tap_sequence", "ui_type", "ui_scroll", "ui_gesture",
+        )
+
+        private val RECOVERY_BRANCH_ORDER = listOf(
+            "SEARCH_BAR",
+            "SCROLL_FIND",
+            "DEEP_LINK",
+            "BACK_REROUTE",
+            "CROP_REFINE",
+        )
+
         private val VERIFYING_TOOLS = setOf(
             "ui_click", "ui_action_chain", "ui_tap_sequence", "ui_type", "ui_scroll", "ui_scroll_collect", "ui_gesture",
             "app_open", "sys_action", "ui_render_card", "connector_plugin", "mcp_a2a_call",

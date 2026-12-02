@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.bg
@@ -16,6 +13,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -23,6 +21,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.util.Log
+import androidx.annotation.RequiresApi
 import java.io.File
 import java.lang.reflect.Proxy
 import kotlin.system.exitProcess
@@ -155,28 +154,11 @@ object SolBgHelperMain {
                     putInt(SolBgHandoff.KEY_PID, Process.myPid())
                     putString(SolBgHandoff.KEY_APK, System.getProperty("java.class.path"))
                 }
-                val callMethod = provider.javaClass.methods.firstOrNull { m ->
-                    m.name == "call" && m.parameterTypes.size == 5 &&
-                        m.parameterTypes[0] == AttributionSource::class.java
-                }
-                val result = if (callMethod != null) {
-                    val caller = AttributionSource.Builder(Process.myUid())
-                        .setPackageName(SolShellContext.SHELL_PACKAGE)
-                        .build()
-                    callMethod.invoke(provider, caller, authority, SolBgHandoff.METHOD_ATTACH, null, extras) as Bundle?
+                val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Api31ProviderCaller.callWithAttribution(provider, authority, extras)
                 } else {
-                    val legacyCall = provider.javaClass.methods.first {
-                        it.name == "call" && it.parameterTypes.size == 5
-                    }
-                    legacyCall.invoke(
-                        provider,
-                        SolShellContext.SHELL_PACKAGE,
-                        authority,
-                        SolBgHandoff.METHOD_ATTACH,
-                        null,
-                        extras,
-                    ) as Bundle?
-                }
+                    null
+                } ?: callLegacyProvider(provider, authority, extras)
 
                 if (result?.getBoolean(SolBgHandoff.KEY_ACCEPTED) != true) {
                     Log.w(TAG, "Handoff rejected: ${result?.getString(SolBgHandoff.KEY_REASON)}")
@@ -318,5 +300,52 @@ object SolBgHelperMain {
                 }
             }
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private object Api31ProviderCaller {
+        fun callWithAttribution(provider: Any, authority: String, extras: Bundle): Bundle? {
+            val callMethod = provider.javaClass.methods.firstOrNull { m ->
+                m.name == "call" && m.parameterTypes.size == 5 &&
+                    m.parameterTypes[0] == AttributionSource::class.java
+            } ?: return null
+            val caller = AttributionSource.Builder(Process.myUid())
+                .setPackageName(SolShellContext.SHELL_PACKAGE)
+                .build()
+            return callMethod.invoke(provider, caller, authority, SolBgHandoff.METHOD_ATTACH, null, extras) as Bundle?
+        }
+    }
+
+    private fun callLegacyProvider(provider: Any, authority: String, extras: Bundle): Bundle? {
+        // API 29-30 IContentProvider.call signatures:
+        //  - API 30 (5 params): call(String callingPkg, String attributionTag, String authority, String method, String arg, Bundle extras) [6 params]
+        //  - API 29 (5 params): call(String callingPkg, String authority, String method, String arg, Bundle extras)
+        val sixParam = provider.javaClass.methods.firstOrNull {
+            it.name == "call" && it.parameterTypes.size == 6 && it.parameterTypes[0] == String::class.java
+        }
+        if (sixParam != null) {
+            return sixParam.invoke(
+                provider,
+                SolShellContext.SHELL_PACKAGE,
+                null,
+                authority,
+                SolBgHandoff.METHOD_ATTACH,
+                null,
+                extras,
+            ) as Bundle?
+        }
+        val fiveParam = provider.javaClass.methods.firstOrNull {
+            it.name == "call" && it.parameterTypes.size == 5 && it.parameterTypes[0] == String::class.java
+        } ?: provider.javaClass.methods.first {
+            it.name == "call" && it.parameterTypes.size == 5
+        }
+        return fiveParam.invoke(
+            provider,
+            SolShellContext.SHELL_PACKAGE,
+            authority,
+            SolBgHandoff.METHOD_ATTACH,
+            null,
+            extras,
+        ) as Bundle?
     }
 }

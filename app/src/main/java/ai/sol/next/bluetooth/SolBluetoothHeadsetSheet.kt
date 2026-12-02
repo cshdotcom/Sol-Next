@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Bluetooth Earbuds & Headset Companion Sheet)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.bluetooth
@@ -723,7 +720,11 @@ private fun AcousticTuningTab(
                             color = palette.ink,
                         )
                         Text(
-                            text = if (btState.eqAvailable) "硬件音效引擎已接管" else "已同步偏好配置",
+                            text = if (btState.eqAvailable) {
+                                "系统全局 AudioFX 均衡器已接管"
+                            } else {
+                                "当前系统限制全局硬件 EQ（仅记录偏好，未写入蓝牙硬件）"
+                            },
                             style = SolType.Caption.copy(fontSize = 13.sp),
                             color = palette.ink3,
                         )
@@ -852,13 +853,13 @@ private fun AcousticTuningTab(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "左右耳立体声平衡",
+                            text = "左右耳试听声道平衡",
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                         )
                         Text(
-                            text = balLabel,
-                            style = SolType.Caption.copy(fontSize = 13.sp),
+                            text = "$balLabel · 仅作用于本页试听与校准音（系统全局平衡请至无障碍设置）",
+                            style = SolType.Caption.copy(fontSize = 12.5.sp),
                             color = if (bal == 0f) palette.ink3 else palette.blue,
                         )
                     }

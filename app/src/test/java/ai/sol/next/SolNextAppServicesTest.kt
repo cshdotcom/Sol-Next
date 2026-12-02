@@ -46,7 +46,8 @@ class SolNextAppServicesTest {
         assertTrue((trustedFlags and SolBgShellService.FLAG_OWN_DISPLAY_GROUP) != 0)
         assertTrue((trustedFlags and SolBgShellService.FLAG_ALWAYS_UNLOCKED) != 0)
         assertTrue((trustedFlags and SolBgShellService.FLAG_OWN_FOCUS) != 0)
-        assertTrue((trustedFlags and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED) != 0)
+        // Must omit FLAG_STEAL_TOP_FOCUS_DISABLED so Android 15–17 landscape games rotate cleanly (2400x1080)
+        assertEquals(0, trustedFlags and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED)
 
         val fallbackFlags = SolBgShellService.buildDisplayFlags(sdkInt = 36, trusted = false)
         assertTrue((fallbackFlags and SolBgShellService.FLAG_PUBLIC) != 0)
@@ -883,15 +884,16 @@ class SolNextAppServicesTest {
     }
 
     @Test
-    fun sensitiveGuardEnforcesAllowSwitchesAndAsksUserByDefault() {
+    fun sensitiveGuardEnforcesPaymentConfirmationOnlyByDefault() {
         val defaultPolicy = ai.sol.next.core.agent.SolSensitiveGuard.SensitivePolicy()
-        // Default OFF -> WeChat & Payment & Alipay ALL require confirmation!
+        // Payment-only confirmation policy: WeChat & non-payment app entry execute directly without nagging,
+        // while payment/transfer ALWAYS requires confirmation!
         val wxOpen = ai.sol.next.core.agent.SolSensitiveGuard.evaluateAppEntry("微信", "", defaultPolicy)
         assertNotNull(wxOpen)
         assertEquals(ai.sol.next.core.agent.SolSensitiveGuard.SensitiveCategory.WECHAT, wxOpen!!.category)
-        assertTrue(wxOpen.requiresConfirmation)
+        assertFalse(wxOpen.requiresConfirmation)
 
-        val payCode = ai.sol.next.core.agent.SolSensitiveGuard.evaluateAppEntry("支付宝", "付款码", defaultPolicy)
+        val payCode = ai.sol.next.core.agent.SolSensitiveGuard.evaluateAppEntry("支付宝", "确认付款", defaultPolicy)
         assertNotNull(payCode)
         assertEquals(ai.sol.next.core.agent.SolSensitiveGuard.SensitiveCategory.PAYMENT, payCode!!.category)
         assertTrue(payCode.requiresConfirmation)
@@ -899,9 +901,13 @@ class SolNextAppServicesTest {
         val alipayOpen = ai.sol.next.core.agent.SolSensitiveGuard.evaluateAppEntry("支付宝", "", defaultPolicy)
         assertNotNull(alipayOpen)
         assertEquals(ai.sol.next.core.agent.SolSensitiveGuard.SensitiveCategory.SENSITIVE_APP_OR_SYSTEM, alipayOpen!!.category)
-        assertTrue(alipayOpen.requiresConfirmation)
+        assertFalse(alipayOpen.requiresConfirmation)
 
-        // Turning ON allowWechat allows WeChat navigation, while STILL guarding actual payment/transfer!
+        // Explicit opt-in WeChat guard still works if a caller constructs allowWechat = false
+        val wxGuarded = ai.sol.next.core.agent.SolSensitiveGuard.evaluateAppEntry("微信", "", defaultPolicy.copy(allowWechat = false))
+        assertNotNull(wxGuarded)
+        assertTrue(wxGuarded!!.requiresConfirmation)
+
         val wxAllowedPolicy = defaultPolicy.copy(allowWechat = true)
         val wxAfterAllow = ai.sol.next.core.agent.SolSensitiveGuard.evaluateAppEntry("微信", "", wxAllowedPolicy)
         assertNotNull(wxAfterAllow)
@@ -944,7 +950,7 @@ class SolNextAppServicesTest {
         )
         assertTrue((hyperNoSteal and SolBgShellService.FLAG_TRUSTED) != 0)
         assertTrue((hyperNoSteal and SolBgShellService.FLAG_OWN_FOCUS) != 0)
-        assertTrue((hyperNoSteal and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED) != 0)
+        assertEquals(0, hyperNoSteal and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED)
         assertEquals(
             "HYPEROS_NO_STEAL_TRUSTED must omit FLAG_OWN_DISPLAY_GROUP to avoid OEM black-screen bugs",
             0,

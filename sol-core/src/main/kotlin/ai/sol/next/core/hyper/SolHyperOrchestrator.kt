@@ -298,12 +298,26 @@ class SolHyperOrchestrator(
 
             "protocol" -> {
                 val parts = mutableListOf<String>()
+                var hadFailure = false
                 if (task.computeExpr.isNotBlank()) {
                     val calc = SolCodeSandboxEngine.evalMath(task.computeExpr)
+                    if (!calc.ok) hadFailure = true
                     parts += "计算(${task.computeExpr}): ${calc.summary}"
                 }
                 if (task.mcpTool.isNotBlank() && mcpToolProvider != null) {
-                    parts += mcpToolProvider.invoke("mcp", task.mcpTarget, task.mcpTool, task.mcpArgsJson)
+                    val mcpOut = mcpToolProvider.invoke("mcp_call", task.mcpTarget, task.mcpTool, task.mcpArgsJson).trim()
+                    val mcpFailed = mcpOut.isBlank() ||
+                        mcpOut.startsWith("✗") ||
+                        mcpOut.startsWith("ERROR", ignoreCase = true) ||
+                        mcpOut.startsWith("失败") ||
+                        mcpOut.startsWith("MCP 调用失败") ||
+                        mcpOut.startsWith("MCP 调用异常") ||
+                        mcpOut.startsWith("MCP 工具报错") ||
+                        mcpOut.startsWith("未知") ||
+                        mcpOut.startsWith("未找到") ||
+                        mcpOut.startsWith("不支持")
+                    if (mcpFailed) hadFailure = true
+                    if (mcpOut.isNotBlank()) parts += mcpOut
                 }
                 if (knowledgeGraph != null) {
                     val kg = knowledgeGraph.formatPromptContext(task.goal, maxChars = 400)
@@ -314,7 +328,7 @@ class SolHyperOrchestrator(
                     if (rep.isNotBlank()) parts += rep.take(500)
                 }
                 val combined = parts.joinToString("\n").ifBlank { "协议子通道暂无匹配数据。" }
-                SubagentResult(workerId, "protocol", task.goal, parts.isNotEmpty(), combined, elapsedMs(t0))
+                SubagentResult(workerId, "protocol", task.goal, parts.isNotEmpty() && !hadFailure, combined, elapsedMs(t0))
             }
 
             else -> {

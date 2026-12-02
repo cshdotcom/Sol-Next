@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sol Next v0.2.0 — BYOK 模型配置与 Rust CLI / MCP 指南</title>
-  <meta name="description" content="为 Sol Next v0.2.0 配置自有模型密钥（零内置密钥/零广告/零追踪，推荐 DeepSeek 官方直连 API 拉取模型选 Flash/Chat + 最低思考强度）及桌面 Rust CLI / stdio MCP Server。" />
+  <title>Sol Next v0.3.0 — BYOK 模型配置与 Rust CLI / MCP 指南</title>
+  <meta name="description" content="为 Sol Next v0.3.0 配置自有模型密钥（零内置密钥/零广告/零追踪，推荐 DeepSeek 官方直连 API 拉取模型选 Flash/Chat + 极速响应模式）及桌面 Rust CLI / stdio MCP Server。" />
   <link rel="canonical" href="https://chongyangzhang92-hub.github.io/Sol-Next/mcp-and-byok-guide.html" />
   <style>
     :root { --bg:#fbfbf9; --paper:#ffffff; --ink:#18181b; --muted:#52525b; --accent:#1e3a8a; --rule:#e4e4e7; --code:#f4f4f5; }
@@ -19,10 +19,10 @@
 <body>
   <main class="wrap">
     <p><a href="./">← 返回重阳 · Sol Next 官网</a></p>
-    <h1>Sol Next v0.2.0：BYOK 模型配置与桌面 MCP / CLI 指南</h1>
+    <h1>Sol Next v0.3.0：BYOK 模型配置与桌面 MCP / CLI 指南</h1>
     <div class="card">
-      <p>公开版坚持<strong>零内置密钥、零广告、零追踪</strong>，密钥仅保存在您自己的设备安全存储中。安装后打开「设置 → 模型与 API 服务商」，可自由接入 DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter 或本地/局域网 Ollama（仅支持 Android 10–16，当前不支持鸿蒙系统与 iOS）。</p>
-      <p><strong>最佳性能与性价比体验建议：推荐使用 DeepSeek 官方直连 API（<code>https://api.deepseek.com/v1</code>），输入完 API Key 后点击「拉取模型」，优先选择 Flash（若无 Flash 则选择 Chat），并将思考强度设置为最低。</strong></p>
+      <p>公开版坚持<strong>零内置密钥、零广告、零追踪</strong>，密钥仅保存在您自己的设备安全存储中。安装后打开「设置 → 模型与 API 服务商」，可自由接入 DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter 或本地/局域网兼容端点（仅支持 Android 10–17，当前不支持鸿蒙系统与 iOS）。</p>
+      <p><strong>最佳性能与性价比体验建议：推荐使用 DeepSeek 官方直连 API（<code>https://api.deepseek.com/v1</code>），输入完 API Key 后点击「拉取模型」，优先选择 Flash（若无 Flash 则选择 Chat），开启极速响应模式。</strong></p>
     </div>
     <div class="card">
       <h3>桌面零依赖 Rust CLI &amp; stdio MCP Server</h3>

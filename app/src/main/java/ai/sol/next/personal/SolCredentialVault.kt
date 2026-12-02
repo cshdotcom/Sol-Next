@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -46,12 +43,25 @@ class SolCredentialVault internal constructor(
         val items: List<CredentialRecord> = emptyList(),
     )
 
+    private sealed class ReadVaultResult {
+        data class Loaded(val items: List<CredentialRecord>) : ReadVaultResult()
+        data class Failed(val reason: String, val cause: Throwable? = null) : ReadVaultResult()
+    }
+
     private val cipher = SolLocalCipher(cipherAlias)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val lock = Any()
 
+    @Volatile
+    var loadFailed: Boolean = false
+        private set
+
     fun listServiceDirectory(): String = synchronized(lock) {
-        val items = readAllUnlocked()
+        val items = when (val res = readAllResultUnlocked()) {
+            is ReadVaultResult.Failed ->
+                return "⚠️ 本机加密钥匙串暂时无法解锁（${res.reason}），已阻止覆写以保护原有凭证，请稍后重试。"
+            is ReadVaultResult.Loaded -> res.items
+        }
         if (items.isEmpty()) return "本机加密钥匙串暂无保存条目（可用 keychain_vault op=save 存入）"
         buildString {
             appendLine("本机硬件加密钥匙串目录（共 ${items.size} 项）：")
@@ -64,7 +74,11 @@ class SolCredentialVault internal constructor(
     fun save(service: String, account: String, secret: String, note: String = ""): CredentialRecord = synchronized(lock) {
         val cleanService = service.trim()
         require(cleanService.isNotEmpty()) { "凭证服务名称不能为空" }
-        val items = readAllUnlocked().toMutableList()
+        val loaded = when (val res = readAllResultUnlocked()) {
+            is ReadVaultResult.Failed -> throw IllegalStateException(res.reason, res.cause)
+            is ReadVaultResult.Loaded -> res.items
+        }
+        val items = loaded.toMutableList()
         val now = System.currentTimeMillis()
         val existingIdx = items.indexOfFirst {
             it.service.equals(cleanService, ignoreCase = true) &&
@@ -96,7 +110,10 @@ class SolCredentialVault internal constructor(
     fun lookup(query: String): CredentialRecord? = synchronized(lock) {
         val q = query.trim()
         if (q.isEmpty()) return null
-        val items = readAllUnlocked()
+        val items = when (val res = readAllResultUnlocked()) {
+            is ReadVaultResult.Failed -> return null
+            is ReadVaultResult.Loaded -> res.items
+        }
         items.firstOrNull { it.service.equals(q, ignoreCase = true) || it.id.equals(q, ignoreCase = true) }
             ?: items.firstOrNull {
                 it.service.contains(q, ignoreCase = true) ||
@@ -108,7 +125,10 @@ class SolCredentialVault internal constructor(
     fun delete(query: String): Boolean = synchronized(lock) {
         val q = query.trim()
         if (q.isEmpty()) return false
-        val items = readAllUnlocked().toMutableList()
+        val items = when (val res = readAllResultUnlocked()) {
+            is ReadVaultResult.Failed -> return false
+            is ReadVaultResult.Loaded -> res.items.toMutableList()
+        }
         val byId = items.indexOfFirst { it.id.equals(q, ignoreCase = true) }
         val removed = if (byId >= 0) {
             items.removeAt(byId)
@@ -120,21 +140,38 @@ class SolCredentialVault internal constructor(
         removed
     }
 
-    private fun readAllUnlocked(): List<CredentialRecord> {
-        if (!vaultFile.isFile) return emptyList()
-        val rawBytes = runCatching { vaultFile.readBytes() }.getOrNull() ?: return emptyList()
-        if (rawBytes.isEmpty()) return emptyList()
+    private fun readAllResultUnlocked(): ReadVaultResult {
+        if (!vaultFile.isFile) {
+            loadFailed = false
+            return ReadVaultResult.Loaded(emptyList())
+        }
+        val rawBytes = try {
+            vaultFile.readBytes()
+        } catch (t: Throwable) {
+            loadFailed = true
+            return ReadVaultResult.Failed("无法读取本地加密钥匙串文件", t)
+        }
+        if (rawBytes.isEmpty()) {
+            loadFailed = false
+            return ReadVaultResult.Loaded(emptyList())
+        }
 
         // Primary format: SolLocalCipher binary [1B ivLen][iv][ciphertext+tag]
-        val plainPrimary = runCatching { String(cipher.decrypt(rawBytes), Charsets.UTF_8) }.getOrNull()
-        if (plainPrimary != null) {
-            return runCatching { json.decodeFromString<VaultPayload>(plainPrimary).items }.getOrDefault(emptyList())
+        var primaryErr: Throwable? = null
+        val primaryParsed = runCatching {
+            val plainPrimary = String(cipher.decrypt(rawBytes), Charsets.UTF_8)
+            json.decodeFromString<VaultPayload>(plainPrimary).items
+        }.onFailure { primaryErr = it }.getOrNull()
+        if (primaryParsed != null) {
+            loadFailed = false
+            return ReadVaultResult.Loaded(primaryParsed)
         }
 
         // Seamless backward-compatible fallback: legacy Base64(iv):Base64(ct) text format
-        return runCatching {
+        var legacyErr: Throwable? = null
+        val legacyParsed = runCatching {
             val parts = String(rawBytes, Charsets.UTF_8).trim().split(':')
-            if (parts.size != 2) return emptyList()
+            require(parts.size == 2) { "非兼容格式" }
             val iv = Base64.getDecoder().decode(parts[0])
             val ct = Base64.getDecoder().decode(parts[1])
             val combined = ByteArray(1 + iv.size + ct.size)
@@ -143,10 +180,23 @@ class SolCredentialVault internal constructor(
             System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
             val plain = String(cipher.decrypt(combined), Charsets.UTF_8)
             json.decodeFromString<VaultPayload>(plain).items
-        }.getOrDefault(emptyList())
+        }.onFailure { legacyErr = it }.getOrNull()
+        if (legacyParsed != null) {
+            loadFailed = false
+            return ReadVaultResult.Loaded(legacyParsed)
+        }
+
+        // Non-empty vault file exists on disk, but KeyStore decrypt / JSON parse failed:
+        // mark loadFailed so destructive save()/delete() overwrites are strictly blocked!
+        loadFailed = true
+        return ReadVaultResult.Failed(
+            reason = "硬件密钥库解密或解析失败，已阻止覆写以保护原有凭证",
+            cause = primaryErr ?: legacyErr,
+        )
     }
 
     private fun writeAllUnlocked(items: List<CredentialRecord>) {
+        check(!loadFailed) { "加密钥匙串尚未成功解锁，拒绝覆盖原有数据" }
         val plain = json.encodeToString(VaultPayload(items = items)).toByteArray(Charsets.UTF_8)
         val enc = cipher.encrypt(plain)
         SolLocalCipher.writeBytesAtomically(vaultFile, enc)

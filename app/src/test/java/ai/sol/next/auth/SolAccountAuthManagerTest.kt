@@ -187,13 +187,19 @@ class SolAccountAuthManagerTest {
             assertFalse(auth.isSignedIn)
             server.takeRequest(2, TimeUnit.SECONDS)
 
-            // 8. Google OAuth remote exchange -> Logout -> Re-login -> Delete Account
+            // 8. Google OAuth remote exchange requires verified ID Token -> Logout -> Re-login -> Delete Account
+            val bareEmailRejected = auth.signInWithGoogleAccountRemote("guser@gmail.com", "GoogleUser")
+            assertFalse("Bare email without verified id_token must be rejected", bareEmailRejected.ok)
             server.enqueue(
                 MockResponse().setResponseCode(200).setBody(
                     """{"ok":true,"uid":"u_google_1","display_name":"GoogleUser","token":"sol_sess_google_4","plan":"free_deepseek"}""",
                 ),
             )
-            val googleOk = auth.signInWithGoogleAccountRemote("guser@gmail.com", "GoogleUser")
+            val googleOk = auth.signInWithGoogleAccountRemote(
+                email = "guser@gmail.com",
+                displayName = "GoogleUser",
+                idToken = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.verified_google_id_token",
+            )
             assertTrue(googleOk.ok)
             assertTrue(auth.isSignedIn)
             server.takeRequest(2, TimeUnit.SECONDS)

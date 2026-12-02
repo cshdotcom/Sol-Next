@@ -51,32 +51,81 @@ object SolBlockerStateMachine {
         RegexOption.IGNORE_CASE,
     )
 
+    /**
+     * Classifies whether the raw screen/DOM text matches a modal human-gate blocker regardless of
+     * element density, so callers can accurately track `consecutiveBlockerHits` across dense screens
+     * (`elementCount > 14`) and game/canvas surfaces.
+     */
+    fun detectRawBlockerKind(
+        screenOrDomText: String,
+        isGameOrCanvas: Boolean = false,
+    ): BlockerKind {
+        val sample = screenOrDomText.take(2_500)
+        if (CAPTCHA_RE.containsMatchIn(sample)) return BlockerKind.CAPTCHA_OR_SLIDER
+        if (PAYMENT_RE.containsMatchIn(sample)) return BlockerKind.PAYMENT_OR_PASSWORD
+        if (!isGameOrCanvas && LOGIN_RE.containsMatchIn(sample)) return BlockerKind.LOGIN_OR_AUTH
+        return BlockerKind.NONE
+    }
+
     fun assess(
         screenOrDomText: String,
         recentActionSignatures: List<String> = emptyList(),
         noChangeStreak: Int = 0,
+        elementCount: Int = 0,
+        consecutiveBlockerHits: Int = 1,
+        isGameOrCanvas: Boolean = false,
     ): Assessment {
         val sample = screenOrDomText.take(2_500)
+        // Dense non-modal feeds/lists (e.g. > 14 interactive elements) AND game/canvas surfaces (which have
+        // elementCount == 0 and noisy OCR) often contain transient banner/OCR strings; require 2 consecutive
+        // hits before issuing a hard HANDOFF_TO_USER abort, while still reporting the matched BlockerKind
+        // with RecoveryAction.CONTINUE on hit 1 so callers increment consecutiveBlockerHits instead of resetting!
+        val requiresRepeatedConfirm = elementCount > 14 || isGameOrCanvas
+        val modalConfirmed = !requiresRepeatedConfirm || consecutiveBlockerHits >= 2
+        var pendingWatch: Assessment? = null
+
         CAPTCHA_RE.find(sample)?.let { m ->
-            return Assessment(
-                kind = BlockerKind.CAPTCHA_OR_SLIDER,
-                action = RecoveryAction.HANDOFF_TO_USER,
-                message = "检测到安全验证/滑块门禁（${m.value}），已暂停并交由你手动完成，完成后说「继续」即可。",
-            )
+            val msg = "检测到安全验证/滑块门禁（${m.value}），已暂停并交由你手动完成，完成后说「继续」即可。"
+            if (modalConfirmed) {
+                return Assessment(
+                    kind = BlockerKind.CAPTCHA_OR_SLIDER,
+                    action = RecoveryAction.HANDOFF_TO_USER,
+                    message = msg,
+                )
+            }
+            if (pendingWatch == null) {
+                pendingWatch = Assessment(
+                    kind = BlockerKind.CAPTCHA_OR_SLIDER,
+                    action = RecoveryAction.CONTINUE,
+                    message = msg,
+                )
+            }
         }
         PAYMENT_RE.find(sample)?.let { m ->
-            return Assessment(
-                kind = BlockerKind.PAYMENT_OR_PASSWORD,
-                action = RecoveryAction.HANDOFF_TO_USER,
-                message = "检测到支付/密码确认界面（${m.value}），已按安全策略暂停交由你亲自操作。",
-            )
+            val msg = "检测到支付/密码确认界面（${m.value}），已按安全策略暂停交由你亲自操作。"
+            if (modalConfirmed) {
+                return Assessment(
+                    kind = BlockerKind.PAYMENT_OR_PASSWORD,
+                    action = RecoveryAction.HANDOFF_TO_USER,
+                    message = msg,
+                )
+            }
+            if (pendingWatch == null) {
+                pendingWatch = Assessment(
+                    kind = BlockerKind.PAYMENT_OR_PASSWORD,
+                    action = RecoveryAction.CONTINUE,
+                    message = msg,
+                )
+            }
         }
-        RATE_LIMIT_RE.find(sample)?.let { m ->
-            return Assessment(
-                kind = BlockerKind.RATE_LIMITED,
-                action = RecoveryAction.GRACEFUL_BACKOFF,
-                message = "目标服务触发频率限制（${m.value}），已自动停止盲目重试并切换替代路径。",
-            )
+        if (!isGameOrCanvas) {
+            RATE_LIMIT_RE.find(sample)?.let { m ->
+                return Assessment(
+                    kind = BlockerKind.RATE_LIMITED,
+                    action = RecoveryAction.GRACEFUL_BACKOFF,
+                    message = "目标服务触发频率限制（${m.value}），已自动停止盲目重试并切换替代路径。",
+                )
+            }
         }
         if (noChangeStreak >= 2 && recentActionSignatures.size >= 2) {
             val last = recentActionSignatures.last()
@@ -89,13 +138,25 @@ object SolBlockerStateMachine {
                 )
             }
         }
-        LOGIN_RE.find(sample)?.let { m ->
-            return Assessment(
-                kind = BlockerKind.LOGIN_OR_AUTH,
-                action = RecoveryAction.HANDOFF_TO_USER,
-                message = "检测到需要登录鉴权（${m.value}），请先在设备上完成登录后继续。",
-            )
+        if (!isGameOrCanvas) {
+            LOGIN_RE.find(sample)?.let { m ->
+                val msg = "检测到需要登录鉴权（${m.value}），请先在设备上完成登录后继续。"
+                if (modalConfirmed) {
+                    return Assessment(
+                        kind = BlockerKind.LOGIN_OR_AUTH,
+                        action = RecoveryAction.HANDOFF_TO_USER,
+                        message = msg,
+                    )
+                }
+                if (pendingWatch == null) {
+                    pendingWatch = Assessment(
+                        kind = BlockerKind.LOGIN_OR_AUTH,
+                        action = RecoveryAction.CONTINUE,
+                        message = msg,
+                    )
+                }
+            }
         }
-        return Assessment(BlockerKind.NONE, RecoveryAction.CONTINUE)
+        return pendingWatch ?: Assessment(BlockerKind.NONE, RecoveryAction.CONTINUE)
     }
 }

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.bg
@@ -255,15 +252,51 @@ internal class SolShellUiTree {
                         val text = textArg.orEmpty()
                         val editor = findFocusedOrUniqueEditableNode(roots, query = query) ?: return@runCatching 0
                         try {
-                            if (!editor.isFocused) {
-                                runCatching { editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
-                            }
                             val args = android.os.Bundle().apply {
                                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
                             }
-                            if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) 1 else 0
+                            // Android <= 13 Anti-IME-Theft: NEVER call ACTION_FOCUS before ACTION_SET_TEXT on a
+                            // VirtualDisplay! Calling ACTION_FOCUS triggers InputMethodManager.checkFocus() and
+                            // collapses the user's open soft keyboard on Display 0. Try focus-free SET_TEXT first!
+                            if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
+                                runCatching { editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+                            }
+                            if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                                return@runCatching 1
+                            }
+                            val blockFocusSteal = displayId > Display.DEFAULT_DISPLAY &&
+                                Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
+                                isImeVisibleOnDisplay(ua, Display.DEFAULT_DISPLAY)
+                            if (displayId > Display.DEFAULT_DISPLAY && !editor.isFocused && !blockFocusSteal) {
+                                runCatching { editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+                                if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                                    return@runCatching 1
+                                }
+                            }
+                            0
                         } finally {
                             if (roots.none { it === editor }) safeRecycle(editor)
+                        }
+                    }
+                    ACTION_IME_ENTER -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@runCatching 0
+                        val editor = findFocusedOrUniqueEditableNode(roots, query = query) ?: return@runCatching 0
+                        try {
+                            if (editor.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) 1 else 0
+                        } finally {
+                            if (roots.none { it === editor }) safeRecycle(editor)
+                        }
+                    }
+                    ACTION_CLICK_AT_COORD, ACTION_LONG_CLICK_AT_COORD -> {
+                        val coords = parsePxCoord(query) ?: return@runCatching 0
+                        val longClick = actionType == ACTION_LONG_CLICK_AT_COORD
+                        val hit = findSmallestActionableNodeAt(roots, coords.first, coords.second, longClick)
+                            ?: return@runCatching 0
+                        try {
+                            val act = if (longClick) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+                            if (hit.performAction(act)) 1 else 0
+                        } finally {
+                            if (roots.none { it === hit }) safeRecycle(hit)
                         }
                     }
                     ACTION_SCROLL_FORWARD, ACTION_SCROLL_BACKWARD -> {
@@ -320,6 +353,89 @@ internal class SolShellUiTree {
      *     with `DISPLAY_IME_POLICY_HIDE`), selects the editable node ONLY when strictly 1 visible
      *     enabled non-password editable node exists on screen (never guesses on multi-field forms!).
      */
+    /** Fast live check whether an IME (soft keyboard) window is currently visible on [displayId]. */
+    fun isImeVisibleOnDisplay(displayId: Int): Boolean {
+        val ua = ensureConnected() ?: return false
+        return isImeVisibleOnDisplay(ua, displayId)
+    }
+
+    private fun isImeVisibleOnDisplay(ua: UiAutomation, displayId: Int): Boolean {
+        val wins: List<AccessibilityWindowInfo> = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ua.windowsOnAllDisplays.get(displayId).orEmpty()
+            } else if (displayId == Display.DEFAULT_DISPLAY) {
+                ua.windows.orEmpty()
+            } else {
+                emptyList()
+            }
+        }.getOrDefault(emptyList())
+        for (w in wins) {
+            if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return true
+            val r = runCatching { w.root }.getOrNull()
+            if (r != null) {
+                val p = r.packageName?.toString().orEmpty()
+                safeRecycle(r)
+                if (p.isNotEmpty() && isImePackage(p)) return true
+            }
+        }
+        return false
+    }
+
+    private fun parsePxCoord(query: String?): Pair<Int, Int>? {
+        val parts = query?.trim()?.split(',') ?: return null
+        if (parts.size != 2) return null
+        val x = parts[0].trim().toIntOrNull() ?: return null
+        val y = parts[1].trim().toIntOrNull() ?: return null
+        return if (x >= 0 && y >= 0) x to y else null
+    }
+
+    private fun findSmallestActionableNodeAt(
+        roots: List<AccessibilityNodeInfo>,
+        xPx: Int,
+        yPx: Int,
+        longClick: Boolean,
+    ): AccessibilityNodeInfo? {
+        val rect = Rect()
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        roots.forEach(queue::addLast)
+        var seen = 0
+        try {
+            while (queue.isNotEmpty() && seen < 420) {
+                val node = queue.removeFirst()
+                seen++
+                val isRoot = roots.any { it === node }
+                var kept = false
+                if (node.isVisibleToUser && node.isEnabled) {
+                    node.getBoundsInScreen(rect)
+                    if (!rect.isEmpty && rect.contains(xPx, yPx)) {
+                        val canDo = if (longClick) node.isLongClickable else node.isClickable
+                        if (canDo) {
+                            val area = rect.width().toLong() * rect.height().toLong()
+                            if (area in 1L until bestArea) {
+                                best?.let { old -> if (roots.none { it === old }) safeRecycle(old) }
+                                best = node
+                                bestArea = area
+                                kept = true
+                            }
+                        }
+                        for (i in 0 until node.childCount) {
+                            node.getChild(i)?.let(queue::addLast)
+                        }
+                    }
+                }
+                if (!kept && !isRoot) safeRecycle(node)
+            }
+        } finally {
+            while (queue.isNotEmpty()) {
+                val rem = queue.removeFirst()
+                if (rem !== best && roots.none { it === rem }) safeRecycle(rem)
+            }
+        }
+        return best
+    }
+
     private fun findFocusedOrUniqueEditableNode(
         roots: List<AccessibilityNodeInfo>,
         query: String?,
@@ -546,6 +662,9 @@ internal class SolShellUiTree {
         const val ACTION_SET_TEXT = 3
         const val ACTION_SCROLL_FORWARD = 4
         const val ACTION_SCROLL_BACKWARD = 5
+        const val ACTION_IME_ENTER = 6
+        const val ACTION_CLICK_AT_COORD = 7
+        const val ACTION_LONG_CLICK_AT_COORD = 8
 
         // Standard Android InputType bitmask constants (pure JVM testable without android.text.InputType stubs)
         private const val INPUT_TYPE_MASK_CLASS = 0x0000000F

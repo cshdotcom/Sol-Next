@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas
@@ -38,34 +35,38 @@ object SolPipPhysics {
         val margin: Float,
         val top: Float,
         val bottom: Float,
+        val left: Float = 0f,
+        val right: Float = 0f,
     ) {
         private fun axisRanges(): FloatArray {
             val safeMargin = if (margin.isFinite()) margin.coerceAtLeast(0f) else 0f
+            val safeLeft = if (left.isFinite()) left.coerceAtLeast(0f) else 0f
+            val safeRight = if (right.isFinite()) right.coerceAtLeast(0f) else 0f
             val safeTop = if (top.isFinite()) top.coerceAtLeast(0f) else 0f
             val safeBottom = if (bottom.isFinite()) bottom.coerceAtLeast(0f) else 0f
             val safeW = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
             val safeH = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
             val safePipW = if (pipWidth.isFinite()) pipWidth.coerceAtLeast(0f) else 0f
             val safePipH = if (pipHeight.isFinite()) pipHeight.coerceAtLeast(0f) else 0f
-            val left = safeMargin
-            val right = maxOf(left, safeW - safePipW - safeMargin)
-            val upper = safeTop + safeMargin
-            val lower = maxOf(upper, safeH - safePipH - safeBottom - safeMargin)
-            return floatArrayOf(left, right, upper, lower)
+            val loX = safeLeft + safeMargin
+            val hiX = maxOf(loX, safeW - safePipW - safeRight - safeMargin)
+            val loY = safeTop + safeMargin
+            val hiY = maxOf(loY, safeH - safePipH - safeBottom - safeMargin)
+            return floatArrayOf(loX, hiX, loY, hiY)
         }
 
         /** Computes resting anchor for [c], clamping cleanly when space is tight (e.g. IME open or landscape). */
         fun position(c: Corner): Pair<Float, Float> {
             val r = axisRanges()
-            val left = r[0]
-            val right = r[1]
+            val loX = r[0]
+            val hiX = r[1]
             val upper = r[2]
             val lower = r[3]
             return when (c) {
-                Corner.TopStart -> left to upper
-                Corner.TopEnd -> right to upper
-                Corner.BottomStart -> left to lower
-                Corner.BottomEnd -> right to lower
+                Corner.TopStart -> loX to upper
+                Corner.TopEnd -> hiX to upper
+                Corner.BottomStart -> loX to lower
+                Corner.BottomEnd -> hiX to lower
             }
         }
 
@@ -77,15 +78,17 @@ object SolPipPhysics {
             return cx to cy
         }
 
-        /** Computes default expanded centered anchor within safe vertical insets, strictly clamped on-screen. */
+        /** Computes default expanded centered anchor within 4-sided safe insets, strictly clamped on-screen. */
         fun centeredPosition(): Pair<Float, Float> {
+            val safeLeft = if (left.isFinite()) left.coerceAtLeast(0f) else 0f
+            val safeRight = if (right.isFinite()) right.coerceAtLeast(0f) else 0f
             val safeTop = if (top.isFinite()) top.coerceAtLeast(0f) else 0f
             val safeBottom = if (bottom.isFinite()) bottom.coerceAtLeast(0f) else 0f
             val safeW = if (width.isFinite()) width.coerceAtLeast(0f) else 0f
             val safeH = if (height.isFinite()) height.coerceAtLeast(0f) else 0f
             val safePipW = if (pipWidth.isFinite()) pipWidth.coerceAtLeast(0f) else 0f
             val safePipH = if (pipHeight.isFinite()) pipHeight.coerceAtLeast(0f) else 0f
-            val rawX = (safeW - safePipW) / 2f
+            val rawX = safeLeft + ((safeW - safeLeft - safeRight) - safePipW) / 2f
             val rawY = safeTop + ((safeH - safeTop - safeBottom) - safePipH) / 2f
             return clamp(rawX, rawY)
         }

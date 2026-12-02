@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -35,17 +32,31 @@ object SolRoutineScheduler {
 
     /**
      * Pure deterministic check for whether an enabled continuous routine silently missed a trigger
-     * (e.g. device was powered off or OEM killed alarms) so the multi-year watchdog can recover it.
+     * (e.g. device was powered off, brand-new routine missed its very first run, or OEM killed alarms)
+     * so the multi-year watchdog can recover it.
      */
     fun isMissed(routine: SolRoutine, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!routine.enabled) return false
-        if (routine.lastRunMs <= 0L) return false
         val expectedPeriodMs = when {
             routine.intervalMinutes > 0 -> routine.intervalMinutes.coerceIn(15, 1440) * 60_000L
             routine.repeatDaily || routine.isGoalMode -> 24L * 60L * 60L * 1000L
+            else -> {
+                // One-shot routine: missed if its persisted trigger passed by > 15m and it still hasn't succeeded!
+                val trig = routine.nextTriggerAtMs
+                return trig > 0L && nowMs > trig + 15L * 60_000L && routine.lastSuccessMs < trig
+            }
+        }
+        val persistedTrigger = routine.nextTriggerAtMs
+        if (persistedTrigger > 0L && nowMs > persistedTrigger + 20L * 60_000L && routine.lastSuccessMs < persistedTrigger) {
+            return true
+        }
+        val anchorMs = when {
+            routine.lastSuccessMs > 0L -> routine.lastSuccessMs
+            routine.lastRunMs > 0L -> routine.lastRunMs
+            routine.createdAtMs > 0L -> routine.createdAtMs
             else -> return false
         }
-        val elapsed = nowMs - routine.lastRunMs
+        val elapsed = nowMs - anchorMs
         return elapsed > (expectedPeriodMs * 1.35).toLong()
     }
 
@@ -102,6 +113,7 @@ object SolRoutineScheduler {
         context: Context,
         routine: SolRoutine,
         nowMs: Long = System.currentTimeMillis(),
+        preserveFutureTrigger: Boolean = false,
     ): Long? {
         val appCtx = context.applicationContext
         if (!routine.enabled || SolRoutineStore.isHighRiskPrompt(routine.prompt)) {
@@ -109,15 +121,45 @@ object SolRoutineScheduler {
             return null
         }
         val am = appCtx.getSystemService(AlarmManager::class.java) ?: return null
-        val triggerAtMs = if (routine.intervalMinutes > 0) {
+        val triggerAtMs = if (preserveFutureTrigger && routine.nextTriggerAtMs > nowMs + 60_000L) {
+            // Preserve existing future countdown so the 6h watchdog NEVER starves >=6h interval routines!
+            routine.nextTriggerAtMs
+        } else if (routine.intervalMinutes > 0) {
             nowMs + routine.intervalMinutes.coerceIn(15, 1440) * 60_000L
         } else {
             computeNextTriggerAtMs(routine.hour, routine.minute, nowMs)
         }
-        val pending = buildPendingIntent(appCtx, routine.id)
+        armAlarmAt(am, appCtx, routine.id, triggerAtMs)
+        (appCtx as? ai.sol.next.SolNextApp)?.let { solApp ->
+            runCatching { solApp.routineStore.updateNextTriggerAt(routine.id, triggerAtMs) }
+        }
+        ensureWatchdogScheduled(appCtx, anyEnabled = true)
+        return triggerAtMs
+    }
+
+    /** Schedules a bounded exponential retry alarm (e.g. +5m / +15m / +45m) after a transient routine failure. */
+    fun scheduleRetry(
+        context: Context,
+        routine: SolRoutine,
+        delayMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? {
+        val appCtx = context.applicationContext
+        if (!routine.enabled || SolRoutineStore.isHighRiskPrompt(routine.prompt)) return null
+        val am = appCtx.getSystemService(AlarmManager::class.java) ?: return null
+        val triggerAtMs = nowMs + delayMs.coerceIn(60_000L, 60L * 60_000L)
+        armAlarmAt(am, appCtx, routine.id, triggerAtMs)
+        (appCtx as? ai.sol.next.SolNextApp)?.let { solApp ->
+            runCatching { solApp.routineStore.updateNextTriggerAt(routine.id, triggerAtMs) }
+        }
+        ensureWatchdogScheduled(appCtx, anyEnabled = true)
+        return triggerAtMs
+    }
+
+    private fun armAlarmAt(am: AlarmManager, appCtx: Context, routineId: String, triggerAtMs: Long) {
+        val pending = buildPendingIntent(appCtx, routineId)
         val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
-
         val exactOk = if (canExact) {
             runCatching {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
@@ -131,8 +173,6 @@ object SolRoutineScheduler {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
             }
         }
-        ensureWatchdogScheduled(appCtx, anyEnabled = true)
-        return triggerAtMs
     }
 
     fun cancel(context: Context, routineId: String) {
@@ -160,7 +200,7 @@ object SolRoutineScheduler {
         for (r in routines) {
             if (r.enabled) {
                 enabledCount++
-                schedule(appCtx, r)
+                schedule(appCtx, r, preserveFutureTrigger = true)
             } else {
                 cancel(appCtx, r.id)
             }

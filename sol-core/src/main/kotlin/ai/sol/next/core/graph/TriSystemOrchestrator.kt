@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
@@ -149,6 +146,39 @@ interface OsDriverPort {
         "当前驱动不支持双指缩放"
     suspend fun multiTouch(tracks: List<MultiTouchTrack>): String =
         "当前驱动不支持多指并发触控"
+
+    /**
+     * Multi-waypoint continuous single-finger drag (`points` in 0..999 normalized coordinates) without lifting
+     * the finger — essential for curved paths, match-3/connect games, drawing, card/unit positioning, and smooth
+     * multi-segment drag-and-drop across Native/Web/Mini-Program apps.
+     */
+    suspend fun pathDrag(
+        points: List<Pair<Int, Int>>,
+        holdMs: Long = 0L,
+        durationMs: Long = 520L,
+        settleMs: Long = 100L,
+    ): String = if (points.size >= 2) {
+        drag(
+            x1 = points.first().first,
+            y1 = points.first().second,
+            x2 = points.last().first,
+            y2 = points.last().second,
+            holdMs = holdMs,
+            durationMs = durationMs,
+            settleMs = settleMs,
+        )
+    } else {
+        "路径拖动至少需要 2 个坐标点"
+    }
+
+    /** Crisp human double-tap at exact `(xNorm, yNorm)` (e.g. Douyin like, map/canvas zoom, game dash). */
+    suspend fun doubleTap(xNorm: Int, yNorm: Int): String {
+        val r1 = tap(xNorm, yNorm)
+        delay(85L)
+        val r2 = tap(xNorm, yNorm)
+        return "双击 ($xNorm,$yNorm)：$r1 / $r2"
+    }
+
     suspend fun realtimePlay(params: RealtimePlayParams): String =
         "当前驱动不支持 System-1 实时视觉伺服引擎"
 
@@ -221,7 +251,7 @@ interface OsDriverPort {
         }
     suspend fun listApps(): String = "未提供应用列表"
     suspend fun waitMs(ms: Long): String {
-        delay(ms.coerceIn(100L, 5_000L))
+        delay(ms.coerceIn(100L, 6_000L))
         return "已等待 ${ms}ms"
     }
     suspend fun requestUserConfirmation(title: String, detail: String): Boolean = true
@@ -481,6 +511,40 @@ interface OsDriverPort {
         )
     }
 
+    /** Duration-aware navigation primitive supporting calm game/loading waits (`300..6000ms`). */
+    suspend fun groundedNavigate(action: String, durationMs: Long): ai.sol.next.core.agent.GroundedActionResult {
+        val clean = action.trim().lowercase()
+        return if (clean == "wait") {
+            val ms = durationMs.coerceIn(300L, 6_000L)
+            val out = waitMs(ms)
+            ai.sol.next.core.agent.GroundedActionResult(
+                ok = !out.contains("失败") && !out.startsWith("执行失败") && !out.startsWith("OS 驱动未连接"),
+                summary = out,
+                method = "wait",
+            )
+        } else {
+            groundedNavigate(action)
+        }
+    }
+
+    /** Attempts to wake/rebuild a genuinely frozen VirtualDisplay rendering surface without closing the app. */
+    suspend fun recoverVirtualDisplaySurface(): Boolean = false
+
+    /**
+     * Single-stroke virtual joystick push-to-rim + continuous hold (`cx,cy -> tx,ty` in 0..999 for `holdMs`).
+     * Returns `true` when executed natively on-device; callers fall back to smooth `drag(...)` when `false`.
+     */
+    suspend fun joystickHold(cx: Int, cy: Int, tx: Int, ty: Int, holdMs: Long = 800L): Boolean = false
+
+    /**
+     * High-resolution localized OCR readout for normalized bounding region `(x1,y1)-(x2,y2)` (0..999).
+     * Returns extracted text (empty string when driver does not support region OCR).
+     */
+    suspend fun inspectRegionOcr(x1: Int, y1: Int, x2: Int, y2: Int): String = ""
+
+    /** Collapses an occluding soft keyboard (IME) safely without leaving the active Activity. */
+    suspend fun dismissSoftKeyboardIfVisible(): Boolean = false
+
     /**
      * Atomically consumes any pending display-switch marker (e.g. `[DISPLAY_SWITCHED_TO_MAIN]`) emitted
      * when the Background Virtual Display disconnected mid-task so the agent re-grounds cleanly and never
@@ -525,6 +589,15 @@ sealed interface CognitiveEvent {
     ) : CognitiveEvent
     data class SkillCompiled(val skill: RsiSkillCompiler.CompiledSkill) : CognitiveEvent
     data class ProgressHint(val message: String) : CognitiveEvent
+    data class PhaseProgress(
+        val phase: String, // understanding | planning | navigating | operating | verifying | waiting_user | summarizing | done
+        val phaseLabel: String,
+        val currentStepIndex: Int,
+        val totalStepsEstimate: Int,
+        val summary: String,
+        val milestones: List<Pair<String, String>> = emptyList(), // (title, pending|active|done|blocked)
+        val lastActionLatencyMs: Long = 0L,
+    ) : CognitiveEvent
     data class Completed(
         val finalText: String,
         val totalMs: Long,

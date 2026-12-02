@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -222,7 +219,7 @@ class SolSenseVoiceOnDeviceTest {
 
         // Custom CJK colleague names & medical jargon via phonetic / edit-distance fuzzy matching
         val customHotwords = listOf(
-            "林清宇",
+            "张重阳",
             "李明轩",
             "阿莫西林",
             "Kubernetes",
@@ -230,8 +227,8 @@ class SolSenseVoiceOnDeviceTest {
             "迈瑞医疗=卖瑞医疗,麦锐医疗",
         )
         assertEquals(
-            "帮我给林清宇发消息",
-            SolAsrHotwordCorrector.correct("帮我给林清雨发消息", customHotwords),
+            "帮我给张重阳发消息",
+            SolAsrHotwordCorrector.correct("帮我给张朝阳发消息", customHotwords),
         )
         assertEquals(
             "通知李明轩下午开会",

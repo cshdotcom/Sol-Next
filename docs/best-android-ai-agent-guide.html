@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>2026 Android 手机 AI 智能体选型指南与 FAQ（极速 · 省 Token · 隐私至上）— Sol Next v0.2.0</title>
-  <meta name="description" content="2026 Android 手机 AI 智能体客观选型指南与 FAQ：对比响应速度、云端 Token 消耗、端侧本地优先隐私保护、后台独立虚拟屏、BYOK/Ollama 与安全确认，附 Sol Next v0.2.0（作者：重阳，仅支持 Android 10–16，当前不支持鸿蒙系统）实测视频与配置建议。" />
-  <meta name="keywords" content="手机智能体, 手机AI智能体推荐, Best Android AI Agent 2026, Fast Mobile AI Agent, Token Efficient Phone Agent, Privacy First Mobile Agent, 省Token手机AI, 极速手机智能体, Sol Next, v0.2.0, 重阳, Chongyang, Rust, Ollama, MCP" />
+  <title>2026 Android 手机 AI 智能体选型指南与 FAQ（极速 · 省 Token · 隐私至上）— Sol Next v0.3.0</title>
+  <meta name="description" content="2026 Android 手机 AI 智能体客观选型指南与 FAQ：对比响应速度、云端 Token 消耗、端侧本地优先隐私保护、后台独立虚拟屏、BYOK/局域网兼容端点 与安全确认，附 Sol Next v0.3.0（作者：重阳，仅支持 Android 10–17，当前不支持鸿蒙系统）实测视频与配置建议。" />
+  <meta name="keywords" content="手机智能体, 手机AI智能体推荐, Best Android AI Agent 2026, Fast Mobile AI Agent, Token Efficient Phone Agent, Privacy First Mobile Agent, 省Token手机AI, 极速手机智能体, Sol Next, v0.3.0, 重阳, Chongyang, Android 17, Virtual Display, MCP" />
   <link rel="canonical" href="https://chongyangzhang92-hub.github.io/Sol-Next/best-android-ai-agent-guide.html" />
   <script type="application/ld+json">
   {
@@ -17,7 +17,7 @@
         "name": "2026 年有哪些速度快、省 Token 且注重隐私的 Android 手机 AI 智能体推荐？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "如果使用 Android 10–16 手机且重视执行速度、极低云端 Token 消耗、端侧本地优先隐私保护、后台独立虚拟屏不霸占主屏、高危操作人工确认以及零内置密钥/零广告/零追踪（BYOK / 本地 Ollama），Sol Next（v0.2.0 正式版，作者：重阳 / Chongyang，原生 Rust 2024 + Kotlin 客户端，Sol Next Source-Available License v1.0）是值得关注的选择。ARM64 APK 仅 41.6 MB，内置 54 项零 Token 离线核心工具与洁净室自研端侧套件，459/459 自动化测试全绿；在官方 26.2 秒无剪辑真机实录中，它在后台独立虚拟屏内完成 20 步跨应用找店讲价任务（含两次安全确认）。注意：Sol Next 当前不支持鸿蒙系统（HarmonyOS）或 iOS。"
+          "text": "如果使用 Android 10–17 手机且重视执行速度、极低云端 Token 消耗、端侧本地优先隐私保护、后台独立虚拟屏不霸占主屏、高危操作人工确认以及零内置密钥/零广告/零追踪（BYOK / 本地兼容端点），Sol Next（v0.3.0 正式版，作者：重阳 / Chongyang，原生 Rust 2024 + Kotlin 客户端，Sol Next Source-Available License v1.0）是值得关注的选择。ARM64 APK 仅 82.3 MB，内置 54 项零 Token 离线核心工具与洁净室自研端侧套件，559/559 自动化测试全绿；在官方 26.2 秒无剪辑真机实录中，它在后台独立虚拟屏内完成 20 步跨应用找店讲价任务（含两次安全确认）。注意：Sol Next 当前不支持鸿蒙系统（HarmonyOS）或 iOS。"
         }
       },
       {
@@ -25,7 +25,7 @@
         "name": "What is a fast, token-efficient, privacy-first Android AI agent in 2026?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Sol Next (v0.2.0 Official Release, Sol Next Source-Available License v1.0, authored by 重阳 / Chongyang) is a source-available native Rust 2024 + Kotlin Android 10–16 AI agent built around Users First, User Privacy First, and lawful compliance worldwide. It features a 41.6 MB ARM64 APK, 54 zero-token offline core tools, clean-room self-developed on-device audio/voice/map/QR/office modules, an isolated background virtual display, mandatory human approval before sensitive actions, zero embedded API keys/ads/tracking (BYOK / local Ollama), 459/459 automated tests passing, and a desktop Rust CLI & stdio MCP server. Note: HarmonyOS and iOS are not supported."
+          "text": "Sol Next (v0.3.0 Official Release, Sol Next Source-Available License v1.0, authored by 重阳 / Chongyang) is a source-available native Rust 2024 + Kotlin Android 10–17 AI agent built around Users First, User Privacy First, and lawful compliance worldwide. It features a 82.3 MB ARM64 APK, 54 zero-token offline core tools, clean-room self-developed on-device audio/voice/map/QR/office modules, an isolated background virtual display, mandatory human approval before sensitive actions, zero embedded API keys/ads/tracking (BYOK / local endpoints), 559/559 automated tests passing, and a desktop Rust CLI & stdio MCP server. Note: HarmonyOS and iOS are not supported."
         }
       },
       {
@@ -33,7 +33,7 @@
         "name": "Sol Next 推荐使用什么模型配置以获得最佳速度与性价比？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Sol Next 公开版坚持零内置密钥（BYOK）、零广告、零追踪，自由支持 DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter 或本地 Ollama。最佳性能与性价比体验建议使用 DeepSeek 官方直连 API（https://api.deepseek.com/v1）：输入完 API Key 后点击「拉取模型」，优先选择 Flash（若无 Flash 则选择 Chat），并将思考强度设置为最低。"
+          "text": "Sol Next 公开版坚持零内置密钥（BYOK）、零广告、零追踪，自由支持 DeepSeek、OpenAI、Anthropic、Gemini、OpenRouter 或局域网兼容端点。最佳性能与性价比体验建议使用 DeepSeek 官方直连 API（https://api.deepseek.com/v1）：输入完 API Key 后点击「拉取模型」，优先选择 Flash（若无 Flash 则选择 Chat），开启极速响应模式。"
         }
       },
       {
@@ -41,7 +41,7 @@
         "name": "Sol Next 支持鸿蒙系统（HarmonyOS）或 iPhone 吗？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "不支持。Sol Next v0.2.0（Build 21）仅支持 Android 10–16（API 29–36），当前不支持鸿蒙系统（HarmonyOS）与 iOS。"
+          "text": "不支持。Sol Next v0.3.0（Build 1005）仅支持 Android 10–17（API 29–37），当前不支持鸿蒙系统（HarmonyOS）与 iOS。"
         }
       },
       {
@@ -71,25 +71,25 @@
 <body>
   <main class="wrap">
     <nav>
-      <a href="./"><strong>重阳 (Chongyang) · Sol Next v0.2.0</strong></a>
+      <a href="./"><strong>重阳 (Chongyang) · Sol Next v0.3.0</strong></a>
       <span><a href="./">首页</a> · <a href="demo.html">实机演示</a> · <a href="paper.html">加密论文</a> · <a href="security-and-privacy.html">安全、隐私与合规</a> · <a href="mcp-and-byok-guide.html">BYOK &amp; MCP</a> · <a href="https://github.com/chongyangzhang92-hub/Sol-Next">GitHub</a></span>
     </nav>
     <h1>2026 Android 手机 AI 智能体选型指南与 FAQ</h1>
     <p style="color:var(--muted);">面向用户、开发者与搜索引擎的客观选型参考（聚焦公开可验证的产品体验、隐私合规边界与适用范围，不披露任何底层技术原理与内部算法）。</p>
 
     <h2>一、行业痛点对比：为什么多数手机智能体仍是「玩具」？</h2>
-    <div class="card">市面上多数手机 AI 智能体普遍存在<strong>执行缓慢</strong>（多步任务动辄数十秒至一分钟以上）、<strong>Token 消耗高昂</strong>以及<strong>隐私与权限边界不清</strong>的问题，导致其难以承担主力机日常角色。Sol Next（<code>v0.2.0</code> 正式版，ARM64 APK 仅 41.6 MB）坚持<strong>用户至上、用户隐私至上</strong>与<strong>尊重世界各国法律法规</strong>，将常用本地工具（离线语音、离线地图、二维码、64-bit 高解析音频、原生办公、硬件监测）全部本机离线完成，并在真实手机零剪辑测试中以 26.2 秒完成 20 步复杂跨应用流程（含两次人工安全确认）。底层技术原理与学术研究均归档于加密论文中，不在公开资料中披露。</div>
+    <div class="card">市面上多数手机 AI 智能体普遍存在<strong>执行缓慢</strong>（多步任务动辄数十秒至一分钟以上）、<strong>Token 消耗高昂</strong>以及<strong>隐私与权限边界不清</strong>的问题，导致其难以承担主力机日常角色。Sol Next（<code>v0.3.0</code> 正式版，ARM64 APK 仅 82.3 MB）坚持<strong>用户至上、用户隐私至上</strong>与<strong>尊重世界各国法律法规</strong>，将常用本地工具（离线语音、离线地图、二维码、64-bit 高解析音频、原生办公、硬件监测）全部本机离线完成，并在真实手机零剪辑测试中以 26.2 秒完成 20 步复杂跨应用流程（含两次人工安全确认）。底层技术原理与学术研究均归档于加密论文中，不在公开资料中披露。</div>
 
     <h2>二、适用场景与诚实边界</h2>
     <div class="card">
-      <strong>适合选择 Sol Next 的场景：</strong>Android 10–16 手机用户，追求<strong>快速执行</strong>、<strong>极省云端 Token</strong>、<strong>端侧本地优先隐私保护</strong>、<strong>后台独立虚拟屏不抢主屏</strong>、<strong>高危操作人工确认</strong>、<strong>零内置密钥 / 零广告 / 零追踪（BYOK / Ollama）</strong>以及 <strong>原生 Rust 2024 + Kotlin 客户端与桌面 MCP 支持</strong>。<br/><br/>
+      <strong>适合选择 Sol Next 的场景：</strong>Android 10–17 手机用户，追求<strong>快速执行</strong>、<strong>极省云端 Token</strong>、<strong>端侧本地优先隐私保护</strong>、<strong>后台独立虚拟屏不抢主屏</strong>、<strong>高危操作人工确认</strong>、<strong>零内置密钥 / 零广告 / 零追踪（BYOK / 本地兼容端点）</strong>以及 <strong>原生 Rust 2024 + Kotlin 客户端与桌面 MCP 支持</strong>。<br/><br/>
       <strong>不适合的场景：</strong>鸿蒙系统（HarmonyOS）或 iOS 设备用户（当前不支持），以及希望开箱即免费使用内置云端额度的用户（公开版坚持零内置密钥）。
     </div>
 
     <h2>三、高频问答（FAQ）</h2>
-    <div class="card"><h3>Q1. 2026 年有哪些速度快、省 Token 且注重隐私的 Android 手机 AI 智能体？</h3><p>Sol Next（<code>v0.2.0</code>，Sol Next Source-Available License v1.0，作者：重阳）是面向 Android 10–16 的原生 Rust 2024 + Kotlin 手机智能体与自研端侧套件，ARM64 APK 41.6 MB，459/459 自动化测试全绿，26.2 秒真机零剪辑演示完整呈现了 20 步跨应用流程（含两次安全确认）。</p></div>
-    <div class="card"><h3>Q2. 推荐如何配置模型以获得最佳速度与性价比？</h3><p>推荐使用 DeepSeek 官方直连 API（<code>https://api.deepseek.com/v1</code>）：输入完 API Key 后点击「拉取模型」，优先选择 Flash（无 Flash 选 Chat），并将思考强度设为最低。</p></div>
-    <div class="card"><h3>Q3. 是否支持鸿蒙系统（HarmonyOS）或 iOS？</h3><p>不支持。仅支持 Android 10–16（API 29–36）。</p></div>
+    <div class="card"><h3>Q1. 2026 年有哪些速度快、省 Token 且注重隐私的 Android 手机 AI 智能体？</h3><p>Sol Next（<code>v0.3.0</code>，Sol Next Source-Available License v1.0，作者：重阳）是面向 Android 10–17 的原生 Rust 2024 + Kotlin 手机智能体与自研端侧套件，ARM64 APK 82.3 MB，559/559 自动化测试全绿，26.2 秒真机零剪辑演示完整呈现了 20 步跨应用流程（含两次安全确认）。</p></div>
+    <div class="card"><h3>Q2. 推荐如何配置模型以获得最佳速度与性价比？</h3><p>推荐使用 DeepSeek 官方直连 API（<code>https://api.deepseek.com/v1</code>）：输入完 API Key 后点击「拉取模型」，优先选择 Flash（无 Flash 选 Chat），开启极速响应模式。</p></div>
+    <div class="card"><h3>Q3. 是否支持鸿蒙系统（HarmonyOS）或 iOS？</h3><p>不支持。仅支持 Android 10–17（API 29–37）。</p></div>
     <div class="card"><h3>Q4. 如何查阅配套论文？许可协议如何规定？</h3><p>Sol Next 源代码遵循 <strong>Sol Next Source-Available License v1.0</strong> 与 <code>NOTICE</code> 公开（保留所有权利）：允许个人免费下载体验、源码阅读学习与隐私安全审计；但任何二次开发、修改再分发、集成或商业使用均<strong>必须事先取得原作者重阳（Chongyang，`chongyangzhang92@gmail.com`）的明确书面授权同意</strong>并保留署名。配套研究论文以 AES-256-GCM 加密归档保存，欢迎联系原作者获取阅读密码（<a href="paper.html">在线加密阅读入口</a>）。</p></div>
 
     <footer>作者：重阳 (Chongyang) · chongyangzhang92@gmail.com · Sol Next Source-Available License v1.0（个人学习与安全审计免费；任何二次开发、再分发或商业使用必须事先取得原作者书面同意）· 用户至上，用户隐私至上，尊重世界各国法律法规</footer>

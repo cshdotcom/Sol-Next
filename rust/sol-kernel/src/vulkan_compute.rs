@@ -1,8 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
-// License: Sol Next Source-Available License v1.0 (see LICENSE).
-// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
-// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
-// re-implementing, or generating derivative code/works (including via AI coding assistants).
+// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
 
 //! Sol-Next v9.3.0 Zero-Dependency Vulkan 1.1 Headless Compute Runtime.
 //!
@@ -17,9 +13,59 @@
 //! `None`/`false` so callers transparently fall back to Tier 1 ARM64 NEON/DotProd/I8MM/SVE2 ASM.
 
 #[cfg(target_os = "android")]
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::simd_arm64::{RgbaFrameDiff, RgbaFrameStats};
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const VK_SUCCESS_CODE: i32 = 0;
+
+/// Post-submit synchronization & resource-reclamation outcome for Vulkan compute dispatches.
+/// Guarantees descriptor sets and DMA-mapped `HostBuffer`s are NEVER freed while the GPU
+/// may still be executing the submitted command buffer (e.g. after `VK_TIMEOUT`).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DispatchCompletion {
+    pub succeeded: bool,
+    pub safe_to_free_resources: bool,
+    pub poison_engine: bool,
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn complete_submitted_dispatch<FWait, FQueueIdle, FDevIdle>(
+    submit_res: i32,
+    mut wait_for_fence: FWait,
+    mut queue_wait_idle: FQueueIdle,
+    mut device_wait_idle: FDevIdle,
+) -> DispatchCompletion
+where
+    FWait: FnMut() -> i32,
+    FQueueIdle: FnMut() -> i32,
+    FDevIdle: FnMut() -> i32,
+{
+    if submit_res == VK_SUCCESS_CODE {
+        let wait_res = wait_for_fence();
+        if wait_res == VK_SUCCESS_CODE {
+            return DispatchCompletion {
+                succeeded: true,
+                safe_to_free_resources: true,
+                poison_engine: false,
+            };
+        }
+    }
+    // `vkWaitForFences` returned `VK_TIMEOUT` / error (or `vkQueueSubmit` failed):
+    // drain the compute queue (falling back to full device idle) BEFORE freeing
+    // descriptor sets or dropping GPU-mapped buffers.
+    let idle_ok = queue_wait_idle() == VK_SUCCESS_CODE || device_wait_idle() == VK_SUCCESS_CODE;
+    DispatchCompletion {
+        succeeded: false,
+        safe_to_free_resources: idle_ok,
+        poison_engine: !idle_ok,
+    }
+}
 
 /// Embedded `spirv-val`-verified SPIR-V compute shaders compiled with NDK 29 `glslc --target-env=vulkan1.1 -O`.
 pub const SHADER_RGBA_FRAME_STATS_SPV: &[u8] = include_bytes!("../shaders/rgba_frame_stats.spv");
@@ -154,6 +200,7 @@ mod vk_runtime {
     const VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: VkStructureType = 39;
     const VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: VkStructureType = 40;
     const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: VkStructureType = 42;
+    const VK_STRUCTURE_TYPE_MEMORY_BARRIER: VkStructureType = 46;
     const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2: VkStructureType = 1000059001;
     const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES: VkStructureType = 1000094000;
 
@@ -164,6 +211,10 @@ mod vk_runtime {
     const VK_MEMORY_PROPERTY_HOST_COHERENT_BIT: VkFlags = 0x0000_0004;
     const VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: u32 = 7;
     const VK_SHADER_STAGE_COMPUTE_BIT: VkFlags = 0x0000_0020;
+    const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: VkFlags = 0x0000_0800;
+    const VK_PIPELINE_STAGE_HOST_BIT: VkFlags = 0x0000_4000;
+    const VK_ACCESS_SHADER_WRITE_BIT: VkFlags = 0x0000_0040;
+    const VK_ACCESS_HOST_READ_BIT: VkFlags = 0x0000_2000;
     const VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT: VkFlags = 0x0000_0001;
     const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: VkFlags = 0x0000_0002;
     const VK_COMMAND_BUFFER_LEVEL_PRIMARY: u32 = 0;
@@ -604,6 +655,14 @@ mod vk_runtime {
         flags: VkFlags,
     }
 
+    #[repr(C)]
+    struct VkMemoryBarrier {
+        s_type: VkStructureType,
+        p_next: *const c_void,
+        src_access_mask: VkFlags,
+        dst_access_mask: VkFlags,
+    }
+
     // Function pointer types
     type PfnGetInstanceProcAddr = unsafe extern "system" fn(VkInstance, *const c_char) -> *const c_void;
     type PfnCreateInstance = unsafe extern "system" fn(*const VkInstanceCreateInfo, *const c_void, *mut VkInstance) -> VkResult;
@@ -618,6 +677,7 @@ mod vk_runtime {
 
     type PfnDestroyDevice = unsafe extern "system" fn(VkDevice, *const c_void);
     type PfnDeviceWaitIdle = unsafe extern "system" fn(VkDevice) -> VkResult;
+    type PfnQueueWaitIdle = unsafe extern "system" fn(VkQueue) -> VkResult;
     type PfnGetDeviceQueue = unsafe extern "system" fn(VkDevice, u32, u32, *mut VkQueue);
     type PfnCreateBuffer = unsafe extern "system" fn(VkDevice, *const VkBufferCreateInfo, *const c_void, *mut VkBuffer) -> VkResult;
     type PfnDestroyBuffer = unsafe extern "system" fn(VkDevice, VkBuffer, *const c_void);
@@ -652,6 +712,18 @@ mod vk_runtime {
     type PfnCmdBindDescriptorSets = unsafe extern "system" fn(VkCommandBuffer, u32, VkPipelineLayout, u32, u32, *const VkDescriptorSet, u32, *const u32);
     type PfnCmdPushConstants = unsafe extern "system" fn(VkCommandBuffer, VkPipelineLayout, VkFlags, u32, u32, *const c_void);
     type PfnCmdDispatch = unsafe extern "system" fn(VkCommandBuffer, u32, u32, u32);
+    type PfnCmdPipelineBarrier = unsafe extern "system" fn(
+        VkCommandBuffer,
+        VkFlags,
+        VkFlags,
+        VkFlags,
+        u32,
+        *const VkMemoryBarrier,
+        u32,
+        *const c_void,
+        u32,
+        *const c_void,
+    );
     type PfnCreateFence = unsafe extern "system" fn(VkDevice, *const VkFenceCreateInfo, *const c_void, *mut VkFence) -> VkResult;
     type PfnDestroyFence = unsafe extern "system" fn(VkDevice, VkFence, *const c_void);
     type PfnWaitForFences = unsafe extern "system" fn(VkDevice, u32, *const VkFence, VkBool32, u64) -> VkResult;
@@ -661,6 +733,7 @@ mod vk_runtime {
     struct DeviceFns {
         destroy_device: PfnDestroyDevice,
         device_wait_idle: PfnDeviceWaitIdle,
+        queue_wait_idle: PfnQueueWaitIdle,
         get_device_queue: PfnGetDeviceQueue,
         create_buffer: PfnCreateBuffer,
         destroy_buffer: PfnDestroyBuffer,
@@ -695,6 +768,7 @@ mod vk_runtime {
         cmd_bind_desc_sets: PfnCmdBindDescriptorSets,
         cmd_push_constants: PfnCmdPushConstants,
         cmd_dispatch: PfnCmdDispatch,
+        cmd_pipeline_barrier: PfnCmdPipelineBarrier,
         create_fence: PfnCreateFence,
         destroy_fence: PfnDestroyFence,
         wait_for_fences: PfnWaitForFences,
@@ -719,10 +793,21 @@ mod vk_runtime {
         memory: VkDeviceMemory,
         size: VkDeviceSize,
         coherent: bool,
+        leaked: AtomicBool,
+    }
+
+    impl HostBuffer {
+        #[inline]
+        fn leak(&self) {
+            self.leaked.store(true, Ordering::Release);
+        }
     }
 
     impl Drop for HostBuffer {
         fn drop(&mut self) {
+            if self.leaked.load(Ordering::Acquire) {
+                return;
+            }
             unsafe {
                 if self.buffer != 0 {
                     (self.destroy_buffer)(self.device, self.buffer, ptr::null());
@@ -749,6 +834,7 @@ mod vk_runtime {
         pipe_stats: ComputePipelineBundle,
         pipe_resize: ComputePipelineBundle,
         pipe_q8: ComputePipelineBundle,
+        poisoned: AtomicBool,
     }
 
     // SAFETY: Protected behind a global `Mutex` inside `OnceLock`.
@@ -757,7 +843,11 @@ mod vk_runtime {
     impl Drop for VulkanEngine {
         fn drop(&mut self) {
             unsafe {
-                let _ = (self.fns.device_wait_idle)(self.device);
+                let idle_res = (self.fns.device_wait_idle)(self.device);
+                if self.poisoned.load(Ordering::Acquire) && idle_res != VK_SUCCESS {
+                    // Device never went idle after a hung dispatch; avoid UAF during teardown.
+                    return;
+                }
                 for p in [&self.pipe_stats, &self.pipe_resize, &self.pipe_q8] {
                     if p.pipeline != 0 {
                         (self.fns.destroy_pipeline)(self.device, p.pipeline, ptr::null());
@@ -1119,6 +1209,7 @@ mod vk_runtime {
                     Some(DeviceFns {
                         destroy_device: load_dev_fn(get_dev_proc, device, b"vkDestroyDevice\0")?,
                         device_wait_idle: load_dev_fn(get_dev_proc, device, b"vkDeviceWaitIdle\0")?,
+                        queue_wait_idle: load_dev_fn(get_dev_proc, device, b"vkQueueWaitIdle\0")?,
                         get_device_queue: load_dev_fn(get_dev_proc, device, b"vkGetDeviceQueue\0")?,
                         create_buffer: load_dev_fn(get_dev_proc, device, b"vkCreateBuffer\0")?,
                         destroy_buffer: load_dev_fn(get_dev_proc, device, b"vkDestroyBuffer\0")?,
@@ -1153,6 +1244,7 @@ mod vk_runtime {
                         cmd_bind_desc_sets: load_dev_fn(get_dev_proc, device, b"vkCmdBindDescriptorSets\0")?,
                         cmd_push_constants: load_dev_fn(get_dev_proc, device, b"vkCmdPushConstants\0")?,
                         cmd_dispatch: load_dev_fn(get_dev_proc, device, b"vkCmdDispatch\0")?,
+                        cmd_pipeline_barrier: load_dev_fn(get_dev_proc, device, b"vkCmdPipelineBarrier\0")?,
                         create_fence: load_dev_fn(get_dev_proc, device, b"vkCreateFence\0")?,
                         destroy_fence: load_dev_fn(get_dev_proc, device, b"vkDestroyFence\0")?,
                         wait_for_fences: load_dev_fn(get_dev_proc, device, b"vkWaitForFences\0")?,
@@ -1293,6 +1385,7 @@ mod vk_runtime {
                 pipe_stats,
                 pipe_resize,
                 pipe_q8,
+                poisoned: AtomicBool::new(false),
             };
             (Some(engine), info)
         }
@@ -1368,6 +1461,7 @@ mod vk_runtime {
                 memory,
                 size: alloc_sz,
                 coherent,
+                leaked: AtomicBool::new(false),
             })
         }
 
@@ -1434,6 +1528,9 @@ mod vk_runtime {
             gy: u32,
             gz: u32,
         ) -> bool {
+            if self.poisoned.load(Ordering::Acquire) {
+                return false;
+            }
             if buffers.len() != bundle.binding_count as usize || push_data.len() != bundle.push_bytes as usize {
                 return false;
             }
@@ -1474,7 +1571,7 @@ mod vk_runtime {
             }
             unsafe { (self.fns.update_desc_sets)(self.device, writes.len() as u32, writes.as_ptr(), 0, ptr::null()) };
 
-            let ok = (|| {
+            let recorded = (|| {
                 if unsafe { (self.fns.reset_cmd_buffer)(self.cmd_buf, 0) } != VK_SUCCESS {
                     return false;
                 }
@@ -1510,35 +1607,76 @@ mod vk_runtime {
                         );
                     }
                     (self.fns.cmd_dispatch)(self.cmd_buf, gx, gy, gz);
+                    let mem_barrier = VkMemoryBarrier {
+                        s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                        p_next: ptr::null(),
+                        src_access_mask: VK_ACCESS_SHADER_WRITE_BIT,
+                        dst_access_mask: VK_ACCESS_HOST_READ_BIT,
+                    };
+                    (self.fns.cmd_pipeline_barrier)(
+                        self.cmd_buf,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_HOST_BIT,
+                        0,
+                        1,
+                        &mem_barrier,
+                        0,
+                        ptr::null(),
+                        0,
+                        ptr::null(),
+                    );
                 }
                 if unsafe { (self.fns.end_cmd_buffer)(self.cmd_buf) } != VK_SUCCESS {
                     return false;
                 }
-                if unsafe { (self.fns.reset_fences)(self.device, 1, &self.fence) } != VK_SUCCESS {
-                    return false;
-                }
-                let submit = VkSubmitInfo {
-                    s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                    p_next: ptr::null(),
-                    wait_semaphore_count: 0,
-                    p_wait_semaphores: ptr::null(),
-                    p_wait_dst_stage_mask: ptr::null(),
-                    command_buffer_count: 1,
-                    p_command_buffers: &self.cmd_buf,
-                    signal_semaphore_count: 0,
-                    p_signal_semaphores: ptr::null(),
-                };
-                if unsafe { (self.fns.queue_submit)(self.queue, 1, &submit, self.fence) } != VK_SUCCESS {
-                    return false;
-                }
-                // Bounded 250ms timeout so a misbehaving mobile GPU driver can NEVER hang the app
-                unsafe { (self.fns.wait_for_fences)(self.device, 1, &self.fence, 1, 250_000_000) == VK_SUCCESS }
+                unsafe { (self.fns.reset_fences)(self.device, 1, &self.fence) == VK_SUCCESS }
             })();
 
-            unsafe {
-                let _ = (self.fns.free_desc_sets)(self.device, self.desc_pool, 1, &desc_set);
+            if !recorded {
+                // Command buffer was never submitted to the GPU, so freeing `desc_set` is safe.
+                unsafe {
+                    let _ = (self.fns.free_desc_sets)(self.device, self.desc_pool, 1, &desc_set);
+                }
+                return false;
             }
-            ok
+
+            let submit = VkSubmitInfo {
+                s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                p_next: ptr::null(),
+                wait_semaphore_count: 0,
+                p_wait_semaphores: ptr::null(),
+                p_wait_dst_stage_mask: ptr::null(),
+                command_buffer_count: 1,
+                p_command_buffers: &self.cmd_buf,
+                signal_semaphore_count: 0,
+                p_signal_semaphores: ptr::null(),
+            };
+            let submit_res = unsafe { (self.fns.queue_submit)(self.queue, 1, &submit, self.fence) };
+            let outcome = complete_submitted_dispatch(
+                submit_res,
+                // Bounded 250ms fence wait; on VK_TIMEOUT/error, complete_submitted_dispatch
+                // drains the queue/device before releasing descriptors & DMA buffers.
+                || unsafe { (self.fns.wait_for_fences)(self.device, 1, &self.fence, 1, 250_000_000) },
+                || unsafe { (self.fns.queue_wait_idle)(self.queue) },
+                || unsafe { (self.fns.device_wait_idle)(self.device) },
+            );
+
+            if outcome.poison_engine {
+                self.poisoned.store(true, Ordering::Release);
+                ENGINE_POISONED.store(true, Ordering::Release);
+            }
+            if outcome.safe_to_free_resources {
+                unsafe {
+                    let _ = (self.fns.free_desc_sets)(self.device, self.desc_pool, 1, &desc_set);
+                }
+            } else {
+                // GPU idle could not be verified: intentionally leak descriptor set and
+                // submitted HostBuffers instead of freeing memory under live GPU DMA.
+                for hb in buffers {
+                    hb.leak();
+                }
+            }
+            outcome.succeeded
         }
 
         pub fn dispatch_frame_stats(
@@ -1796,6 +1934,11 @@ mod vk_runtime {
     }
 
     static ENGINE_STATE: OnceLock<(Option<Mutex<VulkanEngine>>, VulkanComputeInfo)> = OnceLock::new();
+    static ENGINE_POISONED: AtomicBool = AtomicBool::new(false);
+
+    pub fn is_poisoned() -> bool {
+        ENGINE_POISONED.load(Ordering::Acquire)
+    }
 
     pub fn get_state() -> &'static (Option<Mutex<VulkanEngine>>, VulkanComputeInfo) {
         ENGINE_STATE.get_or_init(|| {
@@ -1819,6 +1962,10 @@ pub fn probe_vulkan_info() -> VulkanComputeInfo {
 
 /// Returns true if a real hardware Vulkan GPU compute pipeline is live and worth offloading to.
 pub fn is_hardware_gpu_ready() -> bool {
+    #[cfg(target_os = "android")]
+    if vk_runtime::is_poisoned() {
+        return false;
+    }
     let info = probe_vulkan_info();
     info.available && info.is_hardware_gpu && info.pipelines_ready
 }
@@ -1953,5 +2100,145 @@ mod tests {
         }
         let st = frame_stats_smart(&frame, 64, 64, 64 * 4);
         assert!((st.mean_luma - 100.0).abs() < 2.0);
+    }
+
+    #[test]
+    fn vulkan_timeout_drains_queue_before_freeing_resources_or_poisons_and_leaks() {
+        use std::cell::RefCell;
+
+        // Case 1: Normal VK_SUCCESS skips queue/device wait idle and frees cleanly.
+        let events = RefCell::new(Vec::new());
+        let c1 = complete_submitted_dispatch(
+            0,
+            || {
+                events.borrow_mut().push("wait_fence");
+                0
+            },
+            || {
+                events.borrow_mut().push("queue_idle");
+                0
+            },
+            || {
+                events.borrow_mut().push("dev_idle");
+                0
+            },
+        );
+        assert_eq!(
+            c1,
+            DispatchCompletion {
+                succeeded: true,
+                safe_to_free_resources: true,
+                poison_engine: false,
+            }
+        );
+        assert_eq!(*events.borrow(), vec!["wait_fence"]);
+
+        // Case 2: VK_TIMEOUT (2) -> drains via vkQueueWaitIdle -> safe to free, no poison.
+        events.borrow_mut().clear();
+        let c2 = complete_submitted_dispatch(
+            0,
+            || {
+                events.borrow_mut().push("wait_fence");
+                2 // VK_TIMEOUT
+            },
+            || {
+                events.borrow_mut().push("queue_idle");
+                0 // VK_SUCCESS
+            },
+            || {
+                events.borrow_mut().push("dev_idle");
+                0
+            },
+        );
+        assert_eq!(
+            c2,
+            DispatchCompletion {
+                succeeded: false,
+                safe_to_free_resources: true,
+                poison_engine: false,
+            }
+        );
+        assert_eq!(*events.borrow(), vec!["wait_fence", "queue_idle"]);
+
+        // Case 3: VK_TIMEOUT + vkQueueWaitIdle fails -> falls back to vkDeviceWaitIdle.
+        events.borrow_mut().clear();
+        let c3 = complete_submitted_dispatch(
+            0,
+            || {
+                events.borrow_mut().push("wait_fence");
+                2
+            },
+            || {
+                events.borrow_mut().push("queue_idle");
+                -4 // VK_ERROR_DEVICE_LOST
+            },
+            || {
+                events.borrow_mut().push("dev_idle");
+                0
+            },
+        );
+        assert_eq!(
+            c3,
+            DispatchCompletion {
+                succeeded: false,
+                safe_to_free_resources: true,
+                poison_engine: false,
+            }
+        );
+        assert_eq!(*events.borrow(), vec!["wait_fence", "queue_idle", "dev_idle"]);
+
+        // Case 4: VK_TIMEOUT + both queue and device wait fail -> MUST NOT free buffers/desc sets, MUST poison!
+        events.borrow_mut().clear();
+        let c4 = complete_submitted_dispatch(
+            0,
+            || {
+                events.borrow_mut().push("wait_fence");
+                2
+            },
+            || {
+                events.borrow_mut().push("queue_idle");
+                -4
+            },
+            || {
+                events.borrow_mut().push("dev_idle");
+                -4
+            },
+        );
+        assert_eq!(
+            c4,
+            DispatchCompletion {
+                succeeded: false,
+                safe_to_free_resources: false,
+                poison_engine: true,
+            }
+        );
+        assert_eq!(*events.borrow(), vec!["wait_fence", "queue_idle", "dev_idle"]);
+
+        // Case 5: vkQueueSubmit itself fails -> drains before freeing and poisons if drain fails.
+        events.borrow_mut().clear();
+        let c5 = complete_submitted_dispatch(
+            -4,
+            || {
+                events.borrow_mut().push("wait_fence");
+                0
+            },
+            || {
+                events.borrow_mut().push("queue_idle");
+                -4
+            },
+            || {
+                events.borrow_mut().push("dev_idle");
+                -4
+            },
+        );
+        assert_eq!(
+            c5,
+            DispatchCompletion {
+                succeeded: false,
+                safe_to_free_resources: false,
+                poison_engine: true,
+            }
+        );
+        assert_eq!(*events.borrow(), vec!["queue_idle", "dev_idle"]);
     }
 }

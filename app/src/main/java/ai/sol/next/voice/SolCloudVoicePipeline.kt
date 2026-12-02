@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -18,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -255,8 +253,11 @@ object SolVoiceTiers {
      * Ordered `EXTRA_LANGUAGE` fallback cascade for Tier-3 `SpeechRecognizer` when `ERROR_LANGUAGE_NOT_SUPPORTED` (12)
      * or `ERROR_LANGUAGE_UNAVAILABLE` (13) occurs. `null` means omit `EXTRA_LANGUAGE` and let the OEM recognizer choose.
      */
-    fun recognizerLocaleCascade(defaultTag: String = Locale.getDefault().toLanguageTag()): List<String?> {
-        val out = ArrayList<String?>(4)
+    fun recognizerLocaleCascade(
+        defaultTag: String = Locale.getDefault().toLanguageTag(),
+        preferredTag: String? = null,
+    ): List<String?> {
+        val out = ArrayList<String?>(5)
         val seen = HashSet<String>()
         fun addTag(raw: String?) {
             val tag = raw?.trim().orEmpty()
@@ -264,9 +265,16 @@ object SolVoiceTiers {
                 out.add(tag)
             }
         }
-        addTag(Locale.SIMPLIFIED_CHINESE.toLanguageTag())
-        addTag(defaultTag)
-        addTag(Locale.US.toLanguageTag())
+        if (!preferredTag.isNullOrBlank()) {
+            addTag(preferredTag)
+            addTag(defaultTag)
+            addTag(Locale.SIMPLIFIED_CHINESE.toLanguageTag())
+            addTag(Locale.US.toLanguageTag())
+        } else {
+            addTag(Locale.SIMPLIFIED_CHINESE.toLanguageTag())
+            addTag(defaultTag)
+            addTag(Locale.US.toLanguageTag())
+        }
         out.add(null)
         return out
     }
@@ -324,7 +332,7 @@ object SolVoiceTiers {
             val who = providerHost.ifBlank { "当前模型" }
             ErrorCopy(
                 "当前模型只支持文字 · 添加语音识别 Key 即可语音对话",
-                "$who 不提供语音识别接口，且这台手机没有系统语音识别服务。在「设置」添加一个语音识别 Key（如 SiliconFlow 的免费 SenseVoice、OpenAI 或 Groq），或安装系统语音服务（讯飞 / 搜狗 / 小爱 / Google），即可直接语音对话。",
+                "$who 不提供语音识别接口，且这台手机没有系统语音识别服务。在「设置」添加一个语音识别 Key（如硅基流动、OpenAI 或 Groq），或安装系统语音服务（讯飞 / 搜狗 / 小爱 / Google），即可直接语音对话。",
                 needsApiKeyConfig = true,
             )
         }
@@ -419,20 +427,32 @@ class SolCloudAsrClient(
     }
 
     internal fun transcribeViaAudioApi(wav: ByteArray, base: String, key: String, model: String): SolAsrResult {
-        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("file", "voice.wav", wav.toRequestBody(WAV))
-            .addFormDataPart("model", model)
-            .addFormDataPart("response_format", "json")
-            .apply { if (model.contains("whisper", true) || model.contains("transcribe", true)) addFormDataPart("prompt", ZH_PROMPT) }
-            .build()
-        val req = Request.Builder().url("$base/audio/transcriptions")
-            .header("Authorization", "Bearer $key")
-            .post(body)
-            .build()
+        val url = "$base/audio/transcriptions".toHttpUrlOrNull()
+            ?: return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_url")
+        val safeKey = sanitizeHeaderToken(key)
+        if (safeKey.isEmpty()) return SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "invalid_key")
+        val req = runCatching {
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("file", "voice.wav", wav.toRequestBody(WAV))
+                .addFormDataPart("model", model)
+                .addFormDataPart("response_format", "json")
+                .apply { if (model.contains("whisper", true) || model.contains("transcribe", true)) addFormDataPart("prompt", ZH_PROMPT) }
+                .build()
+            Request.Builder().url(url)
+                .header("Authorization", "Bearer $safeKey")
+                .post(body)
+                .build()
+        }.getOrElse { err ->
+            return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
+        }
         return execute(req, "audio/transcriptions:$model") { raw -> parseTranscriptionText(raw) }
     }
 
     internal fun transcribeViaChatAudio(wav: ByteArray, base: String, key: String, model: String): SolAsrResult {
+        val url = "$base/chat/completions".toHttpUrlOrNull()
+            ?: return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_url")
+        val safeKey = sanitizeHeaderToken(key)
+        if (safeKey.isEmpty()) return SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "invalid_key")
         val streaming = hostOf(base).contains("dashscope") // Qwen-Omni only answers in stream mode.
         val payload = buildJsonObject {
             put("model", model)
@@ -460,16 +480,23 @@ class SolCloudAsrClient(
                 }
             }
         }.toString()
-        val req = Request.Builder().url("$base/chat/completions")
-            .header("Authorization", "Bearer $key")
-            .post(payload.toRequestBody(JSON_TYPE))
-            .build()
+        val req = runCatching {
+            Request.Builder().url(url)
+                .header("Authorization", "Bearer $safeKey")
+                .post(payload.toRequestBody(JSON_TYPE))
+                .build()
+        }.getOrElse { err ->
+            return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
+        }
         return execute(req, "chat/input_audio:$model") { raw -> parseChatText(raw) }
     }
 
     /** Optional cloud TTS for phones without any system TTS engine. Returns raw PCM16 24 kHz mono, or null. */
     fun synthesizePcm24k(text: String, baseUrl: String, apiKey: String): ByteArray? {
         val base = normalizeBaseUrl(baseUrl)
+        val url = "$base/audio/speech".toHttpUrlOrNull() ?: return null
+        val safeKey = sanitizeHeaderToken(apiKey)
+        if (safeKey.isEmpty()) return null
         val host = hostOf(base)
         val (model, voice) = when {
             host == "api.openai.com" -> "gpt-4o-mini-tts" to "alloy"
@@ -483,11 +510,11 @@ class SolCloudAsrClient(
             put("response_format", "pcm")
             if (host.contains("siliconflow")) put("sample_rate", 24_000)
         }.toString()
-        val req = Request.Builder().url("$base/audio/speech")
-            .header("Authorization", "Bearer ${apiKey.trim()}")
-            .post(payload.toRequestBody(JSON_TYPE))
-            .build()
         return runCatching {
+            val req = Request.Builder().url(url)
+                .header("Authorization", "Bearer $safeKey")
+                .post(payload.toRequestBody(JSON_TYPE))
+                .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 resp.body?.bytes()?.takeIf { it.size >= 2 }?.let { if (it.size % 2 == 0) it else it.copyOf(it.size - 1) }
@@ -588,6 +615,13 @@ class SolCloudAsrClient(
         )
 
         private fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+        /** Strips control characters, whitespace, and non-ASCII runes so OkHttp headers never throw IllegalArgumentException. */
+        fun sanitizeHeaderToken(raw: String): String = buildString(raw.length) {
+            for (ch in raw.trim()) {
+                if (ch.code in 0x21..0x7E) append(ch)
+            }
+        }
 
         fun normalizeBaseUrl(raw: String): String {
             var s = raw.trim().trimEnd('/')

@@ -121,8 +121,19 @@ class SolParallelTaskManager(private val app: SolNextApp) {
                     }
                     ParallelTaskLane.GITHUB -> {
                         updateTask(id, "GitHub 协作", "正在直连 GitHub API 查询与处理…")
+                        val repoMatch = Regex("""\b([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\b""").find(clean)?.groupValues?.getOrNull(1).orEmpty()
                         val ghRes = when {
                             clean.contains("通知") -> app.githubHub.handleAgentToolCall("notifications", "", "", "", null, "")
+                            clean.contains("issue", ignoreCase = true) || clean.contains("工单") -> {
+                                val createIssue = clean.contains("新建") || clean.contains("创建") || clean.contains("提一个") || clean.contains("open ", true)
+                                if (createIssue && repoMatch.isNotBlank()) {
+                                    app.githubHub.handleAgentToolCall("create_issue", repoMatch, clean.take(64), clean, null, "")
+                                } else if (repoMatch.isNotBlank()) {
+                                    app.githubHub.handleAgentToolCall("list_issues", repoMatch, "", "", null, clean)
+                                } else {
+                                    app.githubHub.handleAgentToolCall("list_repos", "", "", "", null, clean)
+                                }
+                            }
                             clean.contains("仓库") || clean.contains("repo", true) -> app.githubHub.handleAgentToolCall("list_repos", "", "", "", null, "")
                             else -> app.githubHub.handleAgentToolCall("search_repos", "", "", "", null, clean)
                         }

@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Built-In Battery Health Diagnostic & Longevity Care)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.battery
@@ -242,7 +239,9 @@ class SolBatteryHealthEngine private constructor(context: Context) {
     private val lifecycleLock = Any()
 
     private var pollingJob: Job? = null
+    private var backgroundPollJob: Job? = null
     private var batteryReceiver: BroadcastReceiver? = null
+    @Volatile private var foregroundUiActive: Boolean = false
 
     private val historyBuffer = ArrayDeque<BatteryTelemetrySample>(MAX_HISTORY_SAMPLES + 2)
     private var sessionPeakWatts: Float = 0f
@@ -291,6 +290,10 @@ class SolBatteryHealthEngine private constructor(context: Context) {
 
     init {
         runCatching { sampleNow() }
+        // Keep application-scoped passive ACTION_BATTERY_CHANGED + longevity alert monitoring alive
+        // even before/after SolBatteryHealthSheet opens so charge-limit (80/85/90%), >=42°C overheat
+        // alerts, and 30-day peak trends keep working reliably in the background!
+        ensureBackgroundMonitoring()
     }
 
     /**
@@ -355,7 +358,9 @@ class SolBatteryHealthEngine private constructor(context: Context) {
 
         val pluggedLabel = resolvePluggedLabel(plugged)
 
-        // 5. Instantaneous & average current (mA), sign-normalized (+ charging / - discharging)
+        // 5. Instantaneous & average current (mA), sign-normalized (+ charging / - discharging).
+        // Android BatteryManager.BATTERY_PROPERTY_CURRENT_NOW / CURRENT_AVERAGE are strictly in microamps (µA).
+        // Only raw `/sys/class/power_supply` fallbacks use OEM unit heuristics.
         val rawCurrentNow = runCatching {
             bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
         }.getOrDefault(Int.MIN_VALUE)
@@ -364,14 +369,24 @@ class SolBatteryHealthEngine private constructor(context: Context) {
         }.getOrDefault(Int.MIN_VALUE)
 
         val currentSignCharging = isCharging || (isFull && plugged != 0)
-        val currentMa = normalizeCurrentMa(rawCurrentNow, currentSignCharging)
-        val averageCurrentMa = normalizeCurrentMa(rawCurrentAvg, currentSignCharging).let { avg ->
+        val currentMaPrecise = if (rawCurrentNow != Int.MIN_VALUE) {
+            normalizeBatteryManagerCurrentMaPrecise(rawCurrentNow, currentSignCharging)
+        } else {
+            readSysfsCurrentMa(currentSignCharging)?.toDouble() ?: 0.0
+        }
+        val currentMa = currentMaPrecise.roundToInt()
+        val averageCurrentMa = if (rawCurrentAvg != Int.MIN_VALUE) {
+            normalizeBatteryManagerCurrentMa(rawCurrentAvg, currentSignCharging)
+        } else {
+            readSysfsAverageCurrentMa(currentSignCharging) ?: 0
+        }.let { avg ->
             if (avg == 0) currentMa else avg
         }
 
-        // 6. Real physical power (Watts, signed)
-        val powerWatts = if (voltageMv > 0 && currentMa != 0) {
-            ((voltageMv.toDouble() * currentMa.toDouble()) / 1_000_000.0).toFloat()
+        // 6. Real physical power (Watts, signed) using exact µA->mA conversion so low trickle currents
+        // (e.g. 20,000 µA = 20 mA at 4.0 V) render accurately as 0.08 W instead of 80 W.
+        val powerWatts = if (voltageMv > 0 && currentMaPrecise != 0.0) {
+            ((voltageMv.toDouble() * currentMaPrecise) / 1_000_000.0).toFloat()
         } else {
             0f
         }
@@ -570,37 +585,77 @@ class SolBatteryHealthEngine private constructor(context: Context) {
         return snapshot
     }
 
+    private fun needsBackgroundAlertMonitoring(): Boolean =
+        loadChargeLimitReminder() > 0 || loadOverheatAlertEnabled()
+
+    private fun ensureBatteryReceiverRegisteredLocked() {
+        if (batteryReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_BATTERY_CHANGED) {
+                    engineScope.launch {
+                        runCatching { sampleFromIntent(intent) }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val registered = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appContext.registerReceiver(receiver, filter)
+            }
+            true
+        }.getOrDefault(false)
+        if (registered) {
+            batteryReceiver = receiver
+        }
+    }
+
     /**
-     * Starts live telemetry polling + system [Intent.ACTION_BATTERY_CHANGED] listener.
-     * Safe to call repeatedly; cleans up any previous polling coroutine automatically.
+     * Keeps application-scoped battery longevity monitoring alive whenever the sheet is closed:
+     * - Registers the zero-poll passive [Intent.ACTION_BATTERY_CHANGED] receiver so SOC, temperature,
+     *   plug/unplug transitions, and 30-day peak records update automatically in the background.
+     * - When charge-limit reminder (80/85/90%) or >=42°C overheat alert is enabled, runs a gentle
+     *   60-second safety ticker in the background so alerts never stall on OEM broadcast batching.
+     */
+    fun ensureBackgroundMonitoring() {
+        synchronized(lifecycleLock) {
+            ensureBatteryReceiverRegisteredLocked()
+            if (foregroundUiActive) {
+                backgroundPollJob?.cancel()
+                backgroundPollJob = null
+                return
+            }
+            if (needsBackgroundAlertMonitoring()) {
+                if (backgroundPollJob?.isActive != true) {
+                    backgroundPollJob = engineScope.launch {
+                        while (isActive) {
+                            delay(BACKGROUND_ALERT_POLL_INTERVAL_MS)
+                            runCatching { sampleNow() }
+                        }
+                    }
+                }
+            } else {
+                backgroundPollJob?.cancel()
+                backgroundPollJob = null
+            }
+        }
+    }
+
+    /**
+     * Starts high-frequency foreground UI telemetry polling (e.g. 2s while [SolBatteryHealthSheet] is visible)
+     * plus the system [Intent.ACTION_BATTERY_CHANGED] listener.
      */
     fun startLivePolling(intervalMs: Long = 2_000L) {
         val safeInterval = intervalMs.coerceIn(1_000L, 60_000L)
         synchronized(lifecycleLock) {
-            if (batteryReceiver == null) {
-                val receiver = object : BroadcastReceiver() {
-                    override fun onReceive(context: Context?, intent: Intent?) {
-                        if (intent?.action == Intent.ACTION_BATTERY_CHANGED) {
-                            engineScope.launch {
-                                runCatching { sampleFromIntent(intent) }
-                            }
-                        }
-                    }
-                }
-                val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-                val registered = runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-                    } else {
-                        @Suppress("UnspecifiedRegisterReceiverFlag")
-                        appContext.registerReceiver(receiver, filter)
-                    }
-                    true
-                }.getOrDefault(false)
-                if (registered) {
-                    batteryReceiver = receiver
-                }
-            }
+            foregroundUiActive = true
+            backgroundPollJob?.cancel()
+            backgroundPollJob = null
+            ensureBatteryReceiverRegisteredLocked()
 
             pollingJob?.cancel()
             pollingJob = engineScope.launch {
@@ -612,16 +667,32 @@ class SolBatteryHealthEngine private constructor(context: Context) {
         }
     }
 
-    /** Stops the live polling ticker and unregisters the broadcast receiver cleanly. */
+    /**
+     * Stops high-frequency foreground UI polling when the sheet closes, downgrading seamlessly to
+     * low-power application-scoped background monitoring so charge-limit alerts, >=42°C overheat
+     * protection, and 30-day trend records stay active. Pass `forceStopBackground = true` only for
+     * explicit full teardown/tests.
+     */
     fun stopLivePolling() {
+        stopLivePolling(forceStopBackground = false)
+    }
+
+    fun stopLivePolling(forceStopBackground: Boolean) {
         synchronized(lifecycleLock) {
+            foregroundUiActive = false
             pollingJob?.cancel()
             pollingJob = null
-            batteryReceiver?.let { receiver ->
-                runCatching { appContext.unregisterReceiver(receiver) }
-                batteryReceiver = null
+            if (forceStopBackground) {
+                backgroundPollJob?.cancel()
+                backgroundPollJob = null
+                batteryReceiver?.let { receiver ->
+                    runCatching { appContext.unregisterReceiver(receiver) }
+                    batteryReceiver = null
+                }
+                return
             }
         }
+        ensureBackgroundMonitoring()
     }
 
     /**
@@ -648,12 +719,14 @@ class SolBatteryHealthEngine private constructor(context: Context) {
             }
         }
         runCatching { sampleNow() }
+        ensureBackgroundMonitoring()
     }
 
     /** Toggles the battery overheat protection alert (>= 42.0°C). */
     fun setOverheatAlertEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(K_OVERHEAT_ALERT, enabled).apply()
         runCatching { sampleNow() }
+        ensureBackgroundMonitoring()
     }
 
     /**
@@ -988,6 +1061,32 @@ class SolBatteryHealthEngine private constructor(context: Context) {
         return 0
     }
 
+    private fun readSysfsCurrentMa(isCharging: Boolean): Int? {
+        val sysfsPaths = arrayOf(
+            "/sys/class/power_supply/battery/current_now",
+            "/sys/class/power_supply/bms/current_now",
+            "/sys/class/power_supply/max170xx_battery/current_now",
+        )
+        for (path in sysfsPaths) {
+            val raw = readSysfsInt(path) ?: continue
+            if (raw != 0) return normalizeCurrentMa(raw, isCharging)
+        }
+        return null
+    }
+
+    private fun readSysfsAverageCurrentMa(isCharging: Boolean): Int? {
+        val sysfsPaths = arrayOf(
+            "/sys/class/power_supply/battery/current_avg",
+            "/sys/class/power_supply/bms/current_avg",
+            "/sys/class/power_supply/max170xx_battery/current_avg",
+        )
+        for (path in sysfsPaths) {
+            val raw = readSysfsInt(path) ?: continue
+            if (raw != 0) return normalizeCurrentMa(raw, isCharging)
+        }
+        return null
+    }
+
     private fun readSysfsInt(path: String): Int? = runCatching {
         val file = File(path)
         if (!file.exists() || !file.canRead()) return null
@@ -1266,6 +1365,7 @@ class SolBatteryHealthEngine private constructor(context: Context) {
         private const val OVERHEAT_THRESHOLD_C = 42.0f
         private const val OVERHEAT_RESET_C = 39.5f
         private const val OVERHEAT_COOLDOWN_MS = 15L * 60_000L
+        private const val BACKGROUND_ALERT_POLL_INTERVAL_MS = 60_000L
 
         private const val ALERT_CHANNEL_ID = "sol_battery_health_care_v1"
         private const val NOTIF_ID_CHARGE_LIMIT = 95101
@@ -1283,16 +1383,34 @@ class SolBatteryHealthEngine private constructor(context: Context) {
         }
 
         /**
-         * Normalizes raw Android [BatteryManager.BATTERY_PROPERTY_CURRENT_NOW] /
-         * [BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE] readings across OEMs:
+         * Strictly converts Android framework [BatteryManager.BATTERY_PROPERTY_CURRENT_NOW] /
+         * [BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE] readings from microamps (µA) to signed
+         * milliamps (mA): positive (`+mA`) when charging, negative (`-mA`) when discharging.
+         * Never misinterprets sub-25,000 µA trickle readings as milliamps.
+         */
+        internal fun normalizeBatteryManagerCurrentMaPrecise(rawMicroAmps: Int, isCharging: Boolean): Double {
+            if (rawMicroAmps == Int.MIN_VALUE || rawMicroAmps == 0) return 0.0
+            val magnitudeMa = abs(rawMicroAmps.toDouble()) / 1_000.0
+            if (magnitudeMa == 0.0) return 0.0
+            return if (isCharging) magnitudeMa else -magnitudeMa
+        }
+
+        internal fun normalizeBatteryManagerCurrentMa(rawMicroAmps: Int, isCharging: Boolean): Int {
+            return normalizeBatteryManagerCurrentMaPrecise(rawMicroAmps, isCharging).roundToInt()
+        }
+
+        /**
+         * Normalizes raw `/sys/class/power_supply` sysfs current readings where legacy OEM kernels
+         * may expose either µA or mA (framework [BatteryManager] properties use
+         * [normalizeBatteryManagerCurrentMa] directly instead):
          * - Handles unsupported [Int.MIN_VALUE] safely without overflow.
-         * - Converts µA to mA when `abs(raw) > 25_000`, otherwise preserves mA directly.
+         * - Converts µA to mA when `abs(raw) > 15_000`, otherwise preserves mA directly.
          * - Enforces consistent sign convention: positive (`+mA`) when charging, negative (`-mA`) when discharging.
          */
         internal fun normalizeCurrentMa(rawProperty: Int, isCharging: Boolean): Int {
             if (rawProperty == Int.MIN_VALUE || rawProperty == 0) return 0
             val absRaw = abs(rawProperty.toLong())
-            val magnitudeMa = if (absRaw > 25_000L) (absRaw / 1_000L).toInt() else absRaw.toInt()
+            val magnitudeMa = if (absRaw > 15_000L) (absRaw / 1_000L).toInt() else absRaw.toInt()
             if (magnitudeMa == 0) return 0
             return if (isCharging) magnitudeMa else -magnitudeMa
         }

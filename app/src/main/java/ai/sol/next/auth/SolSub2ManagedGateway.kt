@@ -41,9 +41,9 @@ data class Sub2ManagedState(
     val activeModel: String = "",
     val availableModels: List<String> = emptyList(),
     val quotaLabel: String = "",
-    val planName: String = "Sol Sub2 聚合网关",
+    val planName: String = "Sol 聚合网关",
     val syncing: Boolean = false,
-    val statusNote: String = "已预置 Sub2API 聚合网关架构 · 本地就绪（暂不自动连接后端服务，可随时手动接入）",
+    val statusNote: String = "聚合网关架构已就绪 · 本地待命（暂不自动连接后端服务，可随时手动接入）",
 )
 
 /**
@@ -90,7 +90,7 @@ class SolSub2ManagedGateway(
                         baseUrl = savedUrl,
                         activeModel = savedModel,
                         quotaLabel = savedQuota,
-                        statusNote = "已绑定 Sub2API 网关：$savedUrl",
+                        statusNote = "已绑定聚合网关：$savedUrl",
                     )
                 }
             }
@@ -103,7 +103,7 @@ class SolSub2ManagedGateway(
             _state.update {
                 it.copy(
                     syncing = false,
-                    statusNote = if (it.provisioned) "已绑定 Sub2API：${it.baseUrl}" else "Sub2API 聚合网关已内置就绪 · 暂未连接后端服务",
+                    statusNote = if (it.provisioned) "已绑定聚合网关：${it.baseUrl}" else "聚合网关已就绪 · 暂未连接后端服务",
                 )
             }
             return@withContext false
@@ -127,7 +127,7 @@ class SolSub2ManagedGateway(
             _state.update {
                 it.copy(
                     syncing = false,
-                    statusNote = if (it.provisioned) "已连接 Sub2API：${it.baseUrl}" else "Sub2API 聚合网关已内置就绪 · 支持接入官方/自建 Sub2 服务",
+                    statusNote = if (it.provisioned) "已连接聚合网关：${it.baseUrl}" else "聚合网关已就绪 · 支持接入官方或自建服务",
                 )
             }
             return@withContext false
@@ -170,9 +170,9 @@ class SolSub2ManagedGateway(
         val normUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
         val cleanKey = apiKey.trim()
         if (normUrl.isBlank() || cleanKey.length < 6) {
-            return@withContext Result.failure(IllegalArgumentException("请输入有效的 Sub2API 服务器地址与 API Key"))
+            return@withContext Result.failure(IllegalArgumentException("请输入有效的聚合网关服务器地址与 API Key"))
         }
-        _state.update { it.copy(syncing = true, statusNote = "正在同步 Sub2API 模型目录与额度…") }
+        _state.update { it.copy(syncing = true, statusNote = "正在同步聚合网关模型目录与额度…") }
         val discovered = knownModels.ifEmpty {
             runCatching {
                 SolProviderGateway.fetchGatewayModels(normUrl, cleanKey, SolProviderGateway.PROTO_SUB2API).models
@@ -227,10 +227,10 @@ class SolSub2ManagedGateway(
             baseUrl = normUrl,
             activeModel = chosenModel,
             availableModels = discovered.take(30),
-            quotaLabel = billing.ifBlank { if (discovered.isNotEmpty()) "已发现 ${discovered.size} 个模型" else "已连接 Sub2API" },
+            quotaLabel = billing.ifBlank { if (discovered.isNotEmpty()) "已发现 ${discovered.size} 个模型" else "已连接聚合网关" },
             planName = cleanName,
             syncing = false,
-            statusNote = "✓ Sub2API 网关已就绪（模型：$chosenModel）",
+            statusNote = "✓ 聚合网关已就绪（模型：$chosenModel）",
         )
         _state.value = next
         Result.success(next)

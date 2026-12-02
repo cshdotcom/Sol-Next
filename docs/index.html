@@ -1,624 +1,1288 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+<!doctype html>
+<html lang="en" data-theme="light">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sol Next — 它替你点，你只需点头 · Android 手机智能体 v0.2.0 | 重阳 (Chongyang)</title>
-  <meta name="description" content="Sol Next（SolNext / Sol-Next）是重阳（Chongyang）打造的 Android 10–16 主力机手机智能体：说一句话，它在后台安静办事，不占用你的屏幕；付款与敏感操作前一定等你确认。v0.2.0 比 v0.1.0 未加速实录快 3.5 倍，可在后台连续数月推进长期任务，ARM64 仅 41.6 MB，零内置密钥、零广告、零追踪。" />
-  <meta name="keywords" content="Sol Next, SolNext, solnext, Sol-Next, sol-next, 手机智能体, 手机AI智能体, 智能App, AI手机助手, 安卓AI智能体, Android AI Agent, Mobile AI Agent, Phone AI Agent, 重阳, Chongyang, v0.2.0, Privacy First, BYOK, Ollama, MCP Server" />
-  <meta name="author" content="重阳 (Chongyang)" />
-  <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1,max-snippet:-1" />
-  <meta name="theme-color" content="#FFF8EC" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#0E0F26" media="(prefers-color-scheme: dark)" />
-  <link rel="canonical" href="https://chongyangzhang92-hub.github.io/Sol-Next/" />
-  <link rel="icon" type="image/png" sizes="32x32" href="media/v020/sol-next-3d-fox-favicon-32.png" />
-  <link rel="apple-touch-icon" href="media/v020/sol-next-3d-fox-icon-512.png" />
-  <link rel="alternate" type="application/atom+xml" title="Sol Next Releases" href="https://chongyangzhang92-hub.github.io/Sol-Next/feed.xml" />
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://chongyangzhang92-hub.github.io/Sol-Next/llms.txt" />
-  <link rel="alternate" type="application/json" title="AI Facts JSON" href="https://chongyangzhang92-hub.github.io/Sol-Next/ai-facts.json" />
-  <link rel="alternate" hreflang="zh-Hans" href="https://chongyangzhang92-hub.github.io/Sol-Next/" />
-  <link rel="alternate" hreflang="en" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/README.en.md" />
-  <link rel="alternate" hreflang="zh-Hant" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.zh-TW.md" />
-  <link rel="alternate" hreflang="ja" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ja.md" />
-  <link rel="alternate" hreflang="ko" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ko.md" />
-  <link rel="alternate" hreflang="es" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.es.md" />
-  <link rel="alternate" hreflang="pt" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.pt.md" />
-  <link rel="alternate" hreflang="de" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.de.md" />
-  <link rel="alternate" hreflang="fr" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.fr.md" />
-  <link rel="alternate" hreflang="hi" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.hi.md" />
-  <link rel="alternate" hreflang="id" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.id.md" />
-  <link rel="alternate" hreflang="vi" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.vi.md" />
-  <link rel="alternate" hreflang="ru" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ru.md" />
-  <link rel="alternate" hreflang="ar" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ar.md" />
-  <link rel="alternate" hreflang="x-default" href="https://chongyangzhang92-hub.github.io/Sol-Next/" />
-  <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Sol Next · Chongyang (重阳)" />
-  <meta property="og:title" content="Sol Next — It does the tapping. You just say yes." />
-  <meta property="og:description" content="The daily-driver Android AI agent. Works quietly in the background, stops for your OK before payments, privacy first, bring your own model key. v0.2.0 · Android 10–16 · 41.6 MB." />
-  <meta property="og:url" content="https://chongyangzhang92-hub.github.io/Sol-Next/" />
-  <meta property="og:image" content="https://chongyangzhang92-hub.github.io/Sol-Next/media/brand/sol-next-banner-light.png" />
-  <meta property="og:video" content="https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4" />
-  <meta property="og:video:type" content="video/mp4" />
-  <meta property="og:locale" content="zh_CN" />
-  <meta property="og:locale:alternate" content="zh_TW" />
-  <meta property="og:locale:alternate" content="en_US" />
-  <meta property="og:locale:alternate" content="ja_JP" />
-  <meta property="og:locale:alternate" content="ko_KR" />
-  <meta property="og:locale:alternate" content="de_DE" />
-  <meta property="og:locale:alternate" content="fr_FR" />
-  <meta property="og:locale:alternate" content="es_ES" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Sol Next — It does the tapping. You just say yes." />
-  <meta name="twitter:description" content="The daily-driver Android AI agent. Background work, your OK before payments, zero ads, zero tracking, zero built-in keys. v0.2.0." />
-  <meta name="twitter:image" content="https://chongyangzhang92-hub.github.io/Sol-Next/media/brand/sol-next-banner-light.png" />
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "Person",
-        "@id": "https://chongyangzhang92-hub.github.io/Sol-Next/#author",
-        "name": "Chongyang",
-        "alternateName": "重阳",
-        "email": "mailto:chongyangzhang92@gmail.com",
-        "jobTitle": "Independent Systems Researcher & Developer",
-        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/",
-        "sameAs": [
-          "https://github.com/chongyangzhang92-hub",
-          "https://dev.to/chongyang",
-          "https://chongyang-sol.hashnode.dev",
-          "https://velog.io/@chongyang",
-          "https://hackmd.io/@chongyang"
-        ]
-      },
-      {
-        "@type": "SoftwareApplication",
-        "@id": "https://chongyangzhang92-hub.github.io/Sol-Next/#software",
-        "name": "Sol Next",
-        "alternateName": ["SolNext", "solnext", "Sol-Next", "sol-next", "Sol_Next", "Sol Next 手机智能体", "SolNext 智能 App", "Sol-Next Android AI Agent", "Sol Next Mobile AI Agent"],
-        "softwareVersion": "0.2.0",
-        "applicationCategory": ["ProductivityApplication", "UtilitiesApplication"],
-        "operatingSystem": "Android 10, Android 11, Android 12, Android 13, Android 14, Android 15, Android 16",
-        "license": "https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE",
-        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/",
-        "codeRepository": "https://github.com/chongyangzhang92-hub/Sol-Next",
-        "downloadUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0",
-        "fileSize": "41.6 MB",
-        "screenshot": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v020/sol-next-v020-showcase-banner.png",
-        "author": { "@id": "https://chongyangzhang92-hub.github.io/Sol-Next/#author" },
-        "description": "Sol Next (SolNext / Sol-Next) v0.2.0 is a daily-driver Android 10-16 AI agent and smart app (手机智能体 / 智能 App). Say what you need and it operates real apps quietly in the background without taking over your screen, pausing for your confirmation before payments or sensitive actions. It runs 3.5x faster than its unaccelerated 26.2s v0.1.0 Taobao demo, can keep long-running goals going in the background for months, ships as a 41.6 MB ARM64 APK, and has zero embedded keys, zero ads, and zero tracking.",
-        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
-      },
-      {
-        "@type": "VideoObject",
-        "name": "Sol Next Live On-Device Demo: Unaccelerated 26.2s 20-Step Taobao Run (Recorded on v0.1.0; v0.2.0 Is 3.5x Faster)",
-        "description": "Unaccelerated real-device recording made on v0.1.0: Sol Next completes 20 cross-app shopping and negotiation steps in 26.2 seconds in the background, pausing twice for human confirmation. v0.2.0 is 3.5x faster and can keep long-running goals going in the background for months.",
-        "thumbnailUrl": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo-poster.png",
-        "contentUrl": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4",
-        "uploadDate": "2026-11-28T00:00:00+08:00",
-        "duration": "PT27S",
-        "author": { "@id": "https://chongyangzhang92-hub.github.io/Sol-Next/#author" }
-      },
-      {
-        "@type": "FAQPage",
-        "mainEntity": [
-          {
-            "@type": "Question",
-            "name": "什么是 Sol Next（SolNext / Sol-Next）？",
-            "acceptedAnswer": { "@type": "Answer", "text": "Sol Next 是重阳（Chongyang）打造的 Android 10–16 主力机手机智能体与智能 App。说一句话，它就在后台替你操作手机上的真实 App，不占用你的屏幕；付款、下单与敏感操作前一定停下来等你确认，并可在后台连续数月推进长期任务。" }
-          },
-          {
-            "@type": "Question",
-            "name": "Sol Next 如何保护隐私？",
-            "acceptedAnswer": { "@type": "Answer", "text": "日常工具在本机运行，个人数据不上传第三方服务器；零内置 API Key、零广告 SDK、零行为追踪，使用你自己的模型密钥或本地 Ollama；悬浮窗、灵动岛与各项权限均可单独关闭；源代码公开，接受隐私与安全审计。" }
-          },
-          {
-            "@type": "Question",
-            "name": "What is Sol Next (SolNext / Sol-Next)?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Sol Next v0.2.0 is a daily-driver Android 10–16 AI agent by Chongyang (重阳). It works quietly in the background without taking over your screen, stops for your OK before payments or sensitive actions, runs 3.5x faster than its unaccelerated 26.2s v0.1.0 demo, and ships as a 41.6 MB ARM64 APK with zero ads, zero tracking, and zero embedded keys." }
-          }
-        ]
-      }
-    ]
-  }
-  </script>
-  <script>
-    (function(){try{var t=localStorage.getItem('sol-theme');if(t!=='light'&&t!=='dark'){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.setAttribute('data-theme',t)}catch(e){}})();
-  </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&family=Instrument+Sans:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'" />
-  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&family=Instrument+Sans:wght@400;500;600;700&display=swap" /></noscript>
-  <style>
-    :root{
-      --display:"Bricolage Grotesque","Avenir Next","Helvetica Neue","PingFang SC","Noto Sans SC",system-ui,sans-serif;
-      --text:"Instrument Sans",-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC","Noto Sans SC",sans-serif;
-      --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-      --ease:cubic-bezier(.22,1,.36,1);
-      --red:#FF4B33; --sun:#FFC83D; --blue:#2B4BFF; --pink:#FF9BBD;
-      --paper:#FFF8EC; --card:#FFFFFF; --ink:#17141F; --ink-2:#5F5B6C; --ink-3:#8E8A9B;
-      --line:rgba(23,20,31,.11); --soft:rgba(23,20,31,.045); --solid:#17141F; --on-solid:#FFF8EC;
-      --shadow:0 30px 60px -30px rgba(40,30,70,.35);
-      color-scheme:light;
-    }
-    html[data-theme="dark"]{
-      --paper:#0E0F26; --card:#191A3A; --ink:#F8F3E9; --ink-2:rgba(248,243,233,.72); --ink-3:rgba(248,243,233,.5);
-      --line:rgba(248,243,233,.13); --soft:rgba(248,243,233,.06); --solid:#F8F3E9; --on-solid:#17141F;
-      --shadow:0 30px 60px -30px rgba(0,0,0,.7);
-      color-scheme:dark;
-    }
-    @media (prefers-color-scheme:dark){html:not([data-theme]){--paper:#0E0F26;--card:#191A3A;--ink:#F8F3E9;--ink-2:rgba(248,243,233,.72);--ink-3:rgba(248,243,233,.5);--line:rgba(248,243,233,.13);--soft:rgba(248,243,233,.06);--solid:#F8F3E9;--on-solid:#17141F;color-scheme:dark}}
-    *{box-sizing:border-box}
-    html{scroll-behavior:smooth}
-    body{overflow-x:hidden;margin:0;background:var(--paper);color:var(--ink);font:16px/1.7 var(--text);-webkit-font-smoothing:antialiased;transition:background .6s var(--ease),color .6s var(--ease)}
-    img,video{max-width:100%;display:block}
-    a{color:inherit}
-    ::selection{background:var(--sun);color:#17141F}
-    :focus-visible{outline:2px solid var(--blue);outline-offset:3px;border-radius:6px}
-    .hero>*,.chead>*,.demo>*,.privacy>*,.gallery>*,.portals>*,.fgrid>*{min-width:0}
-    .wrap{max-width:1180px;margin:0 auto;padding:0 clamp(20px,4vw,40px)}
-    .eyebrow{font:600 12px/1 var(--text);letter-spacing:.16em;text-transform:uppercase;color:var(--ink-2);display:flex;align-items:center;gap:10px}
-    .eyebrow::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--red)}
-    .muted{color:var(--ink-2)}
-    .small{font-size:13.5px}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sol Next v0.3.0 · Pocket Productivity Agent for Android</title>
+<meta name="description" id="metaDesc" content="Sol Next v0.3.0 is a pocket productivity agent for Android 10–17. Four private 1080p virtual phones, any-game co-pilot, and fast cross-app tasks — on your device, with no cloud phone rent.">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf7f5">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0a0f">
+<link rel="canonical" href="https://chongyangzhang92-hub.github.io/Sol-Next/">
+<link rel="icon" sizes="32x32" href="media/v030/sol-next-pink-favicon-32.png">
+<link rel="icon" sizes="16x16" href="media/v030/sol-next-pink-favicon-16.png">
+<link rel="apple-touch-icon" href="media/v030/sol-next-pink-icon-192.png">
+<link rel="alternate" type="application/json" title="Edition facts" href="ai-facts.json">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sol Next">
+<meta property="og:title" content="Sol Next v0.3.0 · Pocket Productivity Agent">
+<meta property="og:description" content="Four virtual phones in one hand. Any-game co-pilot, fast cross-app tasks, and your main screen stays yours.">
+<meta property="og:url" content="https://chongyangzhang92-hub.github.io/Sol-Next/">
+<meta property="og:image" content="https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/hero-v030-light.png">
+<meta name="twitter:card" content="summary_large_image">
+<script>
+(() => {
+  const q = new URLSearchParams(location.search);
+  let theme = q.get('theme');
+  try { theme = theme || localStorage.getItem('sol-theme'); } catch {}
+  document.documentElement.dataset.theme = ['dark','light'].includes(theme)
+    ? theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.classList.add('js');
+})();
+</script>
+<style>
+:root{
+  color-scheme:light;
+  --paper:#faf7f5;
+  --paper-2:#f3ebe7;
+  --card:rgba(255,253,251,.62);
+  --glass:rgba(250,247,245,.72);
+  --ink:#1b1216;
+  --muted:#746267;
+  --faint:#9c8a8f;
+  --line:rgba(27,18,22,.11);
+  --line-strong:rgba(27,18,22,.2);
+  --accent:#c83766;
+  --accent-2:#ff7ca8;
+  --accent-ink:#fff8fa;
+  --glow:rgba(200,55,102,.13);
+  --wash:rgba(200,55,102,.055);
+  --shadow:0 30px 70px -30px rgba(52,16,32,.35);
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Songti SC","Source Han Serif SC",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --paper:#0d0a0f;
+  --paper-2:#151018;
+  --card:rgba(30,23,33,.55);
+  --glass:rgba(13,10,15,.7);
+  --ink:#f8eef1;
+  --muted:#b7a1a9;
+  --faint:#8d7880;
+  --line:rgba(255,255,255,.1);
+  --line-strong:rgba(255,255,255,.2);
+  --accent:#ff7ca8;
+  --accent-2:#ff9fbe;
+  --accent-ink:#2b0d19;
+  --glow:rgba(255,124,168,.14);
+  --wash:rgba(255,124,168,.06);
+  --shadow:0 40px 90px -40px rgba(0,0,0,.9);
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:86px}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16.5px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden;transition:background .4s ease,color .4s ease}
+body::before{content:"";position:fixed;inset:-10% -10% auto -10%;height:90vh;z-index:-1;pointer-events:none;background:radial-gradient(1000px 560px at 78% -8%,var(--glow),transparent 65%),radial-gradient(820px 520px at 0% 12%,var(--wash),transparent 60%)}
+:is(h1,h2,h3,h4,p,figure,blockquote,dl,dd,ul){margin:0}
+img{display:block;max-width:100%;height:auto}
+a{color:var(--accent);text-underline-offset:.22em;text-decoration-thickness:1px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+summary{font:inherit;cursor:pointer}
+a,button,summary{-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:6px}
+[hidden]{display:none!important}
+::selection{background:var(--accent);color:var(--accent-ink)}
+.wrap{width:min(1180px,calc(100% - 56px));margin-inline:auto}
+.skip{position:absolute;left:14px;top:-90px;z-index:99;background:var(--paper);border:1px solid var(--line);padding:10px 18px;border-radius:10px}
+.skip:focus{top:10px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.icon{width:18px;height:18px;flex:none}
+.icon.sm{width:15px;height:15px}
+.icon.lg{width:28px;height:28px}
 
-    /* top bar */
-    .top{position:sticky;top:0;z-index:50;backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3);background:color-mix(in srgb,var(--paper) 78%,transparent);border-bottom:1px solid var(--line)}
-    .top .wrap{display:flex;align-items:center;justify-content:space-between;gap:20px;height:62px}
-    .logo{display:inline-flex;align-items:center;gap:10px;font:700 20px/1 var(--display);letter-spacing:-.03em;text-decoration:none}
-    .logo img{width:28px;height:28px}
-    .nav{display:flex;gap:26px;font-size:14px;font-weight:500}
-    .nav a{text-decoration:none;color:var(--ink-2);transition:color .2s}
-    .nav a:hover{color:var(--ink)}
-    .theme{display:inline-flex;padding:3px;border-radius:999px;background:var(--soft);border:1px solid var(--line)}
-    .theme button{font:600 12.5px/1 var(--text);color:var(--ink-2);background:none;border:0;padding:7px 12px;border-radius:999px;cursor:pointer;transition:background .3s,color .3s}
-    .theme button[aria-pressed="true"]{background:var(--solid);color:var(--on-solid)}
-    @media (max-width:860px){.nav{display:none}}
-    @media (max-width:420px){.theme button{padding:7px 9px}}
+/* ---------- header ---------- */
+.top{position:sticky;top:0;z-index:40;border-bottom:1px solid transparent;background:transparent;transition:background .35s,border-color .35s}
+.top.stuck{background:var(--glass);border-bottom-color:var(--line);backdrop-filter:saturate(1.6) blur(18px);-webkit-backdrop-filter:saturate(1.6) blur(18px)}
+.nav{display:flex;align-items:center;gap:26px;min-height:68px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:750;font-size:1.12rem;letter-spacing:-.035em}
+.brand img{width:32px;height:32px;border-radius:9px;box-shadow:0 4px 14px -4px rgba(200,55,102,.6)}
+.links{display:flex;align-items:center;gap:clamp(14px,1.9vw,28px);margin-left:auto}
+.links a{color:var(--muted);text-decoration:none;font-size:.86rem;font-weight:600;letter-spacing:.002em;white-space:nowrap;transition:color .2s}
+.links a:hover,.links a:focus-visible{color:var(--ink)}
+.links a[aria-current="page"]{color:var(--accent)}
+.tools{display:flex;align-items:center;gap:2px}
+.tool{min-width:40px;min-height:40px;display:grid;place-items:center;padding:0 10px;border-radius:999px;font-size:.84rem;font-weight:650;color:var(--muted);transition:background .2s,color .2s}
+.tool:hover{background:var(--paper-2);color:var(--ink)}
+html[data-theme="light"] .i-sun{display:none}
+html[data-theme="dark"] .i-moon{display:none}
+.menu-only{display:none}
 
-    /* hero */
-    .hero{display:grid;grid-template-columns:1fr;gap:56px;align-items:center;padding:clamp(56px,9vw,120px) 0 clamp(64px,8vw,110px)}
-    @media (min-width:980px){.hero{grid-template-columns:1.15fr .85fr}}
-    h1,h2,h3{font-family:var(--display);font-weight:700;letter-spacing:-.035em;margin:0}
-    h1{font-size:clamp(46px,7.4vw,92px);line-height:1.02;margin:26px 0 30px}
-    h1 .l{display:block;white-space:nowrap}
-    h1 .u{position:relative;white-space:nowrap}
-    h1 .u::after{content:"";position:absolute;left:2%;right:2%;bottom:-.08em;height:.09em;border-radius:99px;background:var(--red);transform:rotate(-1.2deg)}
-    .lede{font-size:clamp(17px,1.6vw,20px);line-height:1.75;color:var(--ink-2);max-width:34em;margin:0 0 36px}
-    .cta{display:flex;flex-wrap:wrap;gap:12px}
-    .btn{display:inline-flex;align-items:center;gap:10px;padding:14px 22px;border-radius:999px;font:600 15px/1 var(--text);text-decoration:none;border:1.5px solid var(--line);transition:transform .25s var(--ease),background .25s}
-    .btn:hover{transform:translateY(-2px)}
-    .btn-solid{background:var(--solid);color:var(--on-solid);border-color:var(--solid)}
-    .btn-red{color:var(--red);border-color:var(--red)}
-    .btn-red:hover{background:var(--red);color:#FFF8EC}
-    .meta{margin-top:28px;font:500 12.5px/1.6 var(--mono);color:var(--ink-3);letter-spacing:.02em}
+/* ---------- typography / bits ---------- */
+.eyebrow{display:inline-flex;align-items:center;gap:10px;font-size:.73rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
+.eyebrow::before{content:"";width:22px;height:1px;background:currentColor;opacity:.6}
+.h2{font-size:clamp(2rem,4.4vw,3.45rem);line-height:1.06;letter-spacing:-.038em;font-weight:760;text-wrap:balance}
+.h2 em{font-family:var(--serif);font-style:italic;font-weight:500;color:var(--accent);letter-spacing:-.02em}
+.lede{color:var(--muted);font-size:clamp(1rem,1.35vw,1.12rem);line-height:1.7;max-width:62ch}
+.section{padding:clamp(70px,9vw,124px) 0}
+.head{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,.85fr);gap:clamp(24px,5vw,72px);align-items:end;margin-bottom:clamp(34px,5vw,60px)}
+.head .lede{padding-bottom:.4rem}
+.kicker{display:flex;align-items:center;gap:12px;margin-bottom:18px;font-size:.74rem;font-weight:650;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
+.kicker b{color:var(--accent);font-weight:750}
 
-    .art{position:relative;aspect-ratio:1/1;max-width:460px;width:100%;margin:0 auto}
-    .art .disc{position:absolute;border-radius:50%}
-    .art .d1{width:58%;height:58%;right:-2%;top:2%;background:var(--sun)}
-    .art .d2{width:34%;height:34%;left:0;bottom:6%;background:var(--pink)}
-    .art .d3{width:5%;height:5%;left:14%;top:12%;background:var(--blue)}
-    .art .mark{position:absolute;inset:16%;width:68%;height:68%;border-radius:23%;box-shadow:var(--shadow);animation:rise 1.4s var(--ease) both}
-    .art .line{position:absolute;left:-6%;right:-6%;bottom:9%;height:2px;border-radius:2px;background:var(--blue)}
-    @keyframes rise{from{opacity:0;transform:translateY(24px) scale(.96)}to{opacity:1;transform:none}}
-    @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:.78rem 1.18rem;border-radius:999px;border:1px solid var(--line-strong);color:var(--ink);text-decoration:none;font-size:.9rem;font-weight:650;letter-spacing:-.005em;transition:transform .2s,border-color .2s,background .2s,box-shadow .2s;white-space:nowrap}
+.btn:hover{transform:translateY(-1px);border-color:var(--accent);box-shadow:0 12px 28px -18px rgba(200,55,102,.6)}
+.btn.primary{background:linear-gradient(180deg,var(--accent),color-mix(in srgb,var(--accent) 84%,#2a0814));border-color:transparent;color:var(--accent-ink);box-shadow:0 14px 34px -14px rgba(200,55,102,.65)}
+.btn.primary:hover{box-shadow:0 18px 40px -14px rgba(200,55,102,.75)}
+.btn.ghost{background:transparent}
+.btn .sub{opacity:.62;font-weight:550;font-size:.78rem;padding-left:8px;border-left:1px solid currentColor;margin-left:2px}
+.chip{display:inline-flex;align-items:center;gap:7px;padding:.34rem .7rem;border:1px solid var(--line);border-radius:999px;background:var(--card);font-size:.76rem;font-weight:600;color:var(--muted);text-decoration:none}
+.chip:hover{border-color:var(--accent);color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 
-    /* chapters */
-    section.chapter{padding:clamp(72px,10vw,140px) 0;border-top:1px solid var(--line)}
-    .chead{display:grid;grid-template-columns:1fr;gap:20px 56px;margin-bottom:clamp(40px,5vw,64px)}
-    @media (min-width:900px){.chead{grid-template-columns:auto 1fr;align-items:end}}
-    .num{font:800 clamp(88px,13vw,180px)/.8 var(--display);letter-spacing:-.06em;color:transparent;-webkit-text-stroke:1.5px var(--ink)}
-    h2{font-size:clamp(36px,5.4vw,68px);line-height:1.02;margin:16px 0 18px}
-    .chead p{max-width:36em;margin:0;color:var(--ink-2);font-size:17px}
+/* ---------- hero ---------- */
+.hero{padding:clamp(42px,5.5vw,76px) 0 clamp(30px,4vw,52px)}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1.04fr) minmax(0,.96fr);gap:clamp(30px,4vw,64px);align-items:center}
+.pill{display:inline-flex;align-items:center;gap:9px;padding:.42rem .85rem;border:1px solid var(--line);border-radius:999px;font-size:.78rem;font-weight:600;color:var(--muted);background:var(--card)}
+.pill .pulse{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 0 var(--accent);animation:pulse 2.6s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 45%,transparent)}60%{box-shadow:0 0 0 9px transparent}100%{box-shadow:0 0 0 0 transparent}}
+h1{font-size:clamp(2.9rem,6.2vw,5.4rem);line-height:.98;letter-spacing:-.052em;font-weight:780;margin:22px 0 0;text-wrap:balance}
+h1 em{display:block;font-family:var(--serif);font-style:italic;font-weight:500;letter-spacing:-.03em;color:var(--accent);font-size:.92em;line-height:1.04;margin-top:.06em}
+.hero p.lede{margin-top:24px;max-width:46ch}
+.cta-row{display:flex;flex-wrap:wrap;gap:10px;margin-top:28px}
+.status{margin-top:18px;display:flex;flex-wrap:wrap;gap:6px 20px;font-size:.8rem;color:var(--faint)}
+.status span{display:inline-flex;align-items:center;gap:7px}
+.status .icon{color:var(--accent);width:14px;height:14px}
+.watch{margin-top:26px;display:inline-flex;align-items:center;gap:10px;font-size:.9rem;font-weight:650;color:var(--ink);text-decoration:none}
+.watch .ring{width:34px;height:34px;border:1px solid var(--line-strong);border-radius:50%;display:grid;place-items:center;transition:border-color .2s,transform .2s}
+.watch:hover .ring{border-color:var(--accent);transform:scale(1.06)}
+.watch .ring svg{width:13px;height:13px;fill:var(--accent);stroke:none;margin-left:1px}
 
-    .versus{display:grid;grid-template-columns:1fr;gap:18px}
-    @media (min-width:860px){.versus{grid-template-columns:1fr 1fr}}
-    .vs-col{padding:clamp(26px,3.2vw,38px);border-radius:24px;border:1px solid var(--line);background:var(--soft)}
-    .vs-col.pro{background:var(--card);border-color:var(--red);box-shadow:var(--shadow)}
-    .vs-tag{display:inline-flex;align-items:center;gap:8px;font:600 12px/1 var(--text);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3);margin-bottom:14px}
-    .vs-col.pro .vs-tag{color:var(--red)}
-    .vs-col.pro .vs-tag::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--red)}
-    .vs-col h3{font-size:clamp(24px,2.8vw,32px);line-height:1.12;margin-bottom:20px}
-    .vs-list{list-style:none;margin:0;padding:0}
-    .vs-list li{padding:16px 0;border-top:1px solid var(--line);font-size:15px;color:var(--ink-2);line-height:1.7}
-    .vs-list strong{display:block;font:700 16px/1.3 var(--display);color:var(--ink);margin-bottom:4px}
-    .vs-col:not(.pro) .vs-list strong{color:var(--ink-2)}
+.stage{position:relative;min-height:clamp(420px,44vw,560px);display:grid;place-items:center;perspective:1400px}
+.halo{position:absolute;width:78%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,var(--glow),transparent 68%);filter:blur(18px)}
+.device{position:absolute;width:clamp(178px,19vw,232px);aspect-ratio:640/1422;border-radius:2.5rem;overflow:hidden;border:1px solid rgba(255,255,255,.16);background:#07060a;box-shadow:var(--shadow);transition:transform .6s cubic-bezier(.2,.8,.2,1)}
+.device::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);pointer-events:none}
+.device img{width:100%;height:100%;object-fit:cover}
+.device.one{transform:translate3d(calc(-16% + var(--mx,0)*1px),calc(-4% + var(--my,0)*1px),0) rotate(-8deg);z-index:1}
+.device.two{transform:translate3d(calc(17% + var(--mx,0)*-1px),calc(4% + var(--my,0)*-1px),0) rotate(5deg);z-index:2;animation:float 9s ease-in-out infinite}
+@keyframes float{0%,100%{margin-top:0}50%{margin-top:-12px}}
+.float-card{position:absolute;z-index:3;display:flex;align-items:center;gap:10px;padding:.62rem .86rem;border-radius:14px;background:var(--glass);border:1px solid var(--line);box-shadow:0 18px 40px -20px rgba(0,0,0,.5);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);font-size:.75rem;line-height:1.25;animation:drift 8s ease-in-out infinite}
+.float-card strong{display:block;font-size:.78rem;font-weight:700;letter-spacing:-.01em}
+.float-card small{color:var(--muted);font-size:.7rem}
+.float-card .led{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none}
+.float-card.a{top:9%;right:0}
+.float-card.b{bottom:8%;left:0;animation-delay:-4s}
+@keyframes drift{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
+.stage-note{position:absolute;bottom:-2px;left:50%;transform:translateX(-50%);font-size:.72rem;color:var(--faint);white-space:nowrap}
 
-    .gallery{display:grid;grid-template-columns:1fr;gap:clamp(18px,2.4vw,28px)}
-    @media (min-width:760px){.gallery{grid-template-columns:1fr 1fr}}
-    .shot{margin:0}
-    .shot a{display:block;border-radius:18px;overflow:hidden;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow);transition:transform .5s var(--ease)}
-    .shot a:hover{transform:translateY(-4px)}
-    .shot figcaption{display:flex;gap:12px;align-items:baseline;margin-top:14px;font-size:14px;color:var(--ink-2)}
-    .shot figcaption b{font:700 15px/1 var(--display);color:var(--ink);letter-spacing:-.01em}
+.metrics{border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-top:clamp(26px,4vw,44px)}
+.metrics dl{display:grid;grid-template-columns:repeat(4,1fr)}
+.metrics div{padding:26px 8px;text-align:center;border-left:1px solid var(--line)}
+.metrics div:first-child{border-left:0}
+.metrics dt{font-size:clamp(1.5rem,2.6vw,2.1rem);font-weight:760;letter-spacing:-.04em;line-height:1}
+.metrics dt span{color:var(--accent)}
+.metrics dd{margin-top:7px;font-size:.78rem;color:var(--muted)}
 
-    .portals{display:grid;grid-template-columns:1fr;gap:16px;margin-top:clamp(40px,5vw,60px)}
-    @media (min-width:760px){.portals{grid-template-columns:1fr 1fr}}
-    .portal{padding:26px 28px;border-radius:20px;background:var(--card);border:1px solid var(--line)}
-    .portal h3{font-size:22px;margin-bottom:6px}
-    .portal .links{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
-    .jumps{margin-top:22px;font-size:14px;color:var(--ink-2)}
-    .jumps a{margin-right:18px;text-decoration:none;border-bottom:1px solid var(--line)}
-    .jumps a:hover{border-color:var(--ink)}
+/* ---------- scenes ---------- */
+.scenes{display:grid;grid-template-columns:minmax(0,.36fr) minmax(0,1fr);gap:clamp(22px,3.5vw,46px);align-items:start}
+.scene-list{display:flex;flex-direction:column;gap:6px;position:sticky;top:92px}
+.scene-btn{display:grid;grid-template-columns:auto 1fr;gap:13px;align-items:center;text-align:left;padding:15px 16px;border-radius:15px;border:1px solid transparent;color:var(--ink);transition:background .22s,border-color .22s}
+.scene-btn .no{font-family:var(--mono);font-size:.7rem;color:var(--faint);padding-top:3px}
+.scene-btn b{display:block;font-size:.95rem;font-weight:680;letter-spacing:-.015em}
+.scene-btn small{display:block;color:var(--faint);font-size:.76rem;margin-top:2px}
+.scene-btn:hover{background:var(--card)}
+.scene-btn[aria-selected="true"]{background:var(--card);border-color:var(--line-strong);box-shadow:0 16px 40px -30px rgba(0,0,0,.6)}
+.scene-btn[aria-selected="true"] .no,.scene-btn[aria-selected="true"] b{color:var(--accent)}
+.scene-stage{border:1px solid var(--line);border-radius:26px;padding:clamp(14px,2vw,24px);background:linear-gradient(180deg,var(--card),transparent 70%);min-height:100%}
+.stage-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:2px 4px 16px;flex-wrap:wrap}
+.stage-head h3{font-size:1.05rem;font-weight:720;letter-spacing:-.02em}
+.stage-head p{font-size:.78rem;color:var(--faint)}
+.screens{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.vp{position:relative;display:flex;flex-direction:column;min-height:208px;padding:13px 12px 11px;border-radius:17px;border:1px solid var(--line);background:var(--paper);overflow:hidden;animation:rise .45s cubic-bezier(.2,.8,.2,1) both}
+.vp:nth-child(2){animation-delay:.05s}.vp:nth-child(3){animation-delay:.1s}.vp:nth-child(4){animation-delay:.15s}.vp:nth-child(5){animation-delay:.2s}
+@keyframes rise{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
+.vp.main{background:linear-gradient(165deg,color-mix(in srgb,var(--accent) 13%,var(--paper)),var(--paper) 68%);border-color:color-mix(in srgb,var(--accent) 34%,var(--line));grid-row:span 1}
+.vp-top{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:.6rem;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);font-weight:700}
+.vp-top em{font-style:normal;color:var(--accent);font-size:.58rem;letter-spacing:.06em}
+.vp-glyph{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;margin:16px 0 10px;background:var(--wash);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 18%,transparent)}
+.vp-glyph svg{width:17px;height:17px}
+.vp b{font-size:.8rem;line-height:1.32;font-weight:690;letter-spacing:-.01em}
+.vp p{margin-top:5px;font-size:.68rem;line-height:1.45;color:var(--muted)}
+.vp-foot{margin-top:auto;padding-top:10px;display:flex;align-items:center;gap:5px;font-size:.6rem;font-weight:650;color:var(--faint)}
+.vp-foot i{width:5px;height:5px;border-radius:50%;background:currentColor;font-style:normal}
+.vp-foot.run{color:var(--accent)}
+.vp-foot.done{color:#3f8f6b}
+html[data-theme="dark"] .vp-foot.done{color:#6fd3a3}
+.vp-foot.queue{color:var(--faint)}
 
-    .demo{display:grid;grid-template-columns:1fr;gap:clamp(32px,5vw,72px);align-items:center}
-    @media (min-width:860px){.demo{grid-template-columns:minmax(260px,340px) 1fr}}
-    .phone{border-radius:34px;padding:10px;background:#17141F;box-shadow:var(--shadow);max-width:340px;margin:0 auto}
-    .phone video{width:100%;border-radius:26px;background:#000}
-    .demo h3{font-size:clamp(30px,4vw,48px);line-height:1.05;margin-bottom:22px}
-    .quote{font:500 19px/1.6 var(--display);letter-spacing:-.01em;margin:0 0 18px;padding-left:18px;border-left:3px solid var(--red)}
-    .note{margin-top:22px;padding:16px 18px;border-radius:14px;background:var(--soft);font-size:14.5px;color:var(--ink-2)}
-    .note strong{color:var(--ink)}
-    .mirrors{margin-top:16px;font-size:13.5px;color:var(--ink-3)}
-    .mirrors a{color:var(--ink-2)}
+/* ---------- compare ---------- */
+.tabs{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:24px}
+.tab{padding:.5rem .9rem;border-radius:999px;border:1px solid var(--line);font-size:.79rem;font-weight:640;color:var(--muted);background:transparent;transition:.2s}
+.tab:hover{border-color:var(--line-strong);color:var(--ink)}
+.tab[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.cmp-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:22px;background:var(--card)}
+.cmp{border-collapse:collapse;width:100%;min-width:760px}
+.cmp th,.cmp td{padding:15px 16px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);border-left:1px solid var(--line)}
+.cmp tr:last-child td{border-bottom:0}
+.cmp th:first-child,.cmp td:first-child{border-left:0}
+.cmp thead th{font-size:.76rem;font-weight:700;letter-spacing:.02em;color:var(--muted);background:color-mix(in srgb,var(--paper-2) 70%,transparent);position:sticky;top:0}
+.cmp thead th.sol{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--paper));font-size:.8rem}
+.cmp tbody th{font-size:.79rem;font-weight:650;color:var(--ink);width:132px;white-space:nowrap}
+.cmp td{font-size:.78rem;line-height:1.45;color:var(--muted)}
+.cmp td.sol{background:color-mix(in srgb,var(--accent) 5%,transparent);color:var(--ink);font-weight:560}
+.cmp td .mark{display:flex;gap:7px;align-items:flex-start}
+.cmp td .mark svg{width:13px;height:13px;margin-top:3px;flex:none;color:var(--accent)}
+.cmp td.lose .mark svg{color:var(--faint);opacity:.7}
+.cmp-note{margin-top:14px;font-size:.78rem;color:var(--faint);display:flex;gap:8px;align-items:center}
+.cmp-note b{color:var(--accent);font-weight:650}
 
-    .banner{margin:clamp(56px,7vw,96px) 0 0;border-radius:22px;overflow:hidden;border:1px solid var(--line)}
-    .strip{display:flex;gap:18px;overflow-x:auto;scroll-snap-type:x mandatory;padding:28px 2px 12px;scrollbar-width:thin}
-    .strip figure{flex:0 0 190px;margin:0;scroll-snap-align:start}
-    .strip img{border-radius:16px;border:1px solid var(--line);width:190px;height:auto}
-    .strip figcaption{margin-top:10px;font-size:13px;color:var(--ink-2)}
+/* ---------- pillars ---------- */
+.pillars{display:grid;grid-template-columns:1fr 1fr;gap:clamp(16px,2.4vw,28px)}
+.pillar{position:relative;overflow:hidden;border-radius:28px;border:1px solid var(--line);background:var(--card);display:flex;flex-direction:column}
+.pillar-media{position:relative;aspect-ratio:16/10;overflow:hidden;border-bottom:1px solid var(--line)}
+.pillar-media img{width:100%;height:100%;object-fit:cover;object-position:center top;transition:transform .9s cubic-bezier(.2,.8,.2,1)}
+.pillar:hover .pillar-media img{transform:scale(1.035)}
+.pillar-body{padding:clamp(20px,2.6vw,32px)}
+.pillar-body h3{font-size:clamp(1.3rem,2vw,1.7rem);letter-spacing:-.03em;font-weight:740;line-height:1.15}
+.pillar-body h3 em{font-family:var(--serif);font-style:italic;font-weight:500;color:var(--accent)}
+.pillar-body p{margin-top:11px;font-size:.92rem;color:var(--muted);line-height:1.62}
+.ticks{margin-top:16px;display:grid;gap:8px;font-size:.82rem}
+.ticks li{list-style:none;display:flex;gap:9px;align-items:flex-start}
+.ticks svg{width:14px;height:14px;color:var(--accent);margin-top:3px}
+.badge-abs{position:absolute;top:14px;left:14px;padding:.3rem .62rem;border-radius:999px;background:var(--glass);border:1px solid var(--line);font-size:.68rem;font-weight:650;backdrop-filter:blur(10px)}
 
-    .values{display:grid;grid-template-columns:1fr;gap:0;border-top:1px solid var(--line)}
-    @media (min-width:760px){.values{grid-template-columns:repeat(3,1fr)}}
-    .value{padding:30px 26px 34px 0;border-bottom:1px solid var(--line)}
-    .value span{font:600 12px/1 var(--mono);color:var(--red)}
-    .value h3{font-size:24px;margin:14px 0 10px}
-    .value p{margin:0;color:var(--ink-2);font-size:15px}
+/* ---------- proof ---------- */
+.proof{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,.65fr);gap:clamp(16px,2.4vw,26px);align-items:stretch}
+.video-card{border:1px solid var(--line);border-radius:24px;overflow:hidden;background:#07060a;position:relative}
+.video-card video{width:100%;display:block;aspect-ratio:720/1280;max-height:560px;object-fit:contain;background:#07060a}
+.gif-card{border:1px solid var(--line);border-radius:24px;padding:18px;background:var(--card);display:flex;flex-direction:column;gap:14px}
+.gif-frame{border-radius:16px;overflow:hidden;border:1px solid var(--line);background:#0b0810;flex:1;display:grid;place-items:center}
+.gif-frame img{width:100%;max-height:420px;object-fit:contain}
+.gif-card h3{font-size:1.02rem;font-weight:700;letter-spacing:-.02em}
+.gif-card p{font-size:.82rem;color:var(--muted);line-height:1.55}
+.proof-caption{margin-top:14px;font-size:.78rem;color:var(--faint);display:flex;flex-wrap:wrap;gap:6px 18px}
+.proof-caption b{color:var(--ink);font-weight:650}
 
-    .privacy{display:grid;grid-template-columns:1fr;gap:40px 72px}
-    @media (min-width:900px){.privacy{grid-template-columns:1fr 1fr}}
-    .statement{font:700 clamp(30px,4vw,50px)/1.12 var(--display);letter-spacing:-.035em;margin:0}
-    .plist{list-style:none;margin:0;padding:0}
-    .plist li{padding:16px 0;border-bottom:1px solid var(--line);color:var(--ink-2)}
-    .plist strong{color:var(--ink);margin-right:8px}
+/* ---------- gallery ---------- */
+.gal-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:22px;flex-wrap:wrap}
+.gal-ctrl{display:flex;gap:6px}
+.arrow{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;color:var(--ink);transition:.2s}
+.arrow:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+.arrow:disabled{opacity:.32;cursor:default}
+.rail{display:grid;grid-auto-flow:column;grid-auto-columns:clamp(180px,22vw,236px);gap:14px;overflow-x:auto;padding:4px 4px 16px;scroll-snap-type:x mandatory;scrollbar-width:thin}
+.rail figure{margin:0;scroll-snap-align:start}
+.shot{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:18px;overflow:hidden;background:#08060b;position:relative;text-align:left}
+.shot img{width:100%;aspect-ratio:640/1422;object-fit:cover;object-position:top;transition:transform .6s cubic-bezier(.2,.8,.2,1)}
+.shot:hover img{transform:scale(1.03)}
+.shot .cap{position:absolute;left:0;right:0;bottom:0;padding:26px 12px 11px;background:linear-gradient(transparent,rgba(6,4,8,.86));color:#fff;font-size:.72rem;line-height:1.3;font-weight:600}
+.rail figcaption{margin-top:9px;font-size:.74rem;color:var(--faint);line-height:1.4}
+.triptych{display:grid;gap:16px;margin-top:26px}
+.wide{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:22px;overflow:hidden;position:relative;background:#08060b}
+.wide img{width:100%;aspect-ratio:1600/920;object-fit:cover;transition:transform .7s cubic-bezier(.2,.8,.2,1)}
+.wide:hover img{transform:scale(1.015)}
+.wide span{position:absolute;left:16px;bottom:14px;padding:.4rem .8rem;border-radius:999px;background:rgba(8,5,10,.55);border:1px solid rgba(255,255,255,.18);color:#fff;font-size:.74rem;font-weight:600;backdrop-filter:blur(10px)}
+.covers{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:26px}
+.cover{display:block;padding:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#08060b}
+.cover img{aspect-ratio:2400/1013;object-fit:cover;width:100%}
+.cover small{display:block;padding:8px 10px;font-size:.68rem;color:var(--faint);border-top:1px solid var(--line);background:var(--paper);text-align:left}
 
-    table.dl{width:100%;border-collapse:collapse;font-size:15px}
-    table.dl th{font:600 12px/1 var(--text);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);text-align:left;padding:0 16px 14px 0;border-bottom:1.5px solid var(--ink)}
-    table.dl td{padding:22px 16px 22px 0;border-bottom:1px solid var(--line);vertical-align:middle}
-    table.dl td.pkg{font:700 22px/1 var(--display);letter-spacing:-.02em}
-    table.dl td .btn{padding:10px 16px;font-size:14px;margin:4px 6px 4px 0}
-    @media (max-width:700px){table.dl thead{display:none}table.dl td{display:block;padding:6px 0;border:0}table.dl tr{display:block;padding:18px 0;border-bottom:1px solid var(--line)}}
-    details{margin-top:18px;border-top:1px solid var(--line)}
-    details summary{cursor:pointer;padding:18px 0;font:600 16px/1 var(--display);list-style:none;display:flex;justify-content:space-between}
-    details summary::-webkit-details-marker{display:none}
-    details summary::after{content:"+";font-weight:400;transition:transform .3s var(--ease)}
-    details[open] summary::after{transform:rotate(45deg)}
-    details .inner{padding:0 0 22px}
-    .mirror-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-    .mirror-grid a{display:block;padding:12px 14px;border-radius:12px;background:var(--soft);text-decoration:none;font-size:14px}
-    .mirror-grid a small{display:block;color:var(--ink-3);font-size:12px}
-    pre{margin:0;padding:20px 22px;border-radius:14px;background:var(--soft);overflow-x:auto;font:12.5px/1.75 var(--mono)}
-    .tip{margin-top:36px;padding:22px 24px;border-radius:18px;border:1px dashed var(--line);font-size:15px;color:var(--ink-2)}
-    .tip code,.tip strong{color:var(--ink)}
+/* ---------- ecosystem ---------- */
+.eco{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:24px;overflow:hidden}
+.eco article{background:var(--paper);padding:22px 20px;min-height:150px;transition:background .25s;position:relative}
+.eco article:hover{background:var(--paper-2)}
+.eco svg{width:22px;height:22px;color:var(--accent);margin-bottom:24px}
+.eco h3{font-size:.9rem;font-weight:690;letter-spacing:-.015em;line-height:1.3}
+.eco p{margin-top:6px;font-size:.76rem;color:var(--muted);line-height:1.5}
 
-    .paper{position:relative;overflow:hidden;border-radius:28px;padding:clamp(36px,6vw,72px);background:#0E0F26;color:#F8F3E9}
-    html[data-theme="dark"] .paper{background:#FFF8EC;color:#17141F}
-    .paper::after{content:"";position:absolute;width:300px;height:300px;right:-80px;top:-80px;border-radius:50%;background:var(--sun);opacity:.9}
-    .paper > *{position:relative;z-index:1}
-    .paper h2{max-width:13em}
-    .paper p{max-width:38em;opacity:.8}
-    .paper .btn-solid{background:#F8F3E9;color:#17141F;border-color:#F8F3E9}
-    html[data-theme="dark"] .paper .btn-solid{background:#17141F;color:#F8F3E9;border-color:#17141F}
+/* ---------- principles / grants ---------- */
+.principles{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:clamp(24px,4vw,56px);align-items:start}
+.pr-list{display:grid;gap:0;margin-top:8px}
+.pr{border-top:1px solid var(--line);padding:22px 0;display:grid;grid-template-columns:auto 1fr;gap:16px}
+.pr:last-child{border-bottom:1px solid var(--line)}
+.pr .no{font-family:var(--mono);font-size:.72rem;color:var(--accent);padding-top:3px}
+.pr h3{font-size:1rem;font-weight:690;letter-spacing:-.015em}
+.pr p{margin-top:5px;font-size:.85rem;color:var(--muted);line-height:1.6;max-width:52ch}
+.grant-card{border-radius:26px;border:1px solid color-mix(in srgb,var(--accent) 26%,var(--line));padding:clamp(24px,3vw,36px);background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 9%,var(--card)),var(--card) 60%);position:relative;overflow:hidden}
+.grant-card::after{content:"";position:absolute;width:260px;height:260px;right:-90px;top:-90px;border-radius:50%;background:radial-gradient(circle,var(--glow),transparent 70%)}
+.grant-card .eyebrow{margin-bottom:16px}
+.grant-card h3{font-size:clamp(1.5rem,2.4vw,2rem);letter-spacing:-.035em;line-height:1.12;font-weight:750}
+.grant-card h3 em{font-family:var(--serif);font-style:italic;color:var(--accent);font-weight:500}
+.grant-card p{margin-top:13px;font-size:.9rem;color:var(--muted);line-height:1.62}
+.email-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px;align-items:center}
+.email{font-family:var(--mono);font-size:.82rem;padding:.66rem .9rem;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);text-decoration:none}
+.grant-note{margin-top:18px;font-size:.72rem;color:var(--faint);display:flex;align-items:center;gap:7px}
 
-    footer{padding:72px 0 56px;border-top:1px solid var(--line);font-size:13.5px;color:var(--ink-2)}
-    .fgrid{display:grid;grid-template-columns:1fr;gap:36px}
-    @media (min-width:860px){.fgrid{grid-template-columns:1.4fr 1fr 1fr}}
-    footer h4{margin:0 0 14px;font:600 12px/1 var(--text);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
-    footer ul{list-style:none;margin:0;padding:0}
-    footer li{margin:7px 0}
-    footer a{text-decoration:none}
-    footer a:hover{text-decoration:underline}
-    .colophon{margin-top:48px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;color:var(--ink-3);font-size:12.5px}
-  </style>
+/* ---------- download ---------- */
+.dl{border:1px solid var(--line-strong);border-radius:32px;overflow:hidden;background:linear-gradient(170deg,var(--paper-2),var(--paper) 55%);box-shadow:var(--shadow);position:relative}
+.dl::before{content:"";position:absolute;inset:0 0 auto;height:1px;background:linear-gradient(90deg,transparent,var(--accent-2),transparent);opacity:.7}
+.dl-grid{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:clamp(24px,4vw,56px);padding:clamp(28px,4.4vw,56px)}
+.dl h2{font-size:clamp(2rem,3.6vw,3rem);line-height:1.03;letter-spacing:-.04em;font-weight:770}
+.dl h2 em{font-family:var(--serif);font-style:italic;color:var(--accent);font-weight:500}
+.dl-meta{margin-top:20px;display:flex;flex-wrap:wrap;gap:7px}
+.dl-actions{display:flex;flex-direction:column;gap:10px}
+.dl-btn{display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;padding:15px 18px;border-radius:15px;border:1px solid var(--line);background:var(--paper);text-decoration:none;color:var(--ink);transition:.2s}
+.dl-btn:hover{border-color:var(--accent);transform:translateY(-1px)}
+.dl-btn.primary{background:linear-gradient(180deg,var(--accent),color-mix(in srgb,var(--accent) 84%,#2a0814));border-color:transparent;color:var(--accent-ink);box-shadow:0 16px 36px -18px rgba(200,55,102,.7)}
+.dl-btn .l{display:flex;align-items:center;gap:12px;font-weight:680;font-size:.92rem}
+.dl-btn .r{font-size:.78rem;opacity:.72;font-family:var(--mono)}
+.dl-btn small{display:block;font-weight:500;font-size:.68rem;opacity:.65;letter-spacing:.01em;margin-top:1px}
+.dl-btn .r{white-space:nowrap}
+.mirror{margin-top:10px;font-size:.76rem;color:var(--faint);display:flex;gap:8px;align-items:flex-start}
+.ota{margin-top:20px;padding:14px 16px;border-left:2px solid var(--accent);background:var(--wash);border-radius:0 12px 12px 0;font-size:.8rem;color:var(--muted)}
+.ota b{color:var(--ink);font-weight:650}
+.shas{margin-top:18px;border-top:1px solid var(--line);padding-top:4px}
+.sha-row{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}
+.sha-row:last-child{border-bottom:0}
+.sha-row span{font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:var(--faint);width:112px;flex:none}
+.sha-row code{font-family:var(--mono);font-size:.66rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.sha-row button{flex:none;width:32px;height:32px;border-radius:8px;border:1px solid var(--line);display:grid;place-items:center;color:var(--muted);transition:.2s}
+.sha-row button:hover{color:var(--accent);border-color:var(--accent)}
+.ver{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.72rem;color:var(--faint);margin-top:20px}
+.ver b{color:var(--ink);font-weight:650}
+
+/* ---------- footer ---------- */
+.footer{border-top:1px solid var(--line);margin-top:clamp(60px,8vw,100px);padding:clamp(42px,6vw,64px) 0 34px;background:linear-gradient(180deg,transparent,var(--wash))}
+.foot-grid{display:grid;grid-template-columns:minmax(0,1.3fr) repeat(3,minmax(0,.7fr));gap:clamp(24px,4vw,48px)}
+.foot-brand p{margin-top:14px;font-size:.82rem;color:var(--muted);max-width:34ch;line-height:1.6}
+.foot-brand .brand{margin-bottom:2px}
+.foot-col h4{font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);font-weight:700;margin-bottom:14px}
+.foot-col a{display:block;font-size:.83rem;color:var(--muted);text-decoration:none;padding:4px 0}
+.foot-col a:hover{color:var(--accent)}
+.foot-bottom{margin-top:44px;padding-top:20px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-between;font-size:.72rem;color:var(--faint)}
+.foot-bottom a{color:var(--faint)}
+
+/* ---------- dialogs ---------- */
+dialog{border:0;padding:0;color:var(--ink);background:var(--paper)}
+dialog::backdrop{background:rgba(8,5,9,.5);backdrop-filter:blur(8px)}
+.drawer{position:fixed;inset:0 0 0 auto;margin:0;width:min(468px,100%);height:100dvh;max-height:100dvh;border-left:1px solid var(--line);padding:0;overflow:auto;transform:translateX(101%);transition:transform .38s cubic-bezier(.2,.8,.2,1),overlay .38s allow-discrete,display .38s allow-discrete}
+.drawer[open]{transform:none}
+@starting-style{.drawer[open]{transform:translateX(101%)}}
+.drawer.left{inset:0 auto 0 0;border-left:0;border-right:1px solid var(--line);transform:translateX(-101%)}
+.drawer.left[open]{transform:none}
+@starting-style{.drawer.left[open]{transform:translateX(-101%)}}
+.dr-top{display:flex;align-items:center;justify-content:space-between;padding:20px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--paper);z-index:2}
+.dr-top b{font-size:.95rem;letter-spacing:-.01em}
+.x{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center}
+.x:hover{border-color:var(--accent);color:var(--accent)}
+.dr-body{padding:22px}
+.dr-lede{font-size:.82rem;color:var(--muted);margin-bottom:18px;line-height:1.55}
+.lang-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.lang-grid a,.lang-grid button{text-align:left;padding:11px 12px;border-radius:10px;font-size:.85rem;color:var(--ink);text-decoration:none;border:1px solid transparent;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.lang-grid a:hover,.lang-grid button:hover{background:var(--card);border-color:var(--line)}
+.lang-grid button[aria-pressed="true"]{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,var(--line));background:var(--wash)}
+.lang-grid small{font-size:.66rem;color:var(--faint)}
+.dr-note{margin-top:20px;padding-top:16px;border-top:1px solid var(--line);font-size:.72rem;color:var(--faint);line-height:1.5}
+.menu-links{display:grid;gap:2px}
+.menu-links a{padding:14px 10px;border-radius:10px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;text-decoration:none;color:var(--ink);font-weight:600;font-size:.95rem}
+.menu-links a:hover{color:var(--accent)}
+.menu-links a span{font-family:var(--mono);font-size:.68rem;color:var(--faint)}
+.menu-tools{display:flex;gap:8px;margin-top:18px;flex-wrap:wrap}
+
+.lightbox{width:min(1040px,94vw);max-height:94dvh;border-radius:22px;overflow:hidden;background:var(--paper);border:1px solid var(--line)}
+.lb-top{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.lb-top p{font-size:.84rem;font-weight:640;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-stage{position:relative;background:#08060b;display:grid;place-items:center;min-height:200px}
+.lb-stage img{max-width:100%;max-height:72dvh;object-fit:contain;display:block}
+.lb-nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);color:#fff;display:grid;place-items:center;backdrop-filter:blur(8px)}
+.lb-nav:hover{background:rgba(255,255,255,.2)}
+.lb-nav.prev{left:14px}.lb-nav.next{right:14px}
+.lb-foot{padding:12px 18px;display:flex;justify-content:space-between;gap:14px;font-size:.76rem;color:var(--faint);flex-wrap:wrap}
+.lb-foot a{color:var(--accent)}
+
+.toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:80;background:var(--ink);color:var(--paper);padding:11px 18px;border-radius:999px;font-size:.8rem;font-weight:600;opacity:0;pointer-events:none;transition:.3s}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* reveal */
+.js .reveal{opacity:0;transform:translateY(22px);transition:opacity .8s cubic-bezier(.2,.8,.2,1),transform .8s cubic-bezier(.2,.8,.2,1)}
+.js .reveal.in{opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+  .js .reveal{opacity:1;transform:none}
+}
+
+/* ---------- responsive ---------- */
+@media (max-width:1080px){
+  .links a:nth-child(5){display:none}
+  .eco{grid-template-columns:repeat(3,1fr)}
+}
+@media (max-width:940px){
+  .links,.tools .lang-inline{display:none}
+  .menu-only{display:grid}
+  .hero-grid{grid-template-columns:1fr;gap:24px}
+  .hero{padding-bottom:20px}
+  .stage{min-height:clamp(430px,86vw,520px);order:2}
+  .hero-copy{order:1}
+  .head{grid-template-columns:1fr;align-items:start;gap:18px}
+  .scenes{grid-template-columns:1fr}
+  .scene-list{position:static;flex-direction:row;overflow-x:auto;padding-bottom:6px;gap:6px}
+  .scene-btn{flex:none;min-width:210px;grid-template-columns:1fr;gap:3px;padding:12px 14px}
+  .scene-btn .no{display:none}
+  .scene-btn small{display:none}
+  .screens{grid-template-columns:repeat(3,1fr)}
+  .vp.main{grid-column:span 3;min-height:150px}
+  .pillars{grid-template-columns:1fr}
+  .proof{grid-template-columns:1fr}
+  .video-card video{aspect-ratio:auto;max-height:70vh}
+  .gif-frame img{max-height:520px}
+  .covers{grid-template-columns:repeat(2,1fr)}
+  .principles{grid-template-columns:1fr}
+  .dl-grid{grid-template-columns:1fr}
+  .foot-grid{grid-template-columns:1fr 1fr}
+  .metrics dl{grid-template-columns:repeat(2,1fr)}
+  .metrics div:nth-child(3){border-left:0;border-top:1px solid var(--line)}
+  .metrics div:nth-child(4){border-top:1px solid var(--line)}
+}
+@media (max-width:620px){
+  .wrap{width:calc(100% - 36px)}
+  .nav{min-height:60px;gap:12px}
+  .brand{font-size:1.02rem}
+  .brand img{width:29px;height:29px}
+  h1{font-size:clamp(2.55rem,10.5vw,3.4rem)}
+  .hero .lede{font-size:.95rem}
+  .btn{padding:.72rem 1rem;font-size:.84rem}
+  .btn .sub{display:none}
+  .float-card.a{right:-4px;top:4%}
+  .float-card.b{left:-4px;bottom:2%}
+  .device{width:clamp(160px,44vw,196px)}
+  .stage-note{display:none}
+  .screens{grid-template-columns:repeat(2,1fr)}
+  .vp.main{grid-column:span 2}
+  .stage-head p{display:none}
+  .eco{grid-template-columns:repeat(2,1fr)}
+  .eco article{min-height:132px;padding:18px 16px}
+  .eco svg{margin-bottom:18px}
+  .foot-grid{grid-template-columns:1fr;gap:26px}
+  .sha-row span{width:92px;font-size:.62rem}
+  .lang-grid{grid-template-columns:1fr}
+  .gal-ctrl{display:none}
+  .cmp{min-width:640px}
+  .lb-foot{font-size:.7rem}
+}
+</style>
 </head>
 <body>
-  <header class="top">
-    <div class="wrap">
-      <a class="logo" href="./"><img src="media/v020/sol-next-3d-fox-icon-512.png" alt="Sol Next" width="30" height="30" />Sol Next</a>
-      <nav class="nav" aria-label="主导航">
-        <a href="#why">生产力</a>
-        <a href="#next">下一代</a>
-        <a href="#release">v0.2.0</a>
-        <a href="#privacy">隐私</a>
-        <a href="#download">下载</a>
-        <a href="paper.html">论文</a>
+<a class="skip" href="#main"><span data-zh="跳至正文">Skip to content</span></a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 18v3h16v-3"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 14.4A8.7 8.7 0 0 1 9.6 3.5a8.7 8.7 0 1 0 11 10.9Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2m0-14-2 2M7 17l-2 2"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor"><path d="m8 5 11 7-11 7z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12.5 5 5L20 6.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M15 5.5A2.5 2.5 0 0 0 12.5 3H6a2 2 0 0 0-2 2v7.5A2.5 2.5 0 0 0 6.5 15"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m10 6 6 6-6 6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4.4 3 7.4 7 9 4-1.6 7-4.6 7-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5M3 17l9 5 9-5"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M11 18.5h2"/></symbol>
+  <symbol id="i-gamepad" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 8h10a5 5 0 0 1 4.6 7l-1 2.2a2.6 2.6 0 0 1-4.3.7L14.5 16h-5l-1.8 1.9a2.6 2.6 0 0 1-4.3-.7l-1-2.2A5 5 0 0 1 7 8Z"/><path d="M8.5 11v3M7 12.5h3M15.5 11.5h.01M17.5 13.5h.01"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3z"/><path d="M8 9h8M8 13h5"/></symbol>
+  <symbol id="i-cart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h2l2.5 12h10L20 7H6"/><circle cx="9" cy="20" r="1.4"/><circle cx="17" cy="20" r="1.4"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/></symbol>
+  <symbol id="i-call" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 1.5a12 12 0 0 0 6 6L15 13l5 2v3a2 2 0 0 1-2.2 2A17 17 0 0 1 3 5.2 2 2 0 0 1 5 3Z"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.4"/><path d="m4 7 8 6 8-6"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M9 20.5h6M12 16.5v4"/></symbol>
+  <symbol id="i-headphones" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4.5" height="6" rx="2"/><rect x="16.5" y="14" width="4.5" height="6" rx="2"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8m7.2 7.2 2.8 2.8m0-12.8-2.8 2.8m-7.2 7.2-2.8 2.8"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v17H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/></symbol>
+  <symbol id="i-car" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 11 1.8-4.5A2 2 0 0 1 8.6 5h6.8a2 2 0 0 1 1.8 1.5L19 11"/><rect x="3" y="11" width="18" height="6" rx="2"/><path d="M7 17v2M17 17v2M7.5 14h.01M16.5 14h.01"/></symbol>
+  <symbol id="i-tools" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 0 5 5L21 10l-2-6-4.5 2.5Z"/><path d="m13 11-8.5 8.5a2.1 2.1 0 0 0 3 3L16 14"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3-5.8 3 1.1-6.5L3.6 9.8l6.5-.9z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m21 3-9.5 9.5M21 3l-6.5 18-4-8-8-4z"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13 13 20a2 2 0 0 1-2.8 0l-6-6A2 2 0 0 1 3.6 12.6V5.2A2 2 0 0 1 5.6 3.2h7.4a2 2 0 0 1 1.4.6l5.6 5.6a2 2 0 0 1 0 2.8z"/><circle cx="8" cy="8" r="1.2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-img" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.4"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></symbol>
+</svg>
+
+<header class="top" id="top">
+  <nav class="nav wrap" aria-label="Primary navigation" data-zh-label="主导航">
+    <a class="brand" href="index.html"><img src="media/v030/sol-next-pink-logo-512.png" width="32" height="32" alt="">Sol Next</a>
+    <div class="links">
+      <a href="#compare"><span data-zh="对比">Compare</span></a>
+      <a href="#games"><span data-zh="游戏与任务">Games &amp; Tasks</span></a>
+      <a href="#demos"><span data-zh="实机演示">Demos</span></a>
+      <a href="press.html"><span data-zh="媒体资料">Press Kit</span></a>
+      <a href="creator.html"><span data-zh="创作者">Creator</span></a>
+      <a href="#download"><span data-zh="下载">Download</span></a>
+    </div>
+    <div class="tools">
+      <button class="tool lang-inline" type="button" id="langBtn" lang="zh-CN" aria-label="切换至简体中文">中文</button>
+      <button class="tool" type="button" id="themeBtn" aria-label="Use dark theme">
+        <svg class="icon i-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+        <svg class="icon i-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+      </button>
+      <button class="tool menu-only" type="button" id="menuBtn" aria-label="Open menu" data-zh-label="打开菜单">
+        <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+      </button>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+  <!-- HERO -->
+  <section class="hero wrap" aria-labelledby="heroTitle">
+    <div class="hero-grid">
+      <div class="hero-copy">
+        <span class="pill"><span class="pulse"></span><span data-zh="Sol Next v0.3.0 · Android 10–17">Sol Next v0.3.0 · Android 10–17</span></span>
+        <h1 id="heroTitle"><span data-zh="口袋里的生产力智能体。">Pocket Productivity Agent.</span><em data-zh="四部虚拟手机，主屏留给你。">Four virtual phones in one hand.</em></h1>
+        <p class="lede" data-zh="你的手机多出四双安静的手。游戏继续挂着，跨应用的事它替你办完，而你的主屏始终属于你——全部在本机运行，不租一台云手机。">Your phone quietly grows four extra hands. Games keep running, errands get finished across apps, and your own screen stays yours — all on your device, with no cloud phone to rent.</p>
+        <div class="cta-row">
+          <a class="btn primary" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk">
+            <svg class="icon" aria-hidden="true"><use href="#i-dl"/></svg><span data-zh="下载 ARM64">Download ARM64</span><span class="sub">82.3 MB</span>
+          </a>
+          <a class="btn" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk"><span data-zh="通用包">Universal</span><span class="sub">142.9 MB</span></a>
+          <a class="btn ghost" href="#download"><span data-zh="下载与校验">Downloads &amp; checksums</span></a>
+        </div>
+        <p class="status">
+          <span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-zh="无需账号，直接安装">No account, install directly</span></span>
+          <span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-zh="支持 v0.2.0 应用内 OTA">In-app OTA from v0.2.0</span></span>
+        </p>
+        <a class="watch" href="#demos"><span class="ring"><svg aria-hidden="true"><use href="#i-play"/></svg></span><span data-zh="看一段 26.2 秒真机任务">Watch a 26.2-second real task</span></a>
+      </div>
+      <div class="stage" aria-hidden="true">
+        <div class="halo"></div>
+        <div class="device one"><img src="media/v030/a17-game-landscape-pip.png" width="640" height="1422" alt="Android 17 game picture-in-picture capture" data-zh-alt="Android 17 游戏画中画实机截图"></div>
+        <div class="device two"><img src="media/v030/a17-multiscreen-wall.png" width="640" height="1422" alt="Android 17 multi-screen wall capture" data-zh-alt="Android 17 多虚拟屏矩阵墙实机截图"></div>
+        <div class="float-card a"><span class="led"></span><div><strong data-zh="虚拟屏 #2 · 游戏中">Virtual #2 · Gaming</strong><small data-zh="排位赛 · 60 FPS">Ranked match · 60 FPS</small></div></div>
+        <div class="float-card b"><span class="led"></span><div><strong data-zh="你的主屏 · 100% 属于你">Your screen · 100% yours</strong><small data-zh="看视频，不被打断">Watch video, uninterrupted</small></div></div>
+        <span class="stage-note" data-zh="Android 17 实机截图 · 非渲染图">Android 17 live captures · not renders</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="metrics">
+    <dl class="wrap">
+      <div><dt><span>4</span> × 1080p</dt><dd data-zh="独立后台虚拟屏">isolated background screens</dd></div>
+      <div><dt>5<span data-zh=" 指">-finger</span></dt><dd data-zh="同时触控协作">simultaneous touch control</dd></div>
+      <div><dt>460+</dt><dd data-zh="已验证的真实应用">real apps, end to end</dd></div>
+      <div><dt>¥0</dt><dd data-zh="云手机月租">cloud-phone rent</dd></div>
+    </dl>
+  </div>
+
+  <!-- SCENARIOS -->
+  <section class="section wrap" id="scenes" aria-labelledby="scenesTitle">
+    <div class="head reveal">
+      <div>
+        <p class="kicker"><b>01</b><span data-zh="同时发生">Happening at once</span></p>
+        <h2 class="h2" id="scenesTitle"><span data-zh="四部虚拟手机，">Four virtual phones,</span><br><em data-zh="一块主屏。">one main screen.</em></h2>
+      </div>
+      <p class="lede" data-zh="选一个真实场景：左边是你的主屏，右边四部 1080p 虚拟手机各自有条不紊。它们互不打扰，也都不占用你的视线。">Pick a real moment. Your main screen stays free on the left; four isolated 1080p phones carry on to the right — separate, simultaneous, and out of your way.</p>
+    </div>
+    <div class="scenes reveal">
+      <div class="scene-list" role="tablist" aria-label="Scenarios" data-zh-label="场景" id="sceneList"></div>
+      <div class="scene-stage">
+        <div class="stage-head">
+          <h3 id="sceneName" aria-live="polite">Gaming + Chatting</h3>
+          <p data-zh="5 块屏幕 · 同时运行 · 全程本机">5 screens · concurrent · fully on-device</p>
+        </div>
+        <div class="screens" id="sceneScreens"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMPARE -->
+  <section class="section wrap" id="compare" aria-labelledby="compareTitle">
+    <div class="head reveal">
+      <div>
+        <p class="kicker"><b>02</b><span data-zh="为什么别的手感像玩具">Why the others feel like toys</span></p>
+        <h2 class="h2" id="compareTitle"><span data-zh="会聊天，">Talking is easy.</span><br><em data-zh="能办事，才算数。">Doing is the point.</em></h2>
+      </div>
+      <p class="lede" data-zh="聊天机器人能描述步骤，云手机能借你一块远方屏幕。只有 Sol Next 在你自己的手机上，同时执行、同时多开、同时守住隐私。">A chatbot can describe the steps. A rented cloud phone can lend you a distant screen. Only Sol Next executes, multitasks, and keeps the data on the phone in your hand.</p>
+    </div>
+    <div class="reveal">
+      <div class="tabs" id="cmpTabs" role="group" aria-label="Filter by alternative" data-zh-label="按替代方案筛选"></div>
+      <div class="cmp-wrap"><table class="cmp" id="cmpTable"></table></div>
+      <p class="cmp-note"><b data-zh="结论">Verdict</b><span id="cmpNote" data-zh="同样的手机，多出四块屏幕与一双真正会点按的手。">Same phone, four more screens, and a pair of hands that actually taps.</span></p>
+    </div>
+  </section>
+
+  <!-- PILLARS -->
+  <section class="section wrap" id="games" aria-labelledby="gamesTitle">
+    <div class="head reveal">
+      <div>
+        <p class="kicker"><b>03</b><span data-zh="两件最常被要求的事">The two things people ask for</span></p>
+        <h2 class="h2" id="gamesTitle"><span data-zh="游戏照打，">Play on.</span><br><em data-zh="事情照办。">Work gets done.</em></h2>
+      </div>
+      <p class="lede" data-zh="没有技术黑话，只有两个朴素的问题：能不能玩我想玩的游戏？能不能把跨应用的事一次办完？答案都是能。">No jargon — just two plain questions. Can it play the game I actually want? Can it finish the errand that spans five apps? Yes, and yes.</p>
+    </div>
+    <div class="pillars">
+      <article class="pillar reveal">
+        <div class="pillar-media">
+          <span class="badge-abs" data-zh="任意游戏 · 无需白名单">Any title · no allow-list</span>
+          <img src="media/v030/a17-game-landscape-pip.png" width="640" height="1422" alt="Game running in an enlarged picture-in-picture window" data-zh-alt="在放大的画中画窗口里运行的游戏" loading="lazy">
+        </div>
+        <div class="pillar-body">
+          <h3><span data-zh="什么手机游戏都能玩">Plays</span> <em data-zh="任何一款">any</em> <span data-zh="">mobile game</span></h3>
+          <p data-zh="横屏、竖屏、半路旋转，甚至今早刚上线的新游戏。Sol 在放大的画中画上铺开五指摇杆与技能键：你负责操作，它负责肝。自动充值锁把你的钱包挡在门外。">Landscape, portrait, mid-rotation, or a title released this morning. Sol maps a five-finger joystick and skill pad over the enlarged picture-in-picture window — you steer, it grinds. The automatic recharge lock keeps your wallet out of the loop.</p>
+          <ul class="ticks">
+            <li><svg aria-hidden="true"><use href="#i-check"/></svg><span data-zh="任意游戏，无需厂商适配">Any title, no per-game integration</span></li>
+            <li><svg aria-hidden="true"><use href="#i-check"/></svg><span data-zh="放大画中画上的五指摇杆">Five-finger joystick on an enlarged PiP</span></li>
+            <li><svg aria-hidden="true"><use href="#i-check"/></svg><span data-zh="自动充值锁，防误触扣款">Automatic recharge lock</span></li>
+          </ul>
+        </div>
+      </article>
+      <article class="pillar reveal">
+        <div class="pillar-media">
+          <span class="badge-abs" data-zh="460+ 应用 · 实机验证">460+ apps · live-verified</span>
+          <img src="media/v030/05-multi-virtual-screen.png" width="640" height="1422" alt="Multiple virtual screens running real apps" data-zh-alt="多块虚拟屏同时运行真实应用" loading="lazy">
+        </div>
+        <div class="pillar-body">
+          <h3><span data-zh="跨应用的事，">Cross-app errands,</span> <em data-zh="一次办完">finished</em></h3>
+          <p data-zh="覆盖 460 多个应用的真实路径。它自己关弹窗、等广告、核对当前屏幕后才点“完成”，最后停在付款滑杆前等你。">Over 460 apps mapped end to end. It dismisses the pop-up, waits out the ad, checks the live screen before it taps Done, then stops at the payment slide and waits for you.</p>
+          <ul class="ticks">
+            <li><svg aria-hidden="true"><use href="#i-check"/></svg><span data-zh="460+ 应用的真实操作路径">Real paths across 460+ apps</span></li>
+            <li><svg aria-hidden="true"><use href="#i-check"/></svg><span data-zh="完成前核对实时屏幕">Verifies the live screen before finishing</span></li>
+            <li><svg aria-hidden="true"><use href="#i-check"/></svg><span data-zh="付款只由你滑动确认">Payment confirmed only by your slide</span></li>
+          </ul>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- PROOF -->
+  <section class="section wrap" id="demos" aria-labelledby="demosTitle">
+    <div class="head reveal">
+      <div>
+        <p class="kicker"><b>04</b><span data-zh="未经剪辑的证明">Unedited proof</span></p>
+        <h2 class="h2" id="demosTitle"><span data-zh="26.2 秒。">26.2 seconds.</span><br><em data-zh="20 个真实步骤。">20 real steps.</em></h2>
+      </div>
+      <p class="lede" data-zh="一段不加速、不剪辑的真机录屏：从一句话到完成，全部发生在普通 Android 手机上。旁边是 Android 17 的完整操作走查。">One take, no speed-up, no cuts — from a single sentence to a finished task, on an ordinary Android phone. Beside it, the full Android 17 walkthrough.</p>
+    </div>
+    <div class="proof reveal">
+      <figure>
+        <div class="video-card">
+          <video controls preload="metadata" playsinline poster="media/demo/sol-next-demo-poster.png" aria-label="26.2 second unaccelerated real-device demo">
+            <source src="media/demo/sol-next-demo.mp4" type="video/mp4">
+            <span data-zh="你的浏览器不支持内嵌视频。">Your browser does not support embedded video.</span>
+          </video>
+        </div>
+        <figcaption class="proof-caption"><b data-zh="真机录屏">Real-device capture</b><span data-zh="26.2 秒 · 20 步 · 未加速">26.2s · 20 steps · unaccelerated</span><span data-zh="声音与画面均为实录">Audio and screen, as recorded</span></figcaption>
+      </figure>
+      <div class="gif-card">
+        <div class="gif-frame"><img src="media/v030/demo-v030-walkthrough.gif" width="360" height="800" alt="Android 17 walkthrough of Sol Next v0.3.0" data-zh-alt="Sol Next v0.3.0 的 Android 17 操作走查" loading="lazy"></div>
+        <div>
+          <h3 data-zh="Android 17 操作走查">Android 17 walkthrough</h3>
+          <p data-zh="四虚拟屏、游戏画中画、侧边栏与多语言，一镜到底看完。">Four virtual screens, game PiP, sidebar, and languages — one continuous pass.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- GALLERY -->
+  <section class="section wrap" id="screens" aria-labelledby="screensTitle">
+    <div class="gal-head reveal">
+      <div>
+        <p class="kicker"><b>05</b><span data-zh="干净的实机截图">Clean captures only</span></p>
+        <h2 class="h2" id="screensTitle"><span data-zh="每一帧，">Every frame,</span> <em data-zh="都来自真机">from a real phone</em></h2>
+      </div>
+      <div class="gal-ctrl">
+        <button class="arrow" type="button" id="shotPrev" aria-label="Previous screenshots" data-zh-label="上一组截图"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+        <button class="arrow" type="button" id="shotNext" aria-label="Next screenshots" data-zh-label="下一组截图"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+    </div>
+    <div class="rail reveal" id="shotRail" aria-label="Screenshot gallery" data-zh-label="截图画廊">
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/a17-game-landscape-pip.png">
+          <img src="media/v030/a17-game-landscape-pip.png" width="640" height="1422" alt="Landscape game in picture-in-picture with joystick" data-zh-alt="横屏游戏画中画与摇杆" loading="lazy">
+        </button>
+        <figcaption data-zh="横屏游戏 · 画中画摇杆">Landscape game · PiP joystick</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/a17-game-portrait-pip.png">
+          <img src="media/v030/a17-game-portrait-pip.png" width="640" height="1422" alt="Portrait game in picture-in-picture" data-zh-alt="竖屏游戏画中画" loading="lazy">
+        </button>
+        <figcaption data-zh="竖屏游戏 · 画中画">Portrait game · PiP</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/a17-game-unknown-pkg.png">
+          <img src="media/v030/a17-game-unknown-pkg.png" width="640" height="1422" alt="A brand-new, unlisted game package running" data-zh-alt="全新、未收录的游戏包体正在运行" loading="lazy">
+        </button>
+        <figcaption data-zh="全新包体 · 无需适配">New package · no integration</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/a17-multiscreen-wall.png">
+          <img src="media/v030/a17-multiscreen-wall.png" width="640" height="1422" alt="Wall of multiple virtual screens" data-zh-alt="多虚拟屏矩阵墙" loading="lazy">
+        </button>
+        <figcaption data-zh="多虚拟屏矩阵墙">Multi-screen wall</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/a17-pip-settings.png">
+          <img src="media/v030/a17-pip-settings.png" width="640" height="1422" alt="Picture-in-picture settings" data-zh-alt="画中画设置" loading="lazy">
+        </button>
+        <figcaption data-zh="画中画设置">PiP settings</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/a17-sidebar.png">
+          <img src="media/v030/a17-sidebar.png" width="640" height="1422" alt="Sidebar with virtual phones" data-zh-alt="带虚拟屏的侧边栏" loading="lazy">
+        </button>
+        <figcaption data-zh="侧边栏">Sidebar</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/05-multi-virtual-screen.png">
+          <img src="media/v030/05-multi-virtual-screen.png" width="640" height="1422" alt="Four virtual screens running at once" data-zh-alt="四块虚拟屏同时运行" loading="lazy">
+        </button>
+        <figcaption data-zh="四屏同开">Four screens at once</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/03-flash-miniapp-studio.png">
+          <img src="media/v030/03-flash-miniapp-studio.png" width="640" height="1422" alt="Flash mini-app studio" data-zh-alt="闪应用工坊" loading="lazy">
+        </button>
+        <figcaption data-zh="闪应用工坊">Mini-app studio</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/04-flash-miniapp-running.png">
+          <img src="media/v030/04-flash-miniapp-running.png" width="640" height="1422" alt="A mini-app built in one sentence, running" data-zh-alt="一句话生成的小应用正在运行" loading="lazy">
+        </button>
+        <figcaption data-zh="生成后即刻运行">Built, then running</figcaption>
+      </figure>
+      <figure>
+        <button class="shot" type="button" data-full="media/v030/06-global-36-languages.png">
+          <img src="media/v030/06-global-36-languages.png" width="640" height="1422" alt="Language coverage screen" data-zh-alt="多语言覆盖界面" loading="lazy">
+        </button>
+        <figcaption data-zh="多语言界面">Languages</figcaption>
+      </figure>
+    </div>
+    <div class="triptych reveal">
+      <button class="wide" type="button" data-full="media/v030/showcase-game-multiscreen.png">
+        <img src="media/v030/showcase-game-multiscreen.png" width="1600" height="920" alt="Wide triptych: gaming and multi-screen" data-zh-alt="宽幅三联：游戏与多屏" loading="lazy">
+        <span data-zh="游戏 × 多屏">Gaming × multi-screen</span>
+      </button>
+      <button class="wide" type="button" data-full="media/v030/showcase-vscreen-connectors.png">
+        <img src="media/v030/showcase-vscreen-connectors.png" width="1600" height="920" alt="Wide triptych: virtual screens and connectors" data-zh-alt="宽幅三联：虚拟屏与连接器" loading="lazy">
+        <span data-zh="虚拟屏 × 连接器">Virtual screens × connectors</span>
+      </button>
+      <button class="wide" type="button" data-full="media/v030/showcase-workbench-miniapps.png">
+        <img src="media/v030/showcase-workbench-miniapps.png" width="1600" height="920" alt="Wide triptych: workbench and mini-apps" data-zh-alt="宽幅三联：工作台与闪应用" loading="lazy">
+        <span data-zh="工作台 × 闪应用">Workbench × mini-apps</span>
+      </button>
+    </div>
+    <div class="covers">
+      <button class="cover" type="button" data-full="media/v030/hero-v030-light.png"><img src="media/v030/hero-v030-light.png" width="2400" height="1013" alt="Sol Next v0.3.0 cover, light" data-zh-alt="Sol Next v0.3.0 封面 · 浅色" loading="lazy"><small data-zh="封面 · 浅色">Cover · light</small></button>
+      <button class="cover" type="button" data-full="media/v030/hero-v030-dark.png"><img src="media/v030/hero-v030-dark.png" width="2400" height="1013" alt="Sol Next v0.3.0 cover, dark" data-zh-alt="Sol Next v0.3.0 封面 · 深色" loading="lazy"><small data-zh="封面 · 深色">Cover · dark</small></button>
+      <button class="cover" type="button" data-full="media/v030/hero-v030-zh-light.png"><img src="media/v030/hero-v030-zh-light.png" width="2400" height="1013" alt="Sol Next v0.3.0 cover, Chinese light" data-zh-alt="Sol Next v0.3.0 封面 · 中文浅色" loading="lazy"><small data-zh="封面 · 中文浅色">Cover · zh light</small></button>
+      <button class="cover" type="button" data-full="media/v030/hero-v030-zh-dark.png"><img src="media/v030/hero-v030-zh-dark.png" width="2400" height="1013" alt="Sol Next v0.3.0 cover, Chinese dark" data-zh-alt="Sol Next v0.3.0 封面 · 中文深色" loading="lazy"><small data-zh="封面 · 中文深色">Cover · zh dark</small></button>
+    </div>
+  </section>
+
+  <!-- ECOSYSTEM -->
+  <section class="section wrap" id="companion" aria-labelledby="ecoTitle">
+    <div class="head reveal">
+      <div>
+        <p class="kicker"><b>06</b><span data-zh="不止四块屏幕">More than four screens</span></p>
+        <h2 class="h2" id="ecoTitle"><span data-zh="一个伙伴，">One companion,</span><br><em data-zh="十种日常。">ten everyday lives.</em></h2>
+      </div>
+      <p class="lede" data-zh="打电话、看地图、写文档、听音乐、记住你——它们共享同一份只属于你的本地记忆。">Calls, maps, documents, music, memory — they share one local memory that belongs only to you.</p>
+    </div>
+    <div class="eco reveal">
+      <article><svg aria-hidden="true"><use href="#i-mic"/></svg><h3 data-zh="实时语音副驾">Live voice co-driving</h3><p data-zh="边做边说，随时打断，指令与屏幕同步。">Talk while it works, interrupt any time.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-call"/></svg><h3 data-zh="AI 接打电话">AI phone calls</h3><p data-zh="代接陌生来电，留下一份清楚的要点。">Answers unknown numbers and leaves a clear note.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-monitor"/></svg><h3 data-zh="本地办公与浏览器">Local office &amp; browser</h3><p data-zh="文档、表格与网页，原样打开、原样保存。">Docs, sheets, and pages, opened and saved locally.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-map"/></svg><h3 data-zh="地图与车机投屏">Maps &amp; car projection</h3><p data-zh="聊天里的地址，直接变成车上的导航。">A address in chat becomes directions in your car.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-headphones"/></svg><h3 data-zh="高解析音频">Hi-res audio</h3><p data-zh="本地播放，细节不被压缩。">Local playback, detail left intact.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-db"/></svg><h3 data-zh="个人记忆与知识库">Personal memory</h3><p data-zh="长期记忆只写进你的手机，不上传。">Long-term memory written only into your phone.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-spark"/></svg><h3 data-zh="闪应用工坊与 3D 星球宠物">Mini-app studio &amp; star pet</h3><p data-zh="一句话生成小工具，顺手养只电子宠物。">Describe a tool, get it; keep a small star pet.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-send"/></svg><h3 data-zh="桌面桥接与连接器">Desktop bridge &amp; connectors</h3><p data-zh="微信、飞书、Telegram、WhatsApp 互通。">WeChat, Feishu, Telegram, WhatsApp, connected.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-tools"/></svg><h3 data-zh="54+ 端侧零消耗工具">54+ offline tools</h3><p data-zh="不联网、不耗 token 的日常小工具。">Everyday tools that need no network and no tokens.</p></article>
+      <article><svg aria-hidden="true"><use href="#i-layers"/></svg><h3 data-zh="多虚拟屏矩阵墙">Multi-screen wall</h3><p data-zh="四块 1080p 屏幕，一屏总览、一指切换。">Four 1080p screens, one overview, one tap away.</p></article>
+    </div>
+  </section>
+
+  <!-- PRINCIPLES + GRANTS -->
+  <section class="section wrap" id="privacy" aria-labelledby="privacyTitle">
+    <div class="principles">
+      <div class="reveal">
+        <p class="kicker"><b>07</b><span data-zh="底线，写在前面">The lines we do not cross</span></p>
+        <h2 class="h2" id="privacyTitle"><span data-zh="隐私在底层，">Private by construction.</span><br><em data-zh="选择权在你手里。">Yours by design.</em></h2>
+        <div class="pr-list">
+          <div class="pr"><span class="no">01</span><div><h3 data-zh="本机优先">Local-first</h3><p data-zh="任务在你的手机上完成。不上传屏幕，不建立行为画像，不偷偷回传任何操作记录。">Tasks run on your phone. No screen feed is uploaded, no behavioral profile is built, no action log is sent back.</p></div></div>
+          <div class="pr"><span class="no">02</span><div><h3 data-zh="只停在付款前">Payment-only guard</h3><p data-zh="最后一步付款滑杆永远由你完成。Sol 不输密码、不代付、不替你点确认。">The final payment slide is always yours. Sol never types a password, pays, or confirms on your behalf.</p></div></div>
+          <div class="pr"><span class="no">03</span><div><h3 data-zh="模型自由 · BYOK">Model freedom · BYOK</h3><p data-zh="接入任意兼容模型的密钥，或完全离线，用 54+ 本地工具把事做完。">Bring a key for any compatible model — or stay fully offline with 54+ local tools.</p></div></div>
+          <div class="pr"><span class="no">04</span><div><h3 data-zh="可选 ¥5.00 起步额度">Optional ¥5.00 starter credit</h3><p data-zh="单独定价、单独充值，不捆绑订阅，不自动续费。">Separately priced and separately topped up. Never bundled, never auto-renewed.</p></div></div>
+        </div>
+      </div>
+      <aside class="grant-card reveal" id="grants">
+        <p class="eyebrow" data-zh="公益算力资助">Compute grants</p>
+        <h3><span data-zh="算力资助，">Grants with</span> <em data-zh="不附条件">no strings</em></h3>
+        <p data-zh="面向全球 16 岁以下的困境儿童、教师与学生。写一封简短的邮件，告诉我们你想做或想学什么，剩下的交给我。">For underprivileged children under 16, teachers, and students anywhere in the world. Send a short email about what you want to build or learn; I will take it from there.</p>
+        <div class="email-row">
+          <a class="email" href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>
+          <button class="btn" type="button" data-copy="chongyangzhang92@gmail.com" data-copied-en="Email copied" data-copied-zh="邮箱已复制"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg><span data-zh="复制邮箱">Copy email</span></button>
+        </div>
+        <p class="grant-note"><svg class="icon sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-zh="个人信息只用于本次申请，不做任何营销。">Your details are used for this request only.</span></p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- DOWNLOAD -->
+  <section class="section wrap" id="download" aria-labelledby="dlTitle">
+    <div class="dl reveal">
+      <div class="dl-grid">
+        <div>
+          <p class="kicker"><b>08</b><span data-zh="v0.3.0 正式版">v0.3.0 · Official release</span></p>
+          <h2 id="dlTitle"><span data-zh="一个安装包，">One file.</span> <em data-zh="四部额外手机。">Four more phones.</em></h2>
+          <p class="lede" style="margin-top:18px" data-zh="支持 Android 10–17（API 29–37）。选择 ARM64 获得最小体积，或使用通用包兼容更多设备。">Android 10–17 (API 29–37). Take ARM64 for the smallest download, or Universal for the widest device coverage.</p>
+          <div class="dl-meta">
+            <span class="chip">Build 1005</span>
+            <span class="chip">16 KB page-size ready</span>
+            <span class="chip" data-zh="无需账号">No account</span>
+          </div>
+          <div class="ver">
+            <span><b data-zh="版本">Version</b> v0.3.0</span>
+            <span><b data-zh="架构">ABI</b> arm64-v8a / universal</span>
+            <span><b data-zh="系统">OS</b> Android 10–17</span>
+          </div>
+          <div class="ota" data-zh="从 v0.2.0 升级：打开应用 → 设置 → 检查更新。数据与登录状态原样保留，无需卸载。"><b>Upgrading from v0.2.0:</b> open the app → Settings → Check for updates. Your data and sign-ins stay exactly where they are.</div>
+        </div>
+        <div>
+          <div class="dl-actions">
+            <a class="dl-btn primary" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk">
+              <span class="l"><svg class="icon" aria-hidden="true"><use href="#i-dl"/></svg><span><span data-zh="ARM64 安装包">ARM64 APK</span><small data-zh="大多数现代手机">Most modern phones</small></span></span><span class="r">82.3 MB</span>
+            </a>
+            <a class="dl-btn" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk">
+              <span class="l"><svg class="icon" aria-hidden="true"><use href="#i-dl"/></svg><span><span data-zh="通用安装包">Universal APK</span><small data-zh="兼容更多机型">Widest device coverage</small></span></span><span class="r">142.9 MB</span>
+            </a>
+            <a class="dl-btn" href="https://webui.67-230-181-51.sslip.io/assets/sol-updates/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk">
+              <span class="l"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg><span><span data-zh="国内加速直链">China fast mirror</span><small data-zh="ARM64 · 加速下载">ARM64 · accelerated</small></span></span><span class="r" data-zh="直达">Direct</span>
+            </a>
+          </div>
+          <p class="mirror"><svg class="icon sm" aria-hidden="true"><use href="#i-shield"/></svg><span data-zh="加速镜像只做转发，文件与 GitHub 发布页完全一致，可用下方校验值核对。">The mirror only forwards the file; it is identical to the GitHub release. Verify it with the checksums below.</span></p>
+          <div class="shas">
+            <div class="sha-row"><span>ARM64 SHA-256</span><code>6f46b4156884d6126d223bc33c3e9c131c013c9b0971d078250e68b23c27360f</code><button type="button" data-copy="6f46b4156884d6126d223bc33c3e9c131c013c9b0971d078250e68b23c27360f" data-copied-en="Checksum copied" data-copied-zh="校验值已复制" aria-label="Copy ARM64 SHA-256" data-zh-label="复制 ARM64 校验值"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+            <div class="sha-row"><span>Universal SHA-256</span><code>6f79cfc04823ecdc694e052453572d9bd56d77b257b88d43c5a75eff3822c31e</code><button type="button" data-copy="6f79cfc04823ecdc694e052453572d9bd56d77b257b88d43c5a75eff3822c31e" data-copied-en="Checksum copied" data-copied-zh="校验值已复制" aria-label="Copy Universal SHA-256" data-zh-label="复制通用包校验值"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <a class="brand" href="index.html"><img src="media/v030/sol-next-pink-logo-512.png" width="32" height="32" alt="">Sol Next</a>
+        <p data-zh="口袋里的生产力智能体。四部虚拟手机，主屏留给你。">Pocket productivity agent. Four virtual phones, your main screen stays yours.</p>
+      </div>
+      <div class="foot-col">
+        <h4 data-zh="产品">Product</h4>
+        <a href="#compare"><span data-zh="对比">Compare</span></a>
+        <a href="#games"><span data-zh="游戏与任务">Games &amp; Tasks</span></a>
+        <a href="#demos"><span data-zh="实机演示">Demos</span></a>
+        <a href="#download"><span data-zh="下载">Download</span></a>
+      </div>
+      <div class="foot-col">
+        <h4 data-zh="工作室">Studio</h4>
+        <a href="creator.html"><span data-zh="创作者 重阳">Creator · Chongyang</span></a>
+        <a href="press.html"><span data-zh="媒体资料">Press Kit</span></a>
+        <a href="paper.html"><span data-zh="研究论文（加密）">Research paper (encrypted)</span></a>
+        <a href="ai-facts.json">ai-facts.json</a>
+      </div>
+      <div class="foot-col">
+        <h4 data-zh="社区">Community</h4>
         <a href="https://github.com/chongyangzhang92-hub/Sol-Next">GitHub</a>
-      </nav>
-      <div class="theme" role="group" aria-label="日光 / 夜色">
-        <button type="button" data-set="light" aria-pressed="false">日光</button>
-        <button type="button" data-set="dark" aria-pressed="false">夜色</button>
+        <a href="https://github.com/chongyangzhang92-hub/Sol-Next/discussions">Discussions</a>
+        <a href="mailto:chongyangzhang92@gmail.com">Email</a>
+        <a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE"><span data-zh="许可协议">License</span></a>
       </div>
     </div>
-  </header>
-
-  <main>
-    <div class="wrap">
-      <section class="hero">
-        <div>
-          <div class="eyebrow">Sol Next · v0.2.0 · Android 10–16</div>
-          <h1><span class="l">它替你点。</span><span class="l">你只需<span class="u">点头</span>。</span></h1>
-          <p class="lede">Sol Next 是放进主力机里日常使用的 Android 手机智能体。说一句话，它在后台安静办事，不占用你的屏幕；遇到付款或敏感操作，一定停下来等你确认。</p>
-          <div class="cta">
-            <a class="btn btn-solid" href="#download">下载 v0.2.0</a>
-            <a class="btn btn-red" href="preview/?lang=zh">试玩下一代 →</a>
-          </div>
-          <div class="meta">ARM64 41.6 MB &nbsp;/&nbsp; 零内置密钥 · 零广告 · 零追踪 &nbsp;/&nbsp; Source-Available</div>
-        </div>
-        <div class="art" aria-hidden="true">
-          <span class="disc d1"></span>
-          <span class="disc d2"></span>
-          <span class="disc d3"></span>
-          <img class="mark" src="media/v020/sol-next-3d-fox-icon-512.png" alt="Sol Next 3D 科研灵狐" width="512" height="512" />
-          <span class="line"></span>
-        </div>
-      </section>
+    <div class="foot-bottom">
+      <span>© 2026 重阳 (Chongyang) · <span data-zh="Sol Next 源码可见许可证 v1.0，保留所有权利。">Sol Next Source-Available License v1.0, all rights reserved.</span></span>
+      <button class="chip" type="button" id="langOpen" style="background:none"><svg class="icon sm" aria-hidden="true"><use href="#i-globe"/></svg><span data-zh="26 种语言">26 languages</span></button>
     </div>
+  </div>
+</footer>
 
-    <section class="chapter" id="why">
-      <div class="wrap">
-        <div class="chead">
-          <div class="num">01</div>
-          <div>
-            <div class="eyebrow">Toys vs. Productivity · 主力机日用标准</div>
-            <h2>为什么市面竞品像「玩具」，<br/>而 Sol Next 才是生产力。</h2>
-            <p>Sol Next 是能真正放进 Android 主力机日用的手机智能体。说一句话，它在后台安静操作真实 App——搜商品、找商家、讲价、发消息、处理表格文档、多任务并行，甚至连续数月自动完成长期目标。</p>
-          </div>
-        </div>
-
-        <div class="versus">
-          <div class="vs-col">
-            <div class="vs-tag">市面绝大多数手机智能体 · 演示玩具</div>
-            <h3>只能拿来录宣传片</h3>
-            <ul class="vs-list">
-              <li><strong>慢得失去实用价值</strong>普通跨应用流程动辄 1–3 分钟、每步卡顿等待数秒，远不如自己手动点快，只能靠后期加速剪辑。</li>
-              <li><strong>霸占主屏，手机无法正常用</strong>一跑任务整台手机被接管锁死，用户切出去看消息就中断。</li>
-              <li><strong>日常使用烧 Token 烧不起</strong>连常规小工具和高频重复流程也反复消耗云端算力，账单高到根本用不起。</li>
-              <li><strong>一跑长任务就崩，不敢托付</strong>任务完成率低、跑不了多天或跨月长期任务，且缺乏可靠的高危人工确认。</li>
-            </ul>
-          </div>
-
-          <div class="vs-col pro">
-            <div class="vs-tag">Sol Next · 主力机生产力</div>
-            <h3>真正装进主力机每天用</h3>
-            <ul class="vs-list">
-              <li><strong>不靠加速的真实高速，v0.2.0 再快 3.5 倍</strong>早期真机未加速 26.2 秒完成 20 步跨应用实测；最新 v0.2.0 速度再提升 3.5 倍，复杂任务更稳。</li>
-              <li><strong>全程后台安静办事，绝不霸占主屏</strong>前台照常刷手机、看视频、回消息，后台多任务安静并行推进。</li>
-              <li><strong>连续数月自动完成长期目标</strong>跨天、跨周乃至连续数月持续跟进长期任务，真正放心托付。</li>
-              <li><strong>极省 Token，重要操作必须你点头</strong>54 项离线日常工具零 Token 瞬间完成；付款、下单、转账与敏感消息一律停机等你确认。</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="chapter" id="next">
-      <div class="wrap">
-        <div class="chead">
-          <div class="num">02</div>
-          <div>
-            <div class="eyebrow">Coming next · 下一代版本预告</div>
-            <h2>日光与夜色，<br/>都已经能亲手试。</h2>
-            <p>会随时间换光的首页、会呼吸的灵动岛、四个界面与整套设计系统。下一代 Sol Next 现在可以在浏览器里完整交互。当前可下载的正式版仍是 v0.2.0。</p>
-          </div>
-        </div>
-
-        <div class="gallery">
-          <figure class="shot"><a href="preview/?lang=zh"><img src="media/preview/nextgen-day.png" alt="下一代 Sol Next 日光首页与「等你点头」" loading="lazy" /></a><figcaption><b>日光</b>首页，与等你点头的事</figcaption></figure>
-          <figure class="shot"><a href="preview/?lang=zh"><img src="media/preview/nextgen-night.png" alt="下一代 Sol Next 夜间伴侣" loading="lazy" /></a><figcaption><b>夜色</b>光线随时间变化</figcaption></figure>
-          <figure class="shot"><a href="preview/?lang=zh#all"><img src="media/preview/nextgen-run.png" alt="下一代 Sol Next 任务进行中与滑动确认付款" loading="lazy" /></a><figcaption><b>进行中</b>每一步看得见，滑动才付款</figcaption></figure>
-          <figure class="shot"><a href="preview/?lang=zh#system"><img src="media/preview/nextgen-voice.png" alt="下一代 Sol Next 按住说话" loading="lazy" /></a><figcaption><b>声音</b>按住红色按钮，直接说</figcaption></figure>
-        </div>
-
-        <div class="portals">
-          <div class="portal">
-            <div class="eyebrow">中文</div>
-            <h3>中文完整预告</h3>
-            <p class="muted small">国内访问建议使用高速直连。</p>
-            <div class="links">
-              <a class="btn btn-solid" href="preview/?lang=zh">打开预告</a>
-              <a class="btn" href="https://webui.67-230-181-51.sslip.io/assets/sol-public/preview/?lang=zh">国内高速直连</a>
-            </div>
-          </div>
-          <div class="portal" lang="en">
-            <div class="eyebrow">English</div>
-            <h3>English preview</h3>
-            <p class="muted small">The same prototype, written natively in English.</p>
-            <div class="links">
-              <a class="btn btn-solid" href="preview/?lang=en">Open preview</a>
-              <a class="btn" href="https://webui.67-230-181-51.sslip.io/assets/sol-public/preview/?lang=en">Fast mirror</a>
-            </div>
-          </div>
-        </div>
-        <div class="jumps">直达分区 &nbsp; <a href="preview/?lang=zh#all">全部界面 #all</a><a href="preview/?lang=zh#out">灵动岛 #out</a><a href="preview/?lang=zh#system">设计系统 #system</a></div>
-      </div>
-    </section>
-
-    <section class="chapter" id="release">
-      <div class="wrap">
-        <div class="chead">
-          <div class="num">03</div>
-          <div>
-            <div class="eyebrow">Available today · 现已正式发布</div>
-            <h2>Sol Next v0.2.0</h2>
-            <p>真机上的真实表现，没有剪辑，没有加速。</p>
-          </div>
-        </div>
-
-        <div class="demo">
-          <div class="phone">
-            <video controls playsinline muted loop preload="metadata" poster="media/demo/sol-next-demo-poster.png" aria-label="Sol Next 淘宝真机实录，未加速，26.2 秒">
-              <source src="media/demo/sol-next-demo.mp4" type="video/mp4" />
-              <source src="https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4" type="video/mp4" />
-              <source src="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4" type="video/mp4" />
-            </video>
-          </div>
-          <div>
-            <h3>26.2 秒，<br/>一次未加速的真机实录。</h3>
-            <p class="quote">「打开淘宝找个卖 5090 的商家和他讲价。」</p>
-            <p class="muted">Sol Next 打开淘宝、筛选商品、进入商家聊天并拟好讲价消息。在交易入口和发送消息之前，它两次停下来等待确认。包括两次人工点击，20 步一共 26.2 秒。</p>
-            <div class="note">这段视频录制于早期 <strong>v0.1.0</strong>。当前 <strong>v0.2.0</strong> 比视频中快 <strong>3.5 倍</strong>，复杂任务更稳，并能在后台连续数月推进长期任务。</div>
-            <div class="mirrors"><a href="demo.html">独立演示页</a> · <a href="https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4">国内直链 MP4</a> · <a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.1.0-beta/Sol-Next-v0.1.0-beta-demo.mp4">GitHub Release MP4</a></div>
-          </div>
-        </div>
-
-        <figure class="banner"><img src="media/v020/sol-next-v020-showcase-banner.png" alt="Sol Next v0.2.0 真机界面：首页、3D 伴侣、高解析调音台、离线地图、光学主题" loading="lazy" /></figure>
-        <div class="strip" aria-label="v0.2.0 真机界面">
-          <figure><img src="media/v020/01-home-dynamic-island.png" alt="首页与灵动岛" loading="lazy" /><figcaption>首页与灵动岛</figcaption></figure>
-          <figure><img src="media/v020/04-3d-pet-gallery.png" alt="四位 3D 伴侣" loading="lazy" /><figcaption>四位 3D 伴侣</figcaption></figure>
-          <figure><img src="media/v020/06-hires-64bit-eq.png" alt="高解析调音台" loading="lazy" /><figcaption>高解析调音台</figcaption></figure>
-          <figure><img src="media/v020/07-native-canvas-map.png" alt="离线地图" loading="lazy" /><figcaption>离线地图</figcaption></figure>
-          <figure><img src="media/v020/08-office-dag-spreadsheet.png" alt="办公表格" loading="lazy" /><figcaption>办公表格 · 互通 WPS</figcaption></figure>
-          <figure><img src="media/v020/09-oklch-optics-themes.png" alt="护眼主题" loading="lazy" /><figcaption>12 套护眼主题</figcaption></figure>
-          <figure><img src="media/v020/13-sensevoice-pro-asr.png" alt="离线语音" loading="lazy" /><figcaption>离线语音</figcaption></figure>
-          <figure><img src="media/v020/11-bluetooth-hires.png" alt="蓝牙编码状态" loading="lazy" /><figcaption>蓝牙与电池状态</figcaption></figure>
-        </div>
-      </div>
-    </section>
-
-    <section class="chapter">
-      <div class="wrap">
-        <div class="eyebrow">它为你做什么</div>
-        <h2>少一点等待，<br/>多一点从容。</h2>
-        <div class="values" style="margin-top:44px">
-          <div class="value"><span>01</span><h3>安静地在后台</h3><p>你照常刷手机、回消息。它在后台办事，不占用你的屏幕。</p></div>
-          <div class="value"><span>02</span><h3>重要的事，等你点头</h3><p>付款、下单、转账、发送敏感消息之前，它一定停下来请你确认。</p></div>
-          <div class="value"><span>03</span><h3>长期托付</h3><p>定期或长期的目标，可在后台连续数月持续推进。</p></div>
-          <div class="value"><span>04</span><h3>自带模型密钥</h3><p>不内置任何密钥。接入你选择的模型服务，或本地 Ollama。</p></div>
-          <div class="value"><span>05</span><h3>离线也够用</h3><p>离线语音、地图、二维码、办公与高解析音乐等 54 项日常工具在本机完成，不消耗 Token。</p></div>
-          <div class="value"><span>06</span><h3>真实，不剪辑</h3><p>所有演示都是真机实录，没有加速。</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section class="chapter" id="privacy">
-      <div class="wrap privacy">
-        <div>
-          <div class="eyebrow">用户至上 · 隐私至上</div>
-          <p class="statement" style="margin-top:22px">你的手机，<br/>你的数据，<br/>你说了算。</p>
-          <p class="muted" style="margin-top:24px">完整说明见 <a href="security-and-privacy.html">安全、隐私与合规</a>。</p>
-        </div>
-        <ul class="plist">
-          <li><strong>本地优先</strong>日常工具在你的手机上运行，个人数据不上传第三方服务器。</li>
-          <li><strong>零内置密钥 · 零广告 · 零追踪</strong>没有广告 SDK，没有埋点，没有后台静默采集。API Key 只保存在本机私有存储。</li>
-          <li><strong>一切可关闭</strong>悬浮窗、灵动岛、语音唤醒与各项权限都能单独关掉。</li>
-          <li><strong>源码可审计</strong>任何人都可以阅读代码，核验没有后门、没有暗中上传。</li>
-          <li><strong>尊重法律</strong>定位为合法合规的个人效率与无障碍辅助工具，遵守中国及世界各国、各地区的法律法规。</li>
-        </ul>
-      </div>
-    </section>
-
-    <section class="chapter" id="download">
-      <div class="wrap">
-        <div class="eyebrow">Download · Build 21</div>
-        <h2>下载 v0.2.0</h2>
-        <p class="muted" style="margin:0 0 40px">仅支持 Android 10–16（API 29–36）。暂不支持鸿蒙（HarmonyOS）与 iOS。</p>
-        <table class="dl">
-          <thead><tr><th>安装包</th><th>大小</th><th>适用</th><th>下载</th></tr></thead>
-          <tbody>
-            <tr>
-              <td class="pkg">ARM64</td><td>41.6 MB</td><td class="muted">绝大多数安卓手机（推荐）</td>
-              <td><a class="btn btn-solid" href="https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-arm64.apk">国内直链</a><a class="btn" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk">GitHub</a></td>
-            </tr>
-            <tr>
-              <td class="pkg">Universal</td><td>72.9 MB</td><td class="muted">全架构 / 模拟器</td>
-              <td><a class="btn" href="https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.2.0/Sol-Next-v0.2.0-universal.apk">国内直链</a><a class="btn" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk">GitHub</a></td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="small muted" style="margin-top:18px">发布页 <a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0">GitHub Release v0.2.0</a> · 更新记录 <a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/CHANGELOG.md">CHANGELOG</a> · 历史版本 <a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.1.0-beta">v0.1.0-beta</a></p>
-
-        <details>
-          <summary>加速镜像</summary>
-          <div class="inner mirror-grid">
-            <a href="https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk">gh-proxy · ARM64<small>cdn.gh-proxy.org</small></a>
-            <a href="https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk">gh-proxy · Universal<small>cdn.gh-proxy.org</small></a>
-            <a href="https://edgeone.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk">EdgeOne · ARM64<small>edgeone.gh-proxy.org</small></a>
-            <a href="https://edgeone.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk">EdgeOne · Universal<small>edgeone.gh-proxy.org</small></a>
-            <a href="https://hk.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk">香港 · ARM64<small>hk.gh-proxy.org</small></a>
-            <a href="https://hk.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk">香港 · Universal<small>hk.gh-proxy.org</small></a>
-            <a href="https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-arm64.apk">ghfast · ARM64<small>ghfast.top</small></a>
-            <a href="https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.2.0/Sol-Next-v0.2.0-universal.apk">ghfast · Universal<small>ghfast.top</small></a>
-          </div>
-        </details>
-        <details>
-          <summary>SHA-256 校验</summary>
-          <div class="inner">
-<pre>签名证书 SHA-256（官方发布密钥）
-d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478
-
-v0.2.0 (Build 21)
-d07b7f1707dfdbe1d71e4b7c9fdcc695563411c5dd7ee10334f857587f558dba  Sol-Next-v0.2.0-arm64.apk      43624801 bytes
-52dc3fd512eae671473d1d1057119b01eeff370bc8c4a5717096009be84eace1  Sol-Next-v0.2.0-universal.apk  76479129 bytes
-
-v0.1.0-beta（历史版本）
-34223166ae4d006c4f23971d30c6c6932917f0bba51bff462c90cf881d1f124f  Sol-Next-v0.1.0-beta-arm64.apk      352201275 bytes
-711dbc34e8028d94d8a59e63c622aedc6eb9615f1f9529ee2042466e963254ab  Sol-Next-v0.1.0-beta-universal.apk  392765319 bytes</pre>
-            <p class="small muted">macOS / Linux：<code>shasum -a 256 Sol-Next-v0.2.0-arm64.apk</code></p>
-          </div>
-        </details>
-
-        <div class="tip">安装后进入「设置 → 模型与 API 服务商」填入你自己的 Key。推荐 DeepSeek 官方 API（<code>https://api.deepseek.com/v1</code>）：点「拉取模型」，优先选 <strong>Flash</strong>（没有则选 <strong>Chat</strong>），思考强度设为最低。详见 <a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/BYOK_SETUP.md">配置指南</a> 与 <a href="mcp-and-byok-guide.html">BYOK &amp; MCP 指南</a>。</div>
-      </div>
-    </section>
-
-    <section class="chapter">
-      <div class="wrap">
-        <div class="paper">
-          <div class="eyebrow" style="color:inherit;opacity:.7">Research · 加密阅览室</div>
-          <h2>背后的原理，<br/>留给论文。</h2>
-          <p>公开页面只介绍产品体验、隐私边界与实测结果。相关系统设计与研究记录在配套论文中，全文以 AES-256-GCM 加密，需向作者申请阅读密码。</p>
-          <div class="cta" style="margin-top:28px">
-            <a class="btn btn-solid" href="paper.html">进入加密阅览室</a>
-            <a class="btn" style="border-color:currentColor" href="mailto:chongyangzhang92@gmail.com">申请密码</a>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer>
-    <div class="wrap">
-      <div class="fgrid">
-        <div>
-          <a class="logo" href="./"><img src="media/v020/sol-next-3d-fox-icon-512.png" alt="Sol Next" width="30" height="30" />Sol Next</a>
-          <p style="margin-top:18px;max-width:30em">致敬每一位用过、试过、批评过、鼓励过 Sol Next 的人。也致敬 Google 与 Android 开源生态，手机后台执行方向的先驱 Mika 作者，以及 Rust、Kotlin 与全球开源社区。—— 重阳（Chongyang）</p>
-        </div>
-        <div>
-          <h4>产品</h4>
-          <ul>
-            <li><a href="preview/?lang=zh">下一代预告</a> · <a href="preview/?lang=en">English</a></li>
-            <li><a href="demo.html">真机演示</a></li>
-            <li><a href="#download">下载 v0.2.0</a></li>
-            <li><a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/CHANGELOG.md">更新记录</a></li>
-            <li><a href="best-android-ai-agent-guide.html">选型指南与 FAQ</a></li>
-          </ul>
-        </div>
-        <div>
-          <h4>信任</h4>
-          <ul>
-            <li><a href="security-and-privacy.html">安全、隐私与合规</a></li>
-            <li><a href="paper.html">加密论文阅览室</a></li>
-            <li><a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE">许可协议</a></li>
-            <li><a href="https://github.com/chongyangzhang92-hub/Sol-Next">GitHub 源码</a></li>
-            <li><a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a></li>
-          </ul>
-        </div>
-      </div>
-      <p class="small" style="margin-top:44px;max-width:62em">Sol Next 依据 <a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE">Sol Next Source-Available License v1.0</a> 公开源代码。个人非商业使用、安装官方构建、阅读学习与隐私安全审计免费；任何二次开发、修改、再分发、集成或商业使用，须事先取得重阳（Chongyang）的书面同意，并保留署名与 NOTICE。</p>
-      <div class="colophon">
-        <span>Copyright © 2026 重阳 (Chongyang). All Rights Reserved.</span>
-        <span>用户至上，隐私至上。</span>
-      </div>
+<!-- mobile menu -->
+<dialog class="drawer left" id="menuDialog" aria-label="Menu" data-zh-label="菜单">
+  <div class="dr-top"><b>Sol Next</b><button class="x" type="button" data-close aria-label="Close menu" data-zh-label="关闭菜单"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="dr-body">
+    <div class="menu-links">
+      <a href="#compare"><span data-zh="对比">Compare</span><span>01</span></a>
+      <a href="#games"><span data-zh="游戏与任务">Games &amp; Tasks</span><span>02</span></a>
+      <a href="#demos"><span data-zh="实机演示">Demos</span><span>03</span></a>
+      <a href="press.html"><span data-zh="媒体资料">Press Kit</span><span>↗</span></a>
+      <a href="creator.html"><span data-zh="创作者">Creator</span><span>↗</span></a>
+      <a href="#download"><span data-zh="下载">Download</span><span>04</span></a>
     </div>
-  </footer>
+    <div class="menu-tools">
+      <button class="btn" type="button" id="menuLang"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg><span data-zh="中文 / English">中文 / English</span></button>
+      <button class="btn" type="button" id="menuTheme"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg><span data-zh="切换主题">Theme</span></button>
+    </div>
+  </div>
+</dialog>
 
-  <script>
-    (function(){
-      var root=document.documentElement,btns=document.querySelectorAll('.theme button');
-      function sync(){var t=root.getAttribute('data-theme')||'light';btns.forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.set===t))})}
-      btns.forEach(function(b){b.addEventListener('click',function(){root.setAttribute('data-theme',b.dataset.set);try{localStorage.setItem('sol-theme',b.dataset.set)}catch(e){}sync()})});
-      sync();
-    })();
-  </script>
+<!-- language drawer -->
+<dialog class="drawer" id="langDialog" aria-labelledby="langTitle">
+  <div class="dr-top"><b id="langTitle" data-zh="语言">Language</b><button class="x" type="button" data-close aria-label="Close language list" data-zh-label="关闭语言列表"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="dr-body">
+    <p class="dr-lede" data-zh="本站支持英文与简体中文即时切换。完整指南与说明文档提供以下 26 种语言。">This site switches instantly between English and Simplified Chinese. Full guides and documentation are available in 26 languages.</p>
+    <div class="lang-grid">
+      <button type="button" data-set-lang="en" lang="en">English <small>EN</small></button>
+      <button type="button" data-set-lang="zh" lang="zh-CN">简体中文 <small>ZH</small></button>
+      <a lang="zh-TW" hreflang="zh-TW" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.zh-TW.md">繁體中文 <small>ZH-TW</small></a>
+      <a lang="ja" hreflang="ja" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ja.md">日本語 <small>JA</small></a>
+      <a lang="ko" hreflang="ko" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ko.md">한국어 <small>KO</small></a>
+      <a lang="es" hreflang="es" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.es.md">Español <small>ES</small></a>
+      <a lang="fr" hreflang="fr" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.fr.md">Français <small>FR</small></a>
+      <a lang="de" hreflang="de" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.de.md">Deutsch <small>DE</small></a>
+      <a lang="pt" hreflang="pt" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.pt.md">Português <small>PT</small></a>
+      <a lang="it" hreflang="it" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.it.md">Italiano <small>IT</small></a>
+      <a lang="ru" hreflang="ru" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ru.md">Русский <small>RU</small></a>
+      <a lang="ar" hreflang="ar" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ar.md">العربية <small>AR</small></a>
+      <a lang="hi" hreflang="hi" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.hi.md">हिन्दी <small>HI</small></a>
+      <a lang="id" hreflang="id" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.id.md">Bahasa Indonesia <small>ID</small></a>
+      <a lang="vi" hreflang="vi" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.vi.md">Tiếng Việt <small>VI</small></a>
+      <a lang="th" hreflang="th" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.th.md">ไทย <small>TH</small></a>
+      <a lang="tr" hreflang="tr" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.tr.md">Türkçe <small>TR</small></a>
+      <a lang="nl" hreflang="nl" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.nl.md">Nederlands <small>NL</small></a>
+      <a lang="pl" hreflang="pl" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.pl.md">Polski <small>PL</small></a>
+      <a lang="ms" hreflang="ms" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ms.md">Bahasa Melayu <small>MS</small></a>
+      <a lang="uk" hreflang="uk" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.uk.md">Українська <small>UK</small></a>
+      <a lang="sv" hreflang="sv" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.sv.md">Svenska <small>SV</small></a>
+      <a lang="bn" hreflang="bn" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.bn.md">বাংলা <small>BN</small></a>
+      <a lang="ur" hreflang="ur" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.ur.md">اردو <small>UR</small></a>
+      <a lang="fa" hreflang="fa" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.fa.md">فارسی <small>FA</small></a>
+      <a lang="fil" hreflang="fil" href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/i18n/README.fil.md">Filipino <small>FIL</small></a>
+    </div>
+    <p class="dr-note" data-zh="界面语言会记住你的选择，也可以通过 ?lang=zh 或 ?lang=en 直接分享。">Your choice is remembered, and can be shared directly with ?lang=zh or ?lang=en.</p>
+  </div>
+</dialog>
+
+<!-- lightbox -->
+<dialog class="lightbox" id="lightbox" aria-labelledby="lbTitle">
+  <div class="lb-top"><p id="lbTitle">Screenshot</p><button class="x" type="button" data-close aria-label="Close image" data-zh-label="关闭图片"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="lb-stage">
+    <button class="lb-nav prev" type="button" id="lbPrev" aria-label="Previous image" data-zh-label="上一张"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+    <img id="lbImg" alt="">
+    <button class="lb-nav next" type="button" id="lbNext" aria-label="Next image" data-zh-label="下一张"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+  </div>
+  <div class="lb-foot"><span id="lbCount">1 / 17</span><a id="lbOpen" href="#" target="_blank" rel="noopener"><span data-zh="查看原图">Open original</span></a></div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const root = document.documentElement;
+  const q = new URLSearchParams(location.search);
+  const validTheme = v => v === 'light' || v === 'dark';
+  const validLang = v => v === 'zh' || v === 'zh-CN' || v === 'en';
+  const read = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+
+  /* ---- header state ---- */
+  const top = $('#top');
+  addEventListener('scroll', () => top.classList.toggle('stuck', scrollY > 8), { passive: true });
+  top.classList.toggle('stuck', scrollY > 8);
+
+  /* ---- static i18n ---- */
+  const texts = $$('[data-zh]').map(n => [n, n.textContent]);
+  const labels = $$('[data-zh-label]').map(n => [n, n.getAttribute('aria-label')]);
+  const alts = $$('[data-zh-alt]').map(n => [n, n.alt]);
+  const titleEn = document.title;
+  const descEn = $('#metaDesc').content;
+  let lang = 'en';
+
+  const t = (en, zh) => lang === 'zh' ? zh : en;
+
+  /* ---- scenario data ---- */
+  const SCENES = [
+    { id:'game', en:'Gaming + Chatting', zh:'游戏 + 回消息', enSub:'Ranked match and family group, both live', zhSub:'排位赛与家庭群，同时在线',
+      main:{ icon:'play', en:'Your screen', zh:'你的主屏', enName:'Watching a film', zhName:'看一部电影', enAct:'Full brightness, full attention. Nothing moves underneath.', zhAct:'亮度拉满、注意力专注，底下什么都不打扰。' },
+      vps:[
+        { icon:'gamepad', en:'Ranked match', zh:'排位赛', enAct:'60 FPS, joystick and skills mapped by Sol', zhAct:'60 FPS，摇杆与技能键由 Sol 映射', tone:'run', stEn:'Running', stZh:'运行中' },
+        { icon:'chat', en:'Group chat', zh:'家庭群', enAct:'Replied with context, then stayed quiet', zhAct:'读懂上下文后回复，随后保持安静', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'spark', en:'Daily quests', zh:'日常任务', enAct:'Collected rewards across three menus', zhAct:'跨三个菜单领取了奖励', tone:'run', stEn:'Running', stZh:'运行中' },
+        { icon:'star', en:'Idle farming', zh:'挂机收菜', enAct:'Queued until the current run ends', zhAct:'排队等待当前对局结束', tone:'queue', stEn:'Queued', stZh:'排队中' }
+      ]},
+    { id:'price', en:'Price compare + Maps', zh:'比价 + 导航', enSub:'Dinner plans, handled without switching apps', zhSub:'不切应用，把晚饭安排好',
+      main:{ icon:'map', en:'Your screen', zh:'你的主屏', enName:'Directions to dinner', zhName:'去餐厅的路线', enAct:'Turn-by-turn in the foreground, music between turns.', zhAct:'前台导航，转弯间隙放着歌。' },
+      vps:[
+        { icon:'cart', en:'Three shops', zh:'三家商店', enAct:'Opened each listing and compared live prices', zhAct:'逐个打开商品页，实时比对价格', tone:'run', stEn:'Running', stZh:'运行中' },
+        { icon:'tag', en:'Coupon check', zh:'优惠券', enAct:'Found a code and applied it at checkout', zhAct:'找到优惠码并在结算时使用', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'call', en:'Table for two', zh:'订位', enAct:'Called ahead and booked 19:30', zhAct:'提前致电，订好 19:30', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'car', en:'Ride prices', zh:'打车比价', enAct:'Compared two apps, held the cheaper one', zhAct:'比较两个应用，锁住更便宜的一单', tone:'queue', stEn:'Queued', stZh:'排队中' }
+      ]},
+    { id:'calls', en:'Call screening + Office', zh:'接电话 + 办公', enSub:'A meeting you cannot leave, a call you cannot miss', zhSub:'走不开的会，不能漏的电话',
+      main:{ icon:'mic', en:'Your screen', zh:'你的主屏', enName:'You, in a meeting', zhName:'你，正在开会', enAct:'Camera on, notes open, phone face down.', zhAct:'摄像头开着，笔记打开，手机扣在桌上。' },
+      vps:[
+        { icon:'call', en:'Unknown number', zh:'陌生来电', enAct:'Answered politely, took a message with a callback time', zhAct:'礼貌代接，记下要点与回电时间', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'monitor', en:'Quarterly deck', zh:'季度汇报', enAct:'Drafted twelve slides from last quarter’s numbers', zhAct:'按上季度数据起草了十二页', tone:'run', stEn:'Running', stZh:'运行中' },
+        { icon:'mail', en:'Inbox triage', zh:'收件箱整理', enAct:'Sorted 41 emails, flagged the four that matter', zhAct:'整理 41 封邮件，标出 4 封要紧的', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'globe', en:'Contract', zh:'合同翻译', enAct:'Translated clause by clause, kept the formatting', zhAct:'逐条翻译，保留原排版', tone:'run', stEn:'Running', stZh:'运行中' }
+      ]},
+    { id:'remote', en:'Remote WeChat command', zh:'微信远程指挥', enSub:'One sentence from a chat, four apps in motion', zhSub:'聊天里一句话，四个应用动起来',
+      main:{ icon:'chat', en:'Your screen', zh:'你的主屏', enName:'“Send that file to the team”', zhName:'“把那份文件发群里”', enAct:'You type one line and put the phone in your pocket.', zhAct:'你只打了一行字，就把手机放回口袋。' },
+      vps:[
+        { icon:'chat', en:'WeChat', zh:'微信', enAct:'Found the file, sent it to the right group', zhAct:'找到文件，发到了正确的群', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'file', en:'Feishu', zh:'飞书', enAct:'Logged the request in the shared sheet', zhAct:'把请求登记进共享表格', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'send', en:'Telegram', zh:'Telegram', enAct:'Forwarded the summary to the overseas team', zhAct:'把摘要转给海外团队', tone:'run', stEn:'Running', stZh:'运行中' },
+        { icon:'globe', en:'WhatsApp', zh:'WhatsApp', enAct:'Confirmed receipt with the client', zhAct:'向客户确认已收到', tone:'queue', stEn:'Queued', stZh:'排队中' }
+      ]},
+    { id:'night', en:'Quiet overnight queue', zh:'夜间静默队列', enSub:'The phone works while you sleep', zhSub:'你睡觉，它干活',
+      main:{ icon:'moon', en:'Your screen', zh:'你的主屏', enName:'Charging, face down', zhName:'充电中，面朝下', enAct:'Do not disturb. The morning is already prepared.', zhAct:'勿扰模式。早晨的一切已备好。' },
+      vps:[
+        { icon:'dl', en:'Big update', zh:'大更新', enAct:'Downloaded 40 GB over Wi-Fi, verified the hash', zhAct:'Wi-Fi 下完 40 GB，并校验了哈希', tone:'run', stEn:'Running', stZh:'运行中' },
+        { icon:'img', en:'Photo library', zh:'相册整理', enAct:'Grouped 2,300 photos into trips and people', zhAct:'把 2,300 张照片按行程与人物归类', tone:'done', stEn:'Done', stZh:'已完成' },
+        { icon:'headphones', en:'Lecture notes', zh:'讲座笔记', enAct:'Watched at 2× and wrote a one-page summary', zhAct:'2 倍速看完，写出一页摘要', tone:'run', stEn:'Running', stZh:'运行中' },
+        { icon:'shield', en:'Backup', zh:'备份', enAct:'Encrypted notes, stored only in the local vault', zhAct:'加密笔记，只存入本地保险库', tone:'done', stEn:'Done', stZh:'已完成' }
+      ]}
+  ];
+
+  /* ---- comparison data ---- */
+  const DIMS = [
+    { k:'exec', en:'Execution', zh:'执行', solEn:'Acts inside real apps on your phone', solZh:'直接在你的真机应用里动手' },
+    { k:'multi', en:'Multitasking', zh:'多任务', solEn:'4 virtual phones, concurrently', solZh:'四部虚拟手机，同时运行' },
+    { k:'priv', en:'Privacy', zh:'隐私', solEn:'On-device; nothing uploaded', solZh:'全程本机，不上传' },
+    { k:'cost', en:'Cost', zh:'成本', solEn:'¥0 rent · bring your own key', solZh:'¥0 租金 · 自带模型密钥' },
+    { k:'free', en:'Freedom', zh:'自由', solEn:'Any app, any model', solZh:'任意应用，任意模型' }
+  ];
+  const RIVALS = [
+    { id:'chat', en:'Cloud chatbots', zh:'云端聊天机器人', noteEn:'They can talk about your phone. They cannot touch it.', noteZh:'它们很会聊你的手机，却碰不到它。',
+      rows:{ exec:['Describes the steps; you still tap','只描述步骤，点还是你来'], multi:['One chat, one screen','一个对话，一块屏'], priv:['Your screen and chats leave the device','屏幕与对话离开本机'], cost:['Monthly subscription per seat','按月订阅，按人计费'], free:['Locked to one vendor’s model','被一家厂商的模型锁死'] } },
+    { id:'macros', en:'Single-screen macros', zh:'单屏宏脚本', noteEn:'Recorded taps break the moment a pop-up appears.', noteZh:'录好的点按，一遇到弹窗就失效。',
+      rows:{ exec:['Fixed scripts stall on pop-ups','固定脚本一遇弹窗就卡住'], multi:['Takes over the only screen','霸占唯一一块屏'], priv:['Full screen access, no isolation','全屏权限，毫无隔离'], cost:['Cheap, but breaks weekly','便宜，但每周都要修'], free:['Record and replay only','只能录制与回放'] } },
+    { id:'cloud', en:'Paid cloud phones', zh:'付费云手机', noteEn:'A rented screen in a distant data center, billed by the month.', noteZh:'一台远方机房里的租来屏幕，按月计费。',
+      rows:{ exec:['Streams a far-away screen','串流一块远方的屏幕'], multi:['Rent one more for every instance','多开一台就多租一台'], priv:['Your data lives on their host','你的数据住在他们的机房'], cost:['¥30–¥100 every month','每月 ¥30–¥100'], free:['Vendor image, vendor rules','厂商镜像，厂商规则'] } },
+    { id:'closed', en:'Closed vendor assistants', zh:'封闭厂商助手', noteEn:'Helpful inside its own garden. Locked outside it.', noteZh:'在自己的花园里很能干，出了门就锁住。',
+      rows:{ exec:['Only its own first-party apps','只认自家第一方应用'], multi:['One task, one screen','一次一件事，一块屏'], priv:['Telemetry on by default','遥测默认开启'], cost:['Bundled with new hardware','必须搭配新硬件'], free:['Ecosystem lock-in','生态锁定'] } }
+  ];
+  let sceneId = 'game', rivalId = 'all';
+
+  /* ---- render scenes ---- */
+  const sceneList = $('#sceneList');
+  const sceneScreens = $('#sceneScreens');
+  const sceneName = $('#sceneName');
+  function glyph(id, cls = '') {
+    return '<svg class="' + cls + '" aria-hidden="true"><use href="#i-' + id + '"/></svg>';
+  }
+  function renderScenes() {
+    sceneList.innerHTML = SCENES.map((s, i) =>
+      '<button class="scene-btn" type="button" role="tab" aria-selected="' + (s.id === sceneId) + '" data-scene="' + s.id + '">' +
+      '<span class="no">0' + (i + 1) + '</span><span><b>' + t(s.en, s.zh) + '</b><small>' + t(s.enSub, s.zhSub) + '</small></span></button>'
+    ).join('');
+    const s = SCENES.find(x => x.id === sceneId) || SCENES[0];
+    sceneName.textContent = t(s.en, s.zh);
+    const main = '<article class="vp main"><div class="vp-top"><span>' + t('Your main screen', '你的主屏') + '</span><em>' + t('100% free', '100% 空闲') + '</em></div>' +
+      '<div class="vp-glyph">' + glyph(s.main.icon) + '</div><b>' + t(s.main.enName, s.main.zhName) + '</b><p>' + t(s.main.enAct, s.main.zhAct) + '</p>' +
+      '<div class="vp-foot run"><i></i>' + t('Yours to use', '随时可用') + '</div></article>';
+    const vps = s.vps.map((v, i) =>
+      '<article class="vp"><div class="vp-top"><span>' + t('Virtual', '虚拟屏') + ' #' + (i + 1) + '</span></div>' +
+      '<div class="vp-glyph">' + glyph(v.icon) + '</div><b>' + t(v.en, v.zh) + '</b><p>' + t(v.enAct, v.zhAct) + '</p>' +
+      '<div class="vp-foot ' + v.tone + '"><i></i>' + t(v.stEn, v.stZh) + '</div></article>'
+    ).join('');
+    sceneScreens.innerHTML = main + vps;
+    $$('#sceneList .scene-btn').forEach(btn => {
+      btn.addEventListener('click', () => { sceneId = btn.dataset.scene; renderScenes(); });
+      btn.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        e.preventDefault();
+        const btns = $$('#sceneList .scene-btn');
+        const i = btns.indexOf(btn) + (e.key === 'ArrowDown' ? 1 : -1);
+        const next = btns[(i + btns.length) % btns.length];
+        next.focus(); sceneId = next.dataset.scene; renderScenes();
+      });
+    });
+  }
+
+  /* ---- render comparison ---- */
+  const cmpTabs = $('#cmpTabs');
+  const cmpTable = $('#cmpTable');
+  const cmpNote = $('#cmpNote');
+  function renderTabs() {
+    const all = [{ id:'all', en:'All', zh:'全部' }].concat(RIVALS);
+    cmpTabs.innerHTML = all.map(r =>
+      '<button class="tab" type="button" data-rival="' + r.id + '" aria-pressed="' + (r.id === rivalId) + '">' + t(r.en, r.zh) + '</button>'
+    ).join('');
+    $$('[data-rival]', cmpTabs).forEach(btn => btn.addEventListener('click', () => { rivalId = btn.dataset.rival; renderTabs(); renderTable(); }));
+  }
+  function mark(id) {
+    return '<span class="mark">' + glyph(id === 'sol' ? 'check' : 'x', 'sm') + '<span></span></span>';
+  }
+  function renderTable() {
+    const shown = rivalId === 'all' ? RIVALS : RIVALS.filter(r => r.id === rivalId);
+    const head = '<thead><tr><th scope="col">' + t('Capability', '能力') + '</th><th scope="col" class="sol">Sol Next</th>' +
+      shown.map(r => '<th scope="col">' + t(r.en, r.zh) + '</th>').join('') + '</tr></thead>';
+    const body = '<tbody>' + DIMS.map(d =>
+      '<tr><th scope="row">' + t(d.en, d.zh) + '</th><td class="sol"><span class="mark">' + glyph('check', 'sm') + '<span>' + t(d.solEn, d.solZh) + '</span></span></td>' +
+      shown.map(r => '<td class="lose"><span class="mark">' + glyph('x', 'sm') + '<span>' + t(r.rows[d.k][0], r.rows[d.k][1]) + '</span></span></td>').join('') +
+      '</tr>').join('') + '</tbody>';
+    cmpTable.innerHTML = head + body;
+    cmpNote.textContent = rivalId === 'all'
+      ? t('Same phone, four more screens, and a pair of hands that actually taps.', '同样的手机，多出四块屏幕，与一双真正会点按的手。')
+      : t(RIVALS.find(r => r.id === rivalId).noteEn, RIVALS.find(r => r.id === rivalId).noteZh);
+  }
+
+  /* ---- theme ---- */
+  const themeBtn = $('#themeBtn');
+  const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+  let themeChoice = validTheme(q.get('theme')) ? q.get('theme') : read('sol-theme');
+  function themeLabel() {
+    const dark = root.dataset.theme === 'dark';
+    themeBtn.setAttribute('aria-label', t(dark ? 'Use light theme' : 'Use dark theme', dark ? '切换至浅色' : '切换至深色'));
+  }
+  function setTheme(v) {
+    root.dataset.theme = v;
+    themeLabel();
+    $$('meta[name="theme-color"]').forEach(m => m.remove());
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = v === 'dark' ? '#0d0a0f' : '#faf7f5';
+    document.head.appendChild(meta);
+  }
+  themeBtn.addEventListener('click', () => {
+    themeChoice = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    setTheme(themeChoice); save('sol-theme', themeChoice);
+    const u = new URL(location.href); u.searchParams.set('theme', themeChoice); history.replaceState(null, '', u);
+  });
+  systemTheme.addEventListener('change', e => { if (!validTheme(themeChoice)) setTheme(e.matches ? 'dark' : 'light'); });
+
+  /* ---- language ---- */
+  const langBtn = $('#langBtn');
+  function setLanguage(v, persist) {
+    lang = v === 'zh' || v === 'zh-CN' ? 'zh' : 'en';
+    root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    texts.forEach(([n, en]) => { n.textContent = lang === 'zh' ? n.dataset.zh : en; });
+    labels.forEach(([n, en]) => n.setAttribute('aria-label', lang === 'zh' ? n.dataset.zhLabel : en));
+    alts.forEach(([n, en]) => { n.alt = lang === 'zh' ? n.dataset.zhAlt : en; });
+    langBtn.textContent = lang === 'zh' ? 'EN' : '中文';
+    langBtn.lang = lang === 'zh' ? 'en' : 'zh-CN';
+    langBtn.setAttribute('aria-label', lang === 'zh' ? 'Switch to English' : '切换至简体中文');
+    document.title = lang === 'zh' ? 'Sol Next v0.3.0 · 口袋里的生产力智能体' : titleEn;
+    $('#metaDesc').content = lang === 'zh'
+      ? 'Sol Next v0.3.0 是面向 Android 10–17 的口袋生产力智能体：四部私有 1080p 虚拟手机、任意游戏副驾、快速跨应用任务，全程本机，无需云手机租金。'
+      : descEn;
+    $$('[data-set-lang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.setLang === (lang === 'zh' ? 'zh' : 'en'))));
+    themeLabel();
+    renderScenes(); renderTabs(); renderTable();
+    if (persist) {
+      save('sol-lang', v);
+      const u = new URL(location.href);
+      if (u.searchParams.has('lang')) { u.searchParams.set('lang', v); history.replaceState(null, '', u); }
+    }
+  }
+  const initial = validLang(q.get('lang')) ? q.get('lang') : read('sol-lang');
+  langBtn.addEventListener('click', () => setLanguage(lang === 'zh' ? 'en' : 'zh', true));
+
+  /* ---- drawers ---- */
+  const menuDialog = $('#menuDialog');
+  const langDialog = $('#langDialog');
+  const openDialog = d => { if (typeof d.showModal === 'function') d.showModal(); };
+  $('#menuBtn').addEventListener('click', () => openDialog(menuDialog));
+  $('#langBtn').addEventListener('contextmenu', e => { e.preventDefault(); openDialog(langDialog); });
+  $('#langOpen').addEventListener('click', () => openDialog(langDialog));
+  $('#menuLang').addEventListener('click', () => { menuDialog.close(); openDialog(langDialog); });
+  $('#menuTheme').addEventListener('click', () => themeBtn.click());
+  $$('dialog').forEach(d => {
+    d.addEventListener('click', e => { if (e.target === d) d.close(); });
+    $$('[data-close]', d).forEach(b => b.addEventListener('click', () => d.close()));
+    d.addEventListener('keydown', e => { if (e.key === 'Escape' && d.open) { e.preventDefault(); d.close(); } });
+  });
+  $$('[data-set-lang]', langDialog).forEach(b => b.addEventListener('click', () => {
+    setLanguage(b.dataset.setLang, true);
+    langDialog.close();
+  }));
+  $$('#menuDialog a').forEach(a => a.addEventListener('click', () => menuDialog.close()));
+
+  /* ---- gallery ---- */
+  const lightbox = $('#lightbox');
+  const lbImg = $('#lbImg');
+  const lbTitle = $('#lbTitle');
+  const lbCount = $('#lbCount');
+  const lbOpenLink = $('#lbOpen');
+  const items = $$('.shot, .wide, .cover');
+  let current = 0;
+  function showItem(i) {
+    current = (i + items.length) % items.length;
+    const el = items[current];
+    const img = el.querySelector('img');
+    lbImg.src = el.dataset.full || img.src;
+    lbImg.alt = img.alt;
+    lbTitle.textContent = img.alt;
+    lbCount.textContent = (current + 1) + ' / ' + items.length;
+    lbOpenLink.href = el.dataset.full || img.src;
+  }
+  items.forEach((el, i) => el.addEventListener('click', () => {
+    if (typeof lightbox.showModal !== 'function') return;
+    showItem(i); lightbox.showModal();
+  }));
+  $('#lbPrev').addEventListener('click', () => showItem(current - 1));
+  $('#lbNext').addEventListener('click', () => showItem(current + 1));
+  lightbox.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); showItem(current - 1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); showItem(current + 1); }
+  });
+
+  /* ---- rail arrows ---- */
+  const rail = $('#shotRail');
+  const prev = $('#shotPrev'), next = $('#shotNext');
+  function railState() {
+    prev.disabled = rail.scrollLeft <= 2;
+    next.disabled = rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 2;
+  }
+  function stepRail(dir) {
+    const fig = rail.querySelector('figure');
+    const stride = fig ? fig.getBoundingClientRect().width + 14 : 240;
+    rail.scrollBy({ left: dir * stride, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+  prev.addEventListener('click', () => stepRail(-1));
+  next.addEventListener('click', () => stepRail(1));
+  rail.addEventListener('scroll', railState, { passive: true });
+  addEventListener('resize', railState);
+  railState();
+
+  /* ---- copy ---- */
+  const toast = $('#toast');
+  let toastTimer;
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 1900);
+  }
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+    } catch {}
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok;
+  }
+  $$('[data-copy]').forEach(btn => btn.addEventListener('click', async () => {
+    const ok = await copyText(btn.dataset.copy);
+    showToast(ok ? t(btn.dataset.copiedEn || 'Copied', btn.dataset.copiedZh || '已复制') : t('Copy failed — select manually', '复制失败，请手动选择'));
+  }));
+
+  /* ---- hero parallax ---- */
+  const stage = $('.stage');
+  if (stage && matchMedia('(hover:hover) and (prefers-reduced-motion:no-preference)').matches) {
+    let mx = 0, my = 0, tx = 0, ty = 0, raf = 0;
+    stage.addEventListener('pointermove', e => {
+      const r = stage.getBoundingClientRect();
+      tx = ((e.clientX - r.left) / r.width - .5) * 14;
+      ty = ((e.clientY - r.top) / r.height - .5) * 12;
+      if (!raf) raf = requestAnimationFrame(() => { mx += (tx - mx) * .12; my += (ty - my) * .12; stage.style.setProperty('--mx', mx.toFixed(2)); stage.style.setProperty('--my', my.toFixed(2)); raf = 0; });
+    });
+    stage.addEventListener('pointerleave', () => { stage.style.setProperty('--mx', 0); stage.style.setProperty('--my', 0); });
+  }
+
+  /* ---- reveal ---- */
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver(entries => {
+      entries.forEach(en => { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } });
+    }, { rootMargin: '0px 0px -8% 0px', threshold: .08 });
+    $$('.reveal').forEach(el => io.observe(el));
+  } else {
+    $$('.reveal').forEach(el => el.classList.add('in'));
+  }
+
+  /* ---- boot ---- */
+  setTheme(validTheme(themeChoice) ? themeChoice : (systemTheme.matches ? 'dark' : 'light'));
+  setLanguage(validLang(initial) ? initial : 'en', false);
+  renderScenes();
+})();
+</script>
 </body>
 </html>

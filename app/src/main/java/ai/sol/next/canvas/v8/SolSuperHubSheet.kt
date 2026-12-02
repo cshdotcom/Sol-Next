@@ -13,6 +13,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,6 +77,7 @@ fun SolSuperHubSheet(
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=一键行动, 1=闪念与目标, 2=剪贴板与省流
     var quickSparkDraft by remember { mutableStateOf("") }
+    var noteSearchQuery by remember { mutableStateOf("") }
     var quickGoalDraft by remember { mutableStateOf("") }
     var showAllNotes by remember { mutableStateOf(false) }
     var showAllGoals by remember { mutableStateOf(false) }
@@ -284,14 +286,79 @@ fun SolSuperHubSheet(
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 ) { Text("速记", fontSize = 13.sp, maxLines = 1, softWrap = false) }
                             }
+                            if (notes.isNotEmpty()) {
+                                OutlinedTextField(
+                                    value = noteSearchQuery,
+                                    onValueChange = { noteSearchQuery = it },
+                                    placeholder = { Text("搜索闪念或输入 #标签 过滤…", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    trailingIcon = if (noteSearchQuery.isNotEmpty()) {
+                                        {
+                                            TextButton(
+                                                onClick = { noteSearchQuery = "" },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            ) {
+                                                Text("清除", fontSize = 11.5.sp, color = palette.blue)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sol-super-hub-note-search"),
+                                )
+                                val extractedTags = remember(notes) {
+                                    val tagRx = Regex("""#[\p{L}\p{N}_-]+""")
+                                    notes.flatMap { n -> tagRx.findAll(n.content).map { it.value }.toList() }
+                                        .distinct()
+                                        .take(12)
+                                }
+                                if (extractedTags.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        extractedTags.forEach { tag ->
+                                            val activeTag = noteSearchQuery.trim().equals(tag, ignoreCase = true)
+                                            Surface(
+                                                onClick = { noteSearchQuery = if (activeTag) "" else tag },
+                                                shape = SolShapes.Pill,
+                                                color = if (activeTag) palette.blue else palette.blueContainer.copy(alpha = 0.72f),
+                                            ) {
+                                                Text(
+                                                    text = tag,
+                                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                                    color = if (activeTag) palette.onBlue else palette.onBlueContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            val queryTrimmed = noteSearchQuery.trim()
+                            val filteredNotes = remember(notes, queryTrimmed) {
+                                if (queryTrimmed.isEmpty()) notes
+                                else notes.filter { it.content.contains(queryTrimmed, ignoreCase = true) }
+                            }
                             if (notes.isEmpty()) {
                                 Text(
                                     text = "还没有记录闪念，写下第一条想法吧。",
                                     style = SolType.Micro.copy(fontSize = 12.sp),
                                     color = palette.ink3,
                                 )
+                            } else if (filteredNotes.isEmpty()) {
+                                Text(
+                                    text = "未找到匹配「$queryTrimmed」的闪念或 #标签。",
+                                    style = SolType.Micro.copy(fontSize = 12.sp),
+                                    color = palette.ink3,
+                                )
                             } else {
-                                val displayedNotes = if (showAllNotes) notes else notes.take(4)
+                                val displayedNotes = if (showAllNotes || queryTrimmed.isNotEmpty()) filteredNotes else filteredNotes.take(4)
                                 displayedNotes.forEach { n ->
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),

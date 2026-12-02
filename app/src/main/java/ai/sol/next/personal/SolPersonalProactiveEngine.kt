@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -75,22 +72,55 @@ class SolPersonalProactiveEngine(
         }
     }
 
+    data class NotificationDispatchResult(
+        val posted: Boolean,
+        val failureReason: String? = null,
+    )
+
     /** Sends a direct system notification from the Personal Assistant (callable by tools & proactive triggers). */
     fun pushSystemNotification(
         title: String,
         body: String,
         urgent: Boolean = false,
         openCalls: Boolean = false,
-    ): Boolean {
-        if (!app.settings.personalProactiveNotifications.value) return false
+    ): Boolean = pushSystemNotificationDetailed(
+        title = title,
+        body = body,
+        urgent = urgent,
+        openCalls = openCalls,
+        ignoreUserToggle = false,
+    ).posted
+
+    /**
+     * Detailed system notification dispatcher returning the exact failure cause (in-app toggle OFF vs
+     * missing `POST_NOTIFICATIONS` permission vs disabled OS app/channel notifications vs runtime error)
+     * so callers NEVER falsely blame system notification permission.
+     */
+    fun pushSystemNotificationDetailed(
+        title: String,
+        body: String,
+        urgent: Boolean = false,
+        openCalls: Boolean = false,
+        ignoreUserToggle: Boolean = false,
+    ): NotificationDispatchResult {
+        if (!ignoreUserToggle && !app.settings.personalProactiveNotifications.value) {
+            return NotificationDispatchResult(false, "应用内「主动系统通知」开关未开启")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            return false
+            return NotificationDispatchResult(false, "未授予系统通知权限（POST_NOTIFICATIONS）")
         }
-        val manager = nm ?: return false
+        val manager = nm ?: return NotificationDispatchResult(false, "系统通知服务不可用")
+        if (!runCatching { manager.areNotificationsEnabled() }.getOrDefault(true)) {
+            return NotificationDispatchResult(false, "系统设置中已关闭 Sol Next 通知总开关")
+        }
         ensureChannels()
         val channelId = if (urgent) CHANNEL_URGENT else CHANNEL_PROACTIVE
+        val channelImportance = runCatching { manager.getNotificationChannel(channelId)?.importance }.getOrNull()
+        if (channelImportance == NotificationManager.IMPORTANCE_NONE) {
+            return NotificationDispatchResult(false, "系统设置中已禁用「个人助理」通知渠道")
+        }
         val notifId = notifSeq.incrementAndGet()
         val launchIntent = Intent(app, SolCanvasActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -118,8 +148,10 @@ class SolPersonalProactiveEngine(
             .build()
         return runCatching {
             manager.notify(notifId, notif)
-            true
-        }.getOrDefault(false)
+            NotificationDispatchResult(true, null)
+        }.getOrElse { err ->
+            NotificationDispatchResult(false, "通知发送异常：${err.message ?: err.javaClass.simpleName}")
+        }
     }
 
     /** Triggered in real time when SolNoticeListenerService captures a safe urgent notification. */
@@ -227,14 +259,19 @@ class SolPersonalProactiveEngine(
             fallback = fallback,
             userInitiated = manual,
         )
-        val notifPosted = emitProactive(
+        val (msgError, notifResult) = emitProactiveDetailed(
             title = if (manual) "个人助理 · 主动状态简报" else "个人助理 · ${snap.timeSegment.ifBlank { "定时" }}贴心提醒",
             message = composed,
             kind = KIND_CHECK_IN,
             urgent = manual,
             forceWhenManual = manual,
         )
-        return if (notifPosted) "已发送主动消息并推送系统通知" else "已发送主动消息（请确认已开启系统通知权限）"
+        return when {
+            msgError != null && notifResult.posted -> "已推送系统通知，但写入主动消息流失败（$msgError）"
+            msgError != null -> "主动问候发送失败：$msgError" + (notifResult.failureReason?.let { "；系统通知未弹出（$it）" } ?: "")
+            notifResult.posted -> "已发送主动消息并推送系统通知"
+            else -> "已发送主动消息（系统通知未弹出：${notifResult.failureReason ?: "原因未知"}）"
+        }
     }
 
     private fun handlePerceptionUpdate(snap: SolPerceptionSnapshot) {
@@ -311,17 +348,47 @@ class SolPersonalProactiveEngine(
         urgent: Boolean = false,
         openCalls: Boolean = false,
         forceWhenManual: Boolean = false,
-    ): Boolean {
+    ): Boolean = emitProactiveDetailed(
+        title = title,
+        message = message,
+        kind = kind,
+        taskId = taskId,
+        urgent = urgent,
+        openCalls = openCalls,
+        forceWhenManual = forceWhenManual,
+    ).second.posted
+
+    private fun emitProactiveDetailed(
+        title: String,
+        message: String,
+        kind: String,
+        taskId: String? = null,
+        urgent: Boolean = false,
+        openCalls: Boolean = false,
+        forceWhenManual: Boolean = false,
+    ): Pair<String?, NotificationDispatchResult> {
         val allowMsg = forceWhenManual || app.settings.personalProactiveMessages.value
         val allowNotif = forceWhenManual || app.settings.personalProactiveNotifications.value
+        var msgError: String? = null
         if (allowMsg) {
             runCatching {
                 postMessage(message, kind, taskId)
+            }.onFailure { err ->
+                msgError = err.message ?: err.javaClass.simpleName
             }
         }
-        return if (allowNotif) {
-            pushSystemNotification(title = title, body = message, urgent = urgent, openCalls = openCalls)
-        } else false
+        val notifResult = if (allowNotif) {
+            pushSystemNotificationDetailed(
+                title = title,
+                body = message,
+                urgent = urgent,
+                openCalls = openCalls,
+                ignoreUserToggle = forceWhenManual,
+            )
+        } else {
+            NotificationDispatchResult(false, "应用内「主动系统通知」开关未开启")
+        }
+        return msgError to notifResult
     }
 
     private fun claimDedup(key: String, cooldownMs: Long): Boolean = synchronized(dedupLock) {

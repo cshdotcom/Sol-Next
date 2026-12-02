@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -66,6 +63,7 @@ object SolOnDeviceVoiceBrain {
         "高德" to listOf("com.autonavi.minimap"),
         "百度地图" to listOf("com.baidu.BaiduMap"),
         "网易云音乐" to listOf("com.netease.cloudmusic"),
+        "网易云" to listOf("com.netease.cloudmusic"),
         "qq音乐" to listOf("com.tencent.qqmusic"),
         "qq" to listOf("com.tencent.mobileqq"),
         "设置" to listOf("com.android.settings"),
@@ -79,10 +77,18 @@ object SolOnDeviceVoiceBrain {
         "王者荣耀" to listOf("com.tencent.tmgp.sgame"),
     )
 
-    private val OPEN_APP_REGEX = Regex("""^(?:帮我|请|麻烦|给我)?(?:打开|启动|进入|切到|切换到)(.+?)(?:吧|呀|一下|看看)?$""")
+    private val OPEN_APP_REGEX = Regex("""^(?:帮我|请|麻烦|给我)?(?:打开|启动|进入|切到|切换到)\s*(.+?)(?:吧|呀|一下)?$""")
+    private val BARE_APP_SUFFIX_REGEX = Regex("""(?:\s*(?:app|应用|软件))$""", RegexOption.IGNORE_CASE)
+    private val COMPOUND_APP_CLAUSE_REGEX = Regex(
+        """[\s，,。；;、!！?？]|(?:并|然后|再|接着|顺便|帮我|帮|给我|给|去|买|订|找|搜|查|发|看|点|刷|玩|打|听|播|转|付|扫|拍|录|写|问|连|改|调|删|清|退|关|领|加|选|下单|导航|回复|私信|消息|视频|音乐|外卖|打车|买票|评论|评价|比价|收藏)""",
+    )
     private val REMEMBER_REGEX = Regex("""^(?:帮我|请)?(?:记住|记一下|记录一下|备忘)[：:，,\s]*(.+)$""")
-    private val TIMER_MIN_REGEX = Regex("""(\d+)\s*(?:分钟|分)(?:后|之后)?(?:的)?(?:闹钟|倒计时|提醒)""")
-    private val MATH_EXPR_REGEX = Regex("""(-?\d+(?:\.\d+)?)\s*(加|\+|减|-|乘以|乘|\*|×|除以|除|/|÷)\s*(-?\d+(?:\.\d+)?)""")
+    private val RECURRING_OR_MEDICAL_REGEX = Regex("""(?:每|每隔|每天|每日|每周|每月|循环|重复|吃药|服药|用药|滴眼药水|测血糖|量血压)""")
+    private val TIMER_MIN_REGEX = Regex("""^(?:帮我|请|给我)?(?:设一个|定一个|定个|设个|开一个|开个|倒计时)?\s*(\d{1,3})\s*(?:分钟|分)\s*(?:后|之后)(?:的)?(?:闹钟|倒计时|提醒)?.*$|^(?:帮我|请|给我)?(?:设一个|定一个|定个|设个|开一个|开个)?\s*(\d{1,3})\s*(?:分钟|分)(?:的)?倒计时$""")
+    private val ISO_DATE_OR_CODE_REGEX = Regex("""\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b|\d{3,4}-\d{3,4}""")
+    private val MATH_PREFIX_REGEX = Regex("""^(?:请问|帮我|请)?(?:算一下|计算一下|算一算|计算|算)?\s*""")
+    private val MATH_SUFFIX_REGEX = Regex("""\s*(?:等于多少|等于几|是多少|等于|=|＝|吗|呢|呀|\?|？)*$""")
+    private val MATH_EXPR_STRICT_REGEX = Regex("""^(-?\d+(?:\.\d+)?)\s*(加|\+|减|-|乘以|乘|\*|×|除以|除|/|÷)\s*(-?\d+(?:\.\d+)?)$""")
 
     /**
      * Tries to handle instant local commands in `<30ms` completely on-device (0 cloud API calls).
@@ -168,19 +174,31 @@ object SolOnDeviceVoiceBrain {
         REMEMBER_REGEX.matchEntire(text)?.let { m ->
             val content = m.groupValues[1].trim()
             if (content.length >= 2) {
-                runCatching {
+                val storableContent = if (content.length < 6) "语音备忘：$content" else content
+                val saved = runCatching {
                     app.titansMemory.observeAndMemorize(
                         topic = "语音随手记",
-                        content = content,
+                        content = storableContent,
                         category = "语音备忘",
+                        forcePin = true,
                     )
+                }.getOrNull()
+                if (saved != null) {
+                    return LocalVoiceResult(true, "好的，已经帮你记在本地记忆库里了：${content.take(40)}。")
                 }
-                return LocalVoiceResult(true, "好的，已经帮你记在本地记忆库里了：${content.take(40)}。")
+                return LocalVoiceResult(true, "这条内容触发了隐私过滤或长度不足，未能写入本地记忆库。")
             }
         }
         if (containsAny(lower, "我之前记了什么", "查一下记忆", "最近记了什么", "我的备忘")) {
             val recent = runCatching {
-                app.titansMemory.memories.value.take(3).map { it.content.take(36) }
+                app.titansMemory.memories.value
+                    .sortedWith(
+                        compareByDescending<ai.sol.next.core.memory.SolTitansMemory.MemoryEntry> {
+                            maxOf(it.createdAtMs, it.lastAccessedAtMs)
+                        }.thenByDescending { it.createdAtMs },
+                    )
+                    .take(3)
+                    .map { it.content.removePrefix("语音备忘：").take(36) }
             }.getOrDefault(emptyList())
             val reply = if (recent.isEmpty()) {
                 "本地记忆库目前还没有保存记录，你可以直接说“帮我记住某件事”。"
@@ -230,20 +248,23 @@ object SolOnDeviceVoiceBrain {
             return LocalVoiceResult(true, if (ok) "已为你关闭手电筒。" else "当前设备未能切换闪光灯。")
         }
 
-        // 9. Quick Timer
-        TIMER_MIN_REGEX.find(text)?.let { m ->
-            val mins = m.groupValues[1].toIntOrNull()?.coerceIn(1, 360) ?: 0
-            if (mins > 0) {
-                val ok = runCatching {
-                    val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-                        putExtra(AlarmClock.EXTRA_LENGTH, mins * 60)
-                        putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    app.startActivity(intent)
-                    true
-                }.getOrDefault(false)
-                if (ok) return LocalVoiceResult(true, "好的，已为你设定 ${mins} 分钟倒计时。")
+        // 9. Quick One-Shot Timer (strictly reject recurring schedules & medical instructions like "每8小时吃药")
+        if (!RECURRING_OR_MEDICAL_REGEX.containsMatchIn(text)) {
+            TIMER_MIN_REGEX.matchEntire(text)?.let { m ->
+                val rawMins = m.groupValues[1].ifBlank { m.groupValues[2] }
+                val mins = rawMins.toIntOrNull()?.coerceIn(1, 360) ?: 0
+                if (mins > 0) {
+                    val ok = runCatching {
+                        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                            putExtra(AlarmClock.EXTRA_LENGTH, mins * 60)
+                            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        app.startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                    if (ok) return LocalVoiceResult(true, "好的，已为你设定 ${mins} 分钟倒计时。")
+                }
             }
         }
 
@@ -261,18 +282,19 @@ object SolOnDeviceVoiceBrain {
             return LocalVoiceResult(true, if (ok) "已为你回到桌面。" else "请先开启辅助操控权限。")
         }
 
-        // 11. Direct On-Device App Launch (single-step "打开XXX" without extra compound tasks!)
+        // 11. Direct On-Device App Launch — strictly bare app names ONLY (never hijack compound multi-step instructions!)
         OPEN_APP_REGEX.matchEntire(text)?.let { m ->
-            val targetName = m.groupValues[1].trim()
-            val hasCompoundClause = targetName.contains("并") || targetName.contains("然后") ||
-                targetName.contains("查") || targetName.contains("搜") || targetName.contains("发") ||
-                targetName.contains("看") || targetName.contains("点") || targetName.length > 10
-            if (targetName.isNotBlank() && !hasCompoundClause) {
-                val pkg = resolveInstalledPackage(app, targetName)
+            val rawTarget = m.groupValues[1].trim()
+            val bareName = BARE_APP_SUFFIX_REGEX.replace(rawTarget, "").trim()
+            val hasCompoundClause = bareName.isEmpty() ||
+                bareName.length > 10 ||
+                COMPOUND_APP_CLAUSE_REGEX.containsMatchIn(bareName)
+            if (!hasCompoundClause) {
+                val pkg = resolveInstalledPackage(app, bareName)
                 if (pkg != null) {
                     val launched = launchPackageLocally(app, pkg)
                     if (launched) {
-                        return LocalVoiceResult(true, "好的，已经帮你打开${targetName}。")
+                        return LocalVoiceResult(true, "好的，已经帮你打开${bareName}。")
                     }
                 }
             }
@@ -330,10 +352,30 @@ object SolOnDeviceVoiceBrain {
     }
 
     internal fun evaluateQuickMath(text: String): String? {
-        val m = MATH_EXPR_REGEX.find(text) ?: return null
-        val a = m.groupValues[1].toDoubleOrNull() ?: return null
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 48) return null
+        // Never evaluate ISO/slash dates (e.g. 2026-12-01, 2026/12/01) or phone numbers as arithmetic!
+        if (ISO_DATE_OR_CODE_REGEX.containsMatchIn(trimmed)) return null
+        val hadMathFraming = trimmed.startsWith("算") || trimmed.startsWith("计算") ||
+            trimmed.startsWith("帮我算") || trimmed.contains("等于") || trimmed.contains("=") || trimmed.contains("＝")
+        val stripped = MATH_SUFFIX_REGEX.replace(MATH_PREFIX_REGEX.replace(trimmed, ""), "").trim()
+        if (stripped.isEmpty()) return null
+        val m = MATH_EXPR_STRICT_REGEX.matchEntire(stripped) ?: return null
+        val aStr = m.groupValues[1]
         val op = m.groupValues[2]
-        val b = m.groupValues[3].toDoubleOrNull() ?: return null
+        val bStr = m.groupValues[3]
+        // Reject unframed bare hyphen/slash pairs that look like date/month-day or numeric ranges (e.g. "12-01", "3/4")
+        if ((op == "-" || op == "/") && !hadMathFraming && !stripped.contains(' ')) {
+            val aInt = aStr.toIntOrNull()
+            val bInt = bStr.toIntOrNull()
+            if (aInt != null && bInt != null) {
+                val looksLikeMonthDay = aInt in 1..12 && bInt in 1..31
+                val looksLikeYearMonth = aInt in 1900..2100 && bInt in 1..12
+                if (looksLikeMonthDay || looksLikeYearMonth) return null
+            }
+        }
+        val a = aStr.toDoubleOrNull() ?: return null
+        val b = bStr.toDoubleOrNull() ?: return null
         val res = when (op) {
             "加", "+" -> a + b
             "减", "-" -> a - b
@@ -354,22 +396,21 @@ object SolOnDeviceVoiceBrain {
 
     private fun resolveInstalledPackage(app: SolNextApp, query: String): String? {
         val clean = query.trim().lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return null
         val pm = app.packageManager
-        // 1. Fast alias map
-        for ((alias, pkgs) in APP_ALIAS_HINTS) {
-            if (clean == alias || clean.contains(alias) || alias.contains(clean)) {
-                for (p in pkgs) {
-                    if (pm.getLaunchIntentForPackage(p) != null) return p
-                }
+        // 1. Strict bare-name exact alias match (never substring-match compound utterances!)
+        APP_ALIAS_HINTS[clean]?.let { pkgs ->
+            for (p in pkgs) {
+                if (pm.getLaunchIntentForPackage(p) != null) return p
             }
         }
-        // 2. Dynamic scan of launcher apps
+        // 2. Dynamic scan of launcher apps — exact label match only
         return runCatching {
             val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val resolved = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
             resolved.firstOrNull { ri ->
                 val label = ri.loadLabel(pm).toString().trim().lowercase(Locale.ROOT)
-                label == clean || label.contains(clean) || clean.contains(label)
+                label == clean
             }?.activityInfo?.packageName
         }.getOrNull()
     }

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.plugins
@@ -136,17 +133,39 @@ class SolWechatIlinkBridge(
         val fresh = synchronized(seenMsgIds) { seenMsgIds.add(msg.msgId) }
         if (!fresh) return
 
-        // Persist active WeChat peer & context_token immediately so outgoing report pushes work anytime!
-        app.connectorPlugins.updateWechat { prev ->
-            prev.copy(
-                ilinkUserId = msg.fromUserId.ifBlank { prev.ilinkUserId },
-                ilinkLastContextToken = msg.contextToken.ifBlank { prev.ilinkLastContextToken },
-            )
+        val sender = msg.fromUserId.trim()
+        val curWc = app.connectorPlugins.config.value.wechat
+        val boundOwner = curWc.ilinkUserId.trim()
+
+        // Fail-closed sender verification: NEVER let an arbitrary third-party sender hijack an already-bound ilinkUserId or run commands!
+        if (boundOwner.isNotBlank()) {
+            if (sender.isBlank() || !sender.equals(boundOwner, ignoreCase = true)) {
+                return
+            }
+            if (msg.contextToken.isNotBlank()) {
+                app.connectorPlugins.updateWechat { prev ->
+                    prev.copy(ilinkLastContextToken = msg.contextToken)
+                }
+            }
+        } else {
+            if (sender.isBlank()) return
+            // First-time binding when QR pairing did not return userId yet
+            app.connectorPlugins.updateWechat { prev ->
+                if (prev.ilinkUserId.isNotBlank() && !prev.ilinkUserId.equals(sender, ignoreCase = true)) {
+                    prev
+                } else {
+                    prev.copy(
+                        ilinkUserId = sender,
+                        ilinkLastContextToken = msg.contextToken.ifBlank { prev.ilinkLastContextToken },
+                    )
+                }
+            }
         }
         _state.value = _state.value.copy(receivedCount = _state.value.receivedCount + 1)
 
         val wc = app.connectorPlugins.config.value.wechat
         if (!wc.ilinkAutoExecuteMessages) return
+        if (wc.ilinkUserId.isNotBlank() && !wc.ilinkUserId.equals(sender, ignoreCase = true)) return
         val cleanText = msg.text.trim()
         if (cleanText.isEmpty()) return
 

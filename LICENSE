@@ -57,9 +57,9 @@ ENGLISH LICENSE TERMS (LEGALLY BINDING)
    authorization and decryption credentials from the Author.
 
 7. Third-Party Components
-   Standard third-party libraries and platform SDKs (such as AndroidX, Jetpack
-   Compose, OkHttp, Google ML Kit, and Microsoft ONNX Runtime) remain governed
-   by their respective open-source licenses.
+   Standard third-party libraries and platform SDKs (such as AndroidX, OkHttp,
+   and Microsoft ONNX Runtime) remain governed by their respective open-source
+   licenses.
 
 8. Disclaimer of Warranty & Limitation of Liability
    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR

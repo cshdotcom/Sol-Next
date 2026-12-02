@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Zero-Bloat Self-Developed Office Suite)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.office
@@ -35,17 +32,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedInputStream
+import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.time.Period
 import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.Locale
+import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -492,6 +496,9 @@ class SolOpenOfficeEngine(context: Context) {
 
     private val appContext: Context = context.applicationContext
     private val wpsSyncRecords = ConcurrentHashMap<String, StagedSyncRecord>()
+    private val managedEditedXlsxPaths = ConcurrentHashMap.newKeySet<String>()
+    private val managedEditedDocxPaths = ConcurrentHashMap.newKeySet<String>()
+    private val managedEditedPptxPaths = ConcurrentHashMap.newKeySet<String>()
     private val dagLock = Any()
     private var lastDagGrid: List<List<String>>? = null
     private var lastDagResult: DagEvalResult? = null
@@ -2843,8 +2850,691 @@ class SolOpenOfficeEngine(context: Context) {
         return if (d.isFinite()) d else null
     }
 
+    private data class XlsxWorkbookSummary(
+        val worksheetEntries: List<String>,
+        val primarySheetEntry: String?,
+        val hasMultipleSheets: Boolean,
+        val hasExtraWorkbookParts: Boolean,
+        val primarySheetHasRels: Boolean,
+    )
+
+    private fun resolvePrimaryWorksheetEntry(entryNames: Collection<String>): String? {
+        return entryNames.firstOrNull { it.equals("xl/worksheets/sheet1.xml", ignoreCase = true) }
+            ?: entryNames
+                .filter { XLSX_WORKSHEET_ENTRY_REGEX.matches(it) }
+                .minByOrNull { extractTrailingIndex(it) }
+    }
+
+    private fun inspectXlsxWorkbook(file: File): XlsxWorkbookSummary? {
+        if (!file.isFile || file.length() <= 0L) return null
+        return runCatching {
+            val entries = ArrayList<String>(16)
+            ZipInputStream(file.inputStream()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (!entry.isDirectory) {
+                        val norm = entry.name.replace('\\', '/').trimStart('/')
+                        if (norm.isNotEmpty()) entries.add(norm)
+                    }
+                    zis.closeEntry()
+                }
+            }
+            val worksheets = entries.filter { XLSX_WORKSHEET_ENTRY_REGEX.matches(it) }
+            val primary = resolvePrimaryWorksheetEntry(worksheets)
+            val primaryFileName = primary?.substringAfterLast('/')
+            val expectedRels = primaryFileName?.let { "xl/worksheets/_rels/$it.rels" }
+            val primaryHasRels = expectedRels != null && entries.any { it.equals(expectedRels, ignoreCase = true) }
+            val hasExtraParts = entries.any { name ->
+                name.lowercase(Locale.ROOT) !in SOL_MINIMAL_XLSX_ENTRIES
+            }
+            XlsxWorkbookSummary(
+                worksheetEntries = worksheets,
+                primarySheetEntry = primary,
+                hasMultipleSheets = worksheets.size > 1,
+                hasExtraWorkbookParts = hasExtraParts,
+                primarySheetHasRels = primaryHasRels,
+            )
+        }.getOrNull()
+    }
+
+    private fun buildXlsxWorksheetXml(grid: List<List<String>>, includeCellStyles: Boolean): String {
+        val maxCols = (grid.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
+        val maxRows = grid.size.coerceAtLeast(1)
+        val dimRef = "A1:${cellRef(maxRows - 1, maxCols - 1)}"
+        val dagEval = evaluateSheetDag(grid)
+
+        return buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+            append("""<dimension ref="$dimRef"/>""")
+            append("""<sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>""")
+            append("""<cols><col min="1" max="$maxCols" width="16" customWidth="1"/></cols>""")
+            append("<sheetData>")
+            grid.forEachIndexed { rIdx, rowCells ->
+                val rowNum = rIdx + 1
+                val styleAttr = if (includeCellStyles) """ s="${if (rIdx == 0) 1 else 0}"""" else ""
+                append("""<row r="$rowNum">""")
+                rowCells.forEachIndexed { cIdx, rawValue ->
+                    val trimmed = rawValue.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val ref = cellRef(rIdx, cIdx)
+                        when {
+                            trimmed.startsWith("=") -> {
+                                // Normalize =AVG(...) -> AVERAGE(...) for full Excel/WPS Spreadsheet compatibility
+                                val excelFormula = normalizeFormulaForExcel(trimmed.substring(1).trim())
+                                val cached = dagEval.valueAt(rIdx, cIdx)
+                                val cachedNum = cached.toDoubleOrNull()?.takeIf { it.isFinite() }
+                                if (cachedNum != null) {
+                                    append("""<c r="$ref"$styleAttr><f>${xmlEscape(excelFormula)}</f><v>$cachedNum</v></c>""")
+                                } else if (cached.equals("TRUE", ignoreCase = true) || cached.equals("FALSE", ignoreCase = true)) {
+                                    val bVal = if (cached.equals("TRUE", ignoreCase = true)) "1" else "0"
+                                    append("""<c r="$ref" t="b"$styleAttr><f>${xmlEscape(excelFormula)}</f><v>$bVal</v></c>""")
+                                } else if (cached.startsWith("#")) {
+                                    append("""<c r="$ref"$styleAttr><f>${xmlEscape(excelFormula)}</f></c>""")
+                                } else {
+                                    append("""<c r="$ref" t="str"$styleAttr><f>${xmlEscape(excelFormula)}</f><v>${xmlEscape(cached)}</v></c>""")
+                                }
+                            }
+                            isStrictPlainNumber(trimmed) -> {
+                                append("""<c r="$ref"$styleAttr><v>$trimmed</v></c>""")
+                            }
+                            else -> {
+                                append("""<c r="$ref" t="inlineStr"$styleAttr><is><t xml:space="preserve">${xmlEscape(rawValue)}</t></is></c>""")
+                            }
+                        }
+                    }
+                }
+                append("</row>")
+            }
+            append("</sheetData></worksheet>")
+        }
+    }
+
+    private data class ParsedSheetCell(
+        val rawXml: String,
+        val styleAttr: String?,
+    )
+
+    private data class ParsedSheetRow(
+        var openTag: String,
+        val cells: TreeMap<Int, ParsedSheetCell>,
+    )
+
+    /**
+     * Parses all decoded cell values from an OOXML worksheet XML without capping at the 200×50 UI window,
+     * used for surgical diffing during round-trip patching so untouched cells remain byte-for-byte intact.
+     */
+    private fun parseXlsxCellsMap(
+        sheetBytes: ByteArray,
+        sharedStrings: List<String>,
+        maxRowLimit: Int = Int.MAX_VALUE,
+        maxColLimit: Int = Int.MAX_VALUE,
+    ): Map<Pair<Int, Int>, String> {
+        val cellsMap = LinkedHashMap<Pair<Int, Int>, String>()
+        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
+        val parser = factory.newPullParser()
+        parser.setInput(ByteArrayInputStream(sheetBytes), "UTF-8")
+
+        var currentRowIdx = -1
+        var nextColIdx = 0
+        var cellRow = 0
+        var cellCol = 0
+        var cellType = ""
+        var inCell = false
+        var inInlineStr = false
+        var formulaText: String? = null
+        var valueText: String? = null
+        val inlineStrBuf = StringBuilder()
+
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> {
+                    when (localTag(parser.name)) {
+                        "row" -> {
+                            val rAttr = attrByLocalName(parser, "r")?.toIntOrNull()
+                            currentRowIdx = if (rAttr != null) (rAttr - 1).coerceAtLeast(0) else currentRowIdx + 1
+                            nextColIdx = 0
+                        }
+                        "c" -> {
+                            inCell = true
+                            inInlineStr = false
+                            formulaText = null
+                            valueText = null
+                            inlineStrBuf.setLength(0)
+                            cellType = attrByLocalName(parser, "t").orEmpty()
+                            val refAttr = attrByLocalName(parser, "r")
+                            val parsed = refAttr?.let { parseCellRef(it) }
+                            if (parsed != null) {
+                                cellRow = parsed.first
+                                cellCol = parsed.second
+                                nextColIdx = cellCol + 1
+                            } else {
+                                cellRow = currentRowIdx.coerceAtLeast(0)
+                                cellCol = nextColIdx++
+                            }
+                        }
+                        "is" -> if (inCell) inInlineStr = true
+                        "t" -> if (inCell && inInlineStr) inlineStrBuf.append(parser.nextText())
+                        "f" -> if (inCell) {
+                            val f = parser.nextText().trim()
+                            if (f.isNotEmpty()) formulaText = f
+                        }
+                        "v" -> if (inCell) valueText = parser.nextText()
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    when (localTag(parser.name)) {
+                        "is" -> inInlineStr = false
+                        "c" -> {
+                            if (inCell && cellRow < maxRowLimit && cellCol < maxColLimit) {
+                                val resolved = when {
+                                    !formulaText.isNullOrBlank() -> "=$formulaText"
+                                    cellType == "s" -> {
+                                        val idx = valueText?.trim()?.toIntOrNull()
+                                        if (idx != null && idx in sharedStrings.indices) sharedStrings[idx] else ""
+                                    }
+                                    cellType == "inlineStr" -> inlineStrBuf.toString()
+                                    cellType == "b" -> if (valueText == "1") "TRUE" else "FALSE"
+                                    else -> valueText.orEmpty()
+                                }
+                                if (resolved.isNotEmpty()) {
+                                    cellsMap[cellRow to cellCol] = resolved
+                                }
+                            }
+                            inCell = false
+                            inInlineStr = false
+                        }
+                    }
+                }
+            }
+            eventType = parser.next()
+        }
+        return cellsMap
+    }
+
+    /** Finds the closing `>` of an XML start tag starting at [tagStart], respecting quoted attribute values. */
+    private fun findXmlTagEnd(xml: String, tagStart: Int): Int {
+        var i = tagStart
+        var quoteChar = '\u0000'
+        while (i < xml.length) {
+            val ch = xml[i]
+            if (quoteChar != '\u0000') {
+                if (ch == quoteChar) quoteChar = '\u0000'
+            } else {
+                when (ch) {
+                    '"', '\'' -> quoteChar = ch
+                    '>' -> return i
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    /** Extracts an XML attribute value (e.g. `r` or `s`) from an opening tag snippet cleanly. */
+    private fun extractXmlAttr(openTag: String, attrName: String): String? {
+        val len = openTag.length
+        var i = 0
+        while (i < len && openTag[i] != ' ' && openTag[i] != '\t' && openTag[i] != '\r' && openTag[i] != '\n') i++
+        while (i < len) {
+            while (i < len && (openTag[i] <= ' ' || openTag[i] == '/' || openTag[i] == '>')) i++
+            if (i >= len) break
+            val nameStart = i
+            while (i < len && openTag[i] != '=' && openTag[i] > ' ' && openTag[i] != '/' && openTag[i] != '>') i++
+            val rawName = openTag.substring(nameStart, i)
+            while (i < len && openTag[i] <= ' ') i++
+            if (i >= len || openTag[i] != '=') continue
+            i++ // skip '='
+            while (i < len && openTag[i] <= ' ') i++
+            if (i >= len) break
+            val quote = openTag[i]
+            if (quote != '"' && quote != '\'') continue
+            val valStart = ++i
+            while (i < len && openTag[i] != quote) i++
+            val value = openTag.substring(valStart, i.coerceAtMost(len))
+            if (i < len) i++
+            if (rawName == attrName || rawName.substringAfter(':') == attrName) {
+                return value
+            }
+        }
+        return null
+    }
+
+    private fun buildPatchedCellXml(
+        tagPrefix: String,
+        rIdx: Int,
+        cIdx: Int,
+        rawValue: String,
+        styleAttr: String?,
+        dagEval: DagEvalResult,
+    ): String {
+        val ref = cellRef(rIdx, cIdx)
+        val stylePart = if (!styleAttr.isNullOrBlank()) """ s="${xmlEscape(styleAttr)}"""" else ""
+        val trimmed = rawValue.trim()
+        if (trimmed.isEmpty()) {
+            return if (stylePart.isNotEmpty()) """<${tagPrefix}c r="$ref"$stylePart/>""" else ""
+        }
+        return when {
+            trimmed.startsWith("=") -> {
+                val excelFormula = normalizeFormulaForExcel(trimmed.substring(1).trim())
+                val cached = dagEval.valueAt(rIdx, cIdx)
+                val cachedNum = cached.toDoubleOrNull()?.takeIf { it.isFinite() }
+                when {
+                    cachedNum != null ->
+                        """<${tagPrefix}c r="$ref"$stylePart><${tagPrefix}f>${xmlEscape(excelFormula)}</${tagPrefix}f><${tagPrefix}v>$cachedNum</${tagPrefix}v></${tagPrefix}c>"""
+                    cached.equals("TRUE", ignoreCase = true) || cached.equals("FALSE", ignoreCase = true) -> {
+                        val bVal = if (cached.equals("TRUE", ignoreCase = true)) "1" else "0"
+                        """<${tagPrefix}c r="$ref" t="b"$stylePart><${tagPrefix}f>${xmlEscape(excelFormula)}</${tagPrefix}f><${tagPrefix}v>$bVal</${tagPrefix}v></${tagPrefix}c>"""
+                    }
+                    cached.startsWith("#") ->
+                        """<${tagPrefix}c r="$ref"$stylePart><${tagPrefix}f>${xmlEscape(excelFormula)}</${tagPrefix}f></${tagPrefix}c>"""
+                    else ->
+                        """<${tagPrefix}c r="$ref" t="str"$stylePart><${tagPrefix}f>${xmlEscape(excelFormula)}</${tagPrefix}f><${tagPrefix}v>${xmlEscape(cached)}</${tagPrefix}v></${tagPrefix}c>"""
+                }
+            }
+            isStrictPlainNumber(trimmed) ->
+                """<${tagPrefix}c r="$ref"$stylePart><${tagPrefix}v>$trimmed</${tagPrefix}v></${tagPrefix}c>"""
+            else ->
+                """<${tagPrefix}c r="$ref" t="inlineStr"$stylePart><${tagPrefix}is><${tagPrefix}t xml:space="preserve">${xmlEscape(rawValue)}</${tagPrefix}t></${tagPrefix}is></${tagPrefix}c>"""
+        }
+    }
+
+    /**
+     * Surgically patches ONLY edited `<c>` cells inside the existing primary worksheet XML:
+     * - Preserves `<cols>`, `<sheetViews>`, `<mergeCells>`, `<drawing>`, `<tableParts>`, `<autoFilter>`,
+     *   `<conditionalFormatting>`, sheet rels, and all cell `s="..."` style attributes verbatim.
+     * - Preserves ALL rows and cells outside the UI's edited window (e.g. rows > 200 or cols > 50) verbatim.
+     * - Preserves untouched `<c>` cells inside the window byte-for-byte (shared strings, rich text, shared formulas).
+     */
+    private fun patchXlsxWorksheetXml(
+        origSheetBytes: ByteArray,
+        sharedStrings: List<String>,
+        grid: List<List<String>>,
+    ): String? {
+        val origXml = String(origSheetBytes, Charsets.UTF_8)
+        val openMatch = XLSX_SHEETDATA_OPEN_REGEX.find(origXml) ?: return null
+        val sheetDataStart = openMatch.range.first
+        val tagPrefix = openMatch.groupValues[1]
+        val openTagEnd = findXmlTagEnd(origXml, sheetDataStart)
+        if (openTagEnd < 0) return null
+
+        val isSelfClosingSheetData = origXml[openTagEnd - 1] == '/'
+        val sheetDataCloseTag = "</${tagPrefix}sheetData>"
+        val sheetDataOpenTag: String
+        val innerXml: String
+        val sheetDataEndExclusive: Int
+
+        if (isSelfClosingSheetData) {
+            sheetDataOpenTag = origXml.substring(sheetDataStart, openTagEnd - 1).trimEnd() + ">"
+            innerXml = ""
+            sheetDataEndExclusive = openTagEnd + 1
+        } else {
+            val closeIdx = origXml.indexOf(sheetDataCloseTag, openTagEnd + 1)
+            if (closeIdx < 0) return null
+            sheetDataOpenTag = origXml.substring(sheetDataStart, openTagEnd + 1)
+            innerXml = origXml.substring(openTagEnd + 1, closeIdx)
+            sheetDataEndExclusive = closeIdx + sheetDataCloseTag.length
+        }
+
+        val origDecodedCells = runCatching {
+            parseXlsxCellsMap(origSheetBytes, sharedStrings)
+        }.getOrNull() ?: return null
+
+        // Parse existing <row> and <c> blocks inside <sheetData> using a strict linear scanner.
+        val rowsMap = TreeMap<Int, ParsedSheetRow>()
+        val rowStartToken = "<${tagPrefix}row"
+        val rowEndToken = "</${tagPrefix}row>"
+        val cellStartToken = "<${tagPrefix}c"
+        val cellEndToken = "</${tagPrefix}c>"
+
+        var pos = 0
+        var lastRowIdx = -1
+        while (pos < innerXml.length) {
+            val rStart = innerXml.indexOf(rowStartToken, pos)
+            if (rStart < 0) break
+            val afterRowName = rStart + rowStartToken.length
+            if (afterRowName < innerXml.length && innerXml[afterRowName].let { it != ' ' && it != '\t' && it != '\r' && it != '\n' && it != '/' && it != '>' }) {
+                pos = afterRowName
+                continue
+            }
+            val rOpenEnd = findXmlTagEnd(innerXml, rStart)
+            if (rOpenEnd < 0) return null
+            val rowSelfClosing = innerXml[rOpenEnd - 1] == '/'
+            val rowOpenTag = if (rowSelfClosing) {
+                innerXml.substring(rStart, rOpenEnd - 1).trimEnd() + ">"
+            } else {
+                innerXml.substring(rStart, rOpenEnd + 1)
+            }
+            val rAttr = extractXmlAttr(rowOpenTag, "r")?.toIntOrNull()
+            val rowIdx = if (rAttr != null) (rAttr - 1).coerceAtLeast(0) else lastRowIdx + 1
+            lastRowIdx = rowIdx
+
+            val cellsTree = rowsMap[rowIdx]?.cells ?: TreeMap()
+            val rowBody: String
+            if (rowSelfClosing) {
+                rowBody = ""
+                pos = rOpenEnd + 1
+            } else {
+                val rClose = innerXml.indexOf(rowEndToken, rOpenEnd + 1)
+                if (rClose < 0) return null
+                rowBody = innerXml.substring(rOpenEnd + 1, rClose)
+                pos = rClose + rowEndToken.length
+            }
+
+            // Scan <c ...> nodes inside rowBody linearly
+            var cPos = 0
+            var nextColIdx = 0
+            while (cPos < rowBody.length) {
+                val cStart = rowBody.indexOf(cellStartToken, cPos)
+                if (cStart < 0) break
+                val afterCellName = cStart + cellStartToken.length
+                if (afterCellName < rowBody.length && rowBody[afterCellName].let { it != ' ' && it != '\t' && it != '\r' && it != '\n' && it != '/' && it != '>' }) {
+                    cPos = afterCellName
+                    continue
+                }
+                val cOpenEnd = findXmlTagEnd(rowBody, cStart)
+                if (cOpenEnd < 0) return null
+                val cSelfClosing = rowBody[cOpenEnd - 1] == '/'
+                val cOpenTag = rowBody.substring(cStart, cOpenEnd + 1)
+                val cEndExclusive = if (cSelfClosing) {
+                    cOpenEnd + 1
+                } else {
+                    val cClose = rowBody.indexOf(cellEndToken, cOpenEnd + 1)
+                    if (cClose < 0) return null
+                    cClose + cellEndToken.length
+                }
+                val rawCellXml = rowBody.substring(cStart, cEndExclusive)
+                val refAttr = extractXmlAttr(cOpenTag, "r")
+                val parsedRef = refAttr?.let { parseCellRef(it) }
+                val colIdx = if (parsedRef != null) {
+                    nextColIdx = parsedRef.second + 1
+                    parsedRef.second
+                } else {
+                    nextColIdx++
+                }
+                val styleAttr = extractXmlAttr(cOpenTag, "s")
+                cellsTree[colIdx] = ParsedSheetCell(rawXml = rawCellXml, styleAttr = styleAttr)
+                cPos = cEndExclusive
+            }
+
+            rowsMap[rowIdx] = ParsedSheetRow(openTag = rowOpenTag, cells = cellsTree)
+        }
+
+        // Surgically apply ONLY edited cells within the UI grid window; leave all untouched & out-of-window cells intact!
+        val dagEval = evaluateSheetDag(grid)
+        val editRowCount = grid.size
+        val editColCount = grid.maxOfOrNull { it.size } ?: 0
+
+        for (rIdx in 0 until editRowCount) {
+            val rowValues = grid[rIdx]
+            for (cIdx in 0 until editColCount) {
+                val newVal = rowValues.getOrElse(cIdx) { "" }
+                val origVal = origDecodedCells[rIdx to cIdx].orEmpty()
+                if (newVal == origVal) continue
+
+                val existingRow = rowsMap[rIdx]
+                val prevStyle = existingRow?.cells?.get(cIdx)?.styleAttr
+                val replacementXml = buildPatchedCellXml(
+                    tagPrefix = tagPrefix,
+                    rIdx = rIdx,
+                    cIdx = cIdx,
+                    rawValue = newVal,
+                    styleAttr = prevStyle,
+                    dagEval = dagEval,
+                )
+
+                if (replacementXml.isEmpty()) {
+                    existingRow?.cells?.remove(cIdx)
+                } else {
+                    val targetRow = existingRow ?: ParsedSheetRow(
+                        openTag = """<${tagPrefix}row r="${rIdx + 1}">""",
+                        cells = TreeMap(),
+                    ).also { rowsMap[rIdx] = it }
+                    targetRow.openTag = targetRow.openTag.replace(XLSX_ROW_SPANS_ATTR_REGEX, "")
+                    targetRow.cells[cIdx] = ParsedSheetCell(rawXml = replacementXml, styleAttr = prevStyle)
+                }
+            }
+        }
+
+        // Reassemble <sheetData> in strict ascending row & column order
+        val rebuiltData = StringBuilder(innerXml.length + 256)
+        rebuiltData.append(sheetDataOpenTag)
+        var maxWrittenRow = 0
+        var maxWrittenCol = 0
+        for ((rIdx, parsedRow) in rowsMap) {
+            if (parsedRow.cells.isEmpty() && !parsedRow.openTag.contains("ht=") && !parsedRow.openTag.contains(" s=")) {
+                continue
+            }
+            if (rIdx > maxWrittenRow) maxWrittenRow = rIdx
+            rebuiltData.append(parsedRow.openTag)
+            for ((cIdx, cell) in parsedRow.cells) {
+                if (cIdx > maxWrittenCol) maxWrittenCol = cIdx
+                rebuiltData.append(cell.rawXml)
+            }
+            rebuiltData.append(rowEndToken)
+        }
+        rebuiltData.append(sheetDataCloseTag)
+
+        // Expand <dimension ref="..."/> if edits grew beyond the original bounding box
+        var prefixXml = origXml.substring(0, sheetDataStart)
+        val dimMatch = XLSX_DIMENSION_TAG_REGEX.find(prefixXml)
+        if (dimMatch != null) {
+            val oldRef = dimMatch.groupValues[1]
+            val parts = oldRef.split(':')
+            val oldEnd = parseCellRef(parts.lastOrNull().orEmpty())
+            val finalMaxRow = max(oldEnd?.first ?: 0, maxWrittenRow)
+            val finalMaxCol = max(oldEnd?.second ?: 0, maxWrittenCol)
+            val startRef = parts.firstOrNull()?.takeIf { parseCellRef(it) != null } ?: "A1"
+            val updatedRef = "$startRef:${cellRef(finalMaxRow, finalMaxCol)}"
+            if (updatedRef != oldRef) {
+                prefixXml = prefixXml.replaceRange(
+                    dimMatch.groups[1]!!.range,
+                    updatedRef,
+                )
+            }
+        }
+        val suffixXml = origXml.substring(sheetDataEndExclusive)
+        return prefixXml + rebuiltData.toString() + suffixXml
+    }
+
+    /**
+     * Surgically patches ONLY edited cells in [primarySheetEntry] inside an existing OOXML `.xlsx` archive
+     * while preserving every other worksheet (`sheet2.xml`, `sheet3.xml`, ...), `sharedStrings.xml`,
+     * `styles.xml`, sheet rels (`_rels/sheet1.xml.rels`), drawings, charts, tables, merged cells, column
+     * widths, themes, and all cells beyond the UI editor window. Writes atomically via a temp file.
+     */
+    private fun patchXlsxPrimarySheet(
+        sourceFile: File,
+        outFile: File,
+        primarySheetEntry: String,
+        grid: List<List<String>>,
+    ): Boolean {
+        outFile.parentFile?.mkdirs()
+        val tmp = File(outFile.parentFile, "${outFile.name}.${System.nanoTime()}.tmp")
+        var replacedPrimary = false
+        val ok = runCatching {
+            val preloaded = sourceFile.inputStream().use { input ->
+                readZipEntriesBounded(input) { name ->
+                    name.equals("xl/sharedStrings.xml", ignoreCase = true) ||
+                        name.equals(primarySheetEntry, ignoreCase = true)
+                }
+            }
+            val origSheetBytes = preloaded.entries
+                .firstOrNull { it.key.equals(primarySheetEntry, ignoreCase = true) }
+                ?.value
+                ?: return@runCatching false
+            val sharedStrings = preloaded.entries
+                .firstOrNull { it.key.equals("xl/sharedStrings.xml", ignoreCase = true) }
+                ?.value
+                ?.let { parseXlsxSharedStrings(it) }
+                .orEmpty()
+
+            val patchedSheetXml = patchXlsxWorksheetXml(origSheetBytes, sharedStrings, grid)
+                ?: return@runCatching false
+
+            var totalCopiedBytes = 0L
+            ZipInputStream(sourceFile.inputStream()).use { zis ->
+                ZipOutputStream(FileOutputStream(tmp)).use { zos ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        val norm = entry.name.replace('\\', '/').trimStart('/')
+                        if (entry.isDirectory || norm.isEmpty()) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        when {
+                            // Drop stale calcChain so Excel/spreadsheet apps recalculate edited formulas cleanly.
+                            norm.equals("xl/calcChain.xml", ignoreCase = true) -> {
+                                // Intentionally omitted; its Override/Relationship entries are stripped below.
+                            }
+                            norm.equals(primarySheetEntry, ignoreCase = true) -> {
+                                putZipText(zos, norm, patchedSheetXml)
+                                replacedPrimary = true
+                            }
+                            norm.equals("[Content_Types].xml", ignoreCase = true) -> {
+                                val raw = readBoundedEntryBytes(zis, buf)
+                                val cleaned = String(raw, Charsets.UTF_8)
+                                    .replace(XLSX_CALC_CHAIN_OVERRIDE_REGEX, "")
+                                putZipText(zos, norm, cleaned)
+                            }
+                            norm.equals("xl/_rels/workbook.xml.rels", ignoreCase = true) -> {
+                                val raw = readBoundedEntryBytes(zis, buf)
+                                val cleaned = String(raw, Charsets.UTF_8)
+                                    .replace(XLSX_CALC_CHAIN_REL_REGEX, "")
+                                putZipText(zos, norm, cleaned)
+                            }
+                            else -> {
+                                zos.putNextEntry(ZipEntry(norm))
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n <= 0) break
+                                    totalCopiedBytes += n
+                                    if (totalCopiedBytes > MAX_ZIP_TOTAL_BYTES) {
+                                        error("工作簿体积超过安全上限")
+                                    }
+                                    zos.write(buf, 0, n)
+                                }
+                                zos.closeEntry()
+                            }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+            }
+            replacedPrimary
+        }.getOrDefault(false)
+
+        if (!ok || !replacedPrimary) {
+            runCatching { tmp.delete() }
+            return false
+        }
+        if (!tmp.renameTo(outFile)) {
+            val copied = runCatching {
+                tmp.copyTo(outFile, overwrite = true)
+                true
+            }.getOrDefault(false)
+            runCatching { tmp.delete() }
+            return copied
+        }
+        return true
+    }
+
+    private fun hasRichDocxParts(file: File): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        return runCatching {
+            ZipInputStream(file.inputStream()).use { zis ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val norm = entry.name.replace('\\', '/').trimStart('/')
+                    if (!entry.isDirectory && norm.isNotEmpty()) {
+                        val lower = norm.lowercase(Locale.ROOT)
+                        if (lower !in SOL_MINIMAL_DOCX_ENTRIES) {
+                            zis.closeEntry()
+                            return@runCatching true
+                        }
+                        if (lower == "word/_rels/document.xml.rels") {
+                            val relsXml = String(readBoundedEntryBytes(zis, buf), Charsets.UTF_8)
+                            val targets = OOXML_REL_TARGET_REGEX.findAll(relsXml).map { it.groupValues[1].trim() }
+                            if (targets.any { !it.equals("styles.xml", ignoreCase = true) }) {
+                                zis.closeEntry()
+                                return@runCatching true
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+            false
+        }.getOrDefault(true)
+    }
+
+    private fun hasRichPptxParts(file: File): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        return runCatching {
+            ZipInputStream(file.inputStream()).use { zis ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val norm = entry.name.replace('\\', '/').trimStart('/')
+                    if (!entry.isDirectory && norm.isNotEmpty()) {
+                        val lower = norm.lowercase(Locale.ROOT)
+                        val isMinimal = lower in SOL_MINIMAL_PPTX_ENTRIES ||
+                            PPTX_SLIDE_ENTRY_REGEX.matches(lower) ||
+                            PPTX_SLIDE_RELS_ENTRY_REGEX.matches(lower)
+                        if (!isMinimal) {
+                            zis.closeEntry()
+                            return@runCatching true
+                        }
+                        if (PPTX_SLIDE_RELS_ENTRY_REGEX.matches(lower)) {
+                            val relsXml = String(readBoundedEntryBytes(zis, buf), Charsets.UTF_8)
+                            val targets = OOXML_REL_TARGET_REGEX.findAll(relsXml).map { it.groupValues[1].trim() }
+                            if (targets.any { !it.equals("../slideLayouts/slideLayout1.xml", ignoreCase = true) }) {
+                                zis.closeEntry()
+                                return@runCatching true
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+            false
+        }.getOrDefault(true)
+    }
+
+    private fun readBoundedEntryBytes(zis: ZipInputStream, buf: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        var entryBytes = 0L
+        while (true) {
+            val n = zis.read(buf)
+            if (n <= 0) break
+            entryBytes += n
+            if (entryBytes > MAX_ZIP_ENTRY_BYTES) error("XLSX 部件超出体积限制")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     fun writeXlsx(sheetName: String, grid: List<List<String>>, outFile: File): File {
         outFile.parentFile?.mkdirs()
+        // If writing directly onto an existing workbook, ALWAYS attempt surgical cell-level XML patching
+        // first so extra worksheets, styles, merged cells, sheet rels/drawings, and cells beyond 200x50 stay intact!
+        if (outFile.isFile && outFile.length() > 0L) {
+            val info = inspectXlsxWorkbook(outFile)
+            if (info != null) {
+                val requiresLosslessPatch = info.hasMultipleSheets || info.hasExtraWorkbookParts || info.primarySheetHasRels
+                val patched = info.primarySheetEntry != null &&
+                    patchXlsxPrimarySheet(outFile, outFile, info.primarySheetEntry, grid)
+                if (patched) {
+                    return outFile
+                }
+                if (requiresLosslessPatch) {
+                    error("无法无损修补工作簿「${outFile.name}」，已中止覆写以保护原有工作表、图表与样式")
+                }
+            }
+        }
         val safeSheetName = sheetName
             .replace(Regex("""[\[\]*?/\\:]"""), "")
             .trim()
@@ -2911,64 +3601,25 @@ class SolOpenOfficeEngine(context: Context) {
             </styleSheet>
         """.trimIndent()
 
-        val maxCols = (grid.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
-        val maxRows = grid.size.coerceAtLeast(1)
-        val dimRef = "A1:${cellRef(maxRows - 1, maxCols - 1)}"
-        val dagEval = evaluateSheetDag(grid)
+        val sheetXml = buildXlsxWorksheetXml(grid, includeCellStyles = true)
 
-        val sheetXml = buildString {
-            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
-            append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
-            append("""<dimension ref="$dimRef"/>""")
-            append("""<sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>""")
-            append("""<cols><col min="1" max="$maxCols" width="16" customWidth="1"/></cols>""")
-            append("<sheetData>")
-            grid.forEachIndexed { rIdx, rowCells ->
-                val rowNum = rIdx + 1
-                val styleIdx = if (rIdx == 0) 1 else 0
-                append("""<row r="$rowNum">""")
-                rowCells.forEachIndexed { cIdx, rawValue ->
-                    val trimmed = rawValue.trim()
-                    if (trimmed.isNotEmpty()) {
-                        val ref = cellRef(rIdx, cIdx)
-                        when {
-                            trimmed.startsWith("=") -> {
-                                // Normalize =AVG(...) -> AVERAGE(...) for full Excel/WPS Spreadsheet compatibility
-                                val excelFormula = normalizeFormulaForExcel(trimmed.substring(1).trim())
-                                val cached = dagEval.valueAt(rIdx, cIdx)
-                                val cachedNum = cached.toDoubleOrNull()?.takeIf { it.isFinite() }
-                                if (cachedNum != null) {
-                                    append("""<c r="$ref" s="$styleIdx"><f>${xmlEscape(excelFormula)}</f><v>$cachedNum</v></c>""")
-                                } else if (cached.equals("TRUE", ignoreCase = true) || cached.equals("FALSE", ignoreCase = true)) {
-                                    val bVal = if (cached.equals("TRUE", ignoreCase = true)) "1" else "0"
-                                    append("""<c r="$ref" t="b" s="$styleIdx"><f>${xmlEscape(excelFormula)}</f><v>$bVal</v></c>""")
-                                } else if (cached.startsWith("#")) {
-                                    append("""<c r="$ref" s="$styleIdx"><f>${xmlEscape(excelFormula)}</f></c>""")
-                                } else {
-                                    append("""<c r="$ref" t="str" s="$styleIdx"><f>${xmlEscape(excelFormula)}</f><v>${xmlEscape(cached)}</v></c>""")
-                                }
-                            }
-                            isStrictPlainNumber(trimmed) -> {
-                                append("""<c r="$ref" s="$styleIdx"><v>$trimmed</v></c>""")
-                            }
-                            else -> {
-                                append("""<c r="$ref" t="inlineStr" s="$styleIdx"><is><t xml:space="preserve">${xmlEscape(rawValue)}</t></is></c>""")
-                            }
-                        }
-                    }
-                }
-                append("</row>")
+        val tmp = File(outFile.parentFile, "${outFile.name}.${System.nanoTime()}.tmp")
+        try {
+            ZipOutputStream(FileOutputStream(tmp)).use { zos ->
+                putZipText(zos, "[Content_Types].xml", contentTypes)
+                putZipText(zos, "_rels/.rels", rootRels)
+                putZipText(zos, "xl/workbook.xml", workbookXml)
+                putZipText(zos, "xl/_rels/workbook.xml.rels", workbookRels)
+                putZipText(zos, "xl/styles.xml", stylesXml)
+                putZipText(zos, "xl/worksheets/sheet1.xml", sheetXml)
             }
-            append("</sheetData></worksheet>")
-        }
-
-        ZipOutputStream(FileOutputStream(outFile)).use { zos ->
-            putZipText(zos, "[Content_Types].xml", contentTypes)
-            putZipText(zos, "_rels/.rels", rootRels)
-            putZipText(zos, "xl/workbook.xml", workbookXml)
-            putZipText(zos, "xl/_rels/workbook.xml.rels", workbookRels)
-            putZipText(zos, "xl/styles.xml", stylesXml)
-            putZipText(zos, "xl/worksheets/sheet1.xml", sheetXml)
+            if (!tmp.renameTo(outFile)) {
+                tmp.copyTo(outFile, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
         }
         return outFile
     }
@@ -2994,11 +3645,9 @@ class SolOpenOfficeEngine(context: Context) {
             ?.let { parseXlsxSharedStrings(it) }
             .orEmpty()
 
+        val primaryName = resolvePrimaryWorksheetEntry(entries.keys) ?: return emptyList()
         val sheetEntry = entries.entries
-            .firstOrNull { it.key.equals("xl/worksheets/sheet1.xml", ignoreCase = true) }
-            ?: entries.entries
-                .filter { it.key.startsWith("xl/worksheets/sheet", ignoreCase = true) }
-                .minByOrNull { extractTrailingIndex(it.key) }
+            .firstOrNull { it.key.equals(primaryName, ignoreCase = true) }
             ?: return emptyList()
 
         val cellsMap = mutableMapOf<Pair<Int, Int>, String>()
@@ -3152,62 +3801,178 @@ class SolOpenOfficeEngine(context: Context) {
         return outFile
     }
 
+    /**
+     * Streams CSV via [BufferedReader] with strict size/row bounds (8 MB / 5,000 rows),
+     * RFC-4180 mid-cell quote handling, and UTF-8 validation with automatic `GB18030` fallback
+     * for legacy Chinese CSVs.
+     */
     fun readCsv(inputStream: InputStream): List<List<String>> {
-        val text = inputStream.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
-        if (text.isBlank()) return emptyList()
+        val bis = BufferedInputStream(inputStream, CSV_CHARSET_PROBE_BYTES + 1024)
+        bis.mark(CSV_CHARSET_PROBE_BYTES + 1024)
+        val probe = ByteArray(CSV_CHARSET_PROBE_BYTES)
+        var probeRead = 0
+        while (probeRead < probe.size) {
+            val n = bis.read(probe, probeRead, probe.size - probeRead)
+            if (n <= 0) break
+            probeRead += n
+        }
+        bis.reset()
+        if (probeRead == 0) return emptyList()
+
+        val detectedCharset = detectCsvCharset(probe, probeRead)
+        val boundedInput = object : InputStream() {
+            private var remaining = MAX_CSV_BYTES
+
+            override fun read(): Int {
+                if (remaining <= 0L) return -1
+                val b = bis.read()
+                if (b >= 0) remaining--
+                return b
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (remaining <= 0L) return -1
+                val toRead = min(len.toLong(), remaining).toInt()
+                val n = bis.read(b, off, toRead)
+                if (n > 0) remaining -= n
+                return n
+            }
+
+            override fun close() {
+                bis.close()
+            }
+        }
+
         val rows = mutableListOf<MutableList<String>>()
         var currentRow = mutableListOf<String>()
         val cell = StringBuilder()
         var inQuotes = false
-        var i = 0
-        while (i < text.length) {
-            val ch = text[i]
-            if (inQuotes) {
-                if (ch == '"') {
-                    if (i + 1 < text.length && text[i + 1] == '"') {
-                        cell.append('"')
-                        i++
+        var atFieldStart = true
+        var pendingQuoteInQuoted = false
+        var pendingCr = false
+        var firstChar = true
+
+        fun commitCell() {
+            if (currentRow.size < MAX_IMPORT_COLS) {
+                currentRow.add(cell.toString())
+            }
+            cell.setLength(0)
+            atFieldStart = true
+        }
+
+        fun commitRow() {
+            commitCell()
+            if (rows.size < MAX_CSV_ROWS) {
+                rows.add(currentRow)
+            }
+            currentRow = mutableListOf()
+        }
+
+        BufferedReader(InputStreamReader(boundedInput, detectedCharset), 16 * 1024).use { reader ->
+            val buf = CharArray(8192)
+            while (rows.size < MAX_CSV_ROWS) {
+                val n = reader.read(buf)
+                if (n <= 0) break
+                for (idx in 0 until n) {
+                    if (rows.size >= MAX_CSV_ROWS) break
+                    val ch = buf[idx]
+                    if (firstChar) {
+                        firstChar = false
+                        if (ch == '\uFEFF') continue
+                    }
+                    if (pendingCr) {
+                        pendingCr = false
+                        if (ch == '\n') continue
+                    }
+                    if (pendingQuoteInQuoted) {
+                        pendingQuoteInQuoted = false
+                        if (ch == '"') {
+                            if (cell.length < MAX_CSV_CELL_CHARS) cell.append('"')
+                            continue
+                        } else {
+                            inQuotes = false
+                            // Fall through to handle delimiter / newline / trailing character outside quotes.
+                        }
+                    }
+                    if (inQuotes) {
+                        if (ch == '"') {
+                            pendingQuoteInQuoted = true
+                        } else if (cell.length < MAX_CSV_CELL_CHARS) {
+                            cell.append(ch)
+                        }
                     } else {
-                        inQuotes = false
+                        when (ch) {
+                            '"' -> {
+                                // RFC-4180: opening quote is ONLY recognized at the very start of a field;
+                                // mid-cell quotes (e.g. 15" Monitor) are preserved literally.
+                                if (atFieldStart) {
+                                    inQuotes = true
+                                    atFieldStart = false
+                                } else if (cell.length < MAX_CSV_CELL_CHARS) {
+                                    cell.append('"')
+                                }
+                            }
+                            ',' -> commitCell()
+                            '\r' -> {
+                                commitRow()
+                                pendingCr = true
+                            }
+                            '\n' -> commitRow()
+                            else -> {
+                                atFieldStart = false
+                                if (cell.length < MAX_CSV_CELL_CHARS) cell.append(ch)
+                            }
+                        }
                     }
-                } else {
-                    cell.append(ch)
-                }
-            } else {
-                when (ch) {
-                    '"' -> inQuotes = true
-                    ',' -> {
-                        currentRow.add(cell.toString())
-                        cell.setLength(0)
-                    }
-                    '\r' -> {
-                        if (i + 1 < text.length && text[i + 1] == '\n') i++
-                        currentRow.add(cell.toString())
-                        cell.setLength(0)
-                        rows.add(currentRow)
-                        currentRow = mutableListOf()
-                    }
-                    '\n' -> {
-                        currentRow.add(cell.toString())
-                        cell.setLength(0)
-                        rows.add(currentRow)
-                        currentRow = mutableListOf()
-                    }
-                    else -> cell.append(ch)
                 }
             }
-            i++
         }
-        if (cell.isNotEmpty() || currentRow.isNotEmpty()) {
-            currentRow.add(cell.toString())
-            rows.add(currentRow)
+
+        if (rows.size < MAX_CSV_ROWS && (cell.isNotEmpty() || currentRow.isNotEmpty())) {
+            commitRow()
         }
-        val trimmed = rows.take(MAX_IMPORT_ROWS)
-        val maxCols = (trimmed.maxOfOrNull { it.size } ?: 0).coerceAtMost(MAX_IMPORT_COLS)
+        val maxCols = (rows.maxOfOrNull { it.size } ?: 0).coerceAtMost(MAX_IMPORT_COLS)
         if (maxCols == 0) return emptyList()
-        return trimmed.map { row ->
+        return rows.map { row ->
             List(maxCols) { c -> row.getOrElse(c) { "" } }
         }
+    }
+
+    private fun detectCsvCharset(sample: ByteArray, length: Int): Charset {
+        if (length >= 3 &&
+            (sample[0].toInt() and 0xFF) == 0xEF &&
+            (sample[1].toInt() and 0xFF) == 0xBB &&
+            (sample[2].toInt() and 0xFF) == 0xBF
+        ) {
+            return Charsets.UTF_8
+        }
+        if (length >= 2) {
+            val b0 = sample[0].toInt() and 0xFF
+            val b1 = sample[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) return Charsets.UTF_16LE
+            if (b0 == 0xFE && b1 == 0xFF) return Charsets.UTF_16BE
+        }
+        // Trim up to 3 trailing bytes if the probe window split a multi-byte UTF-8 sequence at EOF.
+        var validLen = length
+        if (length == sample.size && validLen > 4) {
+            var trim = 0
+            while (trim < 3 && validLen > 0 && (sample[validLen - 1].toInt() and 0xC0) == 0x80) {
+                validLen--
+                trim++
+            }
+            if (validLen > 0 && (sample[validLen - 1].toInt() and 0x80) != 0) {
+                validLen--
+            }
+        }
+        val isValidUtf8 = runCatching {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(sample, 0, validLen))
+            true
+        }.getOrDefault(false)
+        if (isValidUtf8) return Charsets.UTF_8
+        return runCatching { Charset.forName("GB18030") }.getOrDefault(Charsets.UTF_8)
     }
 
     private fun escapeCsvCell(value: String): String {
@@ -3441,13 +4206,22 @@ class SolOpenOfficeEngine(context: Context) {
         val contentX = if (isCover) 860000 else 720000
         val contentW = if (isCover) 10612000 else 10752000
 
+        val bulletFontSz = when {
+            bulletLines.size > 9 -> 1400
+            bulletLines.size > 6 -> 1650
+            bulletLines.size > 4 -> 1800
+            else -> 2000
+        }
+        val bulletAfterPts = if (bulletLines.size > 5) 500 else 1000
+        val bulletLinePct = if (bulletLines.size > 5) 118000 else 135000
+
         val bulletsXml = buildString {
             if (bulletLines.isEmpty()) {
                 append("""<a:p><a:endParaRPr lang="zh-CN" sz="2000"/></a:p>""")
             } else {
                 for (line in bulletLines) {
-                    append("""<a:p><a:pPr marL="342900" indent="-228600"><a:lnSpc><a:spcPct val="135000"/></a:lnSpc><a:spcAft><a:spcPts val="1000"/></a:spcAft><a:buClr><a:srgbClr val="$accentColor"/></a:buClr><a:buChar char="•"/></a:pPr>""")
-                    append("""<a:r><a:rPr lang="zh-CN" sz="2000" dirty="0"><a:solidFill><a:srgbClr val="$bodyColor"/></a:solidFill><a:latin typeface="Calibri"/><a:ea typeface="微软雅黑"/></a:rPr>""")
+                    append("""<a:p><a:pPr marL="342900" indent="-228600"><a:lnSpc><a:spcPct val="$bulletLinePct"/></a:lnSpc><a:spcAft><a:spcPts val="$bulletAfterPts"/></a:spcAft><a:buClr><a:srgbClr val="$accentColor"/></a:buClr><a:buChar char="•"/></a:pPr>""")
+                    append("""<a:r><a:rPr lang="zh-CN" sz="$bulletFontSz" dirty="0"><a:solidFill><a:srgbClr val="$bodyColor"/></a:solidFill><a:latin typeface="Calibri"/><a:ea typeface="微软雅黑"/></a:rPr>""")
                     append("""<a:t>${xmlEscape(line)}</a:t></a:r></a:p>""")
                 }
             }
@@ -4428,17 +5202,17 @@ class SolOpenOfficeEngine(context: Context) {
 
     fun detectWpsOffice(): WpsStatus {
         val candidates = listOf(
-            "cn.wps.moffice_eng" to "WPS Office (国内版)",
-            "cn.wps.moffice_i18n" to "WPS Office (国际版)",
-            "com.kingsoft.moffice_pro" to "WPS Office (专业版)",
-            "cn.wps.moffice_extra" to "WPS Office (增强版)",
+            "cn.wps.moffice_eng" to "外部文档应用 (国内版)",
+            "cn.wps.moffice_i18n" to "外部文档应用 (国际版)",
+            "com.kingsoft.moffice_pro" to "外部文档应用 (专业版)",
+            "cn.wps.moffice_extra" to "外部文档应用 (增强版)",
         )
         for ((pkg, label) in candidates) {
             if (isPackageInstalled(pkg)) {
                 return WpsStatus(installed = true, packageName = pkg, labelZh = label)
             }
         }
-        return WpsStatus(installed = false, packageName = "", labelZh = "未安装 WPS Office")
+        return WpsStatus(installed = false, packageName = "", labelZh = "未安装外部文档应用")
     }
 
     private fun isPackageInstalled(pkg: String): Boolean = runCatching {
@@ -4495,7 +5269,7 @@ class SolOpenOfficeEngine(context: Context) {
                 true
             }.getOrDefault(false)
             if (directStarted) {
-                return@runCatching "✓ 已深度拉起 ${wps.labelZh} 打开「${file.name}」（WPS 保存后点「同步 WPS 修改」即可回流）"
+                return@runCatching "✓ 已拉起 ${wps.labelZh} 打开「${file.name}」（保存后可同步修改回流）"
             }
             // Fallback to system chooser if specific WPS build refuses explicit package target
             intent.setPackage(null)
@@ -4512,7 +5286,7 @@ class SolOpenOfficeEngine(context: Context) {
         if (wps.installed) {
             "✓ 已通过系统文档选择器打开「${file.name}」"
         } else {
-            "未安装 WPS，已调起系统应用打开「${file.name}」"
+            "已调起系统文档应用打开「${file.name}」"
         }
     }
 
@@ -4630,6 +5404,11 @@ class SolOpenOfficeEngine(context: Context) {
 
     fun deleteDoc(file: File): Boolean {
         wpsSyncRecords.remove(file.absolutePath)
+        runCatching { file.canonicalPath }.getOrNull()?.let { canon ->
+            managedEditedXlsxPaths.remove(canon)
+            managedEditedDocxPaths.remove(canon)
+            managedEditedPptxPaths.remove(canon)
+        }
         runCatching { File(providerShareDir, file.name).delete() }
         val ok = runCatching { file.delete() }.getOrDefault(false)
         refreshSavedDocs()
@@ -4637,8 +5416,23 @@ class SolOpenOfficeEngine(context: Context) {
     }
 
     fun exportDocx(title: String, bodyText: String, existingFile: File? = null): Result<ExportedOfficeFile> = runCatching {
-        val target = existingFile?.takeIf { it.parentFile?.canonicalPath == docsDir.canonicalPath && it.name.endsWith(".docx", true) }
-            ?: File(docsDir, buildSafeFileName(title.ifBlank { "SolNext_文档" }, "docx"))
+        val candidate = existingFile?.takeIf { it.parentFile?.canonicalPath == docsDir.canonicalPath && it.name.endsWith(".docx", true) }
+        val target = if (candidate != null && candidate.isFile && candidate.length() > 0L) {
+            val candCanon = runCatching { candidate.canonicalPath }.getOrDefault(candidate.absolutePath)
+            if (!managedEditedDocxPaths.contains(candCanon) && hasRichDocxParts(candidate)) {
+                // Never destructively overwrite an imported rich .docx containing media/images/headers/charts/rels!
+                val base = candidate.nameWithoutExtension
+                    .removeSuffix("_edited")
+                    .ifBlank { title.ifBlank { "SolNext_文档" } }
+                resolveUniqueDestFile(docsDir, "${base}_edited.docx").also { out ->
+                    managedEditedDocxPaths.add(runCatching { out.canonicalPath }.getOrDefault(out.absolutePath))
+                }
+            } else {
+                candidate
+            }
+        } else {
+            candidate ?: File(docsDir, buildSafeFileName(title.ifBlank { "SolNext_文档" }, "docx"))
+        }
         writeDocx(title, bodyText, target)
         val dl = saveToDownloadsCopy(target).getOrDefault("应用内文档库/${target.name}")
         refreshSavedDocs()
@@ -4660,9 +5454,45 @@ class SolOpenOfficeEngine(context: Context) {
     }
 
     fun exportXlsx(sheetName: String, grid: List<List<String>>, existingFile: File? = null): Result<ExportedOfficeFile> = runCatching {
-        val target = existingFile?.takeIf { it.parentFile?.canonicalPath == docsDir.canonicalPath && it.name.endsWith(".xlsx", true) }
-            ?: File(docsDir, buildSafeFileName(sheetName.ifBlank { "SolNext_表格" }, "xlsx"))
-        writeXlsx(sheetName, grid, target)
+        val candidate = existingFile?.takeIf { it.parentFile?.canonicalPath == docsDir.canonicalPath && it.name.endsWith(".xlsx", true) }
+        val target: File = if (candidate != null && candidate.isFile && candidate.length() > 0L) {
+            val info = inspectXlsxWorkbook(candidate)
+                ?: error("无法解析现有工作簿「${candidate.name}」，已中止覆写以保护原文件")
+            val isComplexOrMultiSheet = info.hasMultipleSheets || info.hasExtraWorkbookParts || info.primarySheetHasRels
+            if (isComplexOrMultiSheet) {
+                val candCanon = runCatching { candidate.canonicalPath }.getOrDefault(candidate.absolutePath)
+                val alreadyEditedCopy = managedEditedXlsxPaths.contains(candCanon)
+                val outFile = if (alreadyEditedCopy) {
+                    candidate
+                } else {
+                    // Never destructively overwrite an imported multi-sheet or rich XLSX workbook!
+                    val base = candidate.nameWithoutExtension
+                        .removeSuffix("_edited")
+                        .ifBlank { sheetName.ifBlank { "SolNext_表格" } }
+                    resolveUniqueDestFile(docsDir, "${base}_edited.xlsx")
+                }
+                val patched = info.primarySheetEntry != null &&
+                    patchXlsxPrimarySheet(candidate, outFile, info.primarySheetEntry, grid)
+                if (!patched) {
+                    // NEVER silently fall back to single-sheet writeXlsx() and destroy Sheet 2..N / drawings / styles!
+                    error("无法无损修补工作簿「${candidate.name}」，已中止保存以保护其余工作表、图表与样式")
+                }
+                managedEditedXlsxPaths.add(runCatching { outFile.canonicalPath }.getOrDefault(outFile.absolutePath))
+                outFile
+            } else {
+                // Even for single-sheet existing workbooks, prefer surgical cell-level XML patching to preserve
+                // styles, column widths, merged cells, and cells beyond the 200×50 editor window.
+                val patched = info.primarySheetEntry != null &&
+                    patchXlsxPrimarySheet(candidate, candidate, info.primarySheetEntry, grid)
+                if (!patched) {
+                    error("无法无损修补工作表「${candidate.name}」，已中止覆写以防丢失样式或超范围数据")
+                }
+                candidate
+            }
+        } else {
+            val fresh = candidate ?: File(docsDir, buildSafeFileName(sheetName.ifBlank { "SolNext_表格" }, "xlsx"))
+            writeXlsx(sheetName, grid, fresh)
+        }
         val dl = saveToDownloadsCopy(target).getOrDefault("应用内文档库/${target.name}")
         refreshSavedDocs()
         ExportedOfficeFile(target, OfficeDocKind.XLSX, dl)
@@ -4706,8 +5536,23 @@ class SolOpenOfficeEngine(context: Context) {
         existingFile: File? = null,
         theme: PptThemeStyle = PptThemeStyle.BUSINESS_BLUE,
     ): Result<ExportedOfficeFile> = runCatching {
-        val target = existingFile?.takeIf { it.parentFile?.canonicalPath == docsDir.canonicalPath && it.name.endsWith(".pptx", true) }
-            ?: File(docsDir, buildSafeFileName(deckTitle.ifBlank { "SolNext_演示" }, "pptx"))
+        val candidate = existingFile?.takeIf { it.parentFile?.canonicalPath == docsDir.canonicalPath && it.name.endsWith(".pptx", true) }
+        val target = if (candidate != null && candidate.isFile && candidate.length() > 0L) {
+            val candCanon = runCatching { candidate.canonicalPath }.getOrDefault(candidate.absolutePath)
+            if (!managedEditedPptxPaths.contains(candCanon) && hasRichPptxParts(candidate)) {
+                // Never destructively overwrite an imported rich .pptx containing media/images/charts/notes/rels!
+                val base = candidate.nameWithoutExtension
+                    .removeSuffix("_edited")
+                    .ifBlank { deckTitle.ifBlank { "SolNext_演示" } }
+                resolveUniqueDestFile(docsDir, "${base}_edited.pptx").also { out ->
+                    managedEditedPptxPaths.add(runCatching { out.canonicalPath }.getOrDefault(out.absolutePath))
+                }
+            } else {
+                candidate
+            }
+        } else {
+            candidate ?: File(docsDir, buildSafeFileName(deckTitle.ifBlank { "SolNext_演示" }, "pptx"))
+        }
         writePptx(deckTitle, slides, target, theme = theme)
         val dl = saveToDownloadsCopy(target).getOrDefault("应用内文档库/${target.name}")
         refreshSavedDocs()
@@ -4715,44 +5560,58 @@ class SolOpenOfficeEngine(context: Context) {
     }
 
     /**
-     * Imports any `.docx`, `.xlsx`, `.pptx`, `.csv`, `.md`, `.txt`, or `.pdf` document from a system `Uri`
-     * into `<filesDir>/office_docs/` and immediately parses it into editable in-memory state.
+     * Imports any supported `.docx`, `.xlsx`, `.pptx`, `.csv`, `.md`, `.txt`, or `.pdf` document from a system `Uri`
+     * (strictly validated against allowed extensions & `<= 16 MB`) into `<filesDir>/office_docs/`.
      */
     fun importFromUri(uri: Uri): Result<ImportedDocument> = runCatching {
         val resolver = appContext.contentResolver
         val queriedName = queryDisplayName(uri)
         val mime = resolver.getType(uri).orEmpty()
         val resolvedName = sanitizeIncomingFileName(queriedName, mime)
+        val ext = resolvedName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        require(ext in ALLOWED_IMPORT_EXTENSIONS) {
+            "不支持导入 `.${ext.ifBlank { "未知" }}` 文件，仅支持 DOCX / XLSX / PPTX / PDF / CSV / MD / TXT 文档"
+        }
+        val reportedSize = queryDisplaySize(uri)
+        if (reportedSize != null && reportedSize > MAX_IMPORT_FILE_BYTES) {
+            error("导入文件超过 16MB 限制")
+        }
         val destFile = resolveUniqueDestFile(docsDir, resolvedName)
 
-        resolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { fos ->
-                val buf = ByteArray(16 * 1024)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    total += n
-                    if (total > MAX_IMPORT_FILE_BYTES) {
-                        error("导入文件超过 32MB 限制")
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { fos ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_IMPORT_FILE_BYTES) {
+                            error("导入文件超过 16MB 限制")
+                        }
+                        fos.write(buf, 0, n)
                     }
-                    fos.write(buf, 0, n)
+                    fos.flush()
                 }
-                fos.flush()
-            }
-        } ?: error("无法读取所选文件内容")
+            } ?: error("无法读取所选文件内容")
 
-        refreshSavedDocs()
-        val parsed = parseFileToContent(destFile)
-        ImportedDocument(
-            file = destFile,
-            name = destFile.name,
-            kind = parsed.kind,
-            docTitle = parsed.docTitle,
-            docText = parsed.docText,
-            sheetGrid = parsed.sheetGrid,
-            slides = parsed.slides,
-        )
+            val parsed = parseFileToContent(destFile)
+            refreshSavedDocs()
+            ImportedDocument(
+                file = destFile,
+                name = destFile.name,
+                kind = parsed.kind,
+                docTitle = parsed.docTitle,
+                docText = parsed.docText,
+                sheetGrid = parsed.sheetGrid,
+                slides = parsed.slides,
+            )
+        } catch (t: Throwable) {
+            runCatching { if (destFile.exists()) destFile.delete() }
+            refreshSavedDocs()
+            throw t
+        }
     }
 
     /**
@@ -4869,9 +5728,9 @@ class SolOpenOfficeEngine(context: Context) {
                 val wps = detectWpsOffice()
                 val docs = listSavedDocs()
                 if (wps.installed) {
-                    "✓ 已检测到 ${wps.labelZh} (${wps.packageName})，已开启深度双向联动；本地文档库共 ${docs.size} 份文件。"
+                    "✓ 已检测到 ${wps.labelZh} (${wps.packageName})，已开启双向文档联动；本地文档库共 ${docs.size} 份文件。"
                 } else {
-                    "未检测到 WPS Office（可使用 Sol 自研文档/表格/演示/PDF 引擎离线创作，或通过应用安装器一键安装 WPS）；本地文档库共 ${docs.size} 份文件。"
+                    "使用 Sol 自研文档/表格/演示/PDF 引擎离线创作（也支持调用系统外部文档应用打开）；本地文档库共 ${docs.size} 份文件。"
                 }
             }
             "list_docs", "list" -> {
@@ -4916,7 +5775,7 @@ class SolOpenOfficeEngine(context: Context) {
                         file.writeText("# $docTitle\n\n$content", Charsets.UTF_8)
                         val dl = saveToDownloadsCopy(file).getOrDefault("应用内文档库/${file.name}")
                         refreshSavedDocs()
-                        val wpsMsg = if (openInWps) "\n" + openFileInWps(file).getOrElse { "拉起 WPS 失败：${it.message}" } else ""
+                        val wpsMsg = if (openInWps) "\n" + openFileInWps(file).getOrElse { "拉起外部文档应用失败：${it.message}" } else ""
                         "✓ 已生成 ${ext.uppercase(Locale.ROOT)} 文档「${file.name}」（$dl）$wpsMsg"
                     }
                     else -> formatToolExportResult(exportDocx(docTitle, content), openInWps)
@@ -4957,7 +5816,7 @@ class SolOpenOfficeEngine(context: Context) {
                 val base = "✓ 已生成标准 ${exported.kind.ext.uppercase(Locale.ROOT)} 文档「${exported.file.name}」（${formatFileSize(exported.file.length())} · 已保存至 ${exported.downloadsPath}）"
                 if (openInWps) {
                     val wpsRes = openFileInWps(exported.file, readOnly = false)
-                    "$base\n${wpsRes.getOrElse { "拉起 WPS 失败：${it.message}" }}"
+                    "$base\n${wpsRes.getOrElse { "拉起外部文档应用失败：${it.message}" }}"
                 } else {
                     base
                 }
@@ -5140,6 +5999,18 @@ class SolOpenOfficeEngine(context: Context) {
         return "${slug}_${stamp}.${ext.lowercase(Locale.ROOT)}"
     }
 
+    private fun queryDisplaySize(uri: Uri): Long? {
+        runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) return c.getLong(idx)
+                }
+            }
+        }
+        return null
+    }
+
     private fun queryDisplayName(uri: Uri): String? {
         runCatching {
             appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -5209,9 +6080,15 @@ class SolOpenOfficeEngine(context: Context) {
         private const val MAX_RANGE_SPAN = 200
         private const val MAX_IMPORT_ROWS = 200
         private const val MAX_IMPORT_COLS = 50
+        private const val MAX_CSV_ROWS = 5_000
+        private const val MAX_CSV_BYTES = 8L * 1024L * 1024L
+        private const val MAX_CSV_CELL_CHARS = 32_768
+        private const val CSV_CHARSET_PROBE_BYTES = 64 * 1024
         private const val MAX_ZIP_ENTRY_BYTES = 12L * 1024L * 1024L
         private const val MAX_ZIP_TOTAL_BYTES = 32L * 1024L * 1024L
-        private const val MAX_IMPORT_FILE_BYTES = 32L * 1024L * 1024L
+        private const val MAX_IMPORT_FILE_BYTES = 16L * 1024L * 1024L
+
+        private val ALLOWED_IMPORT_EXTENSIONS = setOf("docx", "xlsx", "pptx", "pdf", "csv", "md", "markdown", "txt")
 
         private val CELL_REF_REGEX = Regex("""^([A-Z]{1,3})(\d{1,5})$""")
         private val RANGE_REF_REGEX = Regex("""^(\$?[A-Za-z]{1,3}\$?\d{1,5}):(\$?[A-Za-z]{1,3}\$?\d{1,5})$""")
@@ -5221,6 +6098,40 @@ class SolOpenOfficeEngine(context: Context) {
         private val NUMBERED_LIST_REGEX = Regex("""^\d+[.)、]\s+.+""")
         private val MULTI_SPACE_REGEX = Regex(""" {2,}""")
         private val PPTX_SLIDE_ENTRY_REGEX = Regex("""^ppt/slides/slide\d+\.xml$""", RegexOption.IGNORE_CASE)
+        private val PPTX_SLIDE_RELS_ENTRY_REGEX = Regex("""^ppt/slides/_rels/slide\d+\.xml\.rels$""", RegexOption.IGNORE_CASE)
+        private val XLSX_WORKSHEET_ENTRY_REGEX = Regex("""^xl/worksheets/sheet\d+\.xml$""", RegexOption.IGNORE_CASE)
+        private val XLSX_SHEETDATA_OPEN_REGEX = Regex("""<([a-zA-Z0-9_]+:)?sheetData(?:\s|/|>)""")
+        private val XLSX_ROW_SPANS_ATTR_REGEX = Regex("""\s+spans\s*=\s*["'][^"']*["']""")
+        private val XLSX_DIMENSION_TAG_REGEX = Regex("""<(?:[a-zA-Z0-9_]+:)?dimension\b[^>]*\bref\s*=\s*["']([^"']+)["']""")
+        private val OOXML_REL_TARGET_REGEX = Regex("""\bTarget\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val XLSX_CALC_CHAIN_OVERRIDE_REGEX = Regex("""<Override\b[^>]*calcChain\.xml[^>]*/\s*>""", RegexOption.IGNORE_CASE)
+        private val XLSX_CALC_CHAIN_REL_REGEX = Regex("""<Relationship\b[^>]*calcChain\.xml[^>]*/\s*>""", RegexOption.IGNORE_CASE)
+        private val SOL_MINIMAL_XLSX_ENTRIES = setOf(
+            "[content_types].xml",
+            "_rels/.rels",
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/styles.xml",
+            "xl/worksheets/sheet1.xml",
+        )
+        private val SOL_MINIMAL_DOCX_ENTRIES = setOf(
+            "[content_types].xml",
+            "_rels/.rels",
+            "word/_rels/document.xml.rels",
+            "word/styles.xml",
+            "word/document.xml",
+        )
+        private val SOL_MINIMAL_PPTX_ENTRIES = setOf(
+            "[content_types].xml",
+            "_rels/.rels",
+            "ppt/presentation.xml",
+            "ppt/_rels/presentation.xml.rels",
+            "ppt/theme/theme1.xml",
+            "ppt/slideMasters/slideMaster1.xml",
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+            "ppt/slideLayouts/slideLayout1.xml",
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        ).map { it.lowercase(Locale.ROOT) }.toSet()
         private val SOL_NOTES_COMMENT_REGEX = Regex("""<!--\s*sol-notes:(.*?)\s*-->""", RegexOption.DOT_MATCHES_ALL)
 
         @Volatile

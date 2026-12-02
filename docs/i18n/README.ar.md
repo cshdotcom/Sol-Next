@@ -1,42 +1,152 @@
-# Sol Next / SolNext / Sol-Next (`v0.2.0` · Official Release · Build 21)
+<div align="center">
 
-**Fast, Token-Efficient, Privacy-First Source-Available Rust 2024 + Kotlin Android AI Agent & Clean-Room On-Device Suite (Android 10–16 Only)**  
-Author: **重阳 (Chongyang)** (`chongyangzhang92@gmail.com`) · License: **Sol Next Source-Available License v1.0 (Consent Required for Derivative Works) + `NOTICE`** · Platform: **Android 10–16 only** *(HarmonyOS and iOS are not supported)*
+<a href="https://chongyangzhang92-hub.github.io/Sol-Next/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../media/v030/hero-v030-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../media/v030/hero-v030-light.png" />
+    <img src="../media/v030/hero-v030-light.png" alt="Sol Next v0.3.0" width="100%" />
+  </picture>
+</a>
 
-[简体中文](../../README.md) · [English](../../README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md)
+<br/>
+<br/>
+
+### Sol Next · إنتاجية الهاتف المحمول في جيبك ووكيل ذاتي لكل شخص على وجه الأرض.
+
+يقرأ Sol Next الشاشة ويعمل داخل التطبيقات الفعلية على ما يصل إلى أربعة هواتف افتراضية مستقلة بدقة 1080p في الخلفية، فتبقى شاشتك الرئيسية متاحة.
+
+<br/>
+
+<sub><b>v0.3.0</b> &nbsp;·&nbsp; Android 10–17 &nbsp;·&nbsp; تطوير ذاتي 100% &nbsp;·&nbsp; Source-Available License v1.0</sub>
+
+<br/>
+<br/>
+
+<sub><a href="README.en.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt.md">Português</a> · <a href="README.it.md">Italiano</a> · <a href="README.ru.md">Русский</a> · <b>العربية</b> · <a href="README.hi.md">हिन्दी</a> · <a href="README.id.md">Bahasa Indonesia</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.th.md">ไทย</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.nl.md">Nederlands</a> · <a href="README.pl.md">Polski</a> · <a href="README.ms.md">Bahasa Melayu</a> · <a href="README.uk.md">Українська</a> · <a href="README.sv.md">Svenska</a> · <a href="README.bn.md">বাংলা</a> · <a href="README.ur.md">اردو</a> · <a href="README.fa.md">فارسی</a> · <a href="README.fil.md">Filipino</a></sub>
+
+<br/>
+<br/>
+
+| **4×** | **460+** | **1.0×** | **36** | **54+** |
+| :---: | :---: | :---: | :---: | :---: |
+| شاشات افتراضية 1080p | تطبيقات وتطبيقات مصغّرة وألعاب | استهلاك الرموز، بصرامة | لغة + RTL | أداة دون اتصال بلا رموز |
+
+<br/>
+
+[عروض حية](#demo) &nbsp;·&nbsp; [لماذا Sol Next](#why) &nbsp;·&nbsp; [لقطات الشاشة](#screens) &nbsp;·&nbsp; [القدرات](#features) &nbsp;·&nbsp; [Grants](#grants) &nbsp;·&nbsp; [الإصدار](#release) &nbsp;·&nbsp; [English](../../README.md)
+
+</div>
+
+<br/>
 
 ---
 
-> **Recommended Setup**: We recommend the **official direct DeepSeek API** (`https://api.deepseek.com/v1`)—enter your API key, tap **Fetch Models**, choose **Flash** (or **Chat** if Flash is unavailable), and set **thinking intensity to the lowest level**.
+<a name="demo"></a>
+## عروض حية
 
-## Live On-Device Demo — Unaccelerated 26.2 s Taobao Run (Recorded on `v0.1.0` · `v0.2.0` Is 3.5× Faster)
+> تسجيلات ولقطات من أجهزة حقيقية. بلا تسريع. بلا صور تصورية.
 
-> **Why Sol Next (`SolNext` / `Sol-Next`) Works for Daily Use (Unlike Demo-Toy Competitors):** Most competing mobile AI agents take 1–3 minutes per cross-app task, lock your foreground screen, burn excessive cloud tokens, and fail on long workflows. **Sol Next** runs real apps quietly inside an **isolated background virtual display** without interrupting your screen. The **100% unaccelerated** 26.2 s / 20-step Taobao recording below was **filmed on `v0.1.0`** — in **`v0.2.0` Official Release, execution speed is 3.5× faster, task-completion capability is substantially stronger, and long-horizon tasks can run autonomously in the background continuously for months!**
+<table>
+  <tr>
+    <td width="52%" valign="top">
+      <a href="https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4">
+        <img src="../media/demo/sol-next-demo-preview.gif" alt="Sol Next 26.2s 20-step Taobao live run" width="286" />
+      </a>
+      <h3>26.2 ثانية. 20 خطوة. بلا تسريع.</h3>
+      <p><sub>أمر واحد: «افتح Taobao وابحث عن بائع يبيع 5090 وتفاوض على السعر». يفتح Sol Next تطبيق Taobao في شاشة افتراضية خلفية، ويصفّي الإعلانات، ويدخل محادثة البائع، ويصوغ رسالة تفاوض؛ ويتوقف مرتين بانتظار تأكيد بشري قبل الإرسال أو الشراء. بما في ذلك اللمستان: 26.2 ثانية بلا تسريع.</sub></p>
+      <p><sub>v0.1.0 · 26.2 s</sub></p>
+    </td>
+    <td width="48%" valign="top">
+      <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
+      <h3>Sol Next 0.3.0 مباشرة</h3>
+      <p><sub>· شاشة Warm Sakura الرئيسية لـ Sol Next وأيقونة الثعلب الوردية<br/>· Flash Mini-App Studio يولد ويشغّل تطبيقًا مستقلًا<br/>· حتى 4 شاشات افتراضية 1080p متزامنة<br/>· منتقي 36 لغة مع بحث وانعكاس RTL<br/>· موصلات WeChat / Feishu / Telegram / WhatsApp<br/>· مدخل UNICEF في الرئيسية ومركز حصة الرعاية البالغة ¥5.00</sub></p>
+    </td>
+  </tr>
+</table>
+
+<br/>
+
+---
+
+<a name="why"></a>
+## لماذا Sol Next
+
+كثير من وكلاء الهاتف يبدون مبهرين في العرض ثم ينهارون في يوم عمل: بطيئون، يستحوذون على الشاشة الرئيسية، ينسون التعليمات في المنتصف، ويتركون لك المخرجات الفعلية. صُمم Sol Next بالعكس.
+
+| | وكلاء الهاتف «اللعبية» الشائعة | **Sol Next 0.3.0** |
+| :--- | :--- | :--- |
+| **أين يجري العمل** | يقفل الشاشة الرئيسية؛ والخروج من التطبيق ينهي المهمة. | حتى 4 شاشات خلفية معزولة بدقة 1080p تعمل بالتوازي بينما تبقى الرئيسية حرة. معاينة واستحواذ وإعادة بلمسة واحدة. |
+| **السرعة والحكم** | ثوانٍ من التعطل في كل خطوة؛ والنصوص الهشة تنهار عند النوافذ والفلاتر والردود. | جدولة متوازية بخمسة أنوية، والتزام بالتعليمات دون انحراف، وأكثر من 460 مسارًا منظمًا للتطبيقات، مع التطبيقات المصغّرة والويب وإيماءات الألعاب. |
+| **الرموز والرؤية** | الطلبات المكررة تضاعف الفاتورة؛ والعمى دون نموذج رؤية مكلف. | كفاءة صارمة 1.0× في الرموز، مع رؤية على الجهاز وOCR متوازٍ حتى تقرأ النماذج النصية البحتة أي شاشة وتشغّلها بدقة. |
+| **منصة العمل والمخرجات** | جدار من النص؛ ويبقى المستند والجدول والأداة عليك. | منصة عمل معزولة وتطبيقات Flash مصغّرة قابلة للتثبيت: ملفات، وحساب مالي دقيق، وPDF للعروض والعقود والشرائح وجداول بـ48 دالة، وتطبيقات مصغّرة دون اتصال قابلة للتثبيت أو التصدير كـAPK. |
+| **المهام الطويلة والسلامة** | ينسى القيود بعد عشرات الخطوات؛ وحدود التأكيد غامضة. | تعمل المهام العادية تلقائيًا. يتطلب الدفع أو التحويل أو إتمام الشراء السحب للتأكيد، ويتولى المستخدم اختبار CAPTCHA. |
+
+<br/>
+
+---
+
+<a name="screens"></a>
+## لقطات الشاشة
+
+<p align="center">
+  <img src="../media/v030/showcase-workbench-miniapps.png" alt="Sol Next 0.3.0 Home, Flash Mini-App Studio, and a running mini-app" width="100%" />
+</p>
+<p align="center"><sub>يسارًا: شاشة Warm Sakura الرئيسية مع تبديل 36 لغة · وسطًا: Flash Mini-App Studio · يمينًا: تطبيق مصغّر مولّد يعمل بملء الشاشة.</sub></p>
+
+<p align="center">
+  <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
+</p>
+<p align="center"><sub>يسارًا: مدخل UNICEF لرعاية الأطفال في الرئيسية · وسطًا: منتقي 36 لغة مع انعكاس RTL · يمينًا: حصة بداية ¥5.00 ومنح حوسبة مجانية.</sub></p>
+
+<br/>
+
+---
+
+<a name="features"></a>
+## القدرات
+
+تعمل المهام العادية تلقائيًا. يتطلب الدفع أو التحويل أو إتمام الشراء السحب للتأكيد، ويتولى المستخدم اختبار CAPTCHA.
+
+- **شاشات افتراضية 1080p وأكثر من 460 تطبيقًا** — شغّل حتى 4 شاشات خلفية مستقلة بدقة 1080p في الوقت نفسه مع بقاء الشاشة الرئيسية حرة؛ وعامل أكثر من 460 تطبيقًا وتطبيقًا مصغّرًا وتطبيق ويب ولعبة بالنقر والسحب والضغط الطويل والقرص والتكرار والإيماءات الاتجاهية.
+- **الاستحواذ العائم على الشاشة الحالية** — اعمل على ما هو معروض الآن دون تبديل التطبيقات. تتقلص الطبقة العائمة إلى كبسولة تتفادى الحافة العلوية، وتخفي نفسها أثناء الالتقاط، وتقترح إجراءات سريعة حسب التطبيق وأسئلة وأجوبة داخل البطاقة، وتعيد التحكم بلمسة واحدة.
+- **منصة عمل معزولة وتطبيقات Flash مصغّرة قابلة للتثبيت** — تخطط المحادثة العادية للخطوات، وتقرأ وتكتب وتبحث في الملفات المحلية، وتحسب الهوامش والضرائب بدقة، وتنشئ PDF رسميًا للعروض والعقود والعروض التقديمية وجداول بـ48 دالة. صِف تطبيقًا مصغّرًا بجملة واحدة لتشغيله دون اتصال، أو تثبيته على الشاشة الرئيسية، أو تصدير مشروع Android الأصلي، أو بناء APK عبر منصة سطح المكتب — دون أي تباطؤ في وضع المهام.
+- **جدولة خمسة أنوية و1.0× من الرموز** — تتعاون الإدراك والتخطيط والعمال المتوازون والتنفيذ والتحقق على الجهاز. تُوجّه نماذج متعددة حسب قوتها وزمن استجابتها دون طلبات مكررة، مع إبقاء الاستهلاك عند 1.0× بصرامة؛ وتُدعم السحابة والمزودات المخصصة ونقاط النهاية المحلية/الشبكة المحلية دون مفتاح.
+- **رؤية على الجهاز وذاكرة طويلة المدى** — يعمل OCR المتوازي متعدد اللغات وكشف التخطيط والأجسام وقراءة QR محليًا لبناء بنية الشاشة، فتعمل النماذج النصية البحتة بدقة أيضًا. نقاط حفظ بلا فقدان للذاكرة، وإعادة محاولات متعددة المستويات، ورد مباشر من إشعار النظام تدعم أعمالًا تمتد ساعات أو أيامًا أو أشهرًا.
+- **مكتب ومال ومعرفة وحزمة دون اتصال** — أنشئ PDF للعروض والعقود والشرائح وجداول بـ48 دالة؛ ويحسب محرك محلي دقيق الهوامش والمرتجعات وميزانية الإعلان عند التعادل والضرائب مع دفتر مشفّر. يشمل أيضًا: رسم معرفي ثنائي الاتجاه، وبطاقات مراجعة متباعدة، وأسئلة وأجوبة للمستندات عبر المشاركة، وبودكاست بصوتين، و54 أداة دون اتصال بلا رموز، و32 قالبًا أصليًا، وخرائط متجهية دون اتصال، ومشغّل Hi-Res 64 بت مع معادل 10 نطاقات ومخرج DAC عبر USB-C.
+- **صوت مباشر ومكالمات ذكية ووضع قيادة** — يمكنك التوجيه بالصوت على شاشة افتراضية وإجراء المكالمات الحقيقية والرد عليها أو فرزها وعرض الملاحة على شاشة السيارة.
+- **أربع قنوات عالمية ومنصة عمل عن بُعد** — ترسل موصلات WeChat وFeishu وTelegram وWhatsApp المشفّرة عتاديًا تقارير المهام وتستقبل تعليمات عن بُعد. تدير منصة العمل المكتبية المشفّرة طرفًا لطرف وتعاون GitHub المشاريع والـissues والـPR؛ وتوجيه النماذج مرن، ومعاينات الصور والفيديو تظهر داخل المحادثة، والبحث الفوري متوقف افتراضيًا.
+
+<br/>
+
+---
+
+<a name="grants"></a>
+## Global Access & Grants
+صُنع Sol Next للناس العاديين في كل مكان، لا لمنطقة أو منظومة واحدة.
+
+- سمات Warm Sakura الفاتحة والداكنة، مُتحقّق منها للقراءة الطويلة، مع الثعلب الوردي كعلامة المنتج.
+- 36 لغة داخل التطبيق مع تبديل بالبحث، وانعكاس RTL تلقائي، و32 رمز اتصال دولي.
+- مدخل UNICEF المدمج لرعاية الأطفال في الرئيسية، دون أي تتبّع.
+- يمكن اختيار رصيد التجربة المجتمعي ¥5.00 بشكل مستقل عن مفتاح API الشخصي.
+- تتاح المنح فقط للأطفال المحرومين دون سن 16 عامًا وللمعلمين والطلاب في جميع أنحاء العالم. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
+
+<br/>
+
+---
+
+<a name="release"></a>
+## الإصدار
+
+- الإصدار الحالي: Sol Next 0.3.0 · Android 10–17 · لا يدعم HarmonyOS وiOS.
+- تعمل روابط التنزيل عند نشر الحزمتين. [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [Universal APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [v0.3.0](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
+- المؤلف وجهة الدعم: 重阳 (Chongyang) · chongyangzhang92@gmail.com
+
+<br/>
+
+<sub>يُنشر بموجب Sol Next Source-Available License v1.0. الاستخدام الشخصي غير التجاري، وتثبيت الإصدارات الرسمية، والدراسة، وتدقيق الخصوصية والأمان مجانية؛ ويتطلب أي تطوير مشتق أو إعادة توزيع أو دمج أو استخدام تجاري موافقة كتابية مسبقة من المؤلف.</sub>
+
+<br/>
 
 <div align="center">
-  <img src="../media/demo/sol-next-demo-preview.gif" alt="Sol Next 26.2s Live On-Device Demo" width="260" />
+  <sub>صُنع بعناية لكل شخص على وجه الأرض.</sub>
 </div>
-
-<details>
-<summary>▶ Expand HD MP4 player (760 KB)</summary>
-
-https://github.com/user-attachments/assets/4262a5d1-2993-46b8-aebd-5c29f3fddd08
-
-</details>
-
-## `v0.2.0` Official Release — Live On-Device UI Showcase
-
-<div align="center">
-  <img src="../media/v020/sol-next-v020-showcase-banner.png" alt="Sol Next (SolNext / Sol-Next) v0.2.0 5-Panel Live Android UI Showcase" width="100%" />
-</div>
-
-## Overview
-
-Exclusively for **Android 10–16 (API 29–36)** *(HarmonyOS and iOS are not supported)*. Built in native **Rust 2024 + Kotlin** around **Users First, User Privacy First** and **Respecting Laws & Regulations Worldwide**—featuring a slim **41.6 MB ARM64 APK**, clean-room self-developed on-device modules (64-bit Hi-Res audio, offline voice, native offline map, native QR, original optical themes, native office suite with WPS interop, hardware diagnostics), Spatial 3D Liquid-Glass UI & 3D living companions, **54 zero-token offline core tools**, isolated background virtual-display execution, mandatory human safety confirmations, zero embedded API keys / zero ads / zero tracking (BYOK / Ollama), **459/459 automated tests passing**, and a desktop Rust CLI & `stdio` MCP server. Underlying technical principles and academic research are archived in the **AES-256-GCM encrypted companion paper** (`chongyangzhang92@gmail.com`).
-
-- **Repository & Official Release (`v0.2.0`)**: [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next) · [Release APKs (`v0.2.0`)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0) · [Official Homepage](https://chongyangzhang92-hub.github.io/Sol-Next/) · [Security, Privacy & Compliance](https://chongyangzhang92-hub.github.io/Sol-Next/security-and-privacy.html)
-- **Full Research Paper**: [🔒 Encrypted Paper Vault — Contact Original Author (`chongyangzhang92@gmail.com`) for Decryption Password](../../paper/README.md) · [Paper Page](https://chongyangzhang92-hub.github.io/Sol-Next/paper.html)
-
-> **Source-Available License v1.0 (Consent Required for Derivative Works)**: Published under the [Sol Next Source-Available License v1.0](../../LICENSE) (`Copyright (c) 2026 重阳 (Chongyang), All Rights Reserved`). Personal non-commercial use, source reading, and privacy/security auditing are free; **any secondary/derivative development, modification, redistribution, integration, or commercial use strictly requires prior written consent from the author (`chongyangzhang92@gmail.com`)** ([NOTICE](../../NOTICE)).
->
-> *Dedicated with gratitude to every real-world user, Google's Android / Material 3 ecosystem, and the pioneer author of Mika.*

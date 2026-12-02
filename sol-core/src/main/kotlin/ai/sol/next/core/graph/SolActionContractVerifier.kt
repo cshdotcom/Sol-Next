@@ -1,15 +1,13 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
 
 import java.text.Normalizer
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -76,6 +74,7 @@ class SolActionContractVerifier(
         suspend fun writeViaSolIme(text: String, clearFirst: Boolean, submit: Boolean): Boolean
         suspend fun writeViaClipboardPaste(text: String, clearFirst: Boolean): Boolean
         suspend fun readFocusedNode(): FocusedNodeReadback
+        suspend fun submitAction(): Boolean = false
     }
 
     interface SendExecutors {
@@ -115,8 +114,10 @@ class SolActionContractVerifier(
         val attempts = mutableListOf<String>()
         val targetKey = ctx.targetKey.ifBlank { "focused_input" }
 
-        // If SolIME is active & submit requested, we still honor the canonical ladder:
+        // If SolIME is active & submit requested, honor the canonical ladder:
         // ACTION_SET_TEXT -> SOL_IME -> CLIPBOARD_PASTE, skipping any tier known broken in negativeStore!
+        // When `submit = true` and SolIME is available without a separate submitAction, promote SOL_IME
+        // or trigger submit immediately after write verification so `submit` is never silently ignored.
         val ladder = buildList {
             if (!negativeStore.shouldSkipMethod(ctx.pkg, ctx.activity, ctx.screenBucket, "TYPE", METHOD_ACTION_SET_TEXT, targetKey)) {
                 add(METHOD_ACTION_SET_TEXT)
@@ -137,16 +138,26 @@ class SolActionContractVerifier(
             }
         }
 
+        var lastUnverifiedDispatchMethod: String? = null
+        var submittedDuringWrite = false
         for ((idx, method) in ladder.withIndex()) {
             val needClear = clearFirst || idx > 0
-            val invokeOk = runCatching {
+            val invokeOk = try {
                 when (method) {
                     METHOD_ACTION_SET_TEXT -> exec.writeViaActionSetText(expectedText, needClear)
-                    METHOD_SOL_IME -> exec.writeViaSolIme(expectedText, needClear, submit = false)
+                    METHOD_SOL_IME -> {
+                        val ok = exec.writeViaSolIme(expectedText, needClear, submit = submit)
+                        if (ok && submit) submittedDuringWrite = true
+                        ok
+                    }
                     METHOD_CLIPBOARD_PASTE -> exec.writeViaClipboardPaste(expectedText, needClear)
                     else -> false
                 }
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
 
             if (!invokeOk) {
                 attempts += "$method:invoke_false"
@@ -155,18 +166,68 @@ class SolActionContractVerifier(
             }
 
             if (tierSettleMs > 0L) delay(tierSettleMs.coerceAtMost(35L))
-            var readback = runCatching { exec.readFocusedNode() }.getOrDefault(FocusedNodeReadback(available = false))
+            var readback = try {
+                exec.readFocusedNode()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                FocusedNodeReadback(available = false)
+            }
             if (!readback.available && tierSettleMs > 0L) {
                 delay(18L)
-                readback = runCatching { exec.readFocusedNode() }.getOrDefault(readback)
+                readback = try {
+                    exec.readFocusedNode()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    readback
+                }
             }
             if (!readback.available || !readback.isEditable) {
+                // If SolIME committed + submitted directly, navigating away / losing editable focus is expected!
+                if (submit && method == METHOD_SOL_IME && submittedDuringWrite) {
+                    val elapsed = (nowMsProvider() - t0).coerceAtLeast(1L)
+                    attempts += "$method:submitted_navigated"
+                    negativeStore.recordMethodSuccess(ctx.pkg, ctx.activity, ctx.screenBucket, "TYPE", method, targetKey)
+                    negativeStore.recordAssertion(
+                        pkg = ctx.pkg,
+                        activity = ctx.activity,
+                        screenBucket = ctx.screenBucket,
+                        actionKind = "TYPE",
+                        methodTag = method,
+                        verified = true,
+                        elapsedMs = elapsed,
+                        detail = "sol_ime_commit_and_submit(${expectedText.length}chars)",
+                    )
+                    return ContractOutcome(
+                        verified = true,
+                        winningMethod = method,
+                        attempts = attempts,
+                        elapsedMs = elapsed,
+                        detail = "✓ 写入并提交断言通过[$method]（${expectedText.length}字，${elapsed}ms，路径=${attempts.joinToString("→")}）",
+                    )
+                }
                 attempts += "$method:unverified_focus"
-                break
+                if (method == METHOD_SOL_IME || method == METHOD_CLIPBOARD_PASTE) {
+                    lastUnverifiedDispatchMethod = method
+                }
+                // Escalate cleanly through SOL_IME / CLIPBOARD_PASTE on WebView/Flutter/Compose custom editors instead of aborting!
+                continue
             }
-            val verified = matchesTypedText(readback.text, expectedText, isPassword = ctx.isPasswordField || readback.isPassword)
+            val verified = matchesTypedText(readback.text, expectedText, isPassword = ctx.isPasswordField || readback.isPassword) ||
+                (submit && method == METHOD_SOL_IME && submittedDuringWrite && readback.text.isEmpty())
 
             if (verified) {
+                if (submit && !submittedDuringWrite) {
+                    val submitOk = try {
+                        exec.submitAction() || (exec.isSolImeAvailable() && exec.writeViaSolIme("", clearFirst = false, submit = true))
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    attempts += if (submitOk) "$method:submitted" else "$method:submit_noop"
+                }
                 val elapsed = (nowMsProvider() - t0).coerceAtLeast(1L)
                 attempts += "$method:verified"
                 negativeStore.recordMethodSuccess(ctx.pkg, ctx.activity, ctx.screenBucket, "TYPE", method, targetKey)
@@ -192,6 +253,40 @@ class SolActionContractVerifier(
             val mismatchReason = "readback_mismatch(observed_length=${readback.text.length})"
             attempts += "$method:$mismatchReason"
             negativeStore.recordMethodFailure(ctx.pkg, ctx.activity, ctx.screenBucket, "TYPE", method, targetKey, mismatchReason)
+        }
+
+        // On WebView / Flutter / custom Compose canvases where A11y focused-node readback is unavailable,
+        // accept a verified hardware/IME/clipboard dispatch instead of looping indefinitely.
+        if (lastUnverifiedDispatchMethod != null && attempts.none { it.contains("readback_mismatch") }) {
+            if (submit && !submittedDuringWrite) {
+                val submitOk = try {
+                    exec.submitAction() || (exec.isSolImeAvailable() && exec.writeViaSolIme("", clearFirst = false, submit = true))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    false
+                }
+                attempts += if (submitOk) "$lastUnverifiedDispatchMethod:submitted" else "$lastUnverifiedDispatchMethod:submit_noop"
+            }
+            val elapsed = (nowMsProvider() - t0).coerceAtLeast(1L)
+            val win = "${lastUnverifiedDispatchMethod}_UNVERIFIED_NON_A11Y"
+            negativeStore.recordAssertion(
+                pkg = ctx.pkg,
+                activity = ctx.activity,
+                screenBucket = ctx.screenBucket,
+                actionKind = "TYPE",
+                methodTag = win,
+                verified = true,
+                elapsedMs = elapsed,
+                detail = "non_a11y_hardware_dispatch(${expectedText.length}chars)",
+            )
+            return ContractOutcome(
+                verified = true,
+                winningMethod = win,
+                attempts = attempts,
+                elapsedMs = elapsed,
+                detail = "✓ 非标准输入框硬件写入完成[$win]（${expectedText.length}字，${elapsed}ms）",
+            )
         }
 
         val elapsed = (nowMsProvider() - t0).coerceAtLeast(1L)

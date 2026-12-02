@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.settings
@@ -44,7 +41,7 @@ class SolSettingsStore internal constructor(
     private val _vlaConvergence = MutableStateFlow(prefs.getBoolean(K_VLA_CONVERGENCE, true))
     val vlaConvergence: StateFlow<Boolean> = _vlaConvergence.asStateFlow()
 
-    private val _causalShield = MutableStateFlow(false)
+    private val _causalShield = MutableStateFlow(prefs.getBoolean(K_CAUSAL_SHIELD, false))
     val causalShield: StateFlow<Boolean> = _causalShield.asStateFlow()
 
     private val _microRecovery = MutableStateFlow(prefs.getBoolean(K_MICRO_RECOVERY, true))
@@ -231,14 +228,14 @@ class SolSettingsStore internal constructor(
     private val _touchGuardDuringTask = MutableStateFlow(prefs.getBoolean(K_TOUCH_GUARD_TASK, true))
     val touchGuardDuringTask: StateFlow<Boolean> = _touchGuardDuringTask.asStateFlow()
 
-    /** Safe-by-default sensitive operation & sensitive app allow toggles (all OFF -> always ask user first!). */
+    /** Payment-only confirmation policy: ONLY payment/transfer asks user confirmation; all other ops execute directly. */
     private val _allowSensitivePayment = MutableStateFlow(prefs.getBoolean(K_ALLOW_SENSITIVE_PAYMENT, false))
     val allowSensitivePayment: StateFlow<Boolean> = _allowSensitivePayment.asStateFlow()
 
-    private val _allowSensitiveWechat = MutableStateFlow(prefs.getBoolean(K_ALLOW_SENSITIVE_WECHAT, false))
+    private val _allowSensitiveWechat = MutableStateFlow(prefs.getBoolean(K_ALLOW_SENSITIVE_WECHAT, true))
     val allowSensitiveWechat: StateFlow<Boolean> = _allowSensitiveWechat.asStateFlow()
 
-    private val _allowSensitiveSystemOps = MutableStateFlow(prefs.getBoolean(K_ALLOW_SENSITIVE_SYSTEM, false))
+    private val _allowSensitiveSystemOps = MutableStateFlow(prefs.getBoolean(K_ALLOW_SENSITIVE_SYSTEM, true))
     val allowSensitiveSystemOps: StateFlow<Boolean> = _allowSensitiveSystemOps.asStateFlow()
 
     /** User's 1-tap pinned personal automation shortcuts (stored strictly on-device, zero cloud sync). */
@@ -278,14 +275,115 @@ class SolSettingsStore internal constructor(
         val cachedModels: List<String> = emptyList(),
     )
 
+    /** Immutable atomic snapshot of the active primary route so URL/key/model/protocol can never mix across providers. */
+    data class AtomicPrimaryRouteConfig(
+        val activeProfileId: String,
+        val baseUrl: String,
+        val apiKey: String,
+        val model: String,
+        val protocol: String,
+        val allowKeylessLocal: Boolean,
+    ) {
+        val isBuiltInCharity: Boolean
+            get() = activeProfileId == BUILTIN_CHARITY_QUOTA ||
+                activeProfileId == BUILTIN_DEEPSEEK_FLASH ||
+                activeProfileId == BUILTIN_DEEPSEEK_PRO
+    }
+
+    private val routeLock = Any()
+    private val charityLock = Any()
+
+    private val _charityInputTokens = MutableStateFlow(prefs.getLong(K_CHARITY_INPUT_TOKENS, 0L).coerceAtLeast(0L))
+    private val _charityOutputTokens = MutableStateFlow(prefs.getLong(K_CHARITY_OUTPUT_TOKENS, 0L).coerceAtLeast(0L))
+    private val _charitySpentYuan = MutableStateFlow(
+        computeCharityYuan(_charityInputTokens.value, _charityOutputTokens.value),
+    )
+    val charitySpentYuan: StateFlow<Double> = _charitySpentYuan.asStateFlow()
+
+    /** Debits ONLY dedicated ¥5.00 public-welfare quota counters (never invoked by BYOK/local/gateway calls). */
+    fun recordCharityUsage(inputTokens: Long, outputTokens: Long) {
+        val addIn = inputTokens.coerceAtLeast(0L)
+        val addOut = outputTokens.coerceAtLeast(0L)
+        if (addIn == 0L && addOut == 0L) return
+        synchronized(charityLock) {
+            val nextIn = _charityInputTokens.value + addIn
+            val nextOut = _charityOutputTokens.value + addOut
+            prefs.edit()
+                .putLong(K_CHARITY_INPUT_TOKENS, nextIn)
+                .putLong(K_CHARITY_OUTPUT_TOKENS, nextOut)
+                .apply()
+            _charityInputTokens.value = nextIn
+            _charityOutputTokens.value = nextOut
+            _charitySpentYuan.value = computeCharityYuan(nextIn, nextOut)
+        }
+    }
+
+    /** Computes dedicated ¥5.00 public-welfare spend strictly from charity-metered tokens. */
+    fun computeCharitySpentYuan(): Double = synchronized(charityLock) {
+        computeCharityYuan(_charityInputTokens.value, _charityOutputTokens.value)
+    }
+
+    private fun computeCharityYuan(inputTokens: Long, outputTokens: Long): Double {
+        // DeepSeek official RMB rate estimate: ¥2.0 / 1M input + ¥8.0 / 1M output
+        val inputRmb = inputTokens.coerceAtLeast(0L).toDouble() * 2.0 / 1_000_000.0
+        val outputRmb = outputTokens.coerceAtLeast(0L).toDouble() * 8.0 / 1_000_000.0
+        return (inputRmb + outputRmb).coerceAtLeast(0.0)
+    }
+
     private val _customModelProfiles = MutableStateFlow(loadEncryptedModelProfiles(prefs))
     val customModelProfiles: StateFlow<List<CustomModelProfile>> = _customModelProfiles.asStateFlow()
 
     private val _activeModelProfileId = MutableStateFlow(
         prefs.getString(K_ACTIVE_MODEL_PROFILE_ID, null)?.takeIf { it.isNotBlank() }
-            ?: if (_customApiKey.value.isNotBlank()) "legacy_custom" else BUILTIN_DEEPSEEK_FLASH,
+            ?: if (_customApiKey.value.isNotBlank() ||
+                ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(_customApiBaseUrl.value)
+            ) {
+                "legacy_custom"
+            } else {
+                BUILTIN_CHARITY_QUOTA
+            },
     )
     val activeModelProfileId: StateFlow<String> = _activeModelProfileId.asStateFlow()
+
+    private val _primaryRouteConfig = MutableStateFlow(
+        buildAtomicPrimaryRouteConfig(
+            activeProfileId = _activeModelProfileId.value,
+            baseUrl = _customApiBaseUrl.value,
+            apiKey = _customApiKey.value,
+            model = _customModelId.value,
+            protocol = _customApiProtocol.value,
+        ),
+    )
+    val primaryRouteConfig: StateFlow<AtomicPrimaryRouteConfig> = _primaryRouteConfig.asStateFlow()
+
+    private fun buildAtomicPrimaryRouteConfig(
+        activeProfileId: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        protocol: String,
+    ): AtomicPrimaryRouteConfig {
+        val cleanId = activeProfileId.trim()
+        val cleanUrl = baseUrl.trim()
+        val cleanKey = apiKey.trim()
+        val cleanModel = model.trim()
+        val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
+        val isBuiltInExplicit = cleanId == BUILTIN_CHARITY_QUOTA ||
+            cleanId == BUILTIN_DEEPSEEK_FLASH ||
+            cleanId == BUILTIN_DEEPSEEK_PRO
+        val isLocal = !isBuiltInExplicit &&
+            cleanUrl.isNotBlank() &&
+            !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(cleanUrl) &&
+            ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+        return AtomicPrimaryRouteConfig(
+            activeProfileId = cleanId,
+            baseUrl = if (isBuiltInExplicit) "" else cleanUrl,
+            apiKey = if (isBuiltInExplicit) "" else cleanKey,
+            model = if (isBuiltInExplicit) "" else cleanModel,
+            protocol = cleanProto,
+            allowKeylessLocal = isLocal,
+        )
+    }
 
     private fun loadEncryptedModelProfiles(store: SharedPreferences): List<CustomModelProfile> {
         val enc = store.getString(K_CUSTOM_MODEL_PROFILES_ENC, "").orEmpty()
@@ -319,7 +417,12 @@ class SolSettingsStore internal constructor(
         }.getOrDefault(emptyList())
     }
 
-    private fun persistModelProfiles(list: List<CustomModelProfile>) {
+    private fun persistModelProfiles(list: List<CustomModelProfile>): Boolean {
+        if (list.isEmpty()) {
+            prefs.edit().remove(K_CUSTOM_MODEL_PROFILES_ENC).apply()
+            _customModelProfiles.value = emptyList()
+            return true
+        }
         val arr = buildJsonArray {
             list.forEach { p ->
                 add(
@@ -345,9 +448,14 @@ class SolSettingsStore internal constructor(
                 )
             }
         }
-        val enc = runCatching { apiKeyCipher.encryptStringToBase64(arr.toString()) }.getOrDefault("")
+        val enc = runCatching { apiKeyCipher.encryptStringToBase64(arr.toString()) }.getOrNull()
+        if (enc.isNullOrBlank()) {
+            android.util.Log.w("SolSettingsStore", "Aborting model profile save due to transient KeyStore encryption failure")
+            return false
+        }
         prefs.edit().putString(K_CUSTOM_MODEL_PROFILES_ENC, enc).apply()
         _customModelProfiles.value = list
+        return true
     }
 
     /** Adds a new user-defined custom model profile (API Key, Sub2API, New API, or Subscription OAuth). */
@@ -368,7 +476,11 @@ class SolSettingsStore internal constructor(
         val cleanModel = modelId.trim().ifBlank { defaultModelForBaseUrl(cleanUrl) }
         val cleanName = displayName.trim().ifBlank { cleanModel.take(22) }
         val cleanKey = normalizeApiKey(apiKey)
-        val cleanEffort = if (effort.equals("high", ignoreCase = true)) "high" else "low"
+        val cleanEffort = when (effort.trim().lowercase()) {
+            "high", "max" -> "high"
+            "medium" -> "medium"
+            else -> "low"
+        }
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
         val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
         val cleanModels = (listOf(cleanModel) + cachedModels).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
@@ -385,8 +497,7 @@ class SolSettingsStore internal constructor(
             cachedModels = cleanModels,
         )
         val updated = _customModelProfiles.value + profile
-        persistModelProfiles(updated)
-        if (activateNow) {
+        if (persistModelProfiles(updated) && activateNow) {
             selectModelProfile(profile.id)
         }
         return profile
@@ -412,7 +523,11 @@ class SolSettingsStore internal constructor(
         val cleanModel = modelId.trim().ifBlank { existing.modelId }
         val cleanName = displayName.trim().ifBlank { existing.displayName }
         val cleanKey = normalizeApiKey(apiKey).ifBlank { existing.apiKey }
-        val cleanEffort = if (effort.equals("high", ignoreCase = true)) "high" else "low"
+        val cleanEffort = when (effort.trim().lowercase()) {
+            "high", "max" -> "high"
+            "medium" -> "medium"
+            else -> "low"
+        }
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
         val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
         val mergedModels = ((listOf(cleanModel) + (cachedModels ?: existing.cachedModels)))
@@ -429,7 +544,7 @@ class SolSettingsStore internal constructor(
             cachedModels = mergedModels,
         )
         val nextList = _customModelProfiles.value.map { if (it.id == profileId) updatedProfile else it }
-        persistModelProfiles(nextList)
+        if (!persistModelProfiles(nextList)) return null
         if (activateNow || _activeModelProfileId.value == profileId) {
             selectModelProfile(profileId)
         }
@@ -447,51 +562,98 @@ class SolSettingsStore internal constructor(
         val mergedModels = (listOf(cleanModel) + existing.cachedModels).distinct().take(60)
         val updated = existing.copy(modelId = cleanModel, cachedModels = mergedModels)
         val nextList = _customModelProfiles.value.map { if (it.id == profileId) updated else it }
-        persistModelProfiles(nextList)
+        if (!persistModelProfiles(nextList)) return null
         selectModelProfile(profileId)
         return updated
     }
 
-    /** Switches active model across BOTH Chat and Task modes (built-in DeepSeek Flash/Pro OR any custom model). */
+    /** Explicitly selects the ¥5.00 Public-Welfare Starter Quota without wiping saved legacy BYOK credentials or user reasoning effort. */
+    fun selectBuiltInCharityQuota() {
+        synchronized(routeLock) {
+            val curEffort = _deepseekEffort.value.trim().lowercase()
+            val effortOverride = if (curEffort == "medium" || curEffort == "high" || curEffort == "max") {
+                null
+            } else {
+                "low"
+            }
+            commitPrimaryRouteAtomicLocked(
+                activeProfileId = BUILTIN_CHARITY_QUOTA,
+                baseUrl = _customApiBaseUrl.value,
+                modelId = _customModelId.value,
+                apiKey = _customApiKey.value,
+                protocol = _customApiProtocol.value,
+                clearCustomPrefs = false,
+                effortOverride = effortOverride,
+                preserveExistingCustomPrefs = true,
+            )
+        }
+    }
+
+    /** Switches active model across BOTH Chat and Task modes atomically (¥5.00 charity quota, built-in, OR any custom model). */
     fun selectModelProfile(profileId: String) {
         when (profileId) {
-            BUILTIN_DEEPSEEK_FLASH -> {
-                clearCustomModelConfig()
-                setCustomApiProtocol("auto")
-                setDeepseekEffort("low")
-                _activeModelProfileId.value = BUILTIN_DEEPSEEK_FLASH
-                prefs.edit().putString(K_ACTIVE_MODEL_PROFILE_ID, BUILTIN_DEEPSEEK_FLASH).apply()
+            BUILTIN_CHARITY_QUOTA -> selectBuiltInCharityQuota()
+            BUILTIN_DEEPSEEK_FLASH -> synchronized(routeLock) {
+                commitPrimaryRouteAtomicLocked(
+                    activeProfileId = BUILTIN_DEEPSEEK_FLASH,
+                    baseUrl = _customApiBaseUrl.value,
+                    modelId = _customModelId.value,
+                    apiKey = _customApiKey.value,
+                    protocol = _customApiProtocol.value,
+                    clearCustomPrefs = false,
+                    effortOverride = "low",
+                    preserveExistingCustomPrefs = true,
+                )
             }
-            BUILTIN_DEEPSEEK_PRO -> {
-                clearCustomModelConfig()
-                setCustomApiProtocol("auto")
-                setDeepseekEffort("high")
-                _activeModelProfileId.value = BUILTIN_DEEPSEEK_PRO
-                prefs.edit().putString(K_ACTIVE_MODEL_PROFILE_ID, BUILTIN_DEEPSEEK_PRO).apply()
+            BUILTIN_DEEPSEEK_PRO -> synchronized(routeLock) {
+                commitPrimaryRouteAtomicLocked(
+                    activeProfileId = BUILTIN_DEEPSEEK_PRO,
+                    baseUrl = _customApiBaseUrl.value,
+                    modelId = _customModelId.value,
+                    apiKey = _customApiKey.value,
+                    protocol = _customApiProtocol.value,
+                    clearCustomPrefs = false,
+                    effortOverride = "high",
+                    preserveExistingCustomPrefs = true,
+                )
             }
             else -> {
                 val target = _customModelProfiles.value.firstOrNull { it.id == profileId } ?: return
-                saveCustomModelConfig(target.baseUrl, target.modelId, target.apiKey)
-                setCustomApiProtocol(target.protocol)
-                setDeepseekEffort(target.effort)
-                _activeModelProfileId.value = target.id
-                prefs.edit().putString(K_ACTIVE_MODEL_PROFILE_ID, target.id).apply()
+                synchronized(routeLock) {
+                    commitPrimaryRouteAtomicLocked(
+                        activeProfileId = target.id,
+                        baseUrl = target.baseUrl,
+                        modelId = target.modelId,
+                        apiKey = target.apiKey,
+                        protocol = target.protocol,
+                        clearCustomPrefs = false,
+                        effortOverride = target.effort,
+                    )
+                }
             }
         }
     }
 
     fun setCustomApiProtocol(protocol: String) {
         val norm = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
-        _customApiProtocol.value = norm
-        prefs.edit().putString(K_CUSTOM_API_PROTOCOL, norm).apply()
+        synchronized(routeLock) {
+            prefs.edit().putString(K_CUSTOM_API_PROTOCOL, norm).apply()
+            _primaryRouteConfig.value = buildAtomicPrimaryRouteConfig(
+                activeProfileId = _activeModelProfileId.value,
+                baseUrl = _customApiBaseUrl.value,
+                apiKey = _customApiKey.value,
+                model = _customModelId.value,
+                protocol = norm,
+            )
+            _customApiProtocol.value = norm
+        }
     }
 
-    /** Removes a custom model profile; if it was active, safely restores built-in DeepSeek Flash (low effort). */
+    /** Removes a custom model profile; if it was active, safely restores the selectable ¥5.00 charity profile. */
     fun deleteCustomModelProfile(profileId: String) {
         val remaining = _customModelProfiles.value.filterNot { it.id == profileId }
-        persistModelProfiles(remaining)
-        if (_activeModelProfileId.value == profileId) {
-            selectModelProfile(BUILTIN_DEEPSEEK_FLASH)
+        if (persistModelProfiles(remaining) && _activeModelProfileId.value == profileId) {
+            selectBuiltInCharityQuota()
         }
     }
 
@@ -522,36 +684,235 @@ class SolSettingsStore internal constructor(
     }
 
     fun saveCustomModelConfig(baseUrl: String, modelId: String, apiKey: String) {
-        val cleanUrl = normalizeByokBaseUrl(baseUrl)
-        val cleanModel = modelId.trim()
-        val cleanKey = normalizeApiKey(apiKey)
-        // Encrypt API key with hardware-backed AES-256-GCM before persisting; NEVER store plaintext key on disk.
-        val editor = prefs.edit()
-            .putString(K_CUSTOM_API_BASE_URL, cleanUrl)
-            .putString(K_CUSTOM_MODEL_ID, cleanModel)
-            .remove(K_CUSTOM_API_KEY)
-        if (cleanKey.isBlank()) {
-            editor.remove(K_CUSTOM_API_KEY_ENC)
-        } else {
-            val encrypted = apiKeyCipher.encryptStringToBase64(cleanKey)
-            editor.putString(K_CUSTOM_API_KEY_ENC, encrypted)
+        saveCustomModelConfigAtomic(
+            baseUrl = baseUrl,
+            modelId = modelId,
+            apiKey = apiKey,
+            protocol = null,
+            explicitActiveProfileId = null,
+        )
+    }
+
+    /** Atomically commits custom/CC-Switch URL, model, encrypted key, protocol, and active profile ID together. */
+    fun saveCustomModelConfigAtomic(
+        baseUrl: String,
+        modelId: String,
+        apiKey: String,
+        protocol: String? = null,
+        explicitActiveProfileId: String? = null,
+        activateNow: Boolean = false,
+    ) {
+        synchronized(routeLock) {
+            val cleanUrl = normalizeByokBaseUrl(baseUrl)
+            val cleanModel = modelId.trim()
+            val cleanKey = normalizeApiKey(apiKey)
+            val cleanProto = protocol?.let { ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(it) }
+                ?: _customApiProtocol.value
+            val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+            val hasCustomTarget = cleanKey.isNotBlank() || isLocal || cleanModel.isNotBlank()
+            val curActive = _activeModelProfileId.value.trim()
+            val hasOtherSelectedProfile = curActive.isNotBlank() &&
+                curActive != "legacy_custom" &&
+                curActive != CCSWITCH_ACTIVE_PROFILE_ID
+            val preserveSelectedProfile = explicitActiveProfileId.isNullOrBlank() &&
+                !activateNow &&
+                hasOtherSelectedProfile
+            val nextActiveId = when {
+                !explicitActiveProfileId.isNullOrBlank() -> explicitActiveProfileId.trim()
+                preserveSelectedProfile -> curActive
+                hasCustomTarget -> {
+                    val matchedCustom = _customModelProfiles.value.firstOrNull {
+                        it.baseUrl.trimEnd('/').equals(cleanUrl.trimEnd('/'), ignoreCase = true) &&
+                            (cleanModel.isBlank() || it.modelId.equals(cleanModel, ignoreCase = true))
+                    }
+                    matchedCustom?.id ?: curActive.ifBlank { CCSWITCH_ACTIVE_PROFILE_ID }
+                }
+                else -> curActive
+            }
+            commitPrimaryRouteAtomicLocked(
+                activeProfileId = nextActiveId,
+                baseUrl = cleanUrl,
+                modelId = cleanModel,
+                apiKey = cleanKey,
+                protocol = cleanProto,
+                clearCustomPrefs = false,
+                effortOverride = null,
+                preserveActivePrimaryRoute = preserveSelectedProfile,
+            )
         }
-        editor.apply()
-        _customApiBaseUrl.value = cleanUrl
-        _customModelId.value = cleanModel
-        _customApiKey.value = cleanKey
+    }
+
+    /** True when the currently stored Settings custom route matches the given CC-Switch/trial endpoint or key. */
+    fun matchesCustomRoute(baseUrl: String, apiKey: String): Boolean = synchronized(routeLock) {
+        val normTargetUrl = baseUrl.trim().trimEnd('/')
+        val normCurUrl = _customApiBaseUrl.value.trim().trimEnd('/')
+        val normTargetKey = normalizeApiKey(apiKey)
+        val normCurKey = _customApiKey.value.trim()
+        val keyMatch = normTargetKey.isNotBlank() && normCurKey == normTargetKey
+        val urlMatch = normTargetUrl.isNotBlank() &&
+            normCurUrl.equals(normTargetUrl, ignoreCase = true) &&
+            ((normTargetKey.isBlank() && normCurKey.isBlank()) ||
+                (normTargetKey.isNotBlank() && normCurKey == normTargetKey))
+        keyMatch || urlMatch
+    }
+
+    /**
+     * Atomically clears the Settings custom route ONLY when URL/key actually matches a deleted CC-Switch
+     * or signed-out trial profile (never wiping an unrelated fallback custom profile!).
+     */
+    fun clearCustomModelConfigIfMatches(
+        baseUrl: String,
+        apiKey: String,
+        clearActiveIfCcSwitch: Boolean = false,
+    ): Boolean = synchronized(routeLock) {
+        if (!matchesCustomRoute(baseUrl, apiKey)) return false
+        val curActive = _activeModelProfileId.value
+        val nextActiveId = if (curActive == CCSWITCH_ACTIVE_PROFILE_ID || curActive == "legacy_custom") {
+            ""
+        } else {
+            curActive
+        }
+        commitPrimaryRouteAtomicLocked(
+            activeProfileId = nextActiveId,
+            baseUrl = DEFAULT_BYOK_BASE_URL,
+            modelId = "",
+            apiKey = "",
+            protocol = "auto",
+            clearCustomPrefs = true,
+            effortOverride = null,
+        )
+        true
     }
 
     fun clearCustomModelConfig() {
-        _customApiBaseUrl.value = DEFAULT_BYOK_BASE_URL
-        _customModelId.value = ""
-        _customApiKey.value = ""
-        prefs.edit()
-            .remove(K_CUSTOM_API_BASE_URL)
-            .remove(K_CUSTOM_MODEL_ID)
+        synchronized(routeLock) {
+            val curActive = _activeModelProfileId.value
+            val nextActiveId = if (curActive == CCSWITCH_ACTIVE_PROFILE_ID || curActive == "legacy_custom") {
+                ""
+            } else {
+                curActive
+            }
+            commitPrimaryRouteAtomicLocked(
+                activeProfileId = nextActiveId,
+                baseUrl = DEFAULT_BYOK_BASE_URL,
+                modelId = "",
+                apiKey = "",
+                protocol = "auto",
+                clearCustomPrefs = true,
+                effortOverride = null,
+            )
+        }
+    }
+
+    private fun commitPrimaryRouteAtomicLocked(
+        activeProfileId: String,
+        baseUrl: String,
+        modelId: String,
+        apiKey: String,
+        protocol: String,
+        clearCustomPrefs: Boolean,
+        effortOverride: String?,
+        preserveExistingCustomPrefs: Boolean = false,
+        preserveActivePrimaryRoute: Boolean = false,
+    ) {
+        val cleanUrl = when {
+            preserveExistingCustomPrefs -> _customApiBaseUrl.value
+            clearCustomPrefs -> DEFAULT_BYOK_BASE_URL
+            else -> normalizeByokBaseUrl(baseUrl)
+        }
+        val cleanModel = when {
+            preserveExistingCustomPrefs -> _customModelId.value
+            clearCustomPrefs -> ""
+            else -> modelId.trim()
+        }
+        val cleanKey = when {
+            preserveExistingCustomPrefs -> _customApiKey.value
+            clearCustomPrefs -> ""
+            else -> normalizeApiKey(apiKey)
+        }
+        val cleanProto = if (preserveExistingCustomPrefs) {
+            _customApiProtocol.value
+        } else {
+            ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
+        }
+        val cleanActiveId = activeProfileId.trim()
+        val cleanEffort = effortOverride?.let {
+            when (it.trim().lowercase()) {
+                "none", "off" -> "none"
+                "low", "lowest", "minimal", "fast" -> "low"
+                "medium", "balanced" -> "medium"
+                "high", "deep" -> "high"
+                "max" -> "max"
+                else -> "low"
+            }
+        }
+
+        // Encrypt sensitive API key BEFORE mutating prefs or publishing StateFlows;
+        // abort cleanly on transient KeyStore failure rather than crashing or wiping saved credentials!
+        val encryptedKey: String? = if (!clearCustomPrefs && !preserveExistingCustomPrefs && cleanKey.isNotBlank()) {
+            val enc = runCatching { apiKeyCipher.encryptStringToBase64(cleanKey) }.getOrNull()
+            if (enc.isNullOrBlank()) {
+                android.util.Log.w("SolSettingsStore", "Aborting primary route commit due to transient KeyStore encryption failure")
+                return
+            }
+            enc
+        } else {
+            null
+        }
+
+        val editor = prefs.edit()
             .remove(K_CUSTOM_API_KEY)
-            .remove(K_CUSTOM_API_KEY_ENC)
-            .apply()
+
+        if (!preserveExistingCustomPrefs) {
+            editor.putString(K_CUSTOM_API_PROTOCOL, cleanProto)
+        }
+
+        if (!preserveActivePrimaryRoute) {
+            if (cleanActiveId.isBlank()) {
+                editor.remove(K_ACTIVE_MODEL_PROFILE_ID)
+            } else {
+                editor.putString(K_ACTIVE_MODEL_PROFILE_ID, cleanActiveId)
+            }
+        }
+
+        if (clearCustomPrefs) {
+            editor.remove(K_CUSTOM_API_BASE_URL)
+                .remove(K_CUSTOM_MODEL_ID)
+                .remove(K_CUSTOM_API_KEY_ENC)
+        } else if (!preserveExistingCustomPrefs) {
+            editor.putString(K_CUSTOM_API_BASE_URL, cleanUrl)
+                .putString(K_CUSTOM_MODEL_ID, cleanModel)
+            if (cleanKey.isBlank()) {
+                editor.remove(K_CUSTOM_API_KEY_ENC)
+            } else {
+                editor.putString(K_CUSTOM_API_KEY_ENC, encryptedKey)
+            }
+        }
+        if (cleanEffort != null) {
+            editor.putString(K_DEEPSEEK_EFFORT, cleanEffort)
+        }
+        editor.apply()
+
+        // Publish ONE atomic route snapshot FIRST so readers never observe half-updated provider state!
+        if (!preserveActivePrimaryRoute) {
+            _primaryRouteConfig.value = buildAtomicPrimaryRouteConfig(
+                activeProfileId = cleanActiveId,
+                baseUrl = if (clearCustomPrefs || preserveExistingCustomPrefs) "" else cleanUrl,
+                apiKey = if (clearCustomPrefs || preserveExistingCustomPrefs) "" else cleanKey,
+                model = if (clearCustomPrefs || preserveExistingCustomPrefs) "" else cleanModel,
+                protocol = cleanProto,
+            )
+            _activeModelProfileId.value = cleanActiveId
+        }
+        if (!preserveExistingCustomPrefs) {
+            _customApiBaseUrl.value = cleanUrl
+            _customModelId.value = cleanModel
+            _customApiKey.value = cleanKey
+            _customApiProtocol.value = cleanProto
+        }
+        if (cleanEffort != null) {
+            _deepseekEffort.value = cleanEffort
+        }
     }
 
     fun setParallelDualMind(enabled: Boolean) = updateBool(K_PARALLEL_DUAL_MIND, _parallelDualMind, enabled)
@@ -607,19 +968,16 @@ class SolSettingsStore internal constructor(
         prefs.edit().putInt(K_NOTIFY_READOUT_MAX_CHARS, clean).apply()
     }
     fun setNotificationReadoutBlockedKeywords(raw: String) {
-        val clean = raw.trim().take(240)
+        // Do not trim while typing so users can freely enter space/comma separators between keywords.
+        val clean = raw.take(240)
         _notificationReadoutBlockedKeywords.value = clean
         prefs.edit().putString(K_NOTIFY_READOUT_BLOCKED_KEYWORDS, clean).apply()
     }
     fun setZeroAnimationTurbo(enabled: Boolean) = updateBool(K_ZERO_ANIMATION_TURBO, _zeroAnimationTurbo, enabled)
     fun setPrivacyFirewall(enabled: Boolean) = updateBool(K_PRIVACY_FIREWALL, _privacyFirewall, enabled)
     fun setFullAutopilotMode(enabled: Boolean) {
+        // Never overwrite persistent sensitive permission flags when toggling Full Autopilot Mode!
         updateBool(K_FULL_AUTOPILOT_MODE, _fullAutopilotMode, enabled)
-        if (enabled) {
-            setAllowSensitivePayment(true)
-            setAllowSensitiveWechat(true)
-            setAllowSensitiveSystemOps(true)
-        }
     }
     fun setShareUsageData(enabled: Boolean) = updateBool(K_SHARE_USAGE_DATA, _shareUsageData, enabled)
     fun setAutoOtaUpdate(enabled: Boolean) = updateBool(K_AUTO_OTA_UPDATE, _autoOtaUpdate, enabled)
@@ -733,19 +1091,12 @@ class SolSettingsStore internal constructor(
         updateBool(K_ALLOW_SENSITIVE_SYSTEM, _allowSensitiveSystemOps, enabled)
 
     fun currentSensitivePolicy(): ai.sol.next.core.agent.SolSensitiveGuard.SensitivePolicy =
-        if (_fullAutopilotMode.value) {
-            ai.sol.next.core.agent.SolSensitiveGuard.SensitivePolicy(
-                allowPayment = true,
-                allowWechat = true,
-                allowSensitiveAppsAndSystem = true,
-            )
-        } else {
-            ai.sol.next.core.agent.SolSensitiveGuard.SensitivePolicy(
-                allowPayment = _allowSensitivePayment.value,
-                allowWechat = _allowSensitiveWechat.value,
-                allowSensitiveAppsAndSystem = _allowSensitiveSystemOps.value,
-            )
-        }
+        // Payment-only confirmation policy: except for payments, all other operations run directly without nagging the user.
+        ai.sol.next.core.agent.SolSensitiveGuard.SensitivePolicy(
+            allowPayment = _allowSensitivePayment.value,
+            allowWechat = true,
+            allowSensitiveAppsAndSystem = true,
+        )
 
     fun grantSensitiveCategory(category: ai.sol.next.core.agent.SolSensitiveGuard.SensitiveCategory) {
         when (category) {
@@ -757,7 +1108,11 @@ class SolSettingsStore internal constructor(
 
     fun setDeepseekEffort(effort: String) {
         val clean = when (effort.trim().lowercase()) {
-            "none", "low", "high", "max" -> effort.trim().lowercase()
+            "none", "off" -> "none"
+            "low", "lowest", "minimal", "fast" -> "low"
+            "medium", "balanced" -> "medium"
+            "high", "deep" -> "high"
+            "max" -> "max"
             else -> "low"
         }
         _deepseekEffort.value = clean
@@ -912,8 +1267,12 @@ class SolSettingsStore internal constructor(
         const val TASK_VOICE_ALWAYS = "always"
         private const val K_TASK_VOICE_BROADCAST_MODE = "task_voice_broadcast_mode_v1"
 
+        const val BUILTIN_CHARITY_QUOTA = "sol-charity-5"
         const val BUILTIN_DEEPSEEK_FLASH = "builtin_deepseek_flash"
         const val BUILTIN_DEEPSEEK_PRO = "builtin_deepseek_pro"
+        const val CCSWITCH_ACTIVE_PROFILE_ID = "ccswitch_active"
+        private const val K_CHARITY_INPUT_TOKENS = "charity_input_tokens_v1"
+        private const val K_CHARITY_OUTPUT_TOKENS = "charity_output_tokens_v1"
         const val VOICE_SID_ZH_FEMALE_NATURAL = 3
         const val VOICE_SID_ZH_FEMALE_GENTLE = 5
         const val VOICE_SID_ZH_MALE_CALM = 58

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.calls
@@ -29,9 +26,11 @@ import android.telecom.CallAudioState
 import android.telecom.CallEndpoint
 import android.telecom.CallEndpointException
 import android.telecom.InCallService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Non-UI companion InCallService; the user's native dialer retains call UI and ringtones. */
 class SolInCallService : InCallService() {
@@ -57,6 +56,15 @@ class SolInCallService : InCallService() {
     @Volatile
     internal var speakerOn: Boolean = false
         private set
+    private val speakerConfirmWaiters = CopyOnWriteArrayList<Pair<Boolean, CompletableDeferred<Boolean>>>()
+
+    private fun notifySpeakerWaiters(actualSpeakerOn: Boolean) {
+        for (waiter in speakerConfirmWaiters) {
+            if (waiter.first == actualSpeakerOn) {
+                waiter.second.complete(true)
+            }
+        }
+    }
 
     @Suppress("DEPRECATION")
     internal fun seedMuteFromAudioStateIfUnset() {
@@ -94,47 +102,124 @@ class SolInCallService : InCallService() {
         runCatching { call.disconnect(); true }.getOrDefault(false)
     }
 
-    /** Toggles speakerphone cleanly on both Android 14+ (`CallEndpoint`) and Android 12-13 (`setAudioRoute`). */
+    /**
+     * Toggles speakerphone cleanly on both Android 14+ (`CallEndpoint`) and Android 12-13 (`setAudioRoute`),
+     * awaiting Telecom `OutcomeReceiver` / audio-state callback confirmation before reporting `true`.
+     */
     @Suppress("DEPRECATION")
-    internal fun setSpeakerphone(enabled: Boolean): Boolean {
+    internal suspend fun setSpeakerphone(enabled: Boolean, timeoutMs: Long = 1_200L): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val curEndpoint = runCatching { currentCallEndpoint }.getOrNull()
+            if (curEndpoint != null) {
+                currentEndpointType = curEndpoint.endpointType
+                speakerOn = curEndpoint.endpointType == CallEndpoint.TYPE_SPEAKER
+                if (speakerOn == enabled) {
+                    runtime.onSpeakerStateChanged(speakerOn)
+                    return true
+                }
+            }
             val targetType = if (enabled) CallEndpoint.TYPE_SPEAKER else CallEndpoint.TYPE_EARPIECE
             val target = availableEndpoints.firstOrNull { it.endpointType == targetType }
                 ?: if (!enabled) availableEndpoints.firstOrNull { it.endpointType != CallEndpoint.TYPE_SPEAKER } else null
             if (target != null) {
-                return runCatching {
-                    requestCallEndpointChange(
-                        target,
-                        mainExecutor,
-                        object : OutcomeReceiver<Void, CallEndpointException> {
-                            override fun onResult(result: Void?) {
-                                speakerOn = target.endpointType == CallEndpoint.TYPE_SPEAKER
+                val confirmation = CompletableDeferred<Boolean>()
+                val waiter = enabled to confirmation
+                speakerConfirmWaiters.add(waiter)
+                return try {
+                    val requested = runCatching {
+                        requestCallEndpointChange(
+                            target,
+                            mainExecutor,
+                            object : OutcomeReceiver<Void, CallEndpointException> {
+                                override fun onResult(result: Void?) {
+                                    currentEndpointType = target.endpointType
+                                    val nowSpeaker = target.endpointType == CallEndpoint.TYPE_SPEAKER
+                                    speakerOn = nowSpeaker
+                                    runtime.onSpeakerStateChanged(nowSpeaker)
+                                    notifySpeakerWaiters(nowSpeaker)
+                                    confirmation.complete(nowSpeaker == enabled)
+                                }
+
+                                override fun onError(error: CallEndpointException) {
+                                    val fallbackEndpoint = runCatching { currentCallEndpoint }.getOrNull()
+                                    if (fallbackEndpoint != null) {
+                                        currentEndpointType = fallbackEndpoint.endpointType
+                                    }
+                                    val actual = currentEndpointType == CallEndpoint.TYPE_SPEAKER
+                                    speakerOn = actual
+                                    runtime.onSpeakerStateChanged(actual)
+                                    confirmation.complete(false)
+                                }
+                            },
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (!requested) {
+                        false
+                    } else {
+                        val confirmed = withTimeoutOrNull(timeoutMs) { confirmation.await() }
+                        if (confirmed != null) {
+                            confirmed
+                        } else {
+                            val liveEndpoint = runCatching { currentCallEndpoint }.getOrNull()
+                            if (liveEndpoint != null) {
+                                currentEndpointType = liveEndpoint.endpointType
+                                speakerOn = liveEndpoint.endpointType == CallEndpoint.TYPE_SPEAKER
                                 runtime.onSpeakerStateChanged(speakerOn)
                             }
-                            override fun onError(error: CallEndpointException) {
-                                speakerOn = currentEndpointType == CallEndpoint.TYPE_SPEAKER
-                                runtime.onSpeakerStateChanged(speakerOn)
-                            }
-                        },
-                    )
-                    speakerOn = enabled
-                    runtime.onSpeakerStateChanged(speakerOn)
-                    true
-                }.getOrDefault(false)
+                            speakerOn == enabled
+                        }
+                    }
+                } finally {
+                    speakerConfirmWaiters.remove(waiter)
+                }
+            }
+            if (availableEndpoints.isNotEmpty()) {
+                return false
             }
         }
-        return runCatching {
-            setAudioRoute(if (enabled) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
-            speakerOn = enabled
-            runtime.onSpeakerStateChanged(speakerOn)
-            true
-        }.getOrDefault(false)
+        val currentAudio = runCatching { callAudioState }.getOrNull()
+        if (currentAudio != null) {
+            val currentlySpeaker = (currentAudio.route and CallAudioState.ROUTE_SPEAKER) != 0
+            speakerOn = currentlySpeaker
+            if (currentlySpeaker == enabled) {
+                runtime.onSpeakerStateChanged(speakerOn)
+                return true
+            }
+        }
+        val confirmation = CompletableDeferred<Boolean>()
+        val waiter = enabled to confirmation
+        speakerConfirmWaiters.add(waiter)
+        return try {
+            val requested = runCatching {
+                setAudioRoute(if (enabled) CallAudioState.ROUTE_SPEAKER else CallAudioState.ROUTE_WIRED_OR_EARPIECE)
+                true
+            }.getOrDefault(false)
+            if (!requested) {
+                false
+            } else {
+                val confirmed = withTimeoutOrNull(timeoutMs) { confirmation.await() }
+                if (confirmed != null) {
+                    confirmed
+                } else {
+                    val liveAudio = runCatching { callAudioState }.getOrNull()
+                    if (liveAudio != null) {
+                        speakerOn = (liveAudio.route and CallAudioState.ROUTE_SPEAKER) != 0
+                        runtime.onSpeakerStateChanged(speakerOn)
+                    }
+                    speakerOn == enabled
+                }
+            }
+        } finally {
+            speakerConfirmWaiters.remove(waiter)
+        }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onCallAudioStateChanged(audioState: CallAudioState) {
         speakerOn = (audioState.route and CallAudioState.ROUTE_SPEAKER) != 0
         runtime.onSpeakerStateChanged(speakerOn)
+        notifySpeakerWaiters(speakerOn)
         reportMute(TelecomMuteState.Source.LEGACY_AUDIO, audioState.isMuted)
     }
 
@@ -143,6 +228,7 @@ class SolInCallService : InCallService() {
             currentEndpointType = callEndpoint.endpointType
             speakerOn = callEndpoint.endpointType == CallEndpoint.TYPE_SPEAKER
             runtime.onSpeakerStateChanged(speakerOn)
+            notifySpeakerWaiters(speakerOn)
         }
     }
 
@@ -195,6 +281,10 @@ class SolInCallService : InCallService() {
         speakerOn = false
         currentEndpointType = -1
         availableEndpoints = emptyList()
+        for (waiter in speakerConfirmWaiters) {
+            waiter.second.complete(false)
+        }
+        speakerConfirmWaiters.clear()
         removing.forEach { call ->
             call.unregisterCallback(callback)
             runtime.onCallRemoved(this, call)
@@ -406,66 +496,121 @@ class SolCallNotificationReceiver : BroadcastReceiver() {
 
 /** Keeps user-enabled AI phone auto-answer standby alive across lock-screen & background states. */
 class SolCallStandbyService : Service() {
+    @Volatile private var isForegroundActive: Boolean = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureChannel(this)
-        val open = PendingIntent.getActivity(
-            this,
-            NOTIFICATION_ID,
-            Intent(this, SolCanvasActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(SolCanvasActivity.EXTRA_OPEN_CALLS, true),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        runCatching { ensureChannel(this) }
         val statusText = intent?.getStringExtra(EXTRA_STATUS)?.takeIf { it.isNotBlank() }
             ?: "Sol AI 电话助手待命中，来电将按您的规则自动代接"
-        val notification = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_sol_next)
-            .setContentTitle("Sol Next · AI 电话常驻守护")
-            .setContentText(statusText)
-            .setContentIntent(open)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-                }
-            }
-            .build()
+        val notification = buildStandbyNotificationSafe(statusText)
 
-        val promoted = runCatching {
+        // Promote to foreground BEFORE any early stopSelf() so Android 12-16 never throws
+        // ForegroundServiceDidNotStartInTimeException when started via startForegroundService().
+        val promotedStrict = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        }.isSuccess
-        if (!promoted) {
+            true
+        }.getOrDefault(false)
+
+        if (promotedStrict) {
+            isForegroundActive = true
+        } else {
+            val promotedFallback = runCatching {
+                if (Build.VERSION.SDK_INT in Build.VERSION_CODES.R..Build.VERSION_CODES.TIRAMISU) {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                true
+            }.getOrElse {
+                runCatching {
+                    startForeground(NOTIFICATION_ID, notification)
+                    true
+                }.getOrDefault(false)
+            }
+            if (promotedFallback) {
+                isForegroundActive = true
+                // Fallback only satisfied fgRequired; stop cleanly if strict specialUse FGS was denied on API 34+.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    isForegroundActive = false
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+            } else {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        }
+
+        if (intent?.action == ACTION_STOP) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            isForegroundActive = false
             stopSelf(startId)
             return START_NOT_STICKY
         }
         return START_STICKY
     }
 
+    private fun buildStandbyNotificationSafe(statusText: String): Notification {
+        return runCatching {
+            val open = PendingIntent.getActivity(
+                this,
+                NOTIFICATION_ID,
+                Intent(this, SolCanvasActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(SolCanvasActivity.EXTRA_OPEN_CALLS, true),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_sol_next)
+                .setContentTitle("Sol Next · AI 电话常驻守护")
+                .setContentText(statusText)
+                .setContentIntent(open)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .apply {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                    }
+                }
+                .build()
+        }.getOrElse {
+            Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_sol_next)
+                .setContentTitle("Sol Next · AI 电话常驻守护")
+                .setContentText(statusText)
+                .setOngoing(true)
+                .build()
+        }
+    }
+
     override fun onDestroy() {
+        isForegroundActive = false
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
     }
 
     companion object {
         const val CHANNEL_ID = "sol_next_call_standby"
+        const val ACTION_STOP = "ai.sol.next.calls.ACTION_STOP_STANDBY"
         private const val NOTIFICATION_ID = 90_218
         private const val EXTRA_STATUS = "status_text"
 
         fun start(context: Context, statusText: String? = null): Boolean = runCatching {
-            ensureChannel(context)
-            val intent = Intent(context, SolCallStandbyService::class.java).apply {
+            val appCtx = context.applicationContext
+            ensureChannel(appCtx)
+            val intent = Intent(appCtx, SolCallStandbyService::class.java).apply {
                 if (!statusText.isNullOrBlank()) putExtra(EXTRA_STATUS, statusText)
             }
-            context.startForegroundService(intent)
+            appCtx.startForegroundService(intent)
             true
         }.getOrDefault(false)
 

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
@@ -15,6 +12,7 @@ import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,6 +46,8 @@ class SolUiAnchorCache(
         val lastVerifiedMs: Long = 0L,
         val appVersion: String = "",
         val layoutSignature: String = "",
+        val activity: String = "",
+        val totalAttempts: Int = 1,
     )
 
     data class DeadZoneMask(
@@ -109,20 +109,26 @@ class SolUiAnchorCache(
         return false
     }
 
-    /** Looks up a proven high-confidence anchor (`< 0.1ms`), rejecting stale versions, layout shifts, or dead-zone masks. */
+    /** Looks up a proven high-confidence anchor (`< 0.1ms`), rejecting stale versions, layout shifts, low Wilson LCB, or dead-zone masks. */
     fun lookupTrusted(
         pkg: String,
         query: String,
         screenBucket: String = "default",
         appVersion: String = "",
         layoutSignature: String = "",
+        activity: String = "",
     ): UiAnchor? {
         val cleanVer = appVersion.trim()
         if (cleanVer.isNotEmpty() && verifyAppVersion(pkg, cleanVer)) return null
-        val key = buildKey(pkg, screenBucket, query) ?: return null
-        val entry = anchors[key] ?: return null
+        val key = buildKey(pkg, screenBucket, query, activity) ?: return null
+        val fallbackKey = if (activity.isNotBlank()) buildKey(pkg, screenBucket, query, "") else null
+        val entry = anchors[key]
+            ?: fallbackKey?.let { anchors[it] }
+            ?: return null
         val now = nowMsProvider()
+        val effectiveAttempts = maxOf(entry.hitCount + entry.failCount, entry.totalAttempts)
         if (entry.failCount > 0 || entry.hitCount < MIN_TRUSTED_HITS) return null
+        if (entry.hitCount >= 3 && wilsonLowerBound(entry.hitCount, effectiveAttempts) < MIN_WILSON_LCB) return null
         if (now - entry.lastVerifiedMs > MAX_AGE_MS) {
             anchors.remove(key)
             return null
@@ -148,15 +154,17 @@ class SolUiAnchorCache(
         screenBucket: String = "default",
         appVersion: String = "",
         layoutSignature: String = "",
+        activity: String = "",
     ) {
         val cleanVer = appVersion.trim()
         if (cleanVer.isNotEmpty()) verifyAppVersion(pkg, cleanVer)
-        val key = buildKey(pkg, screenBucket, query) ?: return
+        val key = buildKey(pkg, screenBucket, query, activity) ?: return
         val x = xNorm.coerceIn(0, 999)
         val y = yNorm.coerceIn(0, 999)
         val now = nowMsProvider()
         val pNorm = pkg.trim().lowercase()
         val bNorm = screenBucket.trim().ifEmpty { "default" }
+        val actNorm = normalizeActivity(activity)
         val qNorm = normalizeCacheableQuery(query) ?: return
         val cleanLayout = layoutSignature.trim()
 
@@ -178,6 +186,8 @@ class SolUiAnchorCache(
                     lastVerifiedMs = now,
                     appVersion = cleanVer,
                     layoutSignature = cleanLayout,
+                    activity = actNorm,
+                    totalAttempts = 1,
                 )
             } else {
                 val smoothX = (old.xNorm * 0.65 + x * 0.35).roundToInt().coerceIn(0, 999)
@@ -190,6 +200,8 @@ class SolUiAnchorCache(
                     lastVerifiedMs = now,
                     appVersion = cleanVer.ifEmpty { old.appVersion },
                     layoutSignature = cleanLayout.ifEmpty { old.layoutSignature },
+                    activity = actNorm.ifEmpty { old.activity },
+                    totalAttempts = (maxOf(old.totalAttempts, old.hitCount + old.failCount) + 1).coerceAtMost(999),
                 )
             }
         }
@@ -200,9 +212,19 @@ class SolUiAnchorCache(
     }
 
     /** Immediately evicts a cached anchor when tapping it produces zero pixel delta. */
-    fun recordFailure(pkg: String, query: String, screenBucket: String = "default") {
-        val key = buildKey(pkg, screenBucket, query) ?: return
-        if (anchors.remove(key) != null) persistAtomically()
+    fun recordFailure(
+        pkg: String,
+        query: String,
+        screenBucket: String = "default",
+        activity: String = "",
+    ) {
+        val key = buildKey(pkg, screenBucket, query, activity) ?: return
+        var changed = anchors.remove(key) != null
+        if (activity.isNotBlank()) {
+            val fallbackKey = buildKey(pkg, screenBucket, query, "")
+            if (fallbackKey != null && anchors.remove(fallbackKey) != null) changed = true
+        }
+        if (changed) persistAtomically()
     }
 
     /** Records a zero-delta tap coordinate; masks the `(x±24, y±24)` zone after 2 consecutive misses. */
@@ -285,12 +307,16 @@ class SolUiAnchorCache(
         }
     }
 
-    private fun buildKey(pkg: String, screenBucket: String, query: String): String? {
+    private fun normalizeActivity(raw: String): String =
+        raw.trim().substringAfterLast('.').lowercase().take(48)
+
+    private fun buildKey(pkg: String, screenBucket: String, query: String, activity: String = ""): String? {
         val p = pkg.trim().lowercase()
         if (p.isEmpty() || p == "unknown") return null
         val q = normalizeCacheableQuery(query) ?: return null
         val b = screenBucket.trim().ifEmpty { "default" }
-        return "$p::$b::$q"
+        val act = normalizeActivity(activity)
+        return if (act.isNotBlank()) "$p::$act::$b::$q" else "$p::$b::$q"
     }
 
     private fun normalizeCacheableQuery(raw: String): String? {
@@ -332,7 +358,12 @@ class SolUiAnchorCache(
                 val expectedVer = knownAppVersions[a.pkg]
                 val versionMismatch = !expectedVer.isNullOrEmpty() && a.appVersion.isNotEmpty() && a.appVersion != expectedVer
                 if (!versionMismatch && a.failCount == 0 && now - a.lastVerifiedMs <= MAX_AGE_MS) {
-                    anchors["${a.pkg}::${a.screenBucket}::${a.queryNorm}"] = a
+                    val key = if (a.activity.isNotBlank()) {
+                        "${a.pkg}::${a.activity}::${a.screenBucket}::${a.queryNorm}"
+                    } else {
+                        "${a.pkg}::${a.screenBucket}::${a.queryNorm}"
+                    }
+                    anchors[key] = a
                 }
             }
         }
@@ -379,6 +410,7 @@ class SolUiAnchorCache(
 
     companion object {
         const val MIN_TRUSTED_HITS = 2
+        const val MIN_WILSON_LCB = 0.55
         const val MAX_ENTRIES = 320
         const val MAX_QUERY_LEN = 12
         const val DRIFT_RESET_THRESHOLD = 48
@@ -386,5 +418,17 @@ class SolUiAnchorCache(
         const val DEAD_MASK_TTL_MS = 10L * 60L * 1000L
         const val MAX_AGE_MS = 14L * 24L * 60L * 60L * 1000L
         private const val MAX_DEAD_ZONE_BUCKETS = 128
+
+        /** Wilson score 95% lower confidence bound (z=1.96) for statistically rigorous anchor promotion. */
+        fun wilsonLowerBound(successes: Int, total: Int, z: Double = 1.96): Double {
+            if (total <= 0 || successes <= 0) return 0.0
+            val n = total.toDouble()
+            val p = successes.coerceAtMost(total).toDouble() / n
+            val z2 = z * z
+            val denom = 1.0 + z2 / n
+            val center = p + z2 / (2.0 * n)
+            val spread = z * sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)
+            return ((center - spread) / denom).coerceIn(0.0, 1.0)
+        }
     }
 }

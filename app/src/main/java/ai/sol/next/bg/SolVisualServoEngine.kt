@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.bg
@@ -15,7 +12,6 @@ import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.vision.OcrBox
 import ai.sol.next.vision.SolVisionEngine
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -52,6 +49,10 @@ import kotlin.math.sin
  */
 object SolVisualServoEngine {
     private const val TAG = "SolUnifiedNerve"
+    private const val MAX_RHYTHM_POINTERS = 5
+    private const val MULTI_TOUCH_STATE_DOWN = 0
+    private const val MULTI_TOUCH_STATE_UP = 2
+    private const val MENU_TAP_POINTER_ID = 7
 
     enum class GameGenre(val wireName: String) {
         FPS("fps"),
@@ -105,7 +106,199 @@ object SolVisualServoEngine {
         val hasRhythmHud: Boolean = false,
     )
 
-    private data class YawCalibration(val yawSign: Float, val pitchSign: Float, val sensitivity: Float)
+    private data class YawCalibration(
+        val yawSign: Float,
+        val pitchSign: Float,
+        val sensitivity: Float,
+        val pitchSens: Float = 2.2f,
+    )
+
+    private fun calCacheKey(pkgKey: String, isLandscape: Boolean): String =
+        "$pkgKey:${if (isLandscape) "L" else "P"}"
+
+    private fun viewportShifted(
+        a: SolNativeKernel.ViewportRect,
+        b: SolNativeKernel.ViewportRect,
+    ): Boolean = abs(a.left - b.left) > 30f ||
+        abs(a.top - b.top) > 30f ||
+        abs(a.right - b.right) > 30f ||
+        abs(a.bottom - b.bottom) > 30f
+
+    private fun buildNerveCfg21(
+        vp: SolNativeKernel.ViewportRect,
+        layout: ControlLayout,
+        useDedicatedFireBtn: Boolean,
+        cueCode: Int,
+        cachedCal: YawCalibration?,
+    ): FloatArray = floatArrayOf(
+        vp.left, vp.top, vp.right, vp.bottom,
+        layout.joyX.toFloat(), layout.joyY.toFloat(), layout.joyRx, layout.joyRy,
+        layout.aimMinX.toFloat(), layout.aimMaxX.toFloat(),
+        layout.aimMinY.toFloat(), layout.aimMaxY.toFloat(),
+        layout.jumpX.toFloat(), layout.jumpY.toFloat(),
+        if (useDedicatedFireBtn) layout.fireBtnX.toFloat() else -1f,
+        if (useDedicatedFireBtn) layout.fireBtnY.toFloat() else -1f,
+        cueCode.toFloat(),
+        cachedCal?.yawSign ?: 0f,
+        cachedCal?.sensitivity ?: 0f,
+        cachedCal?.pitchSign ?: 0f,
+        cachedCal?.pitchSens ?: 0f,
+    )
+
+    /**
+     * Maps upright `0..999` touch coordinates into physical buffer `0..999` via
+     * [SolDisplayGeometry.mapUprightPointToBuffer] when `rotatesWithContent == false` and the display's
+     * active input surface expects unrotated physical buffer orientation (avoiding double-rotation on
+     * API 34+ where `InputDispatcher` already uses rotated upright dimensions).
+     */
+    internal fun mapUprightNormToCommitNorm(
+        xNorm: Float,
+        yNorm: Float,
+        rotatesWithContent: Boolean,
+        geometry: SolDisplayGeometry,
+        inputWidth: Int,
+        inputHeight: Int,
+    ): Pair<Float, Float> {
+        if (!xNorm.isFinite() || !yNorm.isFinite() || xNorm < 0f || yNorm < 0f) {
+            return xNorm to yNorm
+        }
+        val rot = geometry.normalizedRotation
+        if (rotatesWithContent || rot == 0) {
+            return xNorm.coerceIn(0f, 999f) to yNorm.coerceIn(0f, 999f)
+        }
+        val isSideways = rot == 1 || rot == 3
+        val inputMatchesBuffer = isSideways &&
+            geometry.bufferWidth != geometry.bufferHeight &&
+            (inputWidth > inputHeight) == (geometry.bufferWidth > geometry.bufferHeight)
+        val needsBufferProjection = inputMatchesBuffer || (rot == 2 && !rotatesWithContent)
+        if (!needsBufferProjection) {
+            return xNorm.coerceIn(0f, 999f) to yNorm.coerceIn(0f, 999f)
+        }
+        val ux = (xNorm.coerceIn(0f, 999f) / 999f) * (geometry.width - 1).coerceAtLeast(1)
+        val uy = (yNorm.coerceIn(0f, 999f) / 999f) * (geometry.height - 1).coerceAtLeast(1)
+        val (bx, by) = geometry.mapUprightPointToBuffer(ux, uy)
+        val bwSpan = (geometry.bufferWidth - 1).coerceAtLeast(1).toFloat()
+        val bhSpan = (geometry.bufferHeight - 1).coerceAtLeast(1).toFloat()
+        return ((bx / bwSpan) * 999f).coerceIn(0f, 999f) to ((by / bhSpan) * 999f).coerceIn(0f, 999f)
+    }
+
+    /**
+     * Strictly monotonic `seq`-ordered touch commit gate:
+     *  - Drops out-of-order / stale frames (`seq <= lastCommittedSeq`) across listener & watchdog threads.
+     *  - Guarantees zero late commits after `closeAndRelease()` teardown.
+     *  - Caches display geometry off `URGENT_DISPLAY` to project `rotatesWithContent == false` coords with zero IPC.
+     */
+    private class ServoTouchCommitGate(private val vd: SolVirtualDisplay) {
+        private val commitLock = Any()
+        private val seqCounter = AtomicLong(0L)
+        @Volatile
+        private var lastCommittedSeq = 0L
+        @Volatile
+        private var closed = false
+        @Volatile
+        private var cachedGeometry: SolDisplayGeometry = vd.geometry
+        @Volatile
+        private var cachedInputW: Int = vd.viewportFlow.value?.inputWidth ?: vd.width
+        @Volatile
+        private var cachedInputH: Int = vd.viewportFlow.value?.inputHeight ?: vd.height
+        private val rotatesWithContent: Boolean = vd.rotatesWithContent
+
+        fun nextSeq(): Long = seqCounter.incrementAndGet()
+
+        fun refreshGeometry() {
+            runCatching {
+                val g = vd.geometry
+                val vp = vd.viewportFlow.value
+                cachedGeometry = g
+                cachedInputW = vp?.inputWidth ?: g.width
+                cachedInputH = vp?.inputHeight ?: g.height
+            }
+        }
+
+        fun commitOrdered(
+            seq: Long,
+            activeMask: Int,
+            p0x: Float,
+            p0y: Float,
+            p1x: Float,
+            p1y: Float,
+            p2x: Float,
+            p2y: Float,
+        ): Boolean = synchronized(commitLock) {
+            if (closed || seq <= lastCommittedSeq) return false
+            lastCommittedSeq = seq
+            val g = cachedGeometry
+            val inW = cachedInputW
+            val inH = cachedInputH
+            val m0 = if ((activeMask and 0b001) != 0) mapUprightNormToCommitNorm(p0x, p0y, rotatesWithContent, g, inW, inH) else (p0x to p0y)
+            val m1 = if ((activeMask and 0b010) != 0) mapUprightNormToCommitNorm(p1x, p1y, rotatesWithContent, g, inW, inH) else (p1x to p1y)
+            val m2 = if ((activeMask and 0b100) != 0) mapUprightNormToCommitNorm(p2x, p2y, rotatesWithContent, g, inW, inH) else (p2x to p2y)
+            vd.commitTouchFrameNorm(
+                activeMask = activeMask,
+                p0x = m0.first,
+                p0y = m0.second,
+                p1x = m1.first,
+                p1y = m1.second,
+                p2x = m2.first,
+                p2y = m2.second,
+            )
+        }
+
+        /**
+         * Strictly monotonic 5-pointer sub-pixel commit using [SolVirtualDisplay.commitMultiTouchFrameNorm].
+         * Converts upright `0..999` coordinates through [mapUprightNormToCommitNorm] into `0f..1f` fractions.
+         */
+        fun commitMultiTouchOrdered(
+            seq: Long,
+            pointerIds: IntArray,
+            normXs999: FloatArray,
+            normYs999: FloatArray,
+            states: IntArray,
+            count: Int,
+        ): Boolean = synchronized(commitLock) {
+            if (closed || seq <= lastCommittedSeq) return false
+            lastCommittedSeq = seq
+            val n = minOf(
+                count.coerceIn(0, MAX_RHYTHM_POINTERS),
+                pointerIds.size,
+                normXs999.size,
+                normYs999.size,
+                states.size,
+            )
+            if (n == 0) {
+                return vd.commitMultiTouchFrameNorm(
+                    pointerIds = IntArray(0),
+                    normXs = FloatArray(0),
+                    normYs = FloatArray(0),
+                    states = IntArray(0),
+                    count = 0,
+                )
+            }
+            val g = cachedGeometry
+            val inW = cachedInputW
+            val inH = cachedInputH
+            val fracXs = FloatArray(n)
+            val fracYs = FloatArray(n)
+            for (i in 0 until n) {
+                val mapped = mapUprightNormToCommitNorm(normXs999[i], normYs999[i], rotatesWithContent, g, inW, inH)
+                fracXs[i] = (mapped.first / 999f).coerceIn(0f, 1f)
+                fracYs[i] = (mapped.second / 999f).coerceIn(0f, 1f)
+            }
+            vd.commitMultiTouchFrameNorm(
+                pointerIds = pointerIds,
+                normXs = fracXs,
+                normYs = fracYs,
+                states = states,
+                count = n,
+            )
+        }
+
+        fun closeAndRelease() = synchronized(commitLock) {
+            closed = true
+            lastCommittedSeq = Long.MAX_VALUE
+            vd.releaseTouchFrame()
+        }
+    }
 
     private data class ControlLayout(
         val vp: SolNativeKernel.ViewportRect,
@@ -217,42 +410,31 @@ object SolVisualServoEngine {
         vd.setReflexMode(true)
         delay(60L)
 
-        var initFrame: Bitmap? = null
-        var initFrameOwned = false
         try {
-            // 1. Acquire first live GPU frame safely (ZERO bitmap leak on owned fallback copies!)
+            // 1. Acquire first live GPU viewport safely via pinned preview (fallback to owned full copy)
+            var initialVp: SolNativeKernel.ViewportRect? = null
             for (attempt in 0 until 25) {
-                val preview = vd.peekLivePreviewImmutable()
-                val cand: Bitmap?
-                val owned: Boolean
-                if (preview != null) {
-                    cand = preview
-                    owned = false
-                } else {
-                    cand = vd.latestFullBitmapCopy()
-                    owned = cand != null
-                }
-                if (cand != null) {
-                    val probeVp = SolNativeKernel.detectActiveViewport(cand)
-                    if (probeVp.width >= 180f && probeVp.height >= 120f) {
-                        initFrame = cand
-                        initFrameOwned = owned
-                        break
-                    } else if (owned && !cand.isRecycled) {
-                        cand.recycle()
+                val probeVp = vd.withPinnedLivePreview { preview ->
+                    if (!preview.isRecycled && preview.width > 0 && preview.height > 0) {
+                        SolNativeKernel.detectActiveViewport(preview)
+                    } else {
+                        null
                     }
+                } ?: vd.latestFullBitmapCopy()?.let { full ->
+                    try {
+                        SolNativeKernel.detectActiveViewport(full)
+                    } finally {
+                        if (!full.isRecycled) full.recycle()
+                    }
+                }
+                if (probeVp != null && probeVp.width >= 180f && probeVp.height >= 120f) {
+                    initialVp = probeVp
+                    break
                 }
                 delay(120L)
             }
-            val firstBmp = initFrame
+            var vp = initialVp
                 ?: return@withContext "统一视动主神经未能获取后台屏画面，请确认目标应用已启动。"
-
-            var vp = SolNativeKernel.detectActiveViewport(firstBmp)
-            if (initFrameOwned && !firstBmp.isRecycled) {
-                firstBmp.recycle()
-                initFrame = null
-                initFrameOwned = false
-            }
 
             // 2. End-to-End 1-Step Menu / Matchmaking / Intro-Dialogue Reflex (Chinese + English!)
             var initOcr = runHudAndButtonScan(vd, vp, stopKeywords, fullViewport = true)
@@ -275,13 +457,23 @@ object SolVisualServoEngine {
                     // No menu text left -> gameplay canvas is likely already live!
                     break
                 }
-                vd.peekLivePreviewImmutable()?.let { fresh ->
-                    vp = SolNativeKernel.detectActiveViewport(fresh)
-                }
+                vd.withPinnedLivePreview { fresh ->
+                    if (!fresh.isRecycled && fresh.width > 0 && fresh.height > 0) {
+                        SolNativeKernel.detectActiveViewport(fresh)
+                    } else {
+                        null
+                    }
+                }?.let { vp = it }
                 initOcr = runHudAndButtonScan(vd, vp, stopKeywords, fullViewport = true)
             }
 
-            vd.peekLivePreviewImmutable()?.let { fresh -> vp = SolNativeKernel.detectActiveViewport(fresh) }
+            vd.withPinnedLivePreview { fresh ->
+                if (!fresh.isRecycled && fresh.width > 0 && fresh.height > 0) {
+                    SolNativeKernel.detectActiveViewport(fresh)
+                } else {
+                    null
+                }
+            }?.let { vp = it }
             val pkgKey = vd.topPackage().ifBlank { config.app.ifBlank { "default" } }
             val genre = detectGenre(config.genre, pkgKey, vp, initOcr.first)
             Log.i(TAG, "Realtime Game Engine selected genre=${genre.wireName} pkg=$pkgKey vp=${vp.width.toInt()}x${vp.height.toInt()}")
@@ -300,9 +492,6 @@ object SolVisualServoEngine {
                 GameGenre.TAP_RHYTHM -> runTapRhythmServo(vd, config, vp, initOcr, stopKeywords, menuKeywords, startedAt, deadline, menuClicks)
             }
         } finally {
-            if (initFrameOwned && initFrame != null && !initFrame.isRecycled) {
-                initFrame.recycle()
-            }
             vd.setReflexFrameListener(null)
             vd.releaseTouchFrame()
             vd.setReflexMode(false)
@@ -330,8 +519,11 @@ object SolVisualServoEngine {
             else -> 0
         }
         val fireMode = config.fireMode.trim().lowercase().ifEmpty { "double_tap_hold" }
-        val layout = buildLayout(vp, config)
-        refineButtonCoords(layout, initOcr.second, config)
+        var activeVp = vp
+        var activeLandscape = vp.width >= vp.height
+        var activeLayout = buildLayout(activeVp, config)
+        refineButtonCoords(activeLayout, initOcr.second, config)
+        val activeVpRef = AtomicReference(activeVp)
         val initialHud = initOcr.first
         val hudRef = AtomicReference(initialHud)
         val stopRequested = AtomicBoolean(false)
@@ -339,6 +531,7 @@ object SolVisualServoEngine {
         var hudMonitorJob: Job? = null
         var nerveHandle = 0L
         val nerveLock = Any()
+        val touchGate = ServoTouchCommitGate(vd)
 
         var framesProcessed = 0
         var targetLocks = 0
@@ -356,27 +549,15 @@ object SolVisualServoEngine {
                 delay(2_400L)
             }
             if (config.preferAutoWeapon && fireMode != "track_only") {
-                weaponSwitches += ensureBestAutoWeapon(vd, layout, stopKeywords, hudRef.get()) { u ->
+                weaponSwitches += ensureBestAutoWeapon(vd, activeLayout, stopKeywords, hudRef.get()) { u ->
                     hudRef.set(mergeHud(hudRef.get(), u))
                 }
             }
 
-            val cachedCal = verifiedCalCache[pkgKey]
+            val cachedCal = verifiedCalCache[calCacheKey(pkgKey, activeLandscape)] ?: verifiedCalCache[pkgKey]
             val useDedicatedFireBtn = fireMode == "tap_button" && config.fireX in 0..999 && config.fireY in 0..999
-            val cfg20 = floatArrayOf(
-                vp.left, vp.top, vp.right, vp.bottom,
-                layout.joyX.toFloat(), layout.joyY.toFloat(), layout.joyRx, layout.joyRy,
-                layout.aimMinX.toFloat(), layout.aimMaxX.toFloat(),
-                layout.aimMinY.toFloat(), layout.aimMaxY.toFloat(),
-                layout.jumpX.toFloat(), layout.jumpY.toFloat(),
-                if (useDedicatedFireBtn) layout.fireBtnX.toFloat() else -1f,
-                if (useDedicatedFireBtn) layout.fireBtnY.toFloat() else -1f,
-                cueCode.toFloat(),
-                cachedCal?.yawSign ?: 0f,
-                cachedCal?.sensitivity ?: 0f,
-                cachedCal?.pitchSign ?: 0f,
-            )
-            nerveHandle = SolNativeKernel.createUnifiedNerve(cfg20)
+            val cfg21 = buildNerveCfg21(activeVp, activeLayout, useDedicatedFireBtn, cueCode, cachedCal)
+            nerveHandle = SolNativeKernel.createUnifiedNerve(cfg21)
             if (nerveHandle == 0L) {
                 return "统一视动主神经初始化失败（native library unavailable）。"
             }
@@ -384,16 +565,22 @@ object SolVisualServoEngine {
             var finalYawSign = cachedCal?.yawSign ?: -1f
             var finalPitchSign = cachedCal?.pitchSign ?: 1f
             var finalLiveSens = cachedCal?.sensitivity ?: 0.44f
+            var finalPitchSens = cachedCal?.pitchSens ?: 2.2f
             var loggedCal = cachedCal != null
 
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        val (scan, boxes) = runHudAndButtonScan(vd, vp, stopKeywords, fullViewport = false)
-                        refineButtonCoords(layout, boxes, config)
+                        touchGate.refreshGeometry()
+                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = false)
                         synchronized(nerveLock) {
+                            refineButtonCoords(activeLayout, boxes, config)
                             if (nerveHandle != 0L) {
-                                SolNativeKernel.updateUnifiedNerveButtons(nerveHandle, layout.jumpX.toFloat(), layout.jumpY.toFloat())
+                                SolNativeKernel.updateUnifiedNerveButtons(
+                                    nerveHandle,
+                                    activeLayout.jumpX.toFloat(),
+                                    activeLayout.jumpY.toFloat(),
+                                )
                             }
                         }
                         hudRef.set(mergeHud(hudRef.get(), scan))
@@ -406,15 +593,19 @@ object SolVisualServoEngine {
                     }
                 }
 
-                val out17 = FloatArray(17)
+                val out18 = FloatArray(18)
                 var lastTickAt = SystemClock.elapsedRealtime()
+                var lastFreshFrameAt = 0L
                 var lastActionTapAt = 0L
                 var lastRespawnSeen = false
                 var continuousFireMs = 0L
                 var emptyReloadStrikes = 0
                 var autoWeaponUpgrades = 0
+                var lastBmpLandscape: Boolean? = null
+                var lastVpCheckAt = startedAt
 
                 fun stepNerveInline(curBmp: Bitmap?, sameFrame: Boolean) {
+                    val seq = touchGate.nextSeq()
                     synchronized(nerveLock) {
                         if (nerveHandle == 0L || stopRequested.get()) return
                         val tickStart = SystemClock.elapsedRealtime()
@@ -422,8 +613,59 @@ object SolVisualServoEngine {
                             stopRequested.set(true)
                             return
                         }
+                        val isFreshFrame = !sameFrame && curBmp != null && !curBmp.isRecycled
+
+                        // Runtime portrait <-> landscape & letterbox auto-reconfiguration
+                        if (isFreshFrame && curBmp != null) {
+                            val bmpLandscape = curBmp.width > curBmp.height
+                            val orientationFlipped = lastBmpLandscape != null && bmpLandscape != lastBmpLandscape
+                            if (orientationFlipped || tickStart - lastVpCheckAt >= 3_000L) {
+                                lastVpCheckAt = tickStart
+                                val detectedVp = SolNativeKernel.detectActiveViewport(curBmp)
+                                if (detectedVp.width >= 180f && detectedVp.height >= 120f) {
+                                    val vpLandscape = detectedVp.width >= detectedVp.height
+                                    val aspectChanged = orientationFlipped || vpLandscape != activeLandscape
+                                    if (aspectChanged || viewportShifted(activeVp, detectedVp)) {
+                                        activeVp = detectedVp
+                                        activeLandscape = vpLandscape
+                                        activeVpRef.set(detectedVp)
+                                        activeLayout = buildLayout(detectedVp, config)
+                                        touchGate.refreshGeometry()
+                                        val nextCal = verifiedCalCache[calCacheKey(pkgKey, activeLandscape)]
+                                        val updatedCfg = buildNerveCfg21(
+                                            activeVp,
+                                            activeLayout,
+                                            useDedicatedFireBtn,
+                                            cueCode,
+                                            nextCal,
+                                        )
+                                        SolNativeKernel.updateUnifiedNerveLayout(
+                                            handle = nerveHandle,
+                                            cfg = updatedCfg,
+                                            resetCalibration = aspectChanged && nextCal == null,
+                                        )
+                                        if (aspectChanged && nextCal == null) {
+                                            loggedCal = false
+                                        }
+                                        Log.i(
+                                            TAG,
+                                            "FPS runtime layout reconfigured: landscape=$activeLandscape vp=${detectedVp.width.toInt()}x${detectedVp.height.toInt()}",
+                                        )
+                                    }
+                                }
+                            }
+                            lastBmpLandscape = bmpLandscape
+                        }
+
                         val dtMs = (tickStart - lastTickAt).coerceIn(8L, 60L)
                         lastTickAt = tickStart
+                        val obsDtMs = if (isFreshFrame) {
+                            val prevObsAt = lastFreshFrameAt
+                            lastFreshFrameAt = tickStart
+                            if (prevObsAt > 0L) (tickStart - prevObsAt).coerceIn(8L, 500L).toFloat() else dtMs.toFloat()
+                        } else {
+                            -1f
+                        }
                         val hud = hudRef.get()
 
                         if (hud.respawning && !lastRespawnSeen) {
@@ -451,18 +693,18 @@ object SolVisualServoEngine {
                                 }
                                 config.preferAutoWeapon && !hud.respawning && !hud.noWeapon && fireMode != "track_only" &&
                                     (hud.ammoMax ?: 30) in 1..8 && autoWeaponUpgrades < 2 -> {
-                                    pulseX = layout.prevWeaponX.toFloat(); pulseY = layout.prevWeaponY.toFloat()
+                                    pulseX = activeLayout.prevWeaponX.toFloat(); pulseY = activeLayout.prevWeaponY.toFloat()
                                     weaponSwitches++
                                     autoWeaponUpgrades++
                                     lastActionTapAt = tickStart + 700L
                                 }
                                 !hud.respawning && !hud.noWeapon && fireMode != "track_only" && hud.ammoCur == 0 -> {
                                     if (hud.clips == 0 || emptyReloadStrikes >= 2) {
-                                        pulseX = layout.prevWeaponX.toFloat(); pulseY = layout.prevWeaponY.toFloat()
+                                        pulseX = activeLayout.prevWeaponX.toFloat(); pulseY = activeLayout.prevWeaponY.toFloat()
                                         weaponSwitches++
                                         emptyReloadStrikes = 0
                                     } else {
-                                        pulseX = layout.reloadX.toFloat(); pulseY = layout.reloadY.toFloat()
+                                        pulseX = activeLayout.reloadX.toFloat(); pulseY = activeLayout.reloadY.toFloat()
                                         reloads++
                                         emptyReloadStrikes++
                                     }
@@ -470,7 +712,7 @@ object SolVisualServoEngine {
                                     lastActionTapAt = tickStart + 550L
                                 }
                                 !hud.respawning && !hud.noWeapon && fireMode != "track_only" && continuousFireMs >= 5_800L -> {
-                                    pulseX = layout.reloadX.toFloat(); pulseY = layout.reloadY.toFloat()
+                                    pulseX = activeLayout.reloadX.toFloat(); pulseY = activeLayout.reloadY.toFloat()
                                     reloads++
                                     continuousFireMs = 0L
                                     lastActionTapAt = tickStart + 700L
@@ -491,41 +733,49 @@ object SolVisualServoEngine {
                         val ok = SolNativeKernel.stepUnifiedNerve(
                             handle = nerveHandle,
                             bitmap = curBmp,
-                            sameFrame = sameFrame || curBmp == null,
+                            sameFrame = !isFreshFrame,
                             dtMs = dtMs.toFloat(),
                             hudFlags = flags,
                             extPulseX = pulseX,
                             extPulseY = pulseY,
-                            out16 = out17,
+                            out16 = out18,
+                            obsDtMs = obsDtMs,
                         )
                         if (!ok) return
 
-                        vd.commitTouchFrameNorm(
-                            activeMask = out17[0].roundToInt(),
-                            p0x = out17[1],
-                            p0y = out17[2],
-                            p1x = out17[3],
-                            p1y = out17[4],
-                            p2x = out17[5],
-                            p2y = out17[6],
+                        touchGate.commitOrdered(
+                            seq = seq,
+                            activeMask = out18[0].roundToInt(),
+                            p0x = out18[1],
+                            p0y = out18[2],
+                            p1x = out18[3],
+                            p1y = out18[4],
+                            p2x = out18[5],
+                            p2y = out18[6],
                         )
 
-                        if (!sameFrame && curBmp != null) framesProcessed++
-                        val isCal = out17[7] >= 0.5f
-                        finalYawSign = out17[8]
-                        finalLiveSens = out17[9]
-                        finalPitchSign = out17[16]
+                        if (isFreshFrame) framesProcessed++
+                        val isCal = out18[7] >= 0.5f
+                        finalYawSign = out18[8]
+                        finalLiveSens = out18[9]
+                        finalPitchSign = out18[16]
+                        val stepPitchSens = out18[17]
+                        if (stepPitchSens.isFinite() && stepPitchSens > 0.1f) {
+                            finalPitchSens = stepPitchSens
+                        }
                         if (isCal && !loggedCal) {
                             loggedCal = true
-                            verifiedCalCache[pkgKey] = YawCalibration(finalYawSign, finalPitchSign, finalLiveSens)
+                            val cal = YawCalibration(finalYawSign, finalPitchSign, finalLiveSens, finalPitchSens)
+                            verifiedCalCache[calCacheKey(pkgKey, activeLandscape)] = cal
+                            verifiedCalCache[pkgKey] = cal
                         }
-                        if (out17[10] >= 0.99f) targetLocks++
-                        else if (out17[10] >= 0.45f) coastFrames++
-                        if (out17[11] >= 0.5f) {
+                        if (out18[10] >= 0.99f) targetLocks++
+                        else if (out18[10] >= 0.45f) coastFrames++
+                        if (out18[11] >= 0.5f) {
                             firingTicks++
                             continuousFireMs += dtMs
                         }
-                        if (out17[15] >= 0.5f) stuckAvoids++
+                        if (out18[15] >= 0.5f) stuckAvoids++
                     }
                 }
 
@@ -533,7 +783,8 @@ object SolVisualServoEngine {
                 try {
                     while (currentCoroutineContext().isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
                         delay(16L)
-                        if (SystemClock.elapsedRealtime() - lastTickAt >= 18L) {
+                        val sinceLastTick = synchronized(nerveLock) { SystemClock.elapsedRealtime() - lastTickAt }
+                        if (sinceLastTick >= 18L) {
                             stepNerveInline(null, sameFrame = true)
                         }
                     }
@@ -545,7 +796,7 @@ object SolVisualServoEngine {
             }
 
             stopTextHit.get()?.let { hit -> stopReason = "STOP_TEXT_MATCHED:$hit" }
-            val finalScan = runHudAndButtonScan(vd, vp, stopKeywords, fullViewport = true).first
+            val finalScan = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = true).first
             hudRef.set(mergeHud(hudRef.get(), finalScan))
             if (finalScan.matchedStopKeyword != null && stopReason == "BUDGET_COMPLETE") {
                 stopReason = "STOP_TEXT_MATCHED:${finalScan.matchedStopKeyword}"
@@ -557,7 +808,7 @@ object SolVisualServoEngine {
             vd.setReflexFrameListener(null)
             stopRequested.set(true)
             hudMonitorJob?.cancel()
-            vd.releaseTouchFrame()
+            touchGate.closeAndRelease()
             synchronized(nerveLock) {
                 if (nerveHandle != 0L) {
                     SolNativeKernel.destroyUnifiedNerve(nerveHandle)
@@ -566,6 +817,7 @@ object SolVisualServoEngine {
             }
         }
 
+        val finalCal = verifiedCalCache[calCacheKey(pkgKey, activeLandscape)] ?: verifiedCalCache[pkgKey]
         return formatReport(
             elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L),
             frames = framesProcessed,
@@ -577,8 +829,8 @@ object SolVisualServoEngine {
             switches = weaponSwitches,
             respawns = respawns,
             menuClicks = menuClicks,
-            yawSign = verifiedCalCache[pkgKey]?.yawSign ?: -1f,
-            liveSens = verifiedCalCache[pkgKey]?.sensitivity ?: 0.44f,
+            yawSign = finalCal?.yawSign ?: -1f,
+            liveSens = finalCal?.sensitivity ?: 0.44f,
             startHud = initialHud,
             endHud = hudRef.get(),
             stopReason = stopReason,
@@ -601,12 +853,16 @@ object SolVisualServoEngine {
         deadline: Long,
         menuClicks: Int,
     ): String {
-        val layout = buildMobaLayout(vp, config, initOcr.second)
+        var activeVp = vp
+        var activeLandscape = vp.width >= vp.height
+        var activeLayout = buildMobaLayout(activeVp, config, initOcr.second)
+        val activeVpRef = AtomicReference(activeVp)
         val hudRef = AtomicReference(initOcr.first)
         val stopRequested = AtomicBoolean(false)
         val stopTextHit = AtomicReference<String?>(null)
         val pendingMenuTap = AtomicReference<Pair<Float, Float>?>(null)
         var hudMonitorJob: Job? = null
+        val touchGate = ServoTouchCommitGate(vd)
 
         var framesProcessed = 0
         var targetLocks = 0
@@ -615,9 +871,7 @@ object SolVisualServoEngine {
         var healsTriggered = 0
         var stopReason = "BUDGET_COMPLETE"
 
-        val gridCols = 18
-        val gridRows = 10
-        val prevLuma = IntArray(gridCols * gridRows) { -1 }
+        val prevLuma = FloatArray(18 * 10) { -1f }
         var smoothDirX = 0.72f
         var smoothDirY = -0.55f // Default MOBA lane advance toward enemy top-right nexus
         var skillIdx = 0
@@ -626,6 +880,9 @@ object SolVisualServoEngine {
         var lastHealAt = 0L
         var orbitSign = 1f
         var lastOrbitFlipAt = startedAt
+        var menuTapReleaseNextFrame = false
+        var lastBmpLandscape: Boolean? = null
+        var lastVpCheckAt = startedAt
 
         val lock = Any()
 
@@ -633,23 +890,31 @@ object SolVisualServoEngine {
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        val (scan, boxes) = runHudAndButtonScan(vd, vp, stopKeywords, fullViewport = true)
-                        refineMobaLayout(layout, boxes, config)
+                        touchGate.refreshGeometry()
+                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = true)
+                        synchronized(lock) {
+                            refineMobaLayout(activeLayout, boxes, config)
+                        }
                         hudRef.set(mergeHud(hudRef.get(), scan))
                         if (scan.matchedStopKeyword != null) {
                             stopTextHit.set(scan.matchedStopKeyword)
                             stopRequested.set(true)
                             break
                         }
-                        val menuBtn = pickMenuTarget(boxes, menuKeywords, config.autoRetry)
-                        if (menuBtn != null && !scan.hasMobaHud) {
-                            pendingMenuTap.set(menuBtn.xNorm.toFloat() to menuBtn.yNorm.toFloat())
+                        if (config.autoRetry && scan.retryX in 0..999) {
+                            pendingMenuTap.set(scan.retryX.toFloat() to scan.retryY.toFloat())
+                        } else {
+                            val menuBtn = pickMenuTarget(boxes, menuKeywords, config.autoRetry)
+                            if (menuBtn != null && !scan.hasMobaHud) {
+                                pendingMenuTap.set(menuBtn.xNorm.toFloat() to menuBtn.yNorm.toFloat())
+                            }
                         }
                         delay(850L)
                     }
                 }
 
                 vd.setReflexFrameListener { bmp ->
+                    val seq = touchGate.nextSeq()
                     synchronized(lock) {
                         if (stopRequested.get() || bmp.isRecycled) return@synchronized
                         val now = SystemClock.elapsedRealtime()
@@ -659,10 +924,18 @@ object SolVisualServoEngine {
                         }
                         framesProcessed++
 
-                        // Check pending menu/popup tap first
+                        // Complete clean tap-up release after a menu/popup tap before resuming joystick
+                        if (menuTapReleaseNextFrame) {
+                            menuTapReleaseNextFrame = false
+                            touchGate.commitOrdered(seq, 0, -1f, -1f, -1f, -1f, -1f, -1f)
+                            return@synchronized
+                        }
+
+                        // Check pending menu/popup tap first (strictly serialized inside commitTouchFrame!)
                         val menuPt = pendingMenuTap.getAndSet(null)
                         if (menuPt != null) {
-                            vd.commitTouchFrameNorm(0b001, menuPt.first, menuPt.second, -1f, -1f, -1f, -1f)
+                            menuTapReleaseNextFrame = true
+                            touchGate.commitOrdered(seq, 0b001, menuPt.first, menuPt.second, -1f, -1f, -1f, -1f)
                             return@synchronized
                         }
 
@@ -670,66 +943,40 @@ object SolVisualServoEngine {
                         val bh = bmp.height
                         if (bw < 32 || bh < 32) return@synchronized
 
-                        var enemyWeightedX = 0f
-                        var enemyWeightedY = 0f
-                        var enemyWeight = 0f
-                        var hazardX = 0f
-                        var hazardY = 0f
-                        var hazardScore = 0f
-                        var heroGreenPx = 0
-                        var heroHpSamples = 0
-
-                        val x0Px = ((vp.left / 999f) * bw).roundToInt().coerceIn(0, bw - 1)
-                        val y0Px = ((vp.top / 999f) * bh).roundToInt().coerceIn(0, bh - 1)
-                        val spanW = ((vp.width / 999f) * bw).roundToInt().coerceIn(16, bw - x0Px)
-                        val spanH = ((vp.height / 999f) * bh).roundToInt().coerceIn(16, bh - y0Px)
-
-                        for (gy in 0 until gridRows) {
-                            val fy = (gy + 0.5f) / gridRows
-                            val py = (y0Px + (fy * spanH).toInt()).coerceIn(0, bh - 1)
-                            for (gx in 0 until gridCols) {
-                                val fx = (gx + 0.5f) / gridCols
-                                // Mask joystick (bottom-left), skill fan (bottom-right), minimap (top-left)
-                                if (fx < 0.25f && fy > 0.55f) continue
-                                if (fx > 0.62f && fy > 0.52f) continue
-                                if (fx < 0.24f && fy < 0.28f) continue
-                                val px = (x0Px + (fx * spanW).toInt()).coerceIn(0, bw - 1)
-                                val argb = bmp.getPixel(px, py)
-                                val r = Color.red(argb)
-                                val g = Color.green(argb)
-                                val b = Color.blue(argb)
-                                val luma = (r * 77 + g * 150 + b * 29) shr 8
-                                val cellIdx = gy * gridCols + gx
-                                val prev = prevLuma[cellIdx]
-                                prevLuma[cellIdx] = luma
-                                val motion = if (prev >= 0) abs(luma - prev) else 0
-
-                                // Enemy crimson HP bar / red highlight cluster
-                                val isEnemyRed = r > 175 && r - g > 65 && r - b > 65
-                                // Bright orange/red ground danger telegraph near hero center
-                                val nearCenter = fx in 0.36f..0.64f && fy in 0.36f..0.66f
-                                val isHazardTelegraph = nearCenter && r > 195 && g < 130 && b < 75 && (r - b) > 110
-                                if (isHazardTelegraph) {
-                                    hazardScore += 1f
-                                    hazardX += (fx - 0.5f)
-                                    hazardY += (fy - 0.5f)
-                                }
-                                // Hero HP bar region (slightly above center hero sprite)
-                                if (fx in 0.44f..0.56f && fy in 0.34f..0.46f) {
-                                    heroHpSamples++
-                                    if (g > r + 28 && g > b + 20 && g > 110) heroGreenPx++
-                                }
-
-                                val cellScore = (if (isEnemyRed) 3.5f else 0f) + (if (motion > 28) motion / 45f else 0f)
-                                if (cellScore > 0.9f) {
-                                    enemyWeightedX += (fx - 0.5f) * cellScore
-                                    enemyWeightedY += (fy - 0.5f) * cellScore
-                                    enemyWeight += cellScore
+                        // Runtime portrait <-> landscape & letterbox auto-reconfiguration
+                        val bmpLandscape = bw > bh
+                        val orientationFlipped = lastBmpLandscape != null && bmpLandscape != lastBmpLandscape
+                        if (orientationFlipped || now - lastVpCheckAt >= 3_000L) {
+                            lastVpCheckAt = now
+                            val detectedVp = SolNativeKernel.detectActiveViewport(bmp)
+                            if (detectedVp.width >= 180f && detectedVp.height >= 120f) {
+                                val vpLandscape = detectedVp.width >= detectedVp.height
+                                if (orientationFlipped || vpLandscape != activeLandscape || viewportShifted(activeVp, detectedVp)) {
+                                    activeVp = detectedVp
+                                    activeLandscape = vpLandscape
+                                    activeVpRef.set(detectedVp)
+                                    activeLayout = buildMobaLayout(detectedVp, config, emptyList())
+                                    prevLuma.fill(-1f)
+                                    touchGate.refreshGeometry()
+                                    Log.i(
+                                        TAG,
+                                        "MOBA runtime layout reconfigured: landscape=$activeLandscape vp=${detectedVp.width.toInt()}x${detectedVp.height.toInt()}",
+                                    )
                                 }
                             }
                         }
+                        lastBmpLandscape = bmpLandscape
 
-                        val lowHp = heroHpSamples >= 4 && heroGreenPx == 0 && (now - startedAt) > 2_000L
+                        // Zero-copy Rust NEON / bulk-read perception (<0.2ms, zero per-pixel JVM getPixel!)
+                        val obs = SolNativeKernel.analyzeMobaServoFrame(bmp, activeVp, prevLuma) ?: return@synchronized
+                        val enemyWeightedX = obs.enemyWeightedX
+                        val enemyWeightedY = obs.enemyWeightedY
+                        val enemyWeight = obs.enemyWeight
+                        val hazardX = obs.hazardX
+                        val hazardY = obs.hazardY
+                        val hazardScore = obs.hazardScore
+
+                        val lowHp = obs.heroHpRatio < 0.05f && (now - startedAt) > 2_000L
                         val hazardAlert = hazardScore >= 2.0f
                         val hasEnemy = enemyWeight >= 3.2f
                         if (hasEnemy) targetLocks++
@@ -743,7 +990,7 @@ object SolVisualServoEngine {
                         var targetDy: Float
                         when {
                             hazardAlert -> {
-                                // Steer orthogonally + away from red/orange telegraph hazard ring!
+                                // Steer orthogonally + away from red/orange/purple/cyan telegraph hazard ring!
                                 val hLen = hypot(hazardX.toDouble(), hazardY.toDouble()).toFloat().coerceAtLeast(0.05f)
                                 targetDx = (-hazardX / hLen) * 0.75f + (-hazardY / hLen) * 0.65f * orbitSign
                                 targetDy = (-hazardY / hLen) * 0.75f + (hazardX / hLen) * 0.65f * orbitSign
@@ -778,28 +1025,30 @@ object SolVisualServoEngine {
                         val len = hypot(targetDx.toDouble(), targetDy.toDouble()).toFloat().coerceAtLeast(0.001f)
                         smoothDirX = smoothDirX * 0.68f + (targetDx / len) * 0.32f
                         smoothDirY = smoothDirY * 0.68f + (targetDy / len) * 0.32f
-                        val p0x = (layout.joyX + smoothDirX * layout.joyRx).coerceIn(vp.left + 8f, vp.right - 8f)
-                        val p0y = (layout.joyY + smoothDirY * layout.joyRy).coerceIn(vp.top + 8f, vp.bottom - 8f)
+                        val p0x = (activeLayout.joyX + smoothDirX * activeLayout.joyRx)
+                            .coerceIn(activeVp.left + 8f, activeVp.right - 8f)
+                        val p0y = (activeLayout.joyY + smoothDirY * activeLayout.joyRy)
+                            .coerceIn(activeVp.top + 8f, activeVp.bottom - 8f)
 
                         // Finger 1: Adaptive Right-Thumb Attack & Skill Combo Rotation
                         var mask = 0b001 // Finger 0 (left joystick) always smooth & continuous
-                        var p1x = layout.attackX
-                        var p1y = layout.attackY
+                        var p1x = activeLayout.attackX
+                        var p1y = activeLayout.attackY
                         val cyclePhase = (now - startedAt) % 190L
-                        val castSkillNow = hasEnemy && layout.skills.isNotEmpty() && (now - lastSkillCastAt >= 1_050L)
+                        val castSkillNow = hasEnemy && activeLayout.skills.isNotEmpty() && (now - lastSkillCastAt >= 1_050L)
                         if (castSkillNow) {
-                            val sk = layout.skills[skillIdx % layout.skills.size]
+                            val sk = activeLayout.skills[skillIdx % activeLayout.skills.size]
                             skillIdx++
                             lastSkillCastAt = now
                             skillCasts++
                             // Aim skill slightly toward enemy vector for directional skillshots!
-                            p1x = (sk.first + smoothDirX * 26f).coerceIn(vp.left + 8f, vp.right - 8f)
-                            p1y = (sk.second + smoothDirY * 26f).coerceIn(vp.top + 8f, vp.bottom - 8f)
+                            p1x = (sk.first + smoothDirX * 26f).coerceIn(activeVp.left + 8f, activeVp.right - 8f)
+                            p1y = (sk.second + smoothDirY * 26f).coerceIn(activeVp.top + 8f, activeVp.bottom - 8f)
                             mask = mask or 0b010
                         } else if (hasEnemy && cyclePhase < 120L) {
                             // Rapid basic-attack pulse while moving!
-                            p1x = layout.attackX
-                            p1y = layout.attackY
+                            p1x = activeLayout.attackX
+                            p1y = activeLayout.attackY
                             mask = mask or 0b010
                         }
 
@@ -808,18 +1057,18 @@ object SolVisualServoEngine {
                         var p2y = -1f
                         if (hazardAlert && now - lastDashAt >= 2_500L) {
                             lastDashAt = now
-                            p2x = layout.dashX
-                            p2y = layout.dashY
+                            p2x = activeLayout.dashX
+                            p2y = activeLayout.dashY
                             mask = mask or 0b100
                         } else if (lowHp && now - lastHealAt >= 3_500L) {
                             lastHealAt = now
                             healsTriggered++
-                            p2x = layout.healX
-                            p2y = layout.healY
+                            p2x = activeLayout.healX
+                            p2y = activeLayout.healY
                             mask = mask or 0b100
                         }
 
-                        vd.commitTouchFrameNorm(mask, p0x, p0y, p1x, p1y, p2x, p2y)
+                        touchGate.commitOrdered(seq, mask, p0x, p0y, p1x, p1y, p2x, p2y)
                     }
                 }
 
@@ -841,7 +1090,7 @@ object SolVisualServoEngine {
             vd.setReflexFrameListener(null)
             stopRequested.set(true)
             hudMonitorJob?.cancel()
-            vd.releaseTouchFrame()
+            touchGate.closeAndRelease()
         }
 
         val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
@@ -869,11 +1118,15 @@ object SolVisualServoEngine {
         deadline: Long,
         menuClicks: Int,
     ): String {
-        val isLandscapeRacer = vp.width > vp.height * 1.15f
+        var activeVp = vp
+        var isLandscapeRacer = vp.width > vp.height * 1.15f
+        val activeVpRef = AtomicReference(activeVp)
         val hudRef = AtomicReference(initOcr.first)
         val stopRequested = AtomicBoolean(false)
         val stopTextHit = AtomicReference<String?>(null)
+        val pendingMenuTap = AtomicReference<Pair<Float, Float>?>(null)
         var hudMonitorJob: Job? = null
+        val touchGate = ServoTouchCommitGate(vd)
 
         var framesProcessed = 0
         var laneSwitches = 0
@@ -889,8 +1142,11 @@ object SolVisualServoEngine {
         var swipeActiveUntil = 0L
         var swipeStartAt = 0L
         var swX1 = 500f; var swY1 = 620f; var swX2 = 500f; var swY2 = 620f
+        var menuTapReleaseNextFrame = false
+        var lastBmpLandscape: Boolean? = null
+        var lastVpCheckAt = startedAt
 
-        val prevBand = IntArray(3 * 6) { -1 }
+        val prevBand = FloatArray(3 * 6) { -1f }
         val customBtns = parseCustomCoords(config.skillCoords)
         val lock = Any()
 
@@ -898,7 +1154,8 @@ object SolVisualServoEngine {
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        val (scan, boxes) = runHudAndButtonScan(vd, vp, stopKeywords, fullViewport = true)
+                        touchGate.refreshGeometry()
+                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = true)
                         hudRef.set(mergeHud(hudRef.get(), scan))
                         if (scan.matchedStopKeyword != null) {
                             stopTextHit.set(scan.matchedStopKeyword)
@@ -906,11 +1163,11 @@ object SolVisualServoEngine {
                             break
                         }
                         if (config.autoRetry && scan.retryX in 0..999) {
-                            vd.injectTapNorm(scan.retryX, scan.retryY)
+                            pendingMenuTap.set(scan.retryX.toFloat() to scan.retryY.toFloat())
                         } else {
                             val menuBtn = pickMenuTarget(boxes, menuKeywords, config.autoRetry)
                             if (menuBtn != null && !scan.hasRunnerHud) {
-                                vd.injectTapNorm(menuBtn.xNorm, menuBtn.yNorm)
+                                pendingMenuTap.set(menuBtn.xNorm.toFloat() to menuBtn.yNorm.toFloat())
                             }
                         }
                         delay(850L)
@@ -918,6 +1175,7 @@ object SolVisualServoEngine {
                 }
 
                 vd.setReflexFrameListener { bmp ->
+                    val seq = touchGate.nextSeq()
                     synchronized(lock) {
                         if (stopRequested.get() || bmp.isRecycled) return@synchronized
                         val now = SystemClock.elapsedRealtime()
@@ -927,73 +1185,83 @@ object SolVisualServoEngine {
                         }
                         framesProcessed++
 
+                        // Complete clean tap-up release after a unified menu/retry tap
+                        if (menuTapReleaseNextFrame) {
+                            menuTapReleaseNextFrame = false
+                            touchGate.commitOrdered(seq, 0, -1f, -1f, -1f, -1f, -1f, -1f)
+                            return@synchronized
+                        }
+
+                        // Strictly serialize menu/retry taps via commitTouchFrame (ZERO concurrent injectTapNorm!)
+                        val menuPt = pendingMenuTap.getAndSet(null)
+                        if (menuPt != null) {
+                            swipeActiveUntil = 0L
+                            menuTapReleaseNextFrame = true
+                            touchGate.commitOrdered(seq, 0b001, menuPt.first, menuPt.second, -1f, -1f, -1f, -1f)
+                            return@synchronized
+                        }
+
                         // Complete any in-flight reactive swipe cleanly across 3-5 frames
                         if (now < swipeActiveUntil) {
                             val t = ((now - swipeStartAt).toFloat() / (swipeActiveUntil - swipeStartAt).coerceAtLeast(1L)).coerceIn(0f, 1f)
                             val cx = swX1 + (swX2 - swX1) * t
                             val cy = swY1 + (swY2 - swY1) * t
-                            vd.commitTouchFrameNorm(0b001, cx, cy, -1f, -1f, -1f, -1f)
+                            touchGate.commitOrdered(seq, 0b001, cx, cy, -1f, -1f, -1f, -1f)
                             return@synchronized
                         } else if (swipeActiveUntil > 0L) {
                             swipeActiveUntil = 0L
-                            vd.commitTouchFrameNorm(0, -1f, -1f, -1f, -1f, -1f, -1f)
+                            touchGate.commitOrdered(seq, 0, -1f, -1f, -1f, -1f, -1f, -1f)
                         }
 
                         val bw = bmp.width
                         val bh = bmp.height
                         if (bw < 32 || bh < 32) return@synchronized
-                        val x0Px = ((vp.left / 999f) * bw).roundToInt().coerceIn(0, bw - 1)
-                        val y0Px = ((vp.top / 999f) * bh).roundToInt().coerceIn(0, bh - 1)
-                        val spanW = ((vp.width / 999f) * bw).roundToInt().coerceIn(16, bw - x0Px)
-                        val spanH = ((vp.height / 999f) * bh).roundToInt().coerceIn(16, bh - y0Px)
 
-                        // Compute 3-lane obstacle contrast + motion energy in look-ahead band (y=26%..66%)
-                        val laneDanger = FloatArray(3)
-                        var topBandDanger = 0f
-                        var lowBandDanger = 0f
-
-                        for (lane in 0 until 3) {
-                            val fxCenter = 0.22f + lane * 0.28f
-                            for (row in 0 until 6) {
-                                val fy = 0.26f + row * 0.075f
-                                val px = (x0Px + (fxCenter * spanW).toInt()).coerceIn(2, bw - 3)
-                                val py = (y0Px + (fy * spanH).toInt()).coerceIn(2, bh - 3)
-                                val c0 = bmp.getPixel(px, py)
-                                val cR = bmp.getPixel((px + 2).coerceAtMost(bw - 1), py)
-                                val cD = bmp.getPixel(px, (py + 2).coerceAtMost(bh - 1))
-                                val r = Color.red(c0); val g = Color.green(c0); val b = Color.blue(c0)
-                                val luma = (r * 77 + g * 150 + b * 29) shr 8
-                                val edge = abs(r - Color.red(cR)) + abs(g - Color.green(cR)) + abs(b - Color.blue(cR)) +
-                                    abs(r - Color.red(cD)) + abs(g - Color.green(cD)) + abs(b - Color.blue(cD))
-                                val idx = lane * 6 + row
-                                val prev = prevBand[idx]
-                                prevBand[idx] = luma
-                                val motion = if (prev >= 0) abs(luma - prev) else 0
-                                val warnColor = if (r > 180 && (r - b) > 75) 0.55f else 0f
-                                val score = (edge / 180f) + (motion / 70f) + warnColor
-                                laneDanger[lane] += score
-                                if (row <= 1) topBandDanger += score
-                                if (row >= 4) lowBandDanger += score
+                        // Runtime portrait <-> landscape & letterbox auto-reconfiguration
+                        val bmpLandscape = bw > bh
+                        val orientationFlipped = lastBmpLandscape != null && bmpLandscape != lastBmpLandscape
+                        if (orientationFlipped || now - lastVpCheckAt >= 3_000L) {
+                            lastVpCheckAt = now
+                            val detectedVp = SolNativeKernel.detectActiveViewport(bmp)
+                            if (detectedVp.width >= 180f && detectedVp.height >= 120f) {
+                                val nextRacer = detectedVp.width > detectedVp.height * 1.15f
+                                if (orientationFlipped || nextRacer != isLandscapeRacer || viewportShifted(activeVp, detectedVp)) {
+                                    activeVp = detectedVp
+                                    isLandscapeRacer = nextRacer
+                                    activeVpRef.set(detectedVp)
+                                    prevBand.fill(-1f)
+                                    touchGate.refreshGeometry()
+                                    Log.i(
+                                        TAG,
+                                        "Runner runtime layout reconfigured: landscapeRacer=$isLandscapeRacer vp=${detectedVp.width.toInt()}x${detectedVp.height.toInt()}",
+                                    )
+                                }
                             }
                         }
+                        lastBmpLandscape = bmpLandscape
+
+                        // Zero-copy Rust NEON / bulk-read 3-lane obstacle detector (<0.15ms, zero getPixel loops!)
+                        val obs = SolNativeKernel.analyzeRunnerServoFrame(bmp, activeVp, prevBand) ?: return@synchronized
+                        val topBandDanger = obs.topBandDanger
+                        val lowBandDanger = obs.lowBandDanger
 
                         if (isLandscapeRacer) {
                             // Landscape racing: steer toward lowest-danger lane + periodic drift/nitro boost tap!
-                            val bestLane = (0..2).minByOrNull { laneDanger[it] } ?: 1
+                            val bestLane = (0..2).minByOrNull { obs.laneDanger(it) } ?: 1
                             var mask = 0
                             var p0x = -1f; var p0y = -1f
                             if (bestLane == 0) {
-                                p0x = vp.left + vp.width * 0.10f
-                                p0y = vp.top + vp.height * 0.78f
+                                p0x = activeVp.left + activeVp.width * 0.10f
+                                p0y = activeVp.top + activeVp.height * 0.78f
                                 mask = mask or 0b001
                             } else if (bestLane == 2) {
-                                p0x = vp.left + vp.width * 0.24f
-                                p0y = vp.top + vp.height * 0.78f
+                                p0x = activeVp.left + activeVp.width * 0.24f
+                                p0y = activeVp.top + activeVp.height * 0.78f
                                 mask = mask or 0b001
                             }
                             var p1x = -1f; var p1y = -1f
                             val boostBtn = customBtns.firstOrNull()
-                                ?: ((vp.left + vp.width * 0.88f) to (vp.top + vp.height * 0.74f))
+                                ?: ((activeVp.left + activeVp.width * 0.88f) to (activeVp.top + activeVp.height * 0.74f))
                             if (now - lastBoostAt >= 2_200L) {
                                 lastBoostAt = now
                                 boosts++
@@ -1001,43 +1269,43 @@ object SolVisualServoEngine {
                                 p1y = boostBtn.second
                                 mask = mask or 0b010
                             }
-                            vd.commitTouchFrameNorm(mask, p0x, p0y, p1x, p1y, -1f, -1f)
+                            touchGate.commitOrdered(seq, mask, p0x, p0y, p1x, p1y, -1f, -1f)
                         } else if (now - lastSwipeAt >= 210L) {
                             // Portrait 3-lane runner: reactive swipe left/right/jump/slide
-                            val curD = laneDanger[currentLane]
-                            val safestLane = (0..2).minByOrNull { laneDanger[it] } ?: currentLane
-                            val cx = vp.left + vp.width * 0.50f
-                            val cy = vp.top + vp.height * 0.62f
+                            val curD = obs.laneDanger(currentLane)
+                            val safestLane = (0..2).minByOrNull { obs.laneDanger(it) } ?: currentLane
+                            val cx = activeVp.left + activeVp.width * 0.50f
+                            val cy = activeVp.top + activeVp.height * 0.62f
                             when {
-                                curD > 6.8f && safestLane != currentLane && laneDanger[safestLane] + 1.1f < curD -> {
+                                curD > 6.8f && safestLane != currentLane && obs.laneDanger(safestLane) + 1.1f < curD -> {
                                     val dir = if (safestLane > currentLane) 1 else -1
                                     currentLane = (currentLane + dir).coerceIn(0, 2)
                                     laneSwitches++
                                     swX1 = cx; swY1 = cy
-                                    swX2 = (cx + dir * vp.width * 0.28f).coerceIn(vp.left + 20f, vp.right - 20f)
+                                    swX2 = (cx + dir * activeVp.width * 0.28f).coerceIn(activeVp.left + 20f, activeVp.right - 20f)
                                     swY2 = cy
                                     swipeStartAt = now
                                     swipeActiveUntil = now + 85L
                                     lastSwipeAt = now
-                                    vd.commitTouchFrameNorm(0b001, swX1, swY1, -1f, -1f, -1f, -1f)
+                                    touchGate.commitOrdered(seq, 0b001, swX1, swY1, -1f, -1f, -1f, -1f)
                                 }
                                 lowBandDanger > 12.5f && lowBandDanger > topBandDanger * 1.15f -> {
                                     jumps++
                                     swX1 = cx; swY1 = cy
-                                    swX2 = cx; swY2 = (cy - vp.height * 0.22f).coerceIn(vp.top + 20f, vp.bottom - 20f)
+                                    swX2 = cx; swY2 = (cy - activeVp.height * 0.22f).coerceIn(activeVp.top + 20f, activeVp.bottom - 20f)
                                     swipeStartAt = now
                                     swipeActiveUntil = now + 85L
                                     lastSwipeAt = now
-                                    vd.commitTouchFrameNorm(0b001, swX1, swY1, -1f, -1f, -1f, -1f)
+                                    touchGate.commitOrdered(seq, 0b001, swX1, swY1, -1f, -1f, -1f, -1f)
                                 }
                                 topBandDanger > 12.5f && lowBandDanger < 8.0f -> {
                                     slides++
                                     swX1 = cx; swY1 = cy
-                                    swX2 = cx; swY2 = (cy + vp.height * 0.22f).coerceIn(vp.top + 20f, vp.bottom - 20f)
+                                    swX2 = cx; swY2 = (cy + activeVp.height * 0.22f).coerceIn(activeVp.top + 20f, activeVp.bottom - 20f)
                                     swipeStartAt = now
                                     swipeActiveUntil = now + 85L
                                     lastSwipeAt = now
-                                    vd.commitTouchFrameNorm(0b001, swX1, swY1, -1f, -1f, -1f, -1f)
+                                    touchGate.commitOrdered(seq, 0b001, swX1, swY1, -1f, -1f, -1f, -1f)
                                 }
                             }
                         }
@@ -1062,7 +1330,7 @@ object SolVisualServoEngine {
             vd.setReflexFrameListener(null)
             stopRequested.set(true)
             hudMonitorJob?.cancel()
-            vd.releaseTouchFrame()
+            touchGate.closeAndRelease()
         }
 
         val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
@@ -1090,20 +1358,36 @@ object SolVisualServoEngine {
         deadline: Long,
         menuClicks: Int,
     ): String {
-        val zones = parseCustomCoords(config.skillCoords).ifEmpty {
-            val jy = vp.top + vp.height * 0.80f
-            listOf(
-                (vp.left + vp.width * 0.18f) to jy,
-                (vp.left + vp.width * 0.39f) to jy,
-                (vp.left + vp.width * 0.61f) to jy,
-                (vp.left + vp.width * 0.82f) to jy,
-            )
-        }.take(6)
+        val customZones = parseCustomCoords(config.skillCoords).take(6)
+        fun buildRhythmZones(curVp: SolNativeKernel.ViewportRect): Pair<List<Pair<Float, Float>>, FloatArray> {
+            val list = customZones.ifEmpty {
+                val jy = curVp.top + curVp.height * 0.80f
+                listOf(
+                    (curVp.left + curVp.width * 0.18f) to jy,
+                    (curVp.left + curVp.width * 0.39f) to jy,
+                    (curVp.left + curVp.width * 0.61f) to jy,
+                    (curVp.left + curVp.width * 0.82f) to jy,
+                )
+            }.take(6)
+            val packed = FloatArray(list.size * 2)
+            list.forEachIndexed { idx, (zx, zy) ->
+                packed[idx * 2] = zx
+                packed[idx * 2 + 1] = zy
+            }
+            return list to packed
+        }
+
+        var activeVp = vp
+        var activeLandscape = vp.width >= vp.height
+        val activeVpRef = AtomicReference(activeVp)
+        var (zones, zoneCoords) = buildRhythmZones(activeVp)
 
         val hudRef = AtomicReference(initOcr.first)
         val stopRequested = AtomicBoolean(false)
         val stopTextHit = AtomicReference<String?>(null)
+        val pendingMenuTap = AtomicReference<Pair<Float, Float>?>(null)
         var hudMonitorJob: Job? = null
+        val touchGate = ServoTouchCommitGate(vd)
 
         var framesProcessed = 0
         var totalHits = 0
@@ -1112,28 +1396,59 @@ object SolVisualServoEngine {
 
         val baseEnergy = FloatArray(zones.size) { -1f }
         val lastHitAt = LongArray(zones.size)
+        val activeLaneCoords = LinkedHashMap<Int, Pair<Float, Float>>(MAX_RHYTHM_POINTERS)
+        var menuTapReleaseNextFrame = false
+        var menuTapCoord: Pair<Float, Float>? = null
+        var lastBmpLandscape: Boolean? = null
+        var lastVpCheckAt = startedAt
         val lock = Any()
+
+        fun releaseActiveLanesLocked(seq: Long) {
+            if (activeLaneCoords.isEmpty()) return
+            val n = activeLaneCoords.size.coerceAtMost(MAX_RHYTHM_POINTERS)
+            val ids = IntArray(n)
+            val xs = FloatArray(n)
+            val ys = FloatArray(n)
+            val states = IntArray(n)
+            var idx = 0
+            for ((laneId, coord) in activeLaneCoords) {
+                if (idx >= n) break
+                ids[idx] = laneId
+                xs[idx] = coord.first
+                ys[idx] = coord.second
+                states[idx] = MULTI_TOUCH_STATE_UP
+                idx++
+            }
+            activeLaneCoords.clear()
+            touchGate.commitMultiTouchOrdered(seq, ids, xs, ys, states, idx)
+        }
 
         try {
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        val (scan, boxes) = runHudAndButtonScan(vd, vp, stopKeywords, fullViewport = true)
+                        touchGate.refreshGeometry()
+                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = true)
                         hudRef.set(mergeHud(hudRef.get(), scan))
                         if (scan.matchedStopKeyword != null) {
                             stopTextHit.set(scan.matchedStopKeyword)
                             stopRequested.set(true)
                             break
                         }
-                        val menuBtn = pickMenuTarget(boxes, menuKeywords, config.autoRetry)
-                        if (menuBtn != null && !scan.hasRhythmHud) {
-                            vd.injectTapNorm(menuBtn.xNorm, menuBtn.yNorm)
+                        if (config.autoRetry && scan.retryX in 0..999) {
+                            pendingMenuTap.set(scan.retryX.toFloat() to scan.retryY.toFloat())
+                        } else {
+                            val menuBtn = pickMenuTarget(boxes, menuKeywords, config.autoRetry)
+                            if (menuBtn != null && !scan.hasRhythmHud) {
+                                pendingMenuTap.set(menuBtn.xNorm.toFloat() to menuBtn.yNorm.toFloat())
+                            }
                         }
                         delay(900L)
                     }
                 }
 
                 vd.setReflexFrameListener { bmp ->
+                    var frameSeq = touchGate.nextSeq()
                     synchronized(lock) {
                         if (stopRequested.get() || bmp.isRecycled) return@synchronized
                         val now = SystemClock.elapsedRealtime()
@@ -1142,26 +1457,88 @@ object SolVisualServoEngine {
                             return@synchronized
                         }
                         framesProcessed++
+
+                        // Complete clean tap-up release after a unified menu/retry tap
+                        if (menuTapReleaseNextFrame) {
+                            menuTapReleaseNextFrame = false
+                            val releasePt = menuTapCoord
+                            menuTapCoord = null
+                            activeLaneCoords.clear()
+                            if (releasePt != null) {
+                                touchGate.commitMultiTouchOrdered(
+                                    seq = frameSeq,
+                                    pointerIds = intArrayOf(MENU_TAP_POINTER_ID),
+                                    normXs999 = floatArrayOf(releasePt.first),
+                                    normYs999 = floatArrayOf(releasePt.second),
+                                    states = intArrayOf(MULTI_TOUCH_STATE_UP),
+                                    count = 1,
+                                )
+                            } else {
+                                touchGate.commitMultiTouchOrdered(frameSeq, IntArray(0), FloatArray(0), FloatArray(0), IntArray(0), 0)
+                            }
+                            return@synchronized
+                        }
+
+                        // Strictly serialize menu/retry taps via 5-pointer multi-touch commit (ZERO concurrent injectTapNorm!)
+                        val menuPt = pendingMenuTap.getAndSet(null)
+                        if (menuPt != null) {
+                            if (activeLaneCoords.isNotEmpty()) {
+                                releaseActiveLanesLocked(frameSeq)
+                                frameSeq = touchGate.nextSeq()
+                            }
+                            menuTapReleaseNextFrame = true
+                            menuTapCoord = menuPt
+                            touchGate.commitMultiTouchOrdered(
+                                seq = frameSeq,
+                                pointerIds = intArrayOf(MENU_TAP_POINTER_ID),
+                                normXs999 = floatArrayOf(menuPt.first),
+                                normYs999 = floatArrayOf(menuPt.second),
+                                states = intArrayOf(MULTI_TOUCH_STATE_DOWN),
+                                count = 1,
+                            )
+                            return@synchronized
+                        }
+
                         val bw = bmp.width
                         val bh = bmp.height
                         if (bw < 32 || bh < 32) return@synchronized
 
-                        val triggered = ArrayList<Pair<Float, Float>>(3)
-                        for (i in zones.indices) {
-                            val (zx, zy) = zones[i]
-                            val cx = ((zx / 999f) * (bw - 1)).roundToInt().coerceIn(4, bw - 5)
-                            val cy = ((zy / 999f) * (bh - 1)).roundToInt().coerceIn(4, bh - 5)
-                            var sumEnergy = 0f
-                            for (dy in -3..3 step 3) {
-                                for (dx in -3..3 step 3) {
-                                    val c = bmp.getPixel(cx + dx, cy + dy)
-                                    val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-                                    val luma = (r * 77 + g * 150 + b * 29) shr 8
-                                    val chroma = maxOf(r, g, b) - minOf(r, g, b)
-                                    sumEnergy += luma + chroma * 0.7f
+                        // Runtime portrait <-> landscape & letterbox auto-reconfiguration
+                        val bmpLandscape = bw > bh
+                        val orientationFlipped = lastBmpLandscape != null && bmpLandscape != lastBmpLandscape
+                        if (orientationFlipped || now - lastVpCheckAt >= 3_000L) {
+                            lastVpCheckAt = now
+                            val detectedVp = SolNativeKernel.detectActiveViewport(bmp)
+                            if (detectedVp.width >= 180f && detectedVp.height >= 120f) {
+                                val vpLandscape = detectedVp.width >= detectedVp.height
+                                if (orientationFlipped || vpLandscape != activeLandscape || viewportShifted(activeVp, detectedVp)) {
+                                    if (activeLaneCoords.isNotEmpty()) {
+                                        releaseActiveLanesLocked(frameSeq)
+                                        frameSeq = touchGate.nextSeq()
+                                    }
+                                    activeVp = detectedVp
+                                    activeLandscape = vpLandscape
+                                    activeVpRef.set(detectedVp)
+                                    val rebuilt = buildRhythmZones(detectedVp)
+                                    zones = rebuilt.first
+                                    zoneCoords = rebuilt.second
+                                    baseEnergy.fill(-1f)
+                                    touchGate.refreshGeometry()
+                                    Log.i(
+                                        TAG,
+                                        "Rhythm runtime layout reconfigured: landscape=$activeLandscape vp=${detectedVp.width.toInt()}x${detectedVp.height.toInt()}",
+                                    )
                                 }
                             }
-                            val energy = sumEnergy / 9f
+                        }
+                        lastBmpLandscape = bmpLandscape
+
+                        // Zero-copy Rust NEON / bulk-read multi-zone onset energy (<0.12ms, zero getPixel loops!)
+                        val energies = SolNativeKernel.analyzeRhythmZones(bmp, zoneCoords) ?: return@synchronized
+                        val triggeredLanes = ArrayList<Int>(zones.size)
+                        val count = minOf(zones.size, energies.size)
+                        for (i in 0 until count) {
+                            val energy = energies[i]
                             val prev = baseEnergy[i]
                             if (prev < 0f) {
                                 baseEnergy[i] = energy
@@ -1169,29 +1546,73 @@ object SolVisualServoEngine {
                                 val delta = abs(energy - prev)
                                 baseEnergy[i] = prev * 0.88f + energy * 0.12f
                                 if (delta >= 34f && now - lastHitAt[i] >= 75L) {
-                                    lastHitAt[i] = now
-                                    triggered += zx to zy
-                                    totalHits++
+                                    triggeredLanes += i
                                 }
                             }
                         }
 
-                        if (triggered.isNotEmpty()) {
-                            if (triggered.size >= 2) multiChordHits++
-                            val p0 = triggered[0]
-                            val p1 = triggered.getOrNull(1)
-                            val p2 = triggered.getOrNull(2)
-                            var mask = 0b001
-                            if (p1 != null) mask = mask or 0b010
-                            if (p2 != null) mask = mask or 0b100
-                            vd.commitTouchFrameNorm(
-                                mask,
-                                p0.first, p0.second,
-                                p1?.first ?: -1f, p1?.second ?: -1f,
-                                p2?.first ?: -1f, p2?.second ?: -1f,
-                            )
-                        } else {
-                            vd.commitTouchFrameNorm(0, -1f, -1f, -1f, -1f, -1f, -1f)
+                        // Pack up to 5 simultaneous lanes via commitMultiTouchFrameNorm with stable per-lane pointer IDs
+                        // and explicit UP releases; increment hit counters strictly by notes actually dispatched!
+                        val toDispatch = triggeredLanes.take(MAX_RHYTHM_POINTERS)
+                        if (toDispatch.isNotEmpty()) {
+                            val canCoalesceRelease = activeLaneCoords.isNotEmpty() &&
+                                activeLaneCoords.size + toDispatch.size <= MAX_RHYTHM_POINTERS &&
+                                toDispatch.none { it in activeLaneCoords }
+                            val dispatchedOk: Boolean
+                            if (canCoalesceRelease) {
+                                val totalN = activeLaneCoords.size + toDispatch.size
+                                val ids = IntArray(totalN)
+                                val xs = FloatArray(totalN)
+                                val ys = FloatArray(totalN)
+                                val states = IntArray(totalN)
+                                var idx = 0
+                                for ((laneId, coord) in activeLaneCoords) {
+                                    ids[idx] = laneId
+                                    xs[idx] = coord.first
+                                    ys[idx] = coord.second
+                                    states[idx] = MULTI_TOUCH_STATE_UP
+                                    idx++
+                                }
+                                for (laneId in toDispatch) {
+                                    val pt = zones[laneId]
+                                    ids[idx] = laneId
+                                    xs[idx] = pt.first
+                                    ys[idx] = pt.second
+                                    states[idx] = MULTI_TOUCH_STATE_DOWN
+                                    idx++
+                                }
+                                activeLaneCoords.clear()
+                                dispatchedOk = touchGate.commitMultiTouchOrdered(frameSeq, ids, xs, ys, states, idx)
+                            } else {
+                                if (activeLaneCoords.isNotEmpty()) {
+                                    releaseActiveLanesLocked(frameSeq)
+                                    frameSeq = touchGate.nextSeq()
+                                }
+                                val n = toDispatch.size
+                                val ids = IntArray(n)
+                                val xs = FloatArray(n)
+                                val ys = FloatArray(n)
+                                val states = IntArray(n)
+                                for (idx in 0 until n) {
+                                    val laneId = toDispatch[idx]
+                                    val pt = zones[laneId]
+                                    ids[idx] = laneId
+                                    xs[idx] = pt.first
+                                    ys[idx] = pt.second
+                                    states[idx] = MULTI_TOUCH_STATE_DOWN
+                                }
+                                dispatchedOk = touchGate.commitMultiTouchOrdered(frameSeq, ids, xs, ys, states, n)
+                            }
+                            if (dispatchedOk) {
+                                for (laneId in toDispatch) {
+                                    lastHitAt[laneId] = now
+                                    activeLaneCoords[laneId] = zones[laneId]
+                                }
+                                totalHits += toDispatch.size
+                                if (toDispatch.size >= 2) multiChordHits++
+                            }
+                        } else if (activeLaneCoords.isNotEmpty()) {
+                            releaseActiveLanesLocked(frameSeq)
                         }
                     }
                 }
@@ -1214,7 +1635,7 @@ object SolVisualServoEngine {
             vd.setReflexFrameListener(null)
             stopRequested.set(true)
             hudMonitorJob?.cancel()
-            vd.releaseTouchFrame()
+            touchGate.closeAndRelease()
         }
 
         val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
@@ -1259,7 +1680,9 @@ object SolVisualServoEngine {
                 frames++
                 try {
                     vp = SolNativeKernel.detectActiveViewport(bmp)
-                    boxes = runCatching { SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = 720).first }.getOrDefault(emptyList())
+                    boxes = runCatching {
+                        SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = 1280, highRecall = true).first
+                    }.getOrDefault(emptyList())
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
@@ -1524,27 +1947,44 @@ object SolVisualServoEngine {
         } ?: return HudSnapshot() to emptyList()
         return try {
             val boxes = if (fullViewport) {
-                runCatching { SolVisionEngine.analyzeOcrBoxes(bmp).first }.getOrDefault(emptyList())
+                runCatching {
+                    SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = 1280, highRecall = true).first
+                }.getOrDefault(emptyList())
             } else {
                 val w = bmp.width
                 val h = bmp.height
-                val y0 = ((vp.top / 999f) * h).roundToInt().coerceIn(0, (h - 24).coerceAtLeast(0))
-                val y1 = (((vp.top + vp.height * 0.72f) / 999f) * h).roundToInt().coerceIn(y0 + 24, h)
-                val crop = runCatching { Bitmap.createBitmap(bmp, 0, y0, w, y1 - y0) }.getOrNull()
+                val hSpan = (h - 1).coerceAtLeast(1).toFloat()
+                val y0 = ((vp.top / 999f) * hSpan).roundToInt().coerceIn(0, (h - 24).coerceAtLeast(0))
+                val y1 = (((vp.top + vp.height * 0.72f) / 999f) * hSpan).roundToInt().coerceIn((y0 + 24).coerceAtMost(h), h)
+                val cropH = (y1 - y0).coerceAtLeast(1)
+                val crop = if (cropH >= 2) runCatching { Bitmap.createBitmap(bmp, 0, y0, w, cropH) }.getOrNull() else null
                 if (crop != null) {
                     try {
-                        val raw = runCatching { SolVisionEngine.analyzeOcrBoxes(crop).first }.getOrDefault(emptyList())
-                        val yFrac0 = y0.toFloat() / h.coerceAtLeast(1)
-                        val ySpanFrac = (y1 - y0).toFloat() / h.coerceAtLeast(1)
+                        val raw = runCatching {
+                            SolVisionEngine.analyzeOcrBoxes(crop, maxSide = 1280, highRecall = true).first
+                        }.getOrDefault(emptyList())
+                        val cropSpanH = (cropH - 1).coerceAtLeast(1).toFloat()
                         raw.map { b ->
-                            val fullY = ((yFrac0 + (b.yNorm / 999f) * ySpanFrac) * 999f).roundToInt().coerceIn(0, 999)
-                            b.copy(yNorm = fullY)
+                            val fullTop = (((y0 + (b.topNorm / 999f) * cropSpanH) / hSpan) * 999f)
+                                .roundToInt().coerceIn(0, 998)
+                            val fullBot = (((y0 + (b.bottomNorm / 999f) * cropSpanH) / hSpan) * 999f)
+                                .roundToInt().coerceIn(fullTop + 1, 999)
+                            val fullY = (((y0 + (b.yNorm / 999f) * cropSpanH) / hSpan) * 999f)
+                                .roundToInt().coerceIn(0, 999)
+                            b.copy(
+                                yNorm = fullY,
+                                topNorm = fullTop,
+                                bottomNorm = fullBot,
+                                centerYFrac = fullY / 999f,
+                            )
                         }
                     } finally {
                         if (!crop.isRecycled) crop.recycle()
                     }
                 } else {
-                    runCatching { SolVisionEngine.analyzeOcrBoxes(bmp).first }.getOrDefault(emptyList())
+                    runCatching {
+                        SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = 1280, highRecall = true).first
+                    }.getOrDefault(emptyList())
                 }
             }
             parseHud(boxes, stopKeywords) to boxes

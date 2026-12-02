@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.net
@@ -81,6 +78,10 @@ object SolReleaseUpdater {
         val downloadMirrors: List<String> = emptyList(),
         val selectedAbi: String = "arm64",
         val sourceChannel: String = "",
+        /** GitHub REST API asset URL (`https://api.github.com/repos/.../releases/assets/<id>`) for authenticated private-repo downloads. */
+        val privateAssetApiUrl: String = "",
+        /** Monotonic Android `versionCode` advertised by OTA metadata when present (takes precedence over semver reset). */
+        val latestVersionCode: Int = 0,
     )
 
     const val DEFAULT_VPS_MIRROR_PREFIX = "https://webui.67-230-181-51.sslip.io/assets/sol-updates/"
@@ -98,14 +99,62 @@ object SolReleaseUpdater {
         "https://ghfast.top/",
     )
 
+    private val ABI_UNIVERSAL_RE = Regex("""(?:^|[-_.])universal(?=[-_.]|\.apk$)""", RegexOption.IGNORE_CASE)
+    private val ABI_X86_64_RE = Regex("""(?:^|[-_.])(?:x86[-_]?64|amd64)(?=[-_.]|\.apk$)""", RegexOption.IGNORE_CASE)
+    private val ABI_ARM64_RE = Regex("""(?:^|[-_.])(?:arm64(?:[-_]?v8a)?|aarch64)(?=[-_.]|\.apk$)""", RegexOption.IGNORE_CASE)
+    private val ABI_ARMEABI_V7A_RE = Regex("""(?:^|[-_.])(?:armeabi(?:[-_]?v7a)?|arm32|armv7a?)(?=[-_.]|\.apk$)""", RegexOption.IGNORE_CASE)
+    private val ABI_X86_RE = Regex("""(?:^|[-_.])(?:x86|i686)(?=[-_.]|\.apk$)""", RegexOption.IGNORE_CASE)
+
+    private fun canonicalAbi(raw: String): String {
+        val clean = raw.trim().lowercase()
+        return when {
+            clean.isEmpty() -> ""
+            clean == "arm64" || clean == "arm64-v8a" || clean == "arm64_v8a" || clean == "aarch64" -> "arm64-v8a"
+            clean == "x86_64" || clean == "x86-64" || clean == "amd64" -> "x86_64"
+            clean == "armeabi-v7a" || clean == "armeabi_v7a" || clean == "armeabi" || clean == "arm32" || clean == "armv7" || clean == "armv7a" -> "armeabi-v7a"
+            clean == "x86" || clean == "i686" -> "x86"
+            clean == "universal" -> "universal"
+            else -> clean
+        }
+    }
+
+    private fun normalizeSupportedAbis(preferredAbi: String, supportedAbis: List<String>): List<String> {
+        val normalized = supportedAbis.map { canonicalAbi(it) }.filter { it.isNotEmpty() }.distinct()
+        if (normalized.isNotEmpty()) return normalized
+        val pref = canonicalAbi(preferredAbi)
+        return if (pref.isNotEmpty()) listOf(pref) else listOf("arm64-v8a")
+    }
+
+    internal fun detectApkAssetAbi(fileName: String): String? {
+        val clean = fileName.trim().substringAfterLast('/')
+        if (clean.isEmpty()) return null
+        return when {
+            ABI_UNIVERSAL_RE.containsMatchIn(clean) -> "universal"
+            ABI_X86_64_RE.containsMatchIn(clean) -> "x86_64"
+            ABI_ARM64_RE.containsMatchIn(clean) -> "arm64-v8a"
+            ABI_ARMEABI_V7A_RE.containsMatchIn(clean) -> "armeabi-v7a"
+            ABI_X86_RE.containsMatchIn(clean) -> "x86"
+            else -> null
+        }
+    }
+
+    private fun displaySelectedAbi(assetName: String): String = when (detectApkAssetAbi(assetName)) {
+        "universal", null -> "universal"
+        "arm64-v8a" -> "arm64"
+        "x86_64" -> "x86_64"
+        "armeabi-v7a" -> "armeabi-v7a"
+        "x86" -> "x86"
+        else -> "universal"
+    }
+
     /**
      * Checks Sol's unified multi-edition OTA release channel across ALL editions (Public, Private, HarmonyOS,
      * ARM64 & Universal/x86_64):
      *  1. Prefers the fast China VPS GitHub-API mirror (`sol-updates`),
      *  2. Automatically falls back to official GitHub Releases API (preventing stale cache lock-in!),
      *  3. Falls back to the structured VPS OTA JSON endpoint (`legacyOtaJsonUrl`, e.g. `/sol-world/v1/ota/latest`
-     *     or `/assets/sol-public/latest.json`) if GitHub API is rate-limited (`HTTP 403`) or blocked!
-     *  4. Strictly isolates Public vs Private APK assets and selects the exact ABI (`arm64` vs `universal`)!
+     *     or `/assets/sol-public/latest.json`) if GitHub API is rate-limited (`HTTP 403`), blocked, or assetless!
+     *  4. Strictly isolates Public vs Private APK assets and selects ONLY compatible ABIs (`supportedAbis` -> `universal`)!
      */
     suspend fun checkLatestUnified(
         currentVersion: String,
@@ -117,28 +166,46 @@ object SolReleaseUpdater {
         preferredAbi: String = "arm64-v8a",
         legacyOtaJsonUrl: String = "",
         publicDirectMirrorBase: String = "",
+        githubToken: String = "",
+        currentVersionCode: Int = 0,
+        supportedAbis: List<String> = emptyList(),
     ): UpdateInfo = withContext(Dispatchers.IO) {
         val officialLatestUrl = "${apiBaseUrl.trimEnd('/')}/repos/$repo/releases/latest"
         val cleanPrefix = vpsMirrorPrefix.trim().takeIf { it.isNotEmpty() }?.let { if (it.endsWith("/")) it else "$it/" }
+        val cleanToken = githubToken.trim()
         val inferredPublic = isPublicEdition ?: repo.endsWith("/Sol-Next", ignoreCase = true)
-        val preferUniversal = preferredAbi.isNotBlank() && !preferredAbi.contains("arm64", ignoreCase = true)
+        val isPrivateRepo = !inferredPublic || cleanToken.isNotBlank()
+        val effectiveSupportedAbis = normalizeSupportedAbis(preferredAbi, supportedAbis)
+        val preferUniversal = "arm64-v8a" !in effectiveSupportedAbis
         val candidates = buildList {
+            // If user configured a GitHub token for a PRIVATE repo, query GitHub official API directly FIRST
+            // (NEVER forward Authorization headers or private repo paths to third-party public proxies!).
+            if (cleanToken.isNotBlank() && !inferredPublic) {
+                add(Triple(officialLatestUrl, null, "私有仓库直连 OTA"))
+            }
             if (cleanPrefix != null) add(Triple(cleanPrefix + officialLatestUrl, cleanPrefix, "国内高速 OTA 镜像"))
-            add(Triple(officialLatestUrl, null, "GitHub 官方发布"))
+            if (cleanToken.isBlank() || inferredPublic) {
+                add(Triple(officialLatestUrl, null, "GitHub 官方发布"))
+            }
         }
         var lastErr = "检查更新失败"
+        var lastHttpCode = 0
         var bestResult: UpdateInfo? = null
         for ((url, mirrorPrefix, channelName) in candidates) {
             val res = runCatching {
-                val req = Request.Builder()
+                val rb = Request.Builder()
                     .url(url)
                     .get()
                     .header("Accept", "application/vnd.github+json")
                     .header("Cache-Control", "no-cache")
                     .header("User-Agent", "SolNext/$currentVersion")
-                    .build()
-                executeCancellable(req).use { resp ->
+                // Strictly attach GitHub Bearer token ONLY on direct official GitHub API requests!
+                if (cleanToken.isNotBlank() && mirrorPrefix == null && isDirectOfficialGitHubApiUrl(url)) {
+                    rb.header("Authorization", "Bearer $cleanToken")
+                }
+                executeCancellable(rb.build()).use { resp ->
                     if (!resp.isSuccessful) {
+                        lastHttpCode = resp.code
                         lastErr = "HTTP ${resp.code}"
                         return@runCatching null
                     }
@@ -153,8 +220,10 @@ object SolReleaseUpdater {
                         isPublicEdition = inferredPublic,
                         preferUniversal = preferUniversal,
                         editionHint = editionHint,
+                        supportedAbis = effectiveSupportedAbis,
                     )
                     val pickedName = picked?.str("name").orEmpty()
+                    val pickedApiUrl = picked?.str("url").orEmpty()
                     val rawDl = picked?.str("browser_download_url").orEmpty()
                     val directPubUrl = if (inferredPublic && publicDirectMirrorBase.isNotBlank() && pickedName.isNotBlank() && latestVer.isNotBlank()) {
                         "${publicDirectMirrorBase.trimEnd('/')}/v$latestVer/$pickedName"
@@ -163,6 +232,7 @@ object SolReleaseUpdater {
                         rawUrl = rawDl,
                         vpsMirrorPrefix = mirrorPrefix ?: cleanPrefix,
                         extraDirectMirrors = listOfNotNull(directPubUrl.takeIf { it.isNotBlank() }),
+                        allowPublicProxies = !isPrivateRepo,
                     )
                     val effectiveDl = mirrors.firstOrNull().orEmpty()
                     val rawBody = obj.str("body").replace("\r", "").trim()
@@ -174,12 +244,18 @@ object SolReleaseUpdater {
                         .joinToString("\n")
                         .take(280)
                     val sha256 = extractSha256(picked, rawBody, pickedName)
+                    val remoteVersionCode = extractVersionCode(obj, rawBody)
                     UpdateInfo(
                         ok = true,
                         currentVersion = currentVersion,
                         latestTag = tag,
                         latestVersion = latestVer,
-                        isNewer = compareVersions(latestVer, currentVersion) > 0,
+                        isNewer = isReleaseNewer(
+                            latestVersion = latestVer,
+                            currentVersion = currentVersion,
+                            latestVersionCode = remoteVersionCode,
+                            currentVersionCode = currentVersionCode,
+                        ),
                         arm64DownloadUrl = effectiveDl,
                         arm64SizeBytes = picked?.long("size") ?: 0L,
                         releasePageUrl = obj.str("html_url"),
@@ -188,8 +264,10 @@ object SolReleaseUpdater {
                         arm64Sha256 = sha256,
                         releaseNotes = formattedNotes,
                         downloadMirrors = mirrors,
-                        selectedAbi = if (pickedName.contains("universal", ignoreCase = true)) "universal" else "arm64",
+                        selectedAbi = if (pickedName.isNotBlank()) displaySelectedAbi(pickedName) else "",
                         sourceChannel = channelName,
+                        privateAssetApiUrl = pickedApiUrl,
+                        latestVersionCode = remoteVersionCode,
                     )
                 }
             }.onFailure { err ->
@@ -197,35 +275,53 @@ object SolReleaseUpdater {
                 lastErr = err.message ?: "网络异常"
             }.getOrNull()
             if (res != null) {
-                if (bestResult == null || compareVersions(res.latestVersion, bestResult.latestVersion) > 0) {
-                    bestResult = res
+                val hasDownloadableAsset = res.arm64DownloadUrl.isNotBlank()
+                if (res.isNewer && !hasDownloadableAsset) {
+                    // Do NOT let an assetless or ABI-incompatible release shadow working fallback mirrors!
+                    lastErr = "发布 ${res.latestTag.ifBlank { res.latestVersion }} 未包含适配当前架构的 APK 更新包"
+                } else {
+                    if (bestResult == null || compareReleases(res, bestResult) > 0) {
+                        bestResult = res
+                    }
+                    if (res.isNewer && hasDownloadableAsset) return@withContext res
                 }
-                if (res.isNewer) return@withContext res
             }
         }
 
-        // Resilient Fallback #3: Structured VPS OTA JSON (never blocked by GitHub API 403 rate limits!)
+        // Resilient Fallback #3: Structured VPS OTA JSON (never blocked by GitHub API 403 rate limits or assetless releases!)
         val cleanLegacyUrl = legacyOtaJsonUrl.trim()
         if (cleanLegacyUrl.startsWith("https://", ignoreCase = true) || cleanLegacyUrl.startsWith("http://127.0.0.1") || cleanLegacyUrl.startsWith("http://localhost")) {
             val legacyRes = checkStructuredOtaJson(
                 url = cleanLegacyUrl,
                 currentVersion = currentVersion,
-                preferUniversal = preferUniversal,
+                supportedAbis = effectiveSupportedAbis,
                 vpsMirrorPrefix = cleanPrefix,
+                currentVersionCode = currentVersionCode,
             )
-            if (legacyRes != null && (bestResult == null || compareVersions(legacyRes.latestVersion, bestResult.latestVersion) > 0)) {
+            if (legacyRes != null &&
+                (!legacyRes.isNewer || legacyRes.arm64DownloadUrl.isNotBlank()) &&
+                (bestResult == null || compareReleases(legacyRes, bestResult) > 0)
+            ) {
                 bestResult = legacyRes
             }
         }
 
-        bestResult ?: UpdateInfo(false, currentVersion, error = lastErr)
+        val friendlyErr = when {
+            !inferredPublic && cleanToken.isBlank() && (lastHttpCode == 404 || lastHttpCode == 401 || lastHttpCode == 403) ->
+                "私有发布仓库需要 GitHub 授权（$lastErr）：请先在「设置 → GitHub」绑定具备该仓库读取权限的 Token 后再检查更新"
+            !inferredPublic && cleanToken.isNotBlank() && (lastHttpCode == 401 || lastHttpCode == 403 || lastHttpCode == 404) ->
+                "私有发布仓库授权校验失败（$lastErr）：请检查绑定的 GitHub Token 是否过期或已授予 repo 读取权限"
+            else -> lastErr
+        }
+        bestResult ?: UpdateInfo(false, currentVersion, error = friendlyErr)
     }
 
     internal fun selectMatchingApkAsset(
         assets: List<JsonObject>,
         isPublicEdition: Boolean,
-        preferUniversal: Boolean,
+        preferUniversal: Boolean = false,
         editionHint: String = "",
+        supportedAbis: List<String> = emptyList(),
     ): JsonObject? {
         val apkAssets = assets.filter { it.str("name").endsWith(".apk", ignoreCase = true) }
         if (apkAssets.isEmpty()) return null
@@ -244,22 +340,34 @@ object SolReleaseUpdater {
             editionScoped
         }
 
-        return if (preferUniversal) {
-            hintScoped.firstOrNull { it.str("name").contains("universal", ignoreCase = true) }
-                ?: hintScoped.firstOrNull { it.str("name").endsWith("-arm64.apk", ignoreCase = true) || it.str("name").endsWith("-arm64-v8a.apk", ignoreCase = true) }
-                ?: hintScoped.firstOrNull()
-        } else {
-            hintScoped.firstOrNull { it.str("name").endsWith("-arm64.apk", ignoreCase = true) || it.str("name").endsWith("-arm64-v8a.apk", ignoreCase = true) }
-                ?: hintScoped.firstOrNull { it.str("name").contains("universal", ignoreCase = true) }
-                ?: hintScoped.firstOrNull()
+        val normalizedAbis = supportedAbis
+            .map { canonicalAbi(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { if (preferUniversal) listOf("universal") else listOf("arm64-v8a") }
+
+        fun pickCompatible(pool: List<JsonObject>): JsonObject? {
+            // 1. Exact split APK for any supported device ABI (in OS priority order)
+            for (abi in normalizedAbis) {
+                if (abi == "universal") continue
+                pool.firstOrNull { detectApkAssetAbi(it.str("name")) == abi }?.let { return it }
+            }
+            // 2. Universal APK works on all ABIs
+            pool.firstOrNull { detectApkAssetAbi(it.str("name")) == "universal" }?.let { return it }
+            // 3. Unqualified APK (no explicit ABI tag); NEVER select an incompatible ABI split!
+            return pool.firstOrNull { detectApkAssetAbi(it.str("name")) == null }
         }
+
+        return pickCompatible(hintScoped)
+            ?: if (hintScoped !== editionScoped) pickCompatible(editionScoped) else null
     }
 
     private suspend fun checkStructuredOtaJson(
         url: String,
         currentVersion: String,
-        preferUniversal: Boolean,
+        supportedAbis: List<String>,
         vpsMirrorPrefix: String?,
+        currentVersionCode: Int = 0,
     ): UpdateInfo? = runCatching {
         val req = Request.Builder()
             .url(url)
@@ -273,26 +381,96 @@ object SolReleaseUpdater {
             val latestVer = obj.str("versionName").removePrefix("v").trim()
                 .ifBlank { extractVersion(obj.str("tag"), obj.str("tag")) }
             if (latestVer.isBlank()) return@runCatching null
-            val arm64Url = obj.str("arm64Url")
-            val uniUrl = obj.str("universalUrl")
-            val useUniversal = (preferUniversal && uniUrl.isNotBlank()) || (arm64Url.isBlank() && uniUrl.isNotBlank())
-            val primaryUrl = if (useUniversal) uniUrl else arm64Url
-            if (primaryUrl.isBlank()) return@runCatching null
-            val sha = if (useUniversal) obj.str("universalSha256") else obj.str("arm64Sha256")
-            val rawNotes = obj.str("notes").trim()
-            val fallbackGithubUrl = if (useUniversal) {
-                obj.str("universalGithubUrl").ifBlank { obj.str("githubUrl") }
-            } else {
-                obj.str("arm64GithubUrl").ifBlank { obj.str("githubUrl") }
+            val remoteVersionCode = extractVersionCode(obj, obj.str("notes"))
+
+            data class StructuredCandidate(
+                val primaryUrl: String,
+                val sha256: String,
+                val sizeBytes: Long,
+                val githubUrl: String,
+                val selectedAbi: String,
+            )
+
+            val normalizedAbis = supportedAbis.map { canonicalAbi(it) }.filter { it.isNotEmpty() }.distinct()
+            val genericGithubUrl = obj.str("githubUrl").takeIf { gh ->
+                if (gh.isBlank()) false
+                else {
+                    val ghAbi = detectApkAssetAbi(gh)
+                    ghAbi == null || ghAbi == "universal" || ghAbi in normalizedAbis
+                }
+            }.orEmpty()
+
+            var chosen: StructuredCandidate? = null
+            for (abi in normalizedAbis) {
+                val cand = when (abi) {
+                    "arm64-v8a" -> obj.str("arm64Url").takeIf { it.isNotBlank() }?.let { u ->
+                        StructuredCandidate(
+                            primaryUrl = u,
+                            sha256 = obj.str("arm64Sha256"),
+                            sizeBytes = obj.long("arm64SizeBytes") ?: 0L,
+                            githubUrl = obj.str("arm64GithubUrl").ifBlank { genericGithubUrl },
+                            selectedAbi = "arm64",
+                        )
+                    }
+                    "x86_64" -> obj.str("x86_64Url").ifBlank { obj.str("x8664Url") }.takeIf { it.isNotBlank() }?.let { u ->
+                        StructuredCandidate(
+                            primaryUrl = u,
+                            sha256 = obj.str("x86_64Sha256").ifBlank { obj.str("x8664Sha256") },
+                            sizeBytes = obj.long("x86_64SizeBytes") ?: obj.long("x8664SizeBytes") ?: 0L,
+                            githubUrl = obj.str("x86_64GithubUrl").ifBlank { obj.str("x8664GithubUrl") }.ifBlank { genericGithubUrl },
+                            selectedAbi = "x86_64",
+                        )
+                    }
+                    "armeabi-v7a" -> obj.str("armeabiV7aUrl").ifBlank { obj.str("arm32Url") }.takeIf { it.isNotBlank() }?.let { u ->
+                        StructuredCandidate(
+                            primaryUrl = u,
+                            sha256 = obj.str("armeabiV7aSha256").ifBlank { obj.str("arm32Sha256") },
+                            sizeBytes = obj.long("armeabiV7aSizeBytes") ?: obj.long("arm32SizeBytes") ?: 0L,
+                            githubUrl = obj.str("armeabiV7aGithubUrl").ifBlank { obj.str("arm32GithubUrl") }.ifBlank { genericGithubUrl },
+                            selectedAbi = "armeabi-v7a",
+                        )
+                    }
+                    "x86" -> obj.str("x86Url").takeIf { it.isNotBlank() }?.let { u ->
+                        StructuredCandidate(
+                            primaryUrl = u,
+                            sha256 = obj.str("x86Sha256"),
+                            sizeBytes = obj.long("x86SizeBytes") ?: 0L,
+                            githubUrl = obj.str("x86GithubUrl").ifBlank { genericGithubUrl },
+                            selectedAbi = "x86",
+                        )
+                    }
+                    else -> null
+                }
+                if (cand != null) {
+                    chosen = cand
+                    break
+                }
             }
+            if (chosen == null) {
+                val uniUrl = obj.str("universalUrl")
+                if (uniUrl.isNotBlank()) {
+                    chosen = StructuredCandidate(
+                        primaryUrl = uniUrl,
+                        sha256 = obj.str("universalSha256"),
+                        sizeBytes = obj.long("universalSizeBytes") ?: obj.long("arm64SizeBytes") ?: 0L,
+                        githubUrl = obj.str("universalGithubUrl").ifBlank { genericGithubUrl },
+                        selectedAbi = "universal",
+                    )
+                }
+            }
+            if (chosen == null || chosen.primaryUrl.isBlank()) return@runCatching null
+
+            val rawNotes = obj.str("notes").trim()
             val mirrors = LinkedHashSet<String>().apply {
-                addAll(buildDownloadMirrors(primaryUrl, vpsMirrorPrefix))
-                if (fallbackGithubUrl.isNotBlank()) {
-                    addAll(buildDownloadMirrors(fallbackGithubUrl, vpsMirrorPrefix))
+                addAll(buildDownloadMirrors(chosen.primaryUrl, vpsMirrorPrefix))
+                if (chosen.githubUrl.isNotBlank()) {
+                    addAll(buildDownloadMirrors(chosen.githubUrl, vpsMirrorPrefix))
                 }
                 (obj["mirrors"] as? JsonArray)?.forEach { el ->
                     val u = (el as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                    if (u.startsWith("https://", ignoreCase = true)) add(u)
+                    val mirrorAbi = detectApkAssetAbi(u)
+                    val mirrorCompatible = mirrorAbi == null || mirrorAbi == "universal" || mirrorAbi in normalizedAbis
+                    if (u.startsWith("https://", ignoreCase = true) && mirrorCompatible) add(u)
                 }
             }.toList()
             UpdateInfo(
@@ -300,15 +478,21 @@ object SolReleaseUpdater {
                 currentVersion = currentVersion,
                 latestTag = obj.str("tag").ifBlank { "v$latestVer" },
                 latestVersion = latestVer,
-                isNewer = compareVersions(latestVer, currentVersion) > 0,
+                isNewer = isReleaseNewer(
+                    latestVersion = latestVer,
+                    currentVersion = currentVersion,
+                    latestVersionCode = remoteVersionCode,
+                    currentVersionCode = currentVersionCode,
+                ),
                 arm64DownloadUrl = mirrors.firstOrNull().orEmpty(),
-                arm64SizeBytes = if (useUniversal) (obj.long("universalSizeBytes") ?: obj.long("arm64SizeBytes") ?: 0L) else (obj.long("arm64SizeBytes") ?: 0L),
+                arm64SizeBytes = chosen.sizeBytes,
                 summary = rawNotes.take(280),
-                arm64Sha256 = sha.lowercase(),
+                arm64Sha256 = chosen.sha256.lowercase(),
                 releaseNotes = formatReleaseNotes(rawNotes),
                 downloadMirrors = mirrors,
-                selectedAbi = if (useUniversal) "universal" else "arm64",
+                selectedAbi = chosen.selectedAbi,
                 sourceChannel = "国内直连 OTA 通道",
+                latestVersionCode = remoteVersionCode,
             )
         }
     }.onFailure { err ->
@@ -319,6 +503,7 @@ object SolReleaseUpdater {
         currentVersion: String,
         apiBaseUrl: String = "https://api.github.com",
         repo: String = "chongyangzhang92-hub/sol-android-releases",
+        currentVersionCode: Int = 0,
     ): UpdateInfo = withContext(Dispatchers.IO) {
         val url = "${apiBaseUrl.trimEnd('/')}/repos/$repo/releases?per_page=15"
         runCatching {
@@ -357,19 +542,26 @@ object SolReleaseUpdater {
 
                 val arm64Name = arm64?.str("name").orEmpty()
                 val sha256 = extractSha256(arm64, rawBody, arm64Name)
+                val remoteVersionCode = extractVersionCode(latest, rawBody)
 
                 UpdateInfo(
                     ok = true,
                     currentVersion = currentVersion,
                     latestTag = tag,
                     latestVersion = latestVer,
-                    isNewer = compareVersions(latestVer, currentVersion) > 0,
+                    isNewer = isReleaseNewer(
+                        latestVersion = latestVer,
+                        currentVersion = currentVersion,
+                        latestVersionCode = remoteVersionCode,
+                        currentVersionCode = currentVersionCode,
+                    ),
                     arm64DownloadUrl = arm64?.str("browser_download_url").orEmpty(),
                     arm64SizeBytes = arm64?.long("size") ?: 0L,
                     releasePageUrl = latest.str("html_url"),
                     publishedAt = latest.str("published_at"),
                     summary = summary,
                     arm64Sha256 = sha256,
+                    latestVersionCode = remoteVersionCode,
                 )
             }
         }.getOrElse { t ->
@@ -382,6 +574,48 @@ object SolReleaseUpdater {
         val m = Regex("""(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|test)\.\d+)?)""", RegexOption.IGNORE_CASE).find(releaseName)
         if (m != null) return m.groupValues[1]
         return tag.removePrefix("sol-next-alpha-").removePrefix("v").ifBlank { tag }
+    }
+
+    /**
+     * Authoritative release comparison: when both [latestVersionCode] and [currentVersionCode] are > 0,
+     * compares monotonic Android `versionCode` first so display-version resets (e.g. `9.5.4` -> `0.3.0`
+     * with `versionCode 954 -> 1005`) NEVER invert upgrade/downgrade ordering. Falls back cleanly to
+     * semver [compareVersions] when versionCode metadata is absent.
+     */
+    fun isReleaseNewer(
+        latestVersion: String,
+        currentVersion: String,
+        latestVersionCode: Int = 0,
+        currentVersionCode: Int = 0,
+    ): Boolean {
+        if (latestVersionCode > 0 && currentVersionCode > 0) {
+            return latestVersionCode > currentVersionCode
+        }
+        return compareVersions(latestVersion, currentVersion) > 0
+    }
+
+    internal fun compareReleases(a: UpdateInfo, b: UpdateInfo): Int {
+        if (a.latestVersionCode > 0 && b.latestVersionCode > 0) {
+            val cmp = a.latestVersionCode.compareTo(b.latestVersionCode)
+            if (cmp != 0) return cmp
+        }
+        return compareVersions(a.latestVersion, b.latestVersion)
+    }
+
+    internal fun extractVersionCode(obj: JsonObject, releaseBody: String = ""): Int {
+        val direct = (obj["versionCode"] as? JsonPrimitive)?.longOrNull
+            ?: (obj["version_code"] as? JsonPrimitive)?.longOrNull
+            ?: (obj["versionCode"] as? JsonPrimitive)?.contentOrNull?.trim()?.toLongOrNull()
+            ?: (obj["version_code"] as? JsonPrimitive)?.contentOrNull?.trim()?.toLongOrNull()
+        if (direct != null && direct in 1L..Int.MAX_VALUE.toLong()) {
+            return direct.toInt()
+        }
+        if (releaseBody.isNotBlank()) {
+            val matched = Regex("""(?i)\bversion[_ -]?code\s*[:=]\s*(\d{1,9})\b""").find(releaseBody)
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (matched != null && matched > 0) return matched
+        }
+        return 0
     }
 
     /** Compare semver + optional `-alpha.N` suffix (e.g. `0.2.0-alpha.2` > `0.1.0-alpha.1`). */
@@ -462,6 +696,7 @@ object SolReleaseUpdater {
         rawUrl: String,
         vpsMirrorPrefix: String? = null,
         extraDirectMirrors: List<String> = emptyList(),
+        allowPublicProxies: Boolean = true,
     ): List<String> {
         val cleanRaw = rawUrl.trim()
         val cleanPrefix = vpsMirrorPrefix?.trim()?.takeIf { it.isNotEmpty() }?.let {
@@ -489,7 +724,7 @@ object SolReleaseUpdater {
         }
         if (cleanRaw.startsWith("https://", ignoreCase = true)) {
             out += cleanRaw
-            if (cleanRaw.startsWith("https://github.com/", ignoreCase = true)) {
+            if (allowPublicProxies && cleanRaw.startsWith("https://github.com/", ignoreCase = true)) {
                 for (acc in GITHUB_ACCELERATOR_PREFIXES) {
                     out += acc + cleanRaw
                 }
@@ -547,6 +782,40 @@ object SolReleaseUpdater {
             }
         }
         return resultLines.joinToString("\n").trim().take(maxChars)
+    }
+
+    /**
+     * Resolves a GitHub private release asset API URL (`https://api.github.com/repos/.../releases/assets/<id>`)
+     * into its short-lived pre-signed HTTPS CDN URL via `Accept: application/octet-stream` + `Authorization: Bearer`,
+     * so `SolOtaDownloader` can accelerate the download across 6 streams WITHOUT ever forwarding the GitHub token!
+     */
+    suspend fun resolvePrivateAssetSignedUrl(
+        assetApiUrl: String,
+        githubToken: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanUrl = assetApiUrl.trim()
+        val cleanToken = githubToken.trim()
+        if (cleanToken.isEmpty() || !isDirectOfficialGitHubApiUrl(cleanUrl)) return@withContext null
+        runCatching {
+            val noRedirectClient = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .get()
+                .header("Accept", "application/octet-stream")
+                .header("Authorization", "Bearer $cleanToken")
+                .header("User-Agent", "SolNext-OTA")
+                .build()
+            noRedirectClient.newCall(req).execute().use { resp ->
+                if (resp.code in 301..308) {
+                    resp.header("Location")?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    internal fun isDirectOfficialGitHubApiUrl(url: String): Boolean {
+        val host = runCatching { URI(url.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+        return host == "api.github.com" || host == "127.0.0.1" || host == "localhost"
     }
 
     private fun JsonObject.str(k: String): String = (this[k] as? JsonPrimitive)?.contentOrNull.orEmpty()

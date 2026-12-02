@@ -85,3 +85,9 @@
 -keep class ai.sol.next.core.plugins.** { *; }
 -keep class ai.sol.next.core.rsi.** { *; }
 -keep class ai.sol.next.core.chat.** { *; }
+-keep class ai.sol.next.core.v2.** { *; }
+-keep class ai.sol.next.core.hyper.** { *; }
+-keep class ai.sol.next.vision.** { *; }
+-keep class ai.sol.next.interaction.** { *; }
+-keep class ai.sol.next.superapp.** { *; }
+-keep class ai.sol.next.bg.SolMultiVirtualScreenPool$** { *; }

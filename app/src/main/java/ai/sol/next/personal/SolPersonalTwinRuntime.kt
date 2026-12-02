@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -16,13 +13,19 @@ import ai.sol.next.core.personal.SolPersonalTwinPort
 import ai.sol.next.core.personal.TwinMessage
 import ai.sol.next.core.personal.TwinState
 import ai.sol.next.core.personal.TwinTaskStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Android Runtime for the Sol Next Personal Assistant (`个人助理`).
@@ -66,32 +69,140 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
         }
 
         override suspend fun delegateBackgroundTask(taskId: String, title: String, goal: String): String {
-            val assignedTurnId = kotlinx.coroutines.CompletableDeferred<String>()
+            val assignedTurnId = AtomicReference<String?>(null)
+            val watcherReady = CompletableDeferred<Unit>()
+            val callbackResult = CompletableDeferred<Pair<String, String?>>()
+            val immediateCallback = AtomicReference<Pair<String, String?>?>(null)
+            val resolvedResult = CompletableDeferred<Pair<TwinTaskStatus, String>>()
             val wasBusy = app.session.liveTurn.value?.active == true
-            app.session.submitIntent(
-                text = goal,
-                laneAlias = "deepseek-flash",
-                speakReply = false,
-                cancelRunning = false,
-                onTurnAssigned = { tid -> assignedTurnId.complete(tid) },
-            )
-            app.appScope.launch {
-                val startedTurnId = assignedTurnId.await()
-                val finished = app.session.liveTurn.first { turn ->
-                    turn != null && turn.id == startedTurnId && !turn.active
-                }
-                if (finished != null) {
-                    val status = if (finished.errorMsg.isNullOrBlank()) {
-                        TwinTaskStatus.COMPLETED
-                    } else {
-                        TwinTaskStatus.FAILED
+
+            // Subscribe to non-conflated `turnOutcomes` BEFORE calling `submitIntent` so fast emissions
+            // cannot be missed, and bridge `conversationalCallback` so full-queue rejections or manual
+            // stops finish cleanly without leaking coroutines.
+            app.appScope.launch(Dispatchers.Default) {
+                val outcomeJob = launch(Dispatchers.Default) {
+                    val out = app.session.turnOutcomes
+                        .onSubscription { watcherReady.complete(Unit) }
+                        .firstOrNull { candidate ->
+                            val tid = assignedTurnId.get()
+                            tid != null && candidate.turnId == tid
+                        }
+                    if (out != null) {
+                        val hasError = !out.error.isNullOrBlank()
+                        val status = if (!hasError && out.verified) {
+                            TwinTaskStatus.COMPLETED
+                        } else {
+                            TwinTaskStatus.FAILED
+                        }
+                        val summary = when {
+                            hasError -> out.error!!.trim()
+                            !out.verified -> {
+                                val detail = out.reply.trim().take(200)
+                                if (detail.isNotBlank()) "未验证完成（需关注）：$detail"
+                                else "任务未通过完成核验，请查看详情或重试"
+                            }
+                            else -> out.reply.take(240).ifBlank { "已完成" }
+                        }
+                        resolvedResult.complete(status to summary)
                     }
-                    val summary = finished.errorMsg ?: finished.streamedReply.take(240).ifBlank { finished.statusHint }
+                }
+                val callbackJob = launch(Dispatchers.Default) {
+                    val (reply, err) = callbackResult.await()
+                    val tid = assignedTurnId.get()
+                    if (tid != null) {
+                        // Give turnOutcomes a short window; also inspect current liveTurn snapshot if already finished.
+                        delay(500L)
+                        if (!resolvedResult.isCompleted) {
+                            val snap = app.session.liveTurn.value
+                            if (snap != null && snap.id == tid && !snap.active) {
+                                resolvedResult.complete(resolveLiveTurnOutcome(snap, reply, err))
+                            }
+                        }
+                    }
+                    if (!resolvedResult.isCompleted) {
+                        // Never report COMPLETED on unassigned/partial V030 paths or queue-full rejections:
+                        // only verified `turnOutcomes` or verified `resolveLiveTurnOutcome` can complete a task.
+                        val summary = when {
+                            !err.isNullOrBlank() -> err.trim()
+                            tid == null -> {
+                                val detail = reply.trim().take(200)
+                                if (detail.isNotBlank()) "任务未被执行中枢受理或未分配回合：$detail"
+                                else "任务队列已满或未分配执行回合，请稍后重试"
+                            }
+                            else -> {
+                                val detail = reply.trim().take(200)
+                                if (detail.isNotBlank()) "未验证完成（需关注）：$detail"
+                                else "任务未通过完成核验，请查看详情或重试"
+                            }
+                        }
+                        resolvedResult.complete(TwinTaskStatus.FAILED to summary)
+                    }
+                }
+                try {
+                    val (status, summary) = withTimeoutOrNull(15L * 60_000L) {
+                        resolvedResult.await()
+                    } ?: run {
+                        // Fallback inspect liveTurn once before declaring timeout
+                        val tid = assignedTurnId.get()
+                        val snap = app.session.liveTurn.value
+                        if (tid != null && snap != null && snap.id == tid && !snap.active) {
+                            resolveLiveTurnOutcome(snap)
+                        } else {
+                            TwinTaskStatus.FAILED to "后台任务等待超时（超过 15 分钟未收到完成回调）"
+                        }
+                    }
                     agent.updateTaskStatus(taskId, status, summary)
                     // Proactively message & notify the user when the delegated task finishes!
                     proactive.onDelegatedTaskFinished(taskId, title, status, summary)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } finally {
+                    outcomeJob.cancel()
+                    callbackJob.cancel()
                 }
             }
+
+            // Guarantee the SharedFlow subscriber is active before submitting intent.
+            withTimeoutOrNull(1_500L) { watcherReady.await() }
+
+            try {
+                app.session.submitIntent(
+                    text = goal,
+                    laneAlias = "deepseek-flash",
+                    speakReply = false,
+                    cancelRunning = false,
+                    onTurnAssigned = { tid ->
+                        assignedTurnId.set(tid)
+                        // Guard against an already-finished liveTurn snapshot in ultra-fast paths
+                        val snap = app.session.liveTurn.value
+                        if (snap != null && snap.id == tid && !snap.active) {
+                            resolvedResult.complete(resolveLiveTurnOutcome(snap))
+                        }
+                    },
+                    conversationalCallback = { reply, err ->
+                        immediateCallback.compareAndSet(null, reply to err)
+                        callbackResult.complete(reply to err)
+                    },
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val errMsg = err.message?.take(120) ?: "提交后台任务失败"
+                immediateCallback.compareAndSet(null, "" to errMsg)
+                callbackResult.complete("" to errMsg)
+                return "派发后台代办「$title」失败：$errMsg"
+            }
+
+            // Detect immediate full-queue rejection or unassigned early return so caller gets an honest error right away.
+            val immediate = immediateCallback.get()
+            if (assignedTurnId.get() == null && immediate != null) {
+                val (reply, err) = immediate
+                val reason = err?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: reply.trim().take(200).takeIf { it.isNotEmpty() }
+                    ?: "任务队列已满或未分配执行回合"
+                return "无法派发后台代办「$title」：$reason"
+            }
+
             val bgMode = when {
                 wasBusy -> "当前已有任务正在执行，已将代办加入顺序队列（绝不打断当前任务），完成后我将主动通知你"
                 app.bgHelper.connected.value && app.settings.backgroundVirtualDisplay.value ->
@@ -102,8 +213,13 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
         }
 
         override suspend fun pushNotification(title: String, body: String, urgent: Boolean): String {
-            val ok = proactive.pushSystemNotification(title = title, body = body, urgent = urgent)
-            return if (ok) "已向手机通知栏推送通知：「$title」" else "已记录提醒（请先允许 Sol Next 的系统通知权限以显示通知栏弹窗）"
+            val result = proactive.pushSystemNotificationDetailed(title = title, body = body, urgent = urgent)
+            return if (result.posted) {
+                "已向手机通知栏推送通知：「$title」"
+            } else {
+                val reason = result.failureReason ?: "系统通知未送达"
+                "已记录提醒，但未弹出系统通知（原因：$reason）"
+            }
         }
 
         override fun onFactSaved(fact: PersonalFact) {
@@ -266,5 +382,32 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
 
     fun clearConversation() {
         agent.clearConversation()
+    }
+
+    private fun resolveLiveTurnOutcome(
+        snap: ai.sol.next.session.SolSessionHub.LiveTurn,
+        callbackReply: String = "",
+        callbackErr: String? = null,
+    ): Pair<TwinTaskStatus, String> {
+        val errMsg = callbackErr?.ifBlank { null } ?: snap.errorMsg?.ifBlank { null }
+        if (errMsg != null) {
+            return TwinTaskStatus.FAILED to errMsg.trim()
+        }
+        val hint = snap.statusHint.trim()
+        val verified = hint.startsWith("已完成") ||
+            hint == "已回复" ||
+            hint == "已创建定时任务" ||
+            hint.startsWith("✓")
+        val detail = callbackReply.trim().ifBlank { snap.streamedReply.trim() }.ifBlank { hint }
+        return if (verified) {
+            TwinTaskStatus.COMPLETED to detail.take(240).ifBlank { "已完成" }
+        } else {
+            val summary = if (detail.isNotBlank()) {
+                "未验证完成（需关注）：${detail.take(200)}"
+            } else {
+                "任务未通过完成核验，请查看详情或重试"
+            }
+            TwinTaskStatus.FAILED to summary
+        }
     }
 }

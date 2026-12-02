@@ -1,23 +1,25 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Android Auto MediaBrowserService)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.auto
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.R
 import ai.sol.next.SolNextApp
 import ai.sol.next.media.OpenMediaItem
 import ai.sol.next.media.OpenMediaState
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.media.MediaDescription
 import android.media.MediaMetadata
 import android.media.browse.MediaBrowser
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.service.media.MediaBrowserService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,13 +82,57 @@ class SolCarMediaBrowserService : MediaBrowserService() {
         clientPackageName: String,
         clientUid: Int,
         rootHints: Bundle?,
-    ): BrowserRoot {
+    ): BrowserRoot? {
+        if (!isTrustedClient(clientPackageName, clientUid)) {
+            return null
+        }
         val extras = Bundle().apply {
             putBoolean(CONTENT_STYLE_SUPPORTED, true)
             putInt(CONTENT_STYLE_BROWSABLE_HINT, CONTENT_STYLE_LIST_ITEM_HINT_VALUE)
             putInt(CONTENT_STYLE_PLAYABLE_HINT, CONTENT_STYLE_LIST_ITEM_HINT_VALUE)
         }
         return BrowserRoot(ROOT_ID, extras)
+    }
+
+    private fun isTrustedClient(clientPackageName: String?, clientUid: Int): Boolean {
+        if (clientUid == Process.myUid()) return true
+        if (clientUid == 0 || clientUid == Process.SYSTEM_UID || clientUid == Process.BLUETOOTH_UID) return true
+
+        val pkg = clientPackageName?.trim().orEmpty()
+        if (pkg.isEmpty()) return false
+
+        // Prevent package-name spoofing: clientUid must actually own clientPackageName.
+        val uidPackages = runCatching { packageManager.getPackagesForUid(clientUid) }.getOrNull()
+        if (uidPackages == null || pkg !in uidPackages) return false
+
+        // Privileged system media controllers (Android Auto, SystemUI, Bluetooth AVRCP, AAOS).
+        val hasMediaControl = runCatching {
+            packageManager.checkPermission(PERM_MEDIA_CONTENT_CONTROL, pkg) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (hasMediaControl) return true
+
+        val appInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(pkg, 0)
+            }
+        }.getOrNull() ?: return false
+
+        val isSystemApp = (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        if (isSystemApp && (pkg in TRUSTED_SYSTEM_AND_CAR_PACKAGES || pkg.startsWith("com.android.car.") || pkg.startsWith("com.google.android.car"))) {
+            return true
+        }
+        if (BuildConfig.DEBUG && pkg in DEBUG_ALLOWED_TEST_PACKAGES) {
+            return true
+        }
+        return false
+    }
+
+    private fun isCurrentControllerTrusted(): Boolean {
+        val info = runCatching { mediaSession?.currentControllerInfo }.getOrNull() ?: return false
+        return isTrustedClient(info.packageName, info.uid)
     }
 
     override fun onLoadChildren(
@@ -287,8 +333,14 @@ class SolCarMediaBrowserService : MediaBrowserService() {
             val app = solApp ?: return
             val id = mediaId?.trim().orEmpty()
             when (id) {
-                "", MEDIA_ID_VOICE_TRIGGER -> triggerHandsFreeVoice(app)
-                MEDIA_ID_DAILY_BRIEF -> triggerDailyBrief(app)
+                "", MEDIA_ID_VOICE_TRIGGER -> {
+                    if (!isCurrentControllerTrusted()) return
+                    triggerHandsFreeVoice(app)
+                }
+                MEDIA_ID_DAILY_BRIEF -> {
+                    if (!isCurrentControllerTrusted()) return
+                    triggerDailyBrief(app)
+                }
                 else -> {
                     val st = app.openMedia.state.value
                     val match = st.audioLibrary.firstOrNull { it.id == id }
@@ -304,6 +356,7 @@ class SolCarMediaBrowserService : MediaBrowserService() {
 
         override fun onPlayFromSearch(query: String?, extras: Bundle?) {
             val app = solApp ?: return
+            if (!isCurrentControllerTrusted()) return
             val q = query?.trim().orEmpty()
             if (q.isEmpty()) {
                 if (!app.openMedia.state.value.isAudioPlaying) {
@@ -314,10 +367,17 @@ class SolCarMediaBrowserService : MediaBrowserService() {
 
             if (isAssistantVoiceQuery(q)) {
                 app.openMedia.pauseAudioIfPlaying()
+                SolCarReplyCache.update(query = q, reply = "正在思考回复…")
                 app.session.converse(
                     text = q,
                     speakReply = true,
                     voiceMode = true,
+                    onToken = { partial ->
+                        if (partial.isNotBlank()) SolCarReplyCache.update(query = q, reply = partial)
+                    },
+                    onFinished = { reply, _ ->
+                        if (reply.isNotBlank()) SolCarReplyCache.update(query = q, reply = reply)
+                    },
                 )
                 return
             }
@@ -351,7 +411,10 @@ class SolCarMediaBrowserService : MediaBrowserService() {
         override fun onCustomAction(action: String, extras: Bundle?) {
             val app = solApp ?: return
             when (action) {
-                ACTION_SOL_VOICE -> triggerHandsFreeVoice(app)
+                ACTION_SOL_VOICE -> {
+                    if (!isCurrentControllerTrusted()) return
+                    triggerHandsFreeVoice(app)
+                }
                 ACTION_CYCLE_REPEAT -> app.openMedia.cycleRepeatMode()
             }
         }
@@ -427,6 +490,35 @@ class SolCarMediaBrowserService : MediaBrowserService() {
             "几点",
             "总结",
             "问一下",
+        )
+
+        private const val PERM_MEDIA_CONTENT_CONTROL = "android.permission.MEDIA_CONTENT_CONTROL"
+
+        private val TRUSTED_SYSTEM_AND_CAR_PACKAGES = setOf(
+            "com.android.systemui",
+            "com.android.bluetooth",
+            "com.google.android.bluetooth",
+            "com.google.android.projection.gearhead",
+            "com.google.android.gms",
+            "com.google.android.googlequicksearchbox",
+            "com.android.car",
+            "com.android.car.media",
+            "com.huawei.hicar",
+            "com.hihonor.hicar",
+            "com.huawei.hms.car",
+            "com.miui.carlink",
+            "com.xiaomi.carwith",
+            "com.oplus.carlink",
+            "com.heytap.carlink",
+            "com.vivo.car.networking",
+            "com.flyme.auto.link",
+            "com.iccoa.carlink",
+        )
+
+        private val DEBUG_ALLOWED_TEST_PACKAGES = setOf(
+            "com.google.android.mediasimulator",
+            "com.google.android.projection.gearhead",
+            "com.example.android.mediacontroller",
         )
 
         private const val SUPPORTED_ACTIONS =

@@ -141,13 +141,38 @@ class SolAuthPermsPersonalHardeningTest {
             assertFalse(emptyGoogle!!.ok)
             assertFalse(auth.isSignedIn)
 
-            // Valid Google OAuth callback exchanges with cloud /oauth
+            // OAuth callback without valid anti-CSRF state MUST be rejected (403)
+            val forgedGoogle = auth.handleOAuthCallbackParams(
+                scheme = "solnext",
+                host = "auth",
+                provider = "google",
+                name = "DevUser",
+                email = "dev@gmail.com",
+                openId = "",
+                state = "forged_state_not_issued",
+                idToken = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.valid_google_id_token",
+            )
+            assertNotNull(forgedGoogle)
+            assertFalse("Forged OAuth state must be rejected", forgedGoogle!!.ok)
+            assertEquals(403, forgedGoogle.statusCode)
+
+            // Valid Google OAuth callback with verified anti-CSRF state + ID Token exchanges with cloud /oauth
+            val issuedState = auth.issueOAuthState()
             server.enqueue(
                 MockResponse().setResponseCode(200).setBody(
                     """{"ok":true,"uid":"u_g_1","display_name":"DevUser","token":"sol_sess_g_123","plan":"free_deepseek"}""",
                 ),
             )
-            val okGoogle = auth.handleOAuthCallbackParams("solnext", "auth", "google", "DevUser", "dev@gmail.com", "")
+            val okGoogle = auth.handleOAuthCallbackParams(
+                scheme = "solnext",
+                host = "auth",
+                provider = "google",
+                name = "DevUser",
+                email = "dev@gmail.com",
+                openId = "",
+                state = issuedState,
+                idToken = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.valid_google_id_token",
+            )
             assertNotNull(okGoogle)
             assertTrue(okGoogle!!.ok)
             assertEquals(SolAccountAuthManager.AuthProvider.GOOGLE, auth.account.value?.provider)

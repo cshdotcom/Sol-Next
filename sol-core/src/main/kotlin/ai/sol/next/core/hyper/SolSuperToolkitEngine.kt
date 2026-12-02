@@ -180,8 +180,8 @@ object SolSuperToolkitEngine {
                 "chinese_num", "rmb_upper", "cn_amount" -> chineseNum(input, arg1)
                 "id_card_check", "id_card", "cn_id" -> idCardCheck(input)
                 "luhn_check", "luhn" -> luhnCheck(input)
-                "color_convert", "color", "wcag" -> colorConvert(input, arg1)
-                "creator_score", "seo_score" -> creatorScore(input, arg1)
+                "color_convert", "color", "wcag" -> colorConvert(input, arg1.ifBlank { arg2 })
+                "creator_score", "seo_score" -> creatorScore(input, arg1.ifBlank { arg2 })
                 "list_ops", "help", "ops" -> listOps()
 
                 else -> "✗ Unknown operation '$op'. Call execute(\"list_ops\", \"\") to inspect all supported capabilities."
@@ -1061,6 +1061,8 @@ object SolSuperToolkitEngine {
         }
     }
 
+    private const val MAX_DIFF_DP_CELLS = 4_000_000L
+
     private enum class DiffOpKind { EQUAL, DELETE, INSERT }
     private data class DiffEdit(val kind: DiffOpKind, val line: String, val oldLineNo: Int, val newLineNo: Int)
 
@@ -1089,7 +1091,11 @@ object SolSuperToolkitEngine {
 
         val m = aMid.size
         val n = bMid.size
-        if (m.toLong() * n.toLong() <= 4_000_000L) {
+        if (m == 0) {
+            for (j in 0 until n) edits.add(DiffEdit(DiffOpKind.INSERT, bMid[j], prefix + 1, prefix + j + 1))
+        } else if (n == 0) {
+            for (i in 0 until m) edits.add(DiffEdit(DiffOpKind.DELETE, aMid[i], prefix + i + 1, prefix + 1))
+        } else if ((m + 1L) * (n + 1L) <= MAX_DIFF_DP_CELLS) {
             val dp = Array(m + 1) { IntArray(n + 1) }
             for (i in m - 1 downTo 0) {
                 for (j in n - 1 downTo 0) {
@@ -1795,19 +1801,61 @@ object SolSuperToolkitEngine {
         }
     }
 
+    private const val MAX_REGEX_PATTERN_LEN = 256
+    private const val MAX_REGEX_INPUT_LEN = 32_768
+    private const val MAX_REGEX_STEP_OPS = 250_000
+
+    /** Rejects classic exponential nested-quantifier ReDoS shapes (e.g. `(a+)+`, `([a-z]*)*`, `(a|aa)+`) upfront. */
+    private val NESTED_QUANTIFIER_REDOS_REGEX = Regex(
+        """\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,\d*\})""",
+    )
+
+    private class RegexStepLimitExceededException : RuntimeException("catastrophic backtracking step limit exceeded")
+
+    private class StepLimitedCharSequence(
+        private val delegate: CharSequence,
+        private val maxOps: Int,
+        private val counter: IntArray = IntArray(1),
+    ) : CharSequence {
+        override val length: Int get() = delegate.length
+        override fun get(index: Int): Char {
+            if (++counter[0] > maxOps) throw RegexStepLimitExceededException()
+            return delegate[index]
+        }
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+            StepLimitedCharSequence(delegate.subSequence(startIndex, endIndex), maxOps, counter)
+        override fun toString(): String = delegate.toString()
+    }
+
     fun regexTest(text: String, pattern: String, flags: String = ""): String {
-        require(pattern.isNotEmpty()) { "Regex pattern (arg1) must not be empty" }
+        val effectivePattern = pattern.ifBlank { flags }
+        val effectiveFlags = if (pattern.isNotBlank()) flags else ""
+        require(effectivePattern.isNotEmpty()) { "Regex pattern (arg1) must not be empty" }
+        require(effectivePattern.length <= MAX_REGEX_PATTERN_LEN) {
+            "Regex pattern too long (${effectivePattern.length} > $MAX_REGEX_PATTERN_LEN)"
+        }
+        require(text.length <= MAX_REGEX_INPUT_LEN) {
+            "Regex input too long (${text.length} > $MAX_REGEX_INPUT_LEN)"
+        }
+        if (NESTED_QUANTIFIER_REDOS_REGEX.containsMatchIn(effectivePattern)) {
+            return "✗ Error in 'regex_test': catastrophic backtracking pattern rejected by ReDoS guard (/$effectivePattern/)"
+        }
         val opts = HashSet<RegexOption>()
-        val f = flags.lowercase(Locale.ROOT)
+        val f = effectiveFlags.lowercase(Locale.ROOT)
         if ('i' in f) opts.add(RegexOption.IGNORE_CASE)
         if ('m' in f) opts.add(RegexOption.MULTILINE)
         if ('s' in f) opts.add(RegexOption.DOT_MATCHES_ALL)
-        val regex = Regex(pattern, opts)
-        val matches = regex.findAll(text).take(50).toList()
-        if (matches.isEmpty()) return "Matches: 0 (no match for /$pattern/$f)"
+        val regex = Regex(effectivePattern, opts)
+        val guardedText = StepLimitedCharSequence(text, MAX_REGEX_STEP_OPS)
+        val matches = try {
+            regex.findAll(guardedText).take(50).toList()
+        } catch (_: RegexStepLimitExceededException) {
+            return "✗ Error in 'regex_test': catastrophic backtracking detected (ReDoS guard aborted after $MAX_REGEX_STEP_OPS steps)"
+        }
+        if (matches.isEmpty()) return "Matches: 0 (no match for /$effectivePattern/$f)"
 
         return buildString {
-            appendLine("Matches: ${matches.size} (pattern: /$pattern/$f)")
+            appendLine("Matches: ${matches.size} (pattern: /$effectivePattern/$f)")
             matches.forEachIndexed { idx, m ->
                 append("#${idx + 1} [${m.range.first}..${m.range.last}] \"${m.value}\"")
                 if (m.groupValues.size > 1) {
@@ -2505,10 +2553,16 @@ object SolSuperToolkitEngine {
         val value: Double
         val from: String
         val to: String
+        val valueWithUnit = Regex("""^\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z\u4e00-\u9fa5°℃℉/%²³]+)\s*$""").matchEntire(input.trim())
         if (fromUnit.isNotBlank() && toUnit.isNotBlank()) {
             value = input.trim().toDoubleOrNull() ?: throw IllegalArgumentException("Invalid numeric value: '$input'")
             from = fromUnit
             to = toUnit
+        } else if (valueWithUnit != null && (fromUnit.isNotBlank() || toUnit.isNotBlank())) {
+            // Handles schema variant where `input = "100 km"` and target unit is passed in `arg1` or `arg2`.
+            value = valueWithUnit.groupValues[1].toDouble()
+            from = valueWithUnit.groupValues[2]
+            to = toUnit.ifBlank { fromUnit }
         } else {
             val m = UNIT_INLINE_RE.matchEntire(input)
                 ?: throw IllegalArgumentException("Provide (value, fromUnit, toUnit) or inline syntax like '100 c to f'")

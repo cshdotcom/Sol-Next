@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.auth
@@ -186,7 +183,7 @@ class SolSubscriptionOAuthManager {
             SubscriptionProviderSpec(
                 id = "chatgpt_plus",
                 name = "ChatGPT Plus / OpenAI 订阅",
-                subtitle = "OpenAI / Codex 订阅账号 OAuth Token 接入",
+                subtitle = "ChatGPT / OpenAI 订阅直连 · OAuth 访问令牌接入",
                 baseUrl = "https://api.openai.com/v1",
                 defaultModel = "gpt-4o-mini",
                 authPortalUrl = "https://platform.openai.com/api-keys",

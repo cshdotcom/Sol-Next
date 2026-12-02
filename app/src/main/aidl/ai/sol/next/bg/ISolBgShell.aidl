@@ -65,4 +65,15 @@ interface ISolBgShell {
     void releaseTouchFrame(int displayId);
     // Post-action evidence for a focused, non-password editor on this display.
     @nullable String readFocusedInputText(int displayId);
+    // Sub-pixel 5-pointer real-time multi-touch frame with monotonic seq guard
+    // (states: 0=DOWN/POINTER_DOWN, 1=MOVE, 2=UP/POINTER_UP, 3=CANCEL).
+    oneway void commitMultiTouchFrame(
+        int displayId,
+        in int[] pointerIds,
+        in float[] xs,
+        in float[] ys,
+        in int[] states,
+        int count,
+        long seq
+    );
 }

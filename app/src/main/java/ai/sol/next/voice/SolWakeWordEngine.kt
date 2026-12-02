@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Zero-ONNX Acoustic VAD + Bluetooth Wake Engine)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 重阳 (Chongyang Zhang) — Sol Next Project (Zero-ONNX Acoustic VAD + Bluetooth Wake Engine)
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -739,10 +736,9 @@ class SolWakeWordController(private val app: SolNextApp) {
                     delay(350L)
                 }
 
-                // Zero-ONNX power-saving standby: when no Cloud BYOK ASR key is configured,
-                // monitor Bluetooth/headset hot-plug cleanly without holding the mic open;
-                // users can wake instantly via Bluetooth headset button / Car voice key / Floating Pet tap!
-                if (!SolCloudAsrEngine.hasCloudAsrConfigured(app)) {
+                // Allow wake-word listening whenever On-Device SenseVoice ONNX is ready (100% offline!)
+                // OR a BYOK Cloud ASR provider is configured.
+                if (!hasWakeAsrBackendReady()) {
                     _state.value = _state.value.copy(
                         wakePhrase = loopCfg.wakePhrase,
                         kwsEngineActive = false,
@@ -782,12 +778,16 @@ class SolWakeWordController(private val app: SolNextApp) {
                         activeMicLabel = activeRoute.activeMicLabel,
                     )
 
+                    // Higher user sensitivity -> LOWER SNR threshold (more sensitive / easier to wake),
+                    // NOT harder to trigger! Range wakeSensitivity [0.10..0.60] maps to SNR [9.7dB .. 5.7dB].
+                    val clampedSens = loopCfg.wakeSensitivity.coerceIn(0.10f, 0.60f)
+                    val wakeSnrDb = (10.5f - clampedSens * 8.0f).coerceIn(5.0f, 11.0f)
                     val acousticVad = SolAcousticVad(
                         sampleRate = SAMPLE_RATE,
                         frameMs = FRAME_MS,
                         silenceHangoverMs = WAKE_HANGOVER_MS,
                         minSpeechMs = 120,
-                        speechSnrDb = 6.0f + loopCfg.wakeSensitivity * 8.0f,
+                        speechSnrDb = wakeSnrDb,
                     )
                     val frameBuf = ShortArray(FRAME_SAMPLES)
                     val boostedBuf = ShortArray(FRAME_SAMPLES)
@@ -807,7 +807,7 @@ class SolWakeWordController(private val app: SolNextApp) {
                             currentCoroutineContext().isActive &&
                             runGeneration.get() == gen &&
                             app.realtimeVoicePrefs.state.value.wakeWordEnabled &&
-                            SolCloudAsrEngine.hasCloudAsrConfigured(app)
+                            hasWakeAsrBackendReady()
                         ) {
                             if (isMicBusyBySol()) break
                             if (micRouteVersion.get() != loopRouteVer) break
@@ -937,6 +937,8 @@ class SolWakeWordController(private val app: SolNextApp) {
                 delay(220L)
             }
         } finally {
+            // Release ~240MB ONNX OrtSession native memory whenever a wake loop stops or restarts.
+            runCatching { cloudAsr.shutdown() }
             if (am != null && deviceCallback != null) {
                 runCatching { am.unregisterAudioDeviceCallback(deviceCallback) }
             }
@@ -949,6 +951,9 @@ class SolWakeWordController(private val app: SolNextApp) {
             }
         }
     }
+
+    private fun hasWakeAsrBackendReady(): Boolean =
+        SolSenseVoiceModelManager.isReady(app) || SolCloudAsrEngine.hasCloudAsrConfigured(app)
 
     private fun triggerWakeSuccess(alias: String, followUpCommand: String) {
         val normalizedFollowUp = SolLiveVoiceEngine.normalizeVoiceUtterance(followUpCommand)

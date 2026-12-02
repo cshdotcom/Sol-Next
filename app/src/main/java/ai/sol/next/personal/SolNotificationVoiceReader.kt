@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -13,10 +10,13 @@ import ai.sol.next.calls.CallPhase
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Process
+import android.os.UserHandle
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.CoroutineScope
@@ -93,14 +93,13 @@ class SolNotificationVoiceReader(
         val readScope = app.settings.notificationReadoutScope.value
         if (!matchesScope(pkg, notif.category, readScope)) return
 
-        val extras = notif.extras ?: Bundle.EMPTY
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
-        val text = (bigText.ifBlank { extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty() })
+        val (title, text) = SolNoticeListenerService.extractNotificationTitleAndText(notif)
         if (containsBlockedKeyword(app.settings.notificationReadoutBlockedKeywords.value, title, text)) {
             return
         }
-        val appLabel = resolveFriendlyAppLabel(app, pkg)
+        val userHandle = runCatching { sbn.user }.getOrNull()
+        val isCloneProfile = isSecondaryOrCloneUser(userHandle)
+        val appLabel = resolveFriendlyAppLabel(app, pkg, userHandle, isCloneProfile)
 
         val spoken = formatSpokenNotice(
             appLabel = appLabel,
@@ -112,8 +111,9 @@ class SolNotificationVoiceReader(
         ) ?: return
 
         val now = System.currentTimeMillis()
-        val senderKey = "$pkg|${title.lowercase()}"
-        val contentSig = "$pkg|$title|${text.take(64)}"
+        val profileTag = userHandle?.hashCode() ?: 0
+        val senderKey = "$profileTag|$pkg|${title.lowercase()}"
+        val contentSig = "$profileTag|$pkg|$title|${text.take(64)}"
         if (!spamDeduplicator.shouldAllow(senderKey = senderKey, contentSig = contentSig, nowMs = now)) {
             return
         }
@@ -547,13 +547,42 @@ class SolNotificationVoiceReader(
             return if (cut >= budget / 2) head.substring(0, cut + 1) else "${head}…"
         }
 
-        private fun resolveFriendlyAppLabel(context: Context, pkg: String): String {
-            FRIENDLY_APP_NAMES[pkg]?.let { return it }
-            return runCatching {
-                val pm = context.packageManager
-                val ai = pm.getApplicationInfo(pkg, 0)
-                pm.getApplicationLabel(ai)?.toString()?.trim().orEmpty()
-            }.getOrDefault("").ifBlank { pkg.substringAfterLast('.') }
+        internal fun isSecondaryOrCloneUser(user: UserHandle?): Boolean =
+            user != null && user != Process.myUserHandle()
+
+        internal fun formatAppLabelForProfile(baseLabel: String, isCloneProfile: Boolean): String {
+            val clean = baseLabel.trim()
+            if (clean.isEmpty()) return if (isCloneProfile) "分身应用" else ""
+            if (!isCloneProfile) return clean
+            return if (clean.contains("分身") || clean.contains("双开")) clean else "${clean}分身"
+        }
+
+        private fun resolveFriendlyAppLabel(
+            context: Context,
+            pkg: String,
+            user: UserHandle? = null,
+            isCloneProfile: Boolean = isSecondaryOrCloneUser(user),
+        ): String {
+            val base = FRIENDLY_APP_NAMES[pkg] ?: run {
+                // Cross-profile LauncherApps lookup handles clone-only apps that User-0 PackageManager cannot query!
+                val fromProfile = if (user != null && isCloneProfile) {
+                    runCatching {
+                        val la = context.getSystemService(LauncherApps::class.java)
+                        val ai = la?.getApplicationInfo(pkg, 0, user)
+                        ai?.loadLabel(context.packageManager)?.toString()?.trim().orEmpty()
+                    }.getOrDefault("")
+                } else {
+                    ""
+                }
+                fromProfile.ifBlank {
+                    runCatching {
+                        val pm = context.packageManager
+                        val ai = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(ai)?.toString()?.trim().orEmpty()
+                    }.getOrDefault("")
+                }.ifBlank { pkg.substringAfterLast('.') }
+            }
+            return formatAppLabelForProfile(base, isCloneProfile)
         }
     }
 }

@@ -758,6 +758,23 @@ private fun ConsoleTabContent(
         return
     }
 
+    // Surface live bridge error / offline diagnostic clearly instead of hiding lastError!
+    state.lastError?.takeIf { it.isNotBlank() }?.let { errText ->
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = SolShapes.Card,
+            color = palette.redSoft,
+            border = BorderStroke(HAIRLINE_BORDER, palette.red.copy(alpha = 0.4f)),
+        ) {
+            Text(
+                text = "⚠ $errText",
+                style = SolType.Caption.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                color = palette.red,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+    }
+
     // Remote Permission Approval Prompt (when awaiting user confirmation)
     state.pendingApproval?.let { apr ->
         PermissionApprovalBanner(
@@ -769,9 +786,10 @@ private fun ConsoleTabContent(
         )
     }
 
-    // Sleek Execution Engine Switcher
+    // Sleek Execution Engine Switcher (honoring live installedClis reported by PC!)
     EngineSelectorRow(
         selectedCli = state.selectedCli,
+        installedClis = state.installedClis,
         palette = palette,
         onSelect = onSelectCli,
     )
@@ -938,9 +956,15 @@ private fun PermissionApprovalBanner(
 @Composable
 private fun EngineSelectorRow(
     selectedCli: DesktopCliKind,
+    installedClis: List<String>,
     palette: OrbitPalette,
     onSelect: (DesktopCliKind) -> Unit,
 ) {
+    val installedSet = remember(installedClis) { installedClis.map { it.lowercase() }.toSet() }
+    val orderedClis = remember(installedSet) {
+        if (installedSet.isEmpty()) DesktopCliKind.entries
+        else DesktopCliKind.entries.sortedByDescending { it.id in installedSet }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -948,8 +972,9 @@ private fun EngineSelectorRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DesktopCliKind.entries.forEach { cli ->
+        orderedClis.forEach { cli ->
             val selected = cli == selectedCli
+            val installed = installedSet.isEmpty() || cli.id in installedSet
             Surface(
                 onClick = { onSelect(cli) },
                 shape = SolShapes.Pill,
@@ -958,9 +983,10 @@ private fun EngineSelectorRow(
                     width = HAIRLINE_BORDER,
                     color = if (selected) palette.blue.copy(alpha = 0.45f) else palette.border,
                 ),
+                modifier = Modifier.alpha(if (installed || selected) 1f else 0.48f),
             ) {
                 Text(
-                    text = nativeEngineLabel(cli),
+                    text = if (installed) nativeEngineLabel(cli) else "${nativeEngineLabel(cli)} (未检出)",
                     style = SolType.Label.copy(
                         fontSize = 12.5.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,

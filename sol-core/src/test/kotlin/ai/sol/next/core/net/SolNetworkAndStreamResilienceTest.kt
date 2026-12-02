@@ -210,15 +210,18 @@ class SolNetworkAndStreamResilienceTest {
                 transientRetryBaseDelayMs = 20L,
             )
             val received = mutableListOf<String>()
+            var threwIo = false
             try {
                 mesh.streamChat(
                     messages = listOf(SolMeshClient.ChatMessage("user", "测试断流不重复")),
                     onToken = { received += it },
                 )
                 fail("Expected IOException on truncated SSE stream")
-            } catch (_: Throwable) {
-                // Expected mid-stream error
+            } catch (t: Throwable) {
+                if (t is AssertionError) throw t
+                threwIo = generateSequence(t) { it.cause }.any { it is java.io.IOException }
             }
+            assertTrue("Truncated SSE stream must fail with IOException cause", threwIo)
             assertEquals("Must not retry primary after token already emitted", 1, primaryHits.get())
             assertEquals("Must not failover to backup after token already emitted", 0, backupHits.get())
             assertEquals(listOf("半截内容"), received)
@@ -249,12 +252,15 @@ class SolNetworkAndStreamResilienceTest {
                 streamReadTimeoutMs = 1_000L,
             )
             val t0 = System.nanoTime()
+            var timedOut = false
             try {
                 mesh.streamChat(messages = listOf(SolMeshClient.ChatMessage("user", "测试超时")))
                 fail("Expected read timeout on stalled socket")
-            } catch (_: Throwable) {
-                // Expected
+            } catch (t: Throwable) {
+                if (t is AssertionError) throw t
+                timedOut = generateSequence(t) { it.cause }.any { it is java.io.IOException }
             }
+            assertTrue("Expected IOException/timeout cause on stalled socket", timedOut)
             val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
             assertTrue("Stalled socket should fail promptly (< 6s), took ${elapsedMs}ms", elapsedMs < 6_000L)
         } finally {

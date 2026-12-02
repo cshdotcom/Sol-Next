@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -121,6 +118,41 @@ object SolPermissionBootstrap {
         }
     }
 
+    /**
+     * Unified workspace-access predicate shared across Compose root (`SolCanvasRoot`) and Activity/Widget/Tile/Voice
+     * entry points: admits signed-in account users, active Trial/Charity quota users, BYOK API key users, AND
+     * user-configured/selected local/LAN model users identically (never counting untouched bundled localhost templates).
+     */
+    fun hasWorkspaceAccess(app: ai.sol.next.SolNextApp): Boolean {
+        if (app.auth.isSignedIn) return true
+        val trialState = runCatching { app.trialGateway.state.value }.getOrNull()
+        if (trialState != null && trialState.signedIn) {
+            val gatewayRem = trialState.remainingYuan.toDoubleOrNull()
+                ?: trialState.totalRemainingYuan.toDoubleOrNull()
+                ?: 0.0
+            val hasGatewayToken = trialState.channelMode == "gateway" &&
+                trialState.sessionToken.isNotBlank() &&
+                !trialState.shadowReviewPending &&
+                gatewayRem > 0.005
+            val hasCharityQuota = trialState.channelMode == "account_charity" && app.hasBuiltInCharityQuotaAvailable()
+            val hasLegacyToken = trialState.channelMode != "gateway" &&
+                trialState.channelMode != "account_charity" &&
+                trialState.sessionToken.isNotBlank()
+            if (hasGatewayToken || hasCharityQuota || hasLegacyToken) return true
+        }
+        if (app.hasConfiguredModelApi()) return true
+        if (app.settings.customModelProfiles.value.any {
+                it.baseUrl.isNotBlank() &&
+                    !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(it.baseUrl) &&
+                    (it.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(it.baseUrl))
+            }
+        ) {
+            return true
+        }
+        if (runCatching { app.ccSwitch.hasActiveConfiguredRoute() }.getOrDefault(false)) return true
+        return false
+    }
+
     /** Single source of truth for external entrypoints (Widget / Tile / Intent voice trigger). */
     fun isStartupGatePassed(context: Context, app: ai.sol.next.SolNextApp): Boolean {
         val audit = audit(context)
@@ -131,7 +163,7 @@ object SolPermissionBootstrap {
         val overlay = audit.specialItems.firstOrNull { it.id == "overlay" }?.granted == true
         val battery = audit.specialItems.firstOrNull { it.id == "battery" }?.granted == true
         return evaluateStartupGate(
-            isSignedIn = app.auth.isSignedIn,
+            isSignedIn = hasWorkspaceAccess(app),
             runtimeStepGranted = runtimeStep,
             accessibilityGranted = a11y,
             overlayGranted = overlay,
@@ -196,6 +228,28 @@ object SolPermissionBootstrap {
         }
         add(Manifest.permission.READ_CONTACTS)
     }
+
+    /**
+     * On-demand runtime permissions for Wireless ADB & LAN/mDNS discovery across Android 10–17:
+     * - Android 13+ (`API 33+`): `POST_NOTIFICATIONS` for zero-switch pairing code input.
+     * - Android 17+ (`API 37+`): `ACCESS_LOCAL_NETWORK` for mDNS/NSD port discovery.
+     */
+    fun wirelessAdbRuntimePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> = buildList {
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (SolAndroid17Compat.requiresLocalNetworkPermission(sdkInt)) {
+            add(SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK)
+        }
+    }
+
+    fun missingWirelessAdbPermissions(context: Context): List<String> =
+        wirelessAdbRuntimePermissions().filter { perm ->
+            ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+        }
+
+    fun hasLocalNetworkPermission(context: Context): Boolean =
+        SolAndroid17Compat.hasLocalNetworkPermission(context)
 
     fun missingRuntimePermissions(context: Context): List<String> =
         allRuntimePermissions().filter { perm ->

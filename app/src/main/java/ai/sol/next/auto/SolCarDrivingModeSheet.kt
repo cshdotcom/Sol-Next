@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Flagship CarPlay Ultra / Tesla HUD Cockpit & Multi-Protocol Projection)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.auto
@@ -22,6 +19,13 @@ import ai.sol.next.voice.SolLiveVoiceEngine
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -128,17 +132,42 @@ fun SolCarDrivingModeSheet(
     val perception by app.personalPerception.livePerception.collectAsState()
     val externalDisplayState by SolCarExternalDisplayProjector.state.collectAsState()
     val webCockpitState by SolCarWebCockpitServer.state.collectAsState()
-
-    // Register DisplayListener for live UI updates; NEVER stop active projections on sheet dismiss!
-    DisposableEffect(context) {
-        val unregister = SolCarExternalDisplayProjector.registerObserver(context)
-        SolCarWebCockpitServer.refreshEndpoints()
-        onDispose { unregister() }
-    }
+    val carReplyCache by SolCarReplyCache.latest.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var probeVersion by remember { mutableIntStateOf(0) }
     var statusTip by remember { mutableStateOf<String?>(null) }
+
+    // Register DisplayListener + ON_RESUME refresh so returning from Notification Listener / Cast settings updates UI live.
+    DisposableEffect(context) {
+        val unregister = SolCarExternalDisplayProjector.registerObserver(context)
+        SolCarWebCockpitServer.refreshEndpoints()
+        var cur: Context? = context
+        var lifecycleOwner: LifecycleOwner? = null
+        while (cur != null) {
+            if (cur is LifecycleOwner) {
+                lifecycleOwner = cur
+                break
+            }
+            cur = (cur as? ContextWrapper)?.baseContext
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                probeVersion++
+                SolCarExternalDisplayProjector.refreshDisplays(context)
+                SolCarWebCockpitServer.refreshEndpoints()
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+            unregister()
+        }
+    }
+
+    val hasNotifListenerPermission = remember(probeVersion, notifReadoutEnabled, context) {
+        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+    }
 
     val inCarUiMode = remember(probeVersion, context) { SolCarProtocolMatrix.isInCarUiMode(context) }
     val audioRoute = remember(probeVersion, context) { SolAudioDeviceDetector.detectOutputRoute(context) }
@@ -236,6 +265,7 @@ fun SolCarDrivingModeSheet(
 
             if (selectedTab == 0) {
                 DrivingDashboardTab(
+                    context = context,
                     app = app,
                     isDark = isDark,
                     palette = palette,
@@ -246,14 +276,17 @@ fun SolCarDrivingModeSheet(
                     mapState = mapState,
                     callState = callState,
                     notifReadoutEnabled = notifReadoutEnabled,
+                    hasNotifListenerPermission = hasNotifListenerPermission,
                     speakerSpeaking = speakerSpeaking,
                     liveTurn = liveTurn,
+                    carReplyCache = carReplyCache,
                     perception = perception,
                     inCarUiMode = inCarUiMode,
                     externalDisplayState = externalDisplayState,
                     webCockpitState = webCockpitState,
                     audioRouteLabel = audioRouteLabel,
                     onStatusTip = { statusTip = it },
+                    onRefreshPermissionState = { probeVersion++ },
                     onSwitchToProjectionTab = {
                         selectedTab = 1
                         SolCarExternalDisplayProjector.refreshDisplays(context)
@@ -333,6 +366,7 @@ fun SolCarDrivingModeSheet(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrivingDashboardTab(
+    context: Context,
     app: SolNextApp,
     isDark: Boolean,
     palette: OrbitPalette,
@@ -343,14 +377,17 @@ private fun DrivingDashboardTab(
     mapState: ai.sol.next.map.OpenMapState,
     callState: ai.sol.next.calls.SolCallRuntimeState,
     notifReadoutEnabled: Boolean,
+    hasNotifListenerPermission: Boolean,
     speakerSpeaking: Boolean,
     liveTurn: ai.sol.next.session.SolSessionHub.LiveTurn?,
+    carReplyCache: CarReplySnapshot,
     perception: ai.sol.next.personal.SolPerceptionSnapshot,
     inCarUiMode: Boolean,
     externalDisplayState: ExternalDisplayState,
     webCockpitState: WebCockpitState,
     audioRouteLabel: String,
     onStatusTip: (String) -> Unit,
+    onRefreshPermissionState: () -> Unit,
     onSwitchToProjectionTab: () -> Unit,
     onDismiss: () -> Unit,
     onOpenVoiceLive: () -> Unit,
@@ -392,11 +429,12 @@ private fun DrivingDashboardTab(
         0.16f
     }
 
-    val latestUserSpeech = voiceState.partialUserText.ifBlank { voiceState.lastUserText }.trim()
-    val latestAiReply = voiceState.liveAiText
-        .ifBlank { liveTurn?.streamedReply.orEmpty() }
-        .replace('\n', ' ')
-        .trim()
+    val latestUserSpeech = remember(voiceState, carReplyCache) {
+        SolCarReplyCache.resolveUserText(voiceState)
+    }
+    val latestAiReply = remember(voiceState, liveTurn, carReplyCache) {
+        SolCarReplyCache.resolveReply(voiceState, liveTurn?.streamedReply)
+    }
 
     val heroTitle = when {
         voiceState.active && voiceState.phase == SolLiveVoiceEngine.VoicePhase.LISTENING -> "正在聆听"
@@ -601,11 +639,20 @@ private fun DrivingDashboardTab(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         app.openMedia.pauseAudioIfPlaying()
+                        if (voiceState.active) app.liveVoice.stop()
                         onStatusTip("正在播报今日简报…")
+                        SolCarReplyCache.update(query = "今日简报", reply = "正在生成并播报今日简报…")
                         app.session.converse(
                             text = "简短播报当前时间、今日安排与一条实用建议（60字内，适合开车听）",
                             speakReply = true,
                             voiceMode = true,
+                            onToken = { partial ->
+                                if (partial.isNotBlank()) SolCarReplyCache.update(query = "今日简报", reply = partial)
+                            },
+                            onFinished = { reply, err ->
+                                val finalMsg = reply.ifBlank { err?.let { "简报生成失败：$it" } ?: "今日简报已完成" }
+                                SolCarReplyCache.update(query = "今日简报", reply = finalMsg)
+                            },
                         )
                     },
                 )
@@ -617,17 +664,38 @@ private fun DrivingDashboardTab(
                     ink = palette.ink,
                     modifier = Modifier.weight(1f),
                     onClick = {
+                        val granted = NotificationManagerCompat.getEnabledListenerPackages(context)
+                            .contains(context.packageName)
                         val notices = perception.recentNotifications
-                        if (notices.isEmpty()) {
-                            app.voiceSpeaker.speak("当前暂无新的未读通知，请安心驾驶。", force = true)
+                        if (!granted && notices.isEmpty()) {
+                            onStatusTip("请先在系统「通知使用权」中授权 Sol Next 才能读取未读通知")
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        } else if (notices.isEmpty()) {
+                            val msg = "当前暂无新的未读通知，请安心驾驶。"
+                            SolCarReplyCache.update(query = "播报通知", reply = msg)
+                            app.voiceSpeaker.speak(msg, force = true)
                             onStatusTip("当前暂无新的未读通知")
                         } else {
                             app.openMedia.pauseAudioIfPlaying()
+                            if (voiceState.active) app.liveVoice.stop()
                             onStatusTip("正在语音总结最新通知…")
+                            SolCarReplyCache.update(query = "播报通知", reply = "正在语音总结最新通知…")
                             app.session.converse(
                                 text = "请用60字内自然口语总结以下通知并隐藏验证码：${notices.take(5).joinToString("；")}",
                                 speakReply = true,
                                 voiceMode = true,
+                                onToken = { partial ->
+                                    if (partial.isNotBlank()) SolCarReplyCache.update(query = "播报通知", reply = partial)
+                                },
+                                onFinished = { reply, err ->
+                                    val finalMsg = reply.ifBlank { err?.let { "通知总结失败：$it" } ?: "通知已播报完成" }
+                                    SolCarReplyCache.update(query = "播报通知", reply = finalMsg)
+                                },
                             )
                         }
                     },
@@ -707,23 +775,41 @@ private fun DrivingDashboardTab(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val effectiveNotifActive = notifReadoutEnabled && hasNotifListenerPermission
         CarQuickActionTile(
             icon = CarIconKind.SHIELD_VOICE,
             title = "安全播报",
-            subtitle = if (notifReadoutEnabled) "已开启 · 自动遮码" else "已关闭 · 轻点开启",
-            accent = palette.green,
-            highlighted = notifReadoutEnabled,
+            subtitle = when {
+                effectiveNotifActive -> "已开启 · 自动遮码"
+                notifReadoutEnabled && !hasNotifListenerPermission -> "需通知使用权 · 轻点去开启"
+                else -> "已关闭 · 轻点开启"
+            },
+            accent = if (effectiveNotifActive) palette.green else palette.amber,
+            highlighted = effectiveNotifActive,
             cardBg = cardBg,
             cardBorder = cardBorder,
             palette = palette,
             modifier = Modifier.weight(1f),
             onClick = {
-                val next = !notifReadoutEnabled
-                app.settings.setNotificationVoiceReadout(next)
-                if (next) {
-                    onStatusTip("已开启安全语音播报（验证码自动遮蔽）")
-                    app.voiceSpeaker.speak("已开启安全通知语音播报，验证码将自动隐藏。", force = true)
+                val grantedNow = NotificationManagerCompat.getEnabledListenerPackages(context)
+                    .contains(context.packageName)
+                onRefreshPermissionState()
+                if (!effectiveNotifActive) {
+                    if (!grantedNow) {
+                        onStatusTip("请先在系统「通知使用权」中授予 Sol Next 权限，授权后即可自动安全播报")
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    } else {
+                        app.settings.setNotificationVoiceReadout(true)
+                        onStatusTip("已开启安全语音播报（验证码自动遮蔽）")
+                        app.voiceSpeaker.speak("已开启安全通知语音播报，验证码将自动隐藏。", force = true)
+                    }
                 } else {
+                    app.settings.setNotificationVoiceReadout(false)
                     app.notificationReader.stop()
                     onStatusTip("已关闭安全语音播报")
                 }
@@ -1115,25 +1201,25 @@ private fun MultiProtocolProjectionTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "配对 PIN",
+                            text = "6 位安全配对码",
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink3,
                         )
                         Text(
                             text = webCockpitState.pin.toCharArray().joinToString(" "),
                             style = SolType.Display.copy(
-                                fontSize = 30.sp,
+                                fontSize = 22.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontFeatureSettings = "tnum",
-                                letterSpacing = 2.sp,
+                                letterSpacing = 1.5.sp,
                             ),
                             color = palette.green,
                             maxLines = 1,
                         )
                         Text(
-                            text = webCockpitState.primaryUrl.ifBlank { "等待热点或 USB 共享网络…" },
+                            text = webCockpitState.primaryUrl.ifBlank { "未检测到局域网/热点 IP · 请开启手机热点或连同一 Wi-Fi 后点下方「重新探测」" },
                             style = SolType.Caption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                            color = palette.ink,
+                            color = if (webCockpitState.primaryUrl.isNotBlank()) palette.ink else palette.amber,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )

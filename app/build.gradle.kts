@@ -9,7 +9,7 @@ val solKeystorePath: String? = providers.gradleProperty("solKeystore")
     .orElse(providers.environmentVariable("SOL_KEYSTORE"))
     .orNull?.trim()?.takeIf { it.isNotEmpty() }
 val solPublicEdition: Boolean = providers.gradleProperty("solPublicEdition")
-    .orElse("true").get().trim().equals("true", ignoreCase = true)
+    .orElse("false").get().trim().equals("true", ignoreCase = true)
 
 android {
     namespace = "ai.sol.next"
@@ -17,11 +17,11 @@ android {
     ndkVersion = "29.0.13846066"
 
     defaultConfig {
-        applicationId = if (solPublicEdition) "ai.sol.next" else "com.wangzan101.mika.dev"
+        applicationId = if (solPublicEdition) "ai.sol.next" else "ai.sol.next.dev"
         minSdk = 29
         targetSdk = 36
-        versionCode = 21
-        versionName = "0.2.0"
+        versionCode = 1005
+        versionName = "0.3.0"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -187,8 +187,15 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.text.recognition.chinese)
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+    // Full bundled On-Device Neural Visual Cortex for Pure-Text LLMs (zero Play Services download, 100% offline):
+    implementation("com.google.mlkit:image-labeling:17.0.9")
+    implementation("com.google.mlkit:object-detection:17.0.2")
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("androidx.car.app:app:1.7.0")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

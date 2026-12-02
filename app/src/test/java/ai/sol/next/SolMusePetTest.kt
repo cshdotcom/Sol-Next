@@ -220,7 +220,9 @@ class SolMusePetTest {
         val prefs = InMemorySharedPreferences()
         val store = SolStarPetStore(prefs)
 
-        // Default safety guardrail requires human approval for external actions
+        // Default payment-only policy does not nag on non-payment external actions; opting in enforces approval
+        assertFalse(store.state.value.permissions.requireApprovalForExternalActions)
+        store.updatePermissions { it.copy(requireApprovalForExternalActions = true) }
         assertTrue(store.state.value.permissions.requireApprovalForExternalActions)
 
         val extGoal = store.addPresetGoal("meeting_archive")
@@ -274,7 +276,7 @@ class SolMusePetTest {
         assertFalse(defaults.allowCalendarContext)
         assertFalse(defaults.allowFileWorkspace)
         assertFalse(defaults.allowScreenAwareness)
-        assertTrue(defaults.requireApprovalForExternalActions)
+        assertFalse(defaults.requireApprovalForExternalActions)
 
         // Disabling background tasks blocks triggerGoalRun cleanly
         val goal = store.addGoal("静默日报汇总", PetGoalCategory.WORK)

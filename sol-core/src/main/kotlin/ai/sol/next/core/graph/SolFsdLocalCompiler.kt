@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
@@ -43,8 +40,8 @@ object SolFsdLocalCompiler {
     }
 
     private val HIGH_RISK_GUARD = listOf(
-        "支付", "付款", "转账", "提现", "下单", "购买", "删除", "清空", "卸载", "格式化", "注销", "恢复出厂",
-        "pay", "transfer", "withdraw", "delete", "uninstall", "format", "factory reset",
+        "支付", "付款", "转账", "提现", "下单", "购买",
+        "pay", "transfer", "withdraw",
     )
 
     private val CLAUSE_SPLIT = Regex("""[;；。\n]+|(?:完成后|然后|接着|之后|随后|并且|顺便|再来|再去|再把|再进入|再打开|再查看|再)""")

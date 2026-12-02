@@ -45,13 +45,14 @@ class SolRoutineAndMemoryTest {
         assertFalse(SolRoutineScheduler.isMissed(activeGoal, nowMs = 1_000_000L + 12L * 3_600_000L))
         assertTrue(SolRoutineScheduler.isMissed(activeGoal, nowMs = 1_000_000L + 36L * 3_600_000L))
 
-        // Rejects high-risk destructive / financial prompts at creation
+        // Payment-only confirmation policy: rejects autonomous financial/payment prompts at creation,
+        // while non-payment routines are allowed to execute directly without nagging.
         val blockedPrompts = listOf(
             "每天早上8点帮我自动支付水电费",
             "定时帮我转账1000元给张三",
-            "每天晚上删除所有相册照片",
-            "帮我卸载微信",
-            "定时格式化手机存储",
+            "每天定时给我充100元话费并立即付款",
+            "定时提现余额到银行卡",
+            "每天自动下单购买咖啡并结账",
         )
         for (bad in blockedPrompts) {
             val res = store.upsert(

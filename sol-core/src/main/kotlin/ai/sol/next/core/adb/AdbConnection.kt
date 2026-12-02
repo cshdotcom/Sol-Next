@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.adb
@@ -248,6 +245,16 @@ class AdbConnection private constructor(
             }
             try {
                 return handshake(plain, target, tls, identity, timeoutMs)
+            } catch (e: AdbConnectionException) {
+                runCatching { plain.close() }
+                throw e
+            } catch (e: IOException) {
+                runCatching { plain.close() }
+                throw AdbConnectionException(
+                    AdbConnectionException.Reason.PROTOCOL,
+                    "ADB handshake I/O error on $host:$port: ${e.message ?: e.javaClass.simpleName}",
+                    e,
+                )
             } catch (e: Throwable) {
                 runCatching { plain.close() }
                 throw e
@@ -280,6 +287,16 @@ class AdbConnection private constructor(
             }
             try {
                 return legacyAuthHandshake(plain, identity, timeoutMs, userPromptTimeoutMs)
+            } catch (e: AdbConnectionException) {
+                runCatching { plain.close() }
+                throw e
+            } catch (e: IOException) {
+                runCatching { plain.close() }
+                throw AdbConnectionException(
+                    AdbConnectionException.Reason.PROTOCOL,
+                    "ADB legacy handshake I/O error on $host:$port: ${e.message ?: e.javaClass.simpleName}",
+                    e,
+                )
             } catch (e: Throwable) {
                 runCatching { plain.close() }
                 throw e

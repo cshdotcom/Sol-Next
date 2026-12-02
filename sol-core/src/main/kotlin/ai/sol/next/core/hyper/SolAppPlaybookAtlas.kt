@@ -585,6 +585,13 @@ object SolAppPlaybookAtlas {
         "ru.ozon.app.android" to "Ozon",
     )
 
+    private val allPlaybooks: List<AppPlaybook> = PLAYBOOKS + SolExtendedAppAtlas.EXTENDED_PLAYBOOKS
+
+    private val mergedExactPackageNames: Map<String, String> = buildMap {
+        putAll(SolExtendedAppAtlas.EXTENDED_EXACT_PACKAGE_NAMES)
+        putAll(exactPackageNames)
+    }
+
     // Pre-indexed package -> AppPlaybook + pre-lowercased aliases for zero-allocation O(1) resolution
     private data class IndexedPlaybook(
         val pb: AppPlaybook,
@@ -592,14 +599,16 @@ object SolAppPlaybookAtlas {
         val lowerAliases: List<Pair<String, Boolean>>, // (alias, isAsciiAlphaNum)
     )
 
-    private val indexedPlaybooks: List<IndexedPlaybook> = PLAYBOOKS.map { pb ->
+    private val indexedPlaybooks: List<IndexedPlaybook> = allPlaybooks.map { pb ->
         IndexedPlaybook(
             pb = pb,
             lowerPkgs = pb.packageHints.map { it.lowercase() },
             lowerAliases = pb.aliases.mapNotNull { raw ->
                 val a = raw.trim().lowercase()
                 // Skip overly generic standalone aliases that collide with everyday Chinese sentences
-                if (a.isEmpty() || a in setOf("理想", "得到", "58")) return@mapNotNull null
+                if (a.isEmpty() || a in setOf("理想", "得到", "58", "设置", "相机", "相册", "时钟", "日历", "点点", "毒app")) {
+                    return@mapNotNull null
+                }
                 val isAscii = a.all { it.code < 128 }
                 a to isAscii
             },
@@ -609,7 +618,7 @@ object SolAppPlaybookAtlas {
     private val byPackage: Map<String, AppPlaybook> = buildMap {
         for (ip in indexedPlaybooks) {
             for (pkg in ip.lowerPkgs) {
-                put(pkg, ip.pb)
+                putIfAbsent(pkg, ip.pb)
             }
         }
     }
@@ -621,8 +630,8 @@ object SolAppPlaybookAtlas {
     private val FALLBACK_GOV_UTIL = Regex("""(?:挂号|问诊|医院|医保|违章|政务|快递单号)""")
     private val FALLBACK_CAREER_AUTO = Regex("""(?:简历|面试|租房|买房|看房|试驾|买车)""")
 
-    /** Total number of individually modeled mainstream apps (counted cleanly including grouped families). */
-    val totalCoveredAppsCount: Int = PLAYBOOKS.sumOf { pb ->
+    /** Total number of individually modeled mainstream apps (460+ core + extended apps). */
+    val totalCoveredAppsCount: Int = allPlaybooks.sumOf { pb ->
         pb.appName.split('/').size.coerceAtLeast(1)
     }
 
@@ -630,11 +639,15 @@ object SolAppPlaybookAtlas {
     fun resolveAppName(packageName: String): String? {
         val lower = packageName.trim().lowercase()
         if (lower.isEmpty()) return null
-        exactPackageNames[lower]?.let { return it }
+        mergedExactPackageNames[lower]?.let { return it }
         byPackage[lower]?.let { return it.appName.substringBefore('/').trim() }
         return indexedPlaybooks.firstOrNull { ip -> ip.lowerPkgs.any { lower.contains(it) } }
             ?.pb?.appName?.substringBefore('/')?.trim()
     }
+
+    /** Resolves a verified 1-step Android deep-link URI for direct in-app search (~300ms). */
+    fun resolveDirectSearchUri(appNameOrPkg: String, query: String): String? =
+        SolExtendedAppAtlas.resolveDirectSearchUri(appNameOrPkg, query)
 
     private fun containsWithAsciiBoundary(haystack: String, needle: String): Boolean {
         var from = 0

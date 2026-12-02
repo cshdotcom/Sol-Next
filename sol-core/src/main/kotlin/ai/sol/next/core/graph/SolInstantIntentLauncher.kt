@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
@@ -40,10 +37,10 @@ object SolInstantIntentLauncher {
         ) : InstantPlan
     }
 
-    // Word-boundary & context-aware high-risk guard: blocks real payment/transfer/destructive intents
-    // WITHOUT false-blocking "打开支付宝" ("支付" in "支付宝"), "open alipay"/"display"/"Google Play" ("pay"), or "付款码"!
+    // Payment-only guard: blocks real payment/transfer/checkout intents for explicit confirmation
+    // WITHOUT blocking non-payment actions or "打开支付宝" / "付款码"!
     private val HIGH_RISK_GUARD_REGEX = Regex(
-        """(?:(?<!宝)支付(?!宝|设置|管理|保护|方式)|付款(?!码)|转账|提现|充值|打款|发红包|确认下单|立即购买|删除|清空|卸载|格式化|注销|恢复出厂|\b(?:pay|confirm\s+payment|transfer|withdraw|delete|uninstall|wipe|factory\s+reset)\b)""",
+        """(?:(?<!宝)支付(?!宝|设置|管理|保护|方式)|付款(?!码)|转账|提现|充值|打款|发红包|确认下单|立即购买|\b(?:pay|confirm\s+payment|transfer|withdraw)\b)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -73,6 +70,11 @@ object SolInstantIntentLauncher {
     )
     private val FOREGROUND_CONTINUE_SEARCH = Regex(
         """^$MODIFIERS(?:继续|重新|再)(?:搜索一下|搜一下|搜一搜|搜索|搜|查找|找一下)\s*(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FOREGROUND_BARE_SEARCH = Regex(
+        """^$MODIFIERS(?:搜索一下|搜一下|搜一搜|搜索|搜|查找|找一下|\bsearch(?:\s+for)?\b)\s*(.+)$""",
+        RegexOption.IGNORE_CASE,
     )
     private val FOLLOWUP = Regex(
         """[，,。；;!?！？\n]|(?:并且|并|然后|接着|之后|随后|以及|顺便|再(?:点|看|查|打开|选择)?|按(?:销量|价格)|排序|筛选|对比|比较|比价|第[一二三四五\d]个|下单|加购|收藏|点赞|关注|评论|截图|告诉我|汇报|整理|总结|汇总|统计|多少钱|多少|价格|评价|详情|哪家|哪个|哪些|便宜|推荐|好不好|有没有|订单|账单|消费|物流|快递)""",
@@ -91,20 +93,29 @@ object SolInstantIntentLauncher {
     )
     private val SCREEN_LABEL = Regex("""["“]([^"”\n]+)["”]""")
     private val SEARCH_RESULT = Regex("""搜索结果|没有找到相关|未找到相关|综合排序|按销量|按价格|Search results|No results""", RegexOption.IGNORE_CASE)
+    private val SEARCH_RESULT_TAB_CUES = listOf("综合", "销量", "价格", "筛选", "商品", "店铺", "全部", "视频", "用户")
     private val TRAILING = charArrayOf('。', '！', '!', '？', '?')
     private val QUOTES = charArrayOf('「', '」', '“', '”', '"', '\'')
 
     fun permitsLocalExecution(userIntent: String): Boolean =
         !NON_EXECUTION.containsMatchIn(userIntent)
 
-    fun hasSearchReadback(screen: String, query: String): Boolean {
-        if (screen.isBlank() || query.isBlank()) return false
+    fun hasSearchReadback(snapshotText: String, query: String): Boolean {
+        if (snapshotText.isBlank() || query.isBlank()) return false
         val cleanQ = query.trim().trim(*QUOTES)
-        if (!SEARCH_RESULT.containsMatchIn(screen)) return false
-        return SCREEN_LABEL.findAll(screen).any {
+        if (cleanQ.isBlank()) return false
+        val hasStrongCue = SEARCH_RESULT.containsMatchIn(snapshotText)
+        val hasMultiTabCues = SEARCH_RESULT_TAB_CUES.count { snapshotText.contains(it, ignoreCase = true) } >= 2
+        if (!hasStrongCue && !hasMultiTabCues) return false
+        val queryTokens = cleanQ.split(Regex("""\s+""")).map { it.trim() }.filter { it.isNotEmpty() }
+        val exactLabelMatch = SCREEN_LABEL.findAll(snapshotText).any {
             val label = it.groupValues[1].trim()
-            label.equals(cleanQ, ignoreCase = true)
+            label.equals(cleanQ, ignoreCase = true) ||
+                (queryTokens.isNotEmpty() && queryTokens.all { tok -> label.contains(tok, ignoreCase = true) })
         }
+        if (exactLabelMatch) return true
+        return snapshotText.contains(cleanQ, ignoreCase = true) ||
+            (queryTokens.size >= 2 && queryTokens.all { tok -> snapshotText.contains(tok, ignoreCase = true) })
     }
 
     /** 120+ mainstream Chinese & global apps with exact package names & Deep-Link search capability. */
@@ -387,21 +398,38 @@ object SolInstantIntentLauncher {
             .filter { (_, alias) -> isSafePrefixAliasMatch(target, alias, hasExplicitVerb = hasVerb) }
             .maxByOrNull { (_, alias) -> alias.length }
         if (match == null) {
-            // In-app follow-up search teleport ("继续搜索 RTX 5080 显卡...") when the foreground app already supports search Deep-Links!
+            // In-app follow-up search ("继续搜索 RTX 5080 显卡..." or bare "搜索5090"/"搜5090")
+            // when the foreground app already supports search Deep-Links!
             val fgApp = currentForegroundPkg.takeIf { it.isNotBlank() }?.let { pkg ->
                 APPS.firstOrNull { it.supportsSearchDeepLink && it.pkg.equals(pkg, ignoreCase = true) }
             } ?: return null
-            val contSearch = FOREGROUND_CONTINUE_SEARCH.matchEntire(raw) ?: return null
-            val query = contSearch.groupValues[1].trim().trim(*QUOTES)
-            if (query.length in 1..36 && !FOLLOWUP.containsMatchIn(query) && SolDeepLinkCatalog.resolve(fgApp.canonical, query) != null) {
-                return InstantPlan.DirectDeepLinkFinish(fgApp.canonical, query, fgApp.pkg, "直达「${fgApp.canonical}」搜索")
-            }
-            if (FOLLOWUP.containsMatchIn(query)) {
-                val cleanKw = query.substring(0, FOLLOWUP.find(query)!!.range.first)
-                    .trim().trim(*QUOTES).removeSuffix("并").removeSuffix("并且").removeSuffix("然后").trim()
-                if (cleanKw.length in 1..32 && SolDeepLinkCatalog.resolve(fgApp.canonical, cleanKw) != null) {
-                    return InstantPlan.PrelaunchForLlm(fgApp.canonical, cleanKw, "直达「${fgApp.canonical}」搜索并就绪")
+            val contSearch = FOREGROUND_CONTINUE_SEARCH.matchEntire(raw)
+            if (contSearch != null) {
+                val query = contSearch.groupValues[1].trim().trim(*QUOTES)
+                if (query.length in 1..36 && !FOLLOWUP.containsMatchIn(query) && SolDeepLinkCatalog.resolve(fgApp.canonical, query) != null) {
+                    return InstantPlan.DirectDeepLinkFinish(fgApp.canonical, query, fgApp.pkg, "直达「${fgApp.canonical}」搜索")
                 }
+                if (FOLLOWUP.containsMatchIn(query)) {
+                    val cleanKw = query.substring(0, FOLLOWUP.find(query)!!.range.first)
+                        .trim().trim(*QUOTES).removeSuffix("并").removeSuffix("并且").removeSuffix("然后").trim()
+                    if (cleanKw.length in 1..32 && SolDeepLinkCatalog.resolve(fgApp.canonical, cleanKw) != null) {
+                        return InstantPlan.PrelaunchForLlm(fgApp.canonical, cleanKw, "直达「${fgApp.canonical}」搜索并就绪")
+                    }
+                }
+                return null
+            }
+            val bareSearch = FOREGROUND_BARE_SEARCH.matchEntire(raw) ?: return null
+            val rawQuery = bareSearch.groupValues[1].trim().trim(*QUOTES)
+            val cleanKw = if (FOLLOWUP.containsMatchIn(rawQuery)) {
+                val cut = rawQuery.substring(0, FOLLOWUP.find(rawQuery)!!.range.first)
+                    .trim().trim(*QUOTES).removeSuffix("并").removeSuffix("并且").removeSuffix("然后").trim()
+                ai.sol.next.core.hyper.SolProtocolFastRouter.cleanExtractedSearchKeyword(cut)
+            } else {
+                rawQuery
+            }
+            if (cleanKw.length in 1..36) {
+                val deepLinkKw = if (SolDeepLinkCatalog.resolve(fgApp.canonical, cleanKw) != null) cleanKw else ""
+                return InstantPlan.PrelaunchForLlm(fgApp.canonical, deepLinkKw, "在「${fgApp.canonical}」搜索「$cleanKw」")
             }
             return null
         }

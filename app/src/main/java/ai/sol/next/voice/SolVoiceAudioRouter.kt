@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -43,6 +40,7 @@ class SolVoiceAudioRouter(
 
     private var focusRequest: AudioFocusRequest? = null
     private var communicationEngaged = false
+    private var communicationDeviceTouched = false
     private var scoStarted = false
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousSpeakerphone = false
@@ -131,7 +129,10 @@ class SolVoiceAudioRouter(
             val target = headset ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
             if (target != null) {
                 val ok = runCatching { mgr.setCommunicationDevice(target) }.getOrDefault(false)
-                if (ok) return if (headset != null) "headset:${target.type}" else "speaker"
+                if (ok) {
+                    communicationDeviceTouched = true
+                    return if (headset != null) "headset:${target.type}" else "speaker"
+                }
             }
             // Fallback check for A2DP-only Bluetooth headsets not listed in communicationDevices.
             val outputs = runCatching { mgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
@@ -170,18 +171,40 @@ class SolVoiceAudioRouter(
         return if (hasOtherHeadset) "headset_legacy" else "speaker_legacy"
     }
 
-    /** Explicitly toggles loudspeaker vs earpiece/headset routing during live voice conversation. */
+    /** Explicitly toggles loudspeaker vs earpiece/headset routing during live voice conversation across all tiers (1–4). */
     fun setSpeakerphone(enabled: Boolean): Boolean = synchronized(lock) {
         val mgr = am ?: return false
         return runCatching {
+            // Engage communication mode on Tier 2/3/4 too so earpiece/speaker/SCO routing takes effect
+            // AND always mark communicationEngaged = true so release() restores mode, SCO, and clearCommunicationDevice().
+            if (!communicationEngaged) {
+                previousMode = runCatching { mgr.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+                @Suppress("DEPRECATION")
+                previousSpeakerphone = runCatching { mgr.isSpeakerphoneOn }.getOrDefault(false)
+                if (previousMode != AudioManager.MODE_IN_CALL) {
+                    runCatching { mgr.mode = AudioManager.MODE_IN_COMMUNICATION }
+                }
+                communicationEngaged = true
+                registerDeviceCallbackLocked(mgr)
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val devices = mgr.availableCommunicationDevices
+                val devices = runCatching { mgr.availableCommunicationDevices }.getOrDefault(emptyList())
                 val target = if (enabled) {
                     devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 } else {
                     pickPreferredHeadset(devices) ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 }
                 if (target != null && mgr.setCommunicationDevice(target)) {
+                    communicationDeviceTouched = true
+                    if (enabled && scoStarted) {
+                        @Suppress("DEPRECATION")
+                        runCatching {
+                            mgr.isBluetoothScoOn = false
+                            mgr.stopBluetoothSco()
+                        }
+                        scoStarted = false
+                    }
                     return@runCatching true
                 }
             }
@@ -237,18 +260,21 @@ class SolVoiceAudioRouter(
             runCatching { mgr.unregisterAudioDeviceCallback(cb) }
             deviceCallback = null
         }
+        // Always clear communication device on Android 12+ and stop Bluetooth SCO unconditionally
+        // so routing can never leak across tiers or across the process.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { mgr.clearCommunicationDevice() }
+        }
+        communicationDeviceTouched = false
+        @Suppress("DEPRECATION")
+        if (scoStarted) {
+            runCatching {
+                mgr.isBluetoothScoOn = false
+                mgr.stopBluetoothSco()
+            }
+            scoStarted = false
+        }
         if (communicationEngaged) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                runCatching { mgr.clearCommunicationDevice() }
-            }
-            @Suppress("DEPRECATION")
-            if (scoStarted) {
-                runCatching {
-                    mgr.isBluetoothScoOn = false
-                    mgr.stopBluetoothSco()
-                }
-                scoStarted = false
-            }
             @Suppress("DEPRECATION")
             runCatching { mgr.isSpeakerphoneOn = previousSpeakerphone }
             if (previousVoiceVolume >= 0) {

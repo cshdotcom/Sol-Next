@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.chat
@@ -63,6 +60,10 @@ class SolTaskReportStore(private val storeFile: File) {
     )
 
     private val lock = Any()
+    private val ioLock = Any()
+    private var writeSeq = 0L
+    @Volatile
+    private var persistedSeq = 0L
     private val _reports = MutableStateFlow<List<TaskReportRecord>>(emptyList())
     val reports: StateFlow<List<TaskReportRecord>> = _reports.asStateFlow()
 
@@ -96,7 +97,7 @@ class SolTaskReportStore(private val storeFile: File) {
             .takeLast(24)
         val excerpt = buildExcerpt(cleanReport)
 
-        return synchronized(lock) {
+        val (record, pendingWrite) = synchronized(lock) {
             val cur = _reports.value
             val existingIdx = cur.indexOfFirst { it.id == cleanId }
             val roundIndex = if (existingIdx >= 0) {
@@ -107,7 +108,7 @@ class SolTaskReportStore(private val storeFile: File) {
                     .maxOfOrNull { it.roundIndex } ?: 0
                 maxRound + 1
             }
-            val record = TaskReportRecord(
+            val rec = TaskReportRecord(
                 id = cleanId,
                 threadId = cleanThread,
                 roundIndex = roundIndex,
@@ -123,14 +124,15 @@ class SolTaskReportStore(private val storeFile: File) {
                 updatedAtMs = if (existingIdx >= 0) System.currentTimeMillis() else createdAtMs,
             )
             val next = if (existingIdx >= 0) {
-                cur.toMutableList().apply { this[existingIdx] = record }
+                cur.toMutableList().apply { this[existingIdx] = rec }
             } else {
-                (cur + record).sortedByDescending { it.createdAtMs }.take(MAX_ARCHIVED_REPORTS)
+                (cur + rec).sortedByDescending { it.createdAtMs }.take(MAX_ARCHIVED_REPORTS)
             }
             _reports.value = next.sortedByDescending { it.createdAtMs }
-            saveLocked()
-            record
+            rec to snapshotLocked()
         }
+        writeSnapshotToDisk(pendingWrite.first, pendingWrite.second)
+        return record
     }
 
     /**
@@ -139,7 +141,7 @@ class SolTaskReportStore(private val storeFile: File) {
      */
     fun backfillFromConversations(threads: List<SolConversationStore.ConversationThread>): Int {
         var added = 0
-        synchronized(lock) {
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
             val existingIds = _reports.value.mapTo(HashSet()) { it.id }
             val nextList = _reports.value.toMutableList()
             for (th in threads) {
@@ -180,9 +182,12 @@ class SolTaskReportStore(private val storeFile: File) {
                 _reports.value = nextList
                     .sortedByDescending { it.createdAtMs }
                     .take(MAX_ARCHIVED_REPORTS)
-                saveLocked()
+                snapshotLocked()
+            } else {
+                null
             }
         }
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
         return added
     }
 
@@ -213,7 +218,7 @@ class SolTaskReportStore(private val storeFile: File) {
         val cleanId = id.trim()
         val cleanBody = newReportText.trim()
         if (cleanId.isEmpty() || cleanBody.isEmpty()) return null
-        return synchronized(lock) {
+        val pair: Pair<TaskReportRecord, Pair<Long, ByteArray>>? = synchronized(lock) {
             val cur = _reports.value
             val idx = cur.indexOfFirst { it.id == cleanId }
             if (idx < 0) return@synchronized null
@@ -227,39 +232,57 @@ class SolTaskReportStore(private val storeFile: File) {
             )
             val next = cur.toMutableList().apply { this[idx] = updated }
             _reports.value = next
-            saveLocked()
-            updated
+            updated to snapshotLocked()
         }
+        if (pair == null) return null
+        writeSnapshotToDisk(pair.second.first, pair.second.second)
+        return pair.first
     }
 
-    fun deleteById(id: String): Boolean = synchronized(lock) {
-        val next = _reports.value.filterNot { it.id == id }
-        val removed = next.size != _reports.value.size
-        if (removed) {
-            _reports.value = next
-            saveLocked()
+    fun deleteById(id: String): Boolean {
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
+            val next = _reports.value.filterNot { it.id == id }
+            val removed = next.size != _reports.value.size
+            if (removed) {
+                _reports.value = next
+                snapshotLocked()
+            } else {
+                null
+            }
         }
-        removed
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
+        return pendingWrite != null
     }
 
-    fun deleteMany(ids: Set<String>): Int = synchronized(lock) {
-        if (ids.isEmpty()) return@synchronized 0
-        val before = _reports.value.size
-        val next = _reports.value.filterNot { it.id in ids }
-        val removed = before - next.size
-        if (removed > 0) {
-            _reports.value = next
-            saveLocked()
+    fun deleteMany(ids: Set<String>): Int {
+        if (ids.isEmpty()) return 0
+        var removed = 0
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
+            val before = _reports.value.size
+            val next = _reports.value.filterNot { it.id in ids }
+            removed = before - next.size
+            if (removed > 0) {
+                _reports.value = next
+                snapshotLocked()
+            } else {
+                null
+            }
         }
-        removed
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
+        return removed
     }
 
-    fun deleteForThread(threadId: String) = synchronized(lock) {
-        val next = _reports.value.filterNot { it.threadId == threadId }
-        if (next.size != _reports.value.size) {
-            _reports.value = next
-            saveLocked()
+    fun deleteForThread(threadId: String) {
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
+            val next = _reports.value.filterNot { it.threadId == threadId }
+            if (next.size != _reports.value.size) {
+                _reports.value = next
+                snapshotLocked()
+            } else {
+                null
+            }
         }
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
     }
 
     /**
@@ -479,7 +502,8 @@ class SolTaskReportStore(private val storeFile: File) {
     fun buildRelevantReportsContext(userText: String, threadId: String, maxTotalChars: Int = 8_000): String {
         val curReports = reportsForThread(threadId)
         if (curReports.isEmpty() && allReports().isEmpty()) return ""
-        val mentionsHistory = REPORT_REFERENCE_REGEX.containsMatchIn(userText)
+        val mentionsHistory = !NON_TASK_REPORT_TOPIC_REGEX.containsMatchIn(userText) &&
+            REPORT_REFERENCE_REGEX.containsMatchIn(userText)
         if (!mentionsHistory) {
             return buildCompactIndexForPrompt(threadId, maxReports = 6)
         }
@@ -520,21 +544,26 @@ class SolTaskReportStore(private val storeFile: File) {
         }.trim()
     }
 
-    private fun load() = synchronized(lock) {
-        val bakFile = File(storeFile.parentFile, "${storeFile.name}.bak")
-        val tmpFile = File(storeFile.parentFile, "${storeFile.name}.tmp")
-        val primary = parseArchive(storeFile)
-        val loaded = primary ?: parseArchive(bakFile) ?: parseArchive(tmpFile)
-        _reports.value = loaded?.reports.orEmpty()
-            .sortedByDescending { it.createdAtMs }
-            .take(MAX_ARCHIVED_REPORTS)
-        if (primary == null && storeFile.isFile && storeFile.length() > 0L) {
-            runCatching {
-                val corrupt = File(storeFile.parentFile, "${storeFile.name}.corrupt")
-                Files.copy(storeFile.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    private fun load() {
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
+            val bakFile = File(storeFile.parentFile, "${storeFile.name}.bak")
+            val tmpFile = File(storeFile.parentFile, "${storeFile.name}.tmp")
+            val primary = parseArchive(storeFile)
+            val loaded = primary ?: parseArchive(bakFile) ?: parseArchive(tmpFile)
+            _reports.value = loaded?.reports.orEmpty()
+                .sortedByDescending { it.createdAtMs }
+                .take(MAX_ARCHIVED_REPORTS)
+            if (primary == null && storeFile.isFile && storeFile.length() > 0L) {
+                runCatching {
+                    val corrupt = File(storeFile.parentFile, "${storeFile.name}.corrupt")
+                    Files.copy(storeFile.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                if (loaded != null) snapshotLocked() else null
+            } else {
+                null
             }
-            if (loaded != null) saveLocked()
         }
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
     }
 
     private fun parseArchive(file: File): ArchiveEnvelope? {
@@ -544,35 +573,44 @@ class SolTaskReportStore(private val storeFile: File) {
         }.getOrNull()
     }
 
-    private fun saveLocked() {
-        runCatching {
-            storeFile.parentFile?.mkdirs()
-            val env = ArchiveEnvelope(version = 1, reports = _reports.value)
-            val payload = json.encodeToString(env).toByteArray(Charsets.UTF_8)
-            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-            val bak = File(storeFile.parentFile, "${storeFile.name}.bak")
-            FileOutputStream(tmp).use { fos ->
-                fos.write(payload)
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            if (storeFile.isFile && storeFile.length() > 2L) {
-                runCatching {
-                    Files.copy(storeFile.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    private fun snapshotLocked(): Pair<Long, ByteArray> {
+        val seq = ++writeSeq
+        val env = ArchiveEnvelope(version = 1, reports = _reports.value)
+        val payload = json.encodeToString(env).toByteArray(Charsets.UTF_8)
+        return seq to payload
+    }
+
+    private fun writeSnapshotToDisk(seq: Long, payload: ByteArray) {
+        synchronized(ioLock) {
+            if (seq <= persistedSeq) return
+            runCatching {
+                storeFile.parentFile?.mkdirs()
+                val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
+                val bak = File(storeFile.parentFile, "${storeFile.name}.bak")
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(payload)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
                 }
-            }
-            val moved = runCatching {
-                Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                true
-            }.getOrElse {
-                runCatching {
-                    Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                if (storeFile.isFile && storeFile.length() > 2L) {
+                    runCatching {
+                        Files.copy(storeFile.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                }
+                val moved = runCatching {
+                    Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                     true
-                }.getOrDefault(false)
-            }
-            if (!moved && !tmp.renameTo(storeFile)) {
-                storeFile.writeBytes(payload)
-                tmp.delete()
+                }.getOrElse {
+                    runCatching {
+                        Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (!moved && !tmp.renameTo(storeFile)) {
+                    storeFile.writeBytes(payload)
+                    tmp.delete()
+                }
+                persistedSeq = seq
             }
         }
     }
@@ -580,8 +618,24 @@ class SolTaskReportStore(private val storeFile: File) {
     companion object {
         private const val MAX_ARCHIVED_REPORTS = 300
 
+        // Topics that mention "第N轮" / "上一轮" / "报告" in normal daily chat (sports, finance, medical, academic, HR)
+        // and must NEVER be hijacked as a local task-report archive recall!
+        private val NON_TASK_REPORT_TOPIC_REGEX = Regex(
+            "(欧冠|英超|西甲|意甲|德甲|法甲|nba|cba|世界杯|中超|亚冠|球赛|联赛|小组赛|淘汰赛|季后赛|比赛|竞赛|对决|" +
+                "牛市|熊市|融资|a轮|b轮|c轮|d轮|天使轮|估值|股市|行情|楼市|" +
+                "面试|笔试|复试|初试|考核|评审|" +
+                "体检|化验|血常规|ct报告|病理|诊断|医检|超声|心电图|" +
+                "财报|年报|季报|研报|审计报告|征信报告|实验报告|读书报告|实习报告|开题报告|调查报告|可行性报告|工作报告|述职报告)",
+            RegexOption.IGNORE_CASE,
+        )
+
         private val REPORT_REFERENCE_REGEX = Regex(
-            "(第\\s*[0-9一二三四五六七八九十两]+\\s*轮|前[0-9一二三四五六七八九十两几]+轮|上一轮|上轮|历史报告|之前.*报告|前面.*报告|刚才.*报告|所有报告|全部报告|全部轮次|任务报告|报告档案|汇报记录|查一下.*报告|看看.*报告|汇总.*轮)",
+            "(?:(?:第\\s*[0-9一二三四五六七八九十两]+\\s*轮|前[0-9一二三四五六七八九十两几]+轮|上一轮|上轮|刚才那一轮).{0,10}(?:报告|汇报|任务|结果|记录|总结|档案|明细|清单|查的|查到|找的|给我看|发给我|在哪看|看看|查一下)|" +
+                "(?:把|查看|查一下|看看|找一下|找到|调出|汇总|合并|对比|比较).{0,6}(?:第\\s*[0-9一二三四五六七八九十两]+\\s*轮|前[0-9一二三四五六七八九十两几]+轮|上一轮|上轮|刚才那一轮)|" +
+                "历史报告|任务报告|报告档案|汇报记录|所有报告|全部报告|全部轮次|所有轮次|" +
+                "(?:之前|前面|刚才|上次|那次).{0,8}(?:那份|那个|生成的|查的|任务的|的)?报告|" +
+                "(?:查一下|看看|找一下|打开|查看).{0,4}(?:历史|任务|之前的|前面的|刚才的|那份|所有|全部)报告|" +
+                "汇总.{0,6}轮)",
             RegexOption.IGNORE_CASE,
         )
         private val ALL_PRIOR_ROUNDS_REGEX = Regex("(前几轮|前面几轮|全部轮次|所有轮次|全部报告|所有报告|历史报告)")
@@ -593,6 +647,7 @@ class SolTaskReportStore(private val storeFile: File) {
         fun isDirectReportRecallIntent(userText: String): Boolean {
             val clean = userText.trim()
             if (clean.length < 3 || clean.length > 60) return false
+            if (NON_TASK_REPORT_TOPIC_REGEX.containsMatchIn(clean)) return false
             if (!REPORT_REFERENCE_REGEX.containsMatchIn(clean)) return false
             // If user wants AI to merge/compare/continue/operate, let the LLM handle it with full reports injected!
             if (SYNTHESIS_OR_ACTION_REGEX.containsMatchIn(clean)) return false

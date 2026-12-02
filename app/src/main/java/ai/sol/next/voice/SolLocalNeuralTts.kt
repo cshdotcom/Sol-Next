@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
@@ -45,6 +42,8 @@ import java.util.concurrent.atomic.AtomicReference
 class SolLocalNeuralTts(context: Context) {
 
     private val appContext = context.applicationContext
+    private val activeUtteranceIds = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var instanceClosed = false
 
     val isReady: Boolean get() = sharedSysTtsReady
     val activeProvider: String
@@ -78,25 +77,35 @@ class SolLocalNeuralTts(context: Context) {
         speed: Float = DEFAULT_SPEED,
         onChunk: (FloatArray, Int) -> Boolean,
     ): Boolean {
+        if (instanceClosed) return false
         val clean = text.trim()
         if (clean.isEmpty()) return false
         val preferredSid = if (sid >= 0) normalizeVoiceSid(sid) else currentPreferredSid()
-        val effectiveSpeed = resolveEffectiveSpeed(speed, preferredSid, numSpeakers = 1)
-        val sentences = splitIntoClauses(clean)
-        if (sentences.isEmpty()) return false
-
         val rtCfg = runCatching {
             (appContext as? ai.sol.next.SolNextApp)?.realtimeVoicePrefs?.state?.value
         }.getOrNull()
+        // Respect the user's configured speech rate slider when caller uses default speed.
+        val configuredRate = rtCfg?.ttsSpeechRate
+        val effectiveSpeed = if (
+            configuredRate != null && kotlin.math.abs(speed - DEFAULT_SPEED) < 1e-3f
+        ) {
+            configuredRate.coerceIn(0.55f, 1.8f)
+        } else {
+            resolveEffectiveSpeed(speed, preferredSid, numSpeakers = 1)
+        }
+        val configuredPitch = (rtCfg?.ttsPitch ?: SolRealtimeVoiceConfig.DEFAULT_TTS_PITCH).coerceIn(0.6f, 1.6f)
+        val sentences = splitIntoClauses(clean)
+        if (sentences.isEmpty()) return false
 
         return runPipelinedSynthesis(
             clauses = sentences,
             synthesizeClause = { clause ->
+                if (instanceClosed) return@runPipelinedSynthesis null
                 if (rtCfg != null && rtCfg.hasCloudTtsConfigured) {
-                    val cloudChunk = synthesizeClauseViaCloudPcm(clause, rtCfg)
+                    val cloudChunk = synthesizeClauseViaCloudPcm(clause, rtCfg, preferredSid, effectiveSpeed)
                     if (cloudChunk != null) return@runPipelinedSynthesis cloudChunk
                 }
-                synthesizeClauseViaSystemTts(clause, preferredSid, effectiveSpeed)
+                synthesizeClauseViaSystemTts(clause, preferredSid, effectiveSpeed, configuredPitch)
             },
             onChunk = onChunk,
         )
@@ -143,36 +152,34 @@ class SolLocalNeuralTts(context: Context) {
         )
     }
 
+    /**
+     * Stops active synthesis for THIS instance and immediately unblocks any waiting file-synthesis
+     * latches without destroying the process-shared [sharedSysTts] singleton used by other sessions.
+     */
     fun shutdown() {
-        synchronized(engineLock) {
-            runCatching { sharedSysTts?.shutdown() }
-            sharedSysTts = null
-            sharedSysTtsReady = false
+        instanceClosed = true
+        val hadActive = activeUtteranceIds.isNotEmpty()
+        val toRelease = activeUtteranceIds.toList()
+        activeUtteranceIds.clear()
+        toRelease.forEach { uttId -> completeFileWaiter(uttId, ok = false) }
+        if (hadActive) {
+            runCatching { sharedSysTts?.stop() }
         }
     }
 
-    private fun synthesizeClauseViaCloudPcm(clause: String, cfg: SolRealtimeVoiceConfig): SynthChunk? {
-        val url = SolVoiceTts.buildCloudTtsSpeechUrl(cfg.cloudTtsBaseUrl)
-        if (!SolCloudAsrClient.isAllowedAsrUrl(url)) return null
-        val key = cfg.cloudTtsApiKey.trim()
-        if (key.isEmpty()) return null
-        val payload = SolVoiceTts.buildCloudTtsRequestJson(
-            model = cfg.cloudTtsModel,
-            voice = cfg.cloudTtsVoice,
-            input = clause.take(360),
+    private fun synthesizeClauseViaCloudPcm(
+        clause: String,
+        cfg: SolRealtimeVoiceConfig,
+        sid: Int,
+        speed: Float,
+    ): SynthChunk? {
+        val pcmBytes = SolVoiceTts.fetchCloudTtsAudioBytes(
+            text = clause.take(360),
+            cfg = cfg,
+            sid = sid,
+            speed = speed,
             responseFormat = "pcm",
-        )
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $key")
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-        val pcmBytes = runCatching {
-            SolCloudAsrClient.sharedVoiceHttp.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                resp.body?.bytes()?.takeIf { it.size >= 4 }
-            }
-        }.getOrNull() ?: return null
+        ) ?: return null
 
         // Some relays return a WAV container even when pcm was requested; parse either cleanly!
         if (pcmBytes.size >= 44 && String(pcmBytes, 0, 4, Charsets.US_ASCII) == "RIFF") {
@@ -192,7 +199,13 @@ class SolLocalNeuralTts(context: Context) {
         return SynthChunk(floats, DEFAULT_SAMPLE_RATE)
     }
 
-    private fun synthesizeClauseViaSystemTts(clause: String, sid: Int, speed: Float): SynthChunk? {
+    private fun synthesizeClauseViaSystemTts(
+        clause: String,
+        sid: Int,
+        speed: Float,
+        basePitch: Float = SolRealtimeVoiceConfig.DEFAULT_TTS_PITCH,
+    ): SynthChunk? {
+        if (instanceClosed) return null
         val engine = ensureSystemTts() ?: return null
         val tmpFile = runCatching {
             File.createTempFile("sol_sys_tts_", ".wav", appContext.cacheDir)
@@ -201,28 +214,27 @@ class SolLocalNeuralTts(context: Context) {
         val latch = CountDownLatch(1)
         val success = AtomicBoolean(false)
         fileSynthWaiters[uttId] = latch to success
+        activeUtteranceIds.add(uttId)
         try {
+            if (instanceClosed) return null
             synchronized(synthCallLock) {
+                if (instanceClosed) return null
                 val preferEnglish = isEnglishVoiceSid(sid) && !containsCjk(clause)
-                val bestVoice = SolVoiceTts.selectBestLocalVoice(
+                val targetLocale = if (preferEnglish) Locale.US else Locale.SIMPLIFIED_CHINESE
+                val selected = SolVoiceTts.selectBestLocalVoiceWithGender(
                     engine = engine,
-                    preferEnglish = preferEnglish,
+                    targetLocale = targetLocale,
                     preferMale = sid == SID_ZH_MALE_CALM,
                 )
-                if (bestVoice != null) {
-                    runCatching { engine.setVoice(bestVoice) }
-                } else {
-                    runCatching {
-                        engine.setLanguage(if (preferEnglish) Locale.US else Locale.SIMPLIFIED_CHINESE)
-                    }
+                val appliedVoiceOk = selected.voice != null &&
+                    runCatching { engine.setVoice(selected.voice) }.getOrDefault(TextToSpeech.ERROR) == TextToSpeech.SUCCESS
+                if (!appliedVoiceOk) {
+                    runCatching { engine.setLanguage(targetLocale) }
                 }
-                runCatching { engine.setSpeechRate(speed.coerceIn(0.6f, 1.8f)) }
-                val pitch = when (sid) {
-                    SID_ZH_FEMALE_WARM -> 1.04f
-                    SID_ZH_MALE_CALM -> 0.88f
-                    else -> 1.0f
-                }
-                runCatching { engine.setPitch(pitch) }
+                val effectiveGender = if (appliedVoiceOk) selected.gender else SolVoiceTts.VoiceGender.UNKNOWN
+                val (rateAdj, pitchAdj) = SolVoiceTts.resolvePresetProsody(sid, effectiveGender)
+                runCatching { engine.setSpeechRate((speed * rateAdj).coerceIn(0.55f, 1.8f)) }
+                runCatching { engine.setPitch((basePitch * pitchAdj).coerceIn(0.50f, 1.6f)) }
                 val rc = runCatching {
                     engine.synthesizeToFile(clause, Bundle(), tmpFile, uttId)
                 }.getOrDefault(TextToSpeech.ERROR)
@@ -232,7 +244,7 @@ class SolLocalNeuralTts(context: Context) {
                 }
             }
             val finished = runCatching { latch.await(FILE_SYNTH_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-            if (!finished || !success.get() || !tmpFile.isFile || tmpFile.length() < 44L) {
+            if (!finished || !success.get() || instanceClosed || !tmpFile.isFile || tmpFile.length() < 44L) {
                 return null
             }
             val wavBytes = runCatching { tmpFile.readBytes() }.getOrNull() ?: return null
@@ -245,6 +257,7 @@ class SolLocalNeuralTts(context: Context) {
             Log.w(TAG, "System TTS file synthesis failed: ${t.message}")
             return null
         } finally {
+            activeUtteranceIds.remove(uttId)
             fileSynthWaiters.remove(uttId)
             runCatching { tmpFile.delete() }
         }

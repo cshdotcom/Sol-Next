@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.plugins
@@ -55,6 +52,54 @@ object SolMcpA2aClient {
     private const val MAX_RESPONSE_BYTES = 512 * 1024
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
+    private val mcpSessionIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun rememberSessionId(endpointUrl: String, resp: Response): String? {
+        val sid = (resp.header("Mcp-Session-Id") ?: resp.header("mcp-session-id"))?.trim()?.takeIf { it.isNotEmpty() }
+        if (sid != null) {
+            if (mcpSessionIds.size >= 64) {
+                mcpSessionIds.keys.firstOrNull()?.let { mcpSessionIds.remove(it) }
+            }
+            mcpSessionIds[endpointUrl] = sid
+        }
+        return sid
+    }
+
+    private suspend fun performMcpInitialize(
+        cleanUrl: String,
+        bearerToken: String,
+        client: OkHttpClient,
+    ): String? {
+        val initBody = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("id", "init-" + UUID.randomUUID().toString().take(8))
+            put("method", "initialize")
+            put(
+                "params",
+                buildJsonObject {
+                    put("protocolVersion", "2025-03-26")
+                    put("capabilities", buildJsonObject {})
+                    put(
+                        "clientInfo",
+                        buildJsonObject {
+                            put("name", "Sol-Next")
+                            put("version", "9.5.4")
+                        },
+                    )
+                },
+            )
+        }.toString()
+        return try {
+            val initReq = buildRpcRequest(cleanUrl, initBody, bearerToken, null)
+            executeCancellable(client, initReq).use { resp ->
+                rememberSessionId(cleanUrl, resp)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private val defaultHttp: OkHttpClient by lazy {
         SolSharedHttp.newBuilder()
@@ -135,37 +180,8 @@ object SolMcpA2aClient {
             return@withContext McpListResult(false, message = "MCP 地址需为有效的 http:// 或 https:// 地址")
         }
         try {
-            // Optional MCP initialize handshake (captures Mcp-Session-Id if server uses stateful sessions)
-            val initBody = buildJsonObject {
-                put("jsonrpc", "2.0")
-                put("id", "init-1")
-                put("method", "initialize")
-                put(
-                    "params",
-                    buildJsonObject {
-                        put("protocolVersion", "2025-03-26")
-                        put("capabilities", buildJsonObject {})
-                        put(
-                            "clientInfo",
-                            buildJsonObject {
-                                put("name", "Sol-Next")
-                                put("version", "9.0.7")
-                            },
-                        )
-                    },
-                )
-            }.toString()
-            var sessionId: String? = null
-            try {
-                val initReq = buildRpcRequest(cleanUrl, initBody, bearerToken, null)
-                executeCancellable(client, initReq).use { resp ->
-                    sessionId = resp.header("Mcp-Session-Id") ?: resp.header("mcp-session-id")
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                // Stateless MCP servers may omit initialize; proceed directly to tools/list.
-            }
+            // MCP 2025-03-26 initialize handshake (captures & caches Mcp-Session-Id for stateful servers)
+            val sessionId = performMcpInitialize(cleanUrl, bearerToken, client) ?: mcpSessionIds[cleanUrl]
 
             // Call tools/list
             val listBody = buildJsonObject {
@@ -176,6 +192,7 @@ object SolMcpA2aClient {
             }.toString()
             val req = buildRpcRequest(cleanUrl, listBody, bearerToken, sessionId)
             executeCancellable(client, req).use { resp ->
+                rememberSessionId(cleanUrl, resp)
                 val raw = readBoundedUtf8(resp.body)
                 if (!resp.isSuccessful) {
                     return@withContext McpListResult(false, message = "MCP 服务返回 HTTP ${resp.code}：${raw.take(120)}")
@@ -240,27 +257,50 @@ object SolMcpA2aClient {
                     },
                 )
             }.toString()
-            val req = buildRpcRequest(cleanUrl, body, bearerToken, null)
-            executeCancellable(client, req).use { resp ->
-                val raw = readBoundedUtf8(resp.body)
-                if (!resp.isSuccessful) {
-                    return@withContext McpCallResult(false, "MCP 调用失败 HTTP ${resp.code}：${raw.take(160)}")
+            // MCP 2025-03-26 Streamable HTTP: reuse cached Mcp-Session-Id when present (1 RTT fast path for
+            // stateless servers; stateful servers returning 400/404 or session/initialize error auto-handshake once).
+            var sessionId = mcpSessionIds[cleanUrl]
+
+            suspend fun invokeCall(sid: String?): Pair<Int, McpCallResult> {
+                val req = buildRpcRequest(cleanUrl, body, bearerToken, sid)
+                return executeCancellable(client, req).use { resp ->
+                    rememberSessionId(cleanUrl, resp)
+                    val raw = readBoundedUtf8(resp.body)
+                    if (!resp.isSuccessful) {
+                        return@use resp.code to McpCallResult(false, "MCP 调用失败 HTTP ${resp.code}：${raw.take(160)}")
+                    }
+                    val root = parseJsonRpcObject(raw)
+                        ?: return@use resp.code to McpCallResult(true, raw.take(2_400))
+                    root["error"]?.let { err ->
+                        return@use resp.code to McpCallResult(false, "MCP 工具报错：${err.toString().take(240)}")
+                    }
+                    val resultObj = runCatching { root["result"]?.jsonObject }.getOrNull()
+                    val isToolError = resultObj?.get("isError")?.jsonPrimitive?.booleanOrNull == true
+                    val contentText = runCatching {
+                        resultObj?.get("content")?.jsonArray?.mapNotNull { el ->
+                            runCatching { el.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                        }?.joinToString("\n")?.trim()
+                    }.getOrNull().orEmpty()
+                    val finalOut = contentText.ifBlank { resultObj?.toString() ?: raw }.take(3_200)
+                    resp.code to McpCallResult(!isToolError, finalOut)
                 }
-                val root = parseJsonRpcObject(raw)
-                    ?: return@withContext McpCallResult(true, raw.take(2_400))
-                root["error"]?.let { err ->
-                    return@withContext McpCallResult(false, "MCP 工具报错：${err.toString().take(240)}")
-                }
-                val resultObj = runCatching { root["result"]?.jsonObject }.getOrNull()
-                val isToolError = resultObj?.get("isError")?.jsonPrimitive?.booleanOrNull == true
-                val contentText = runCatching {
-                    resultObj?.get("content")?.jsonArray?.mapNotNull { el ->
-                        runCatching { el.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.getOrNull()
-                    }?.joinToString("\n")?.trim()
-                }.getOrNull().orEmpty()
-                val finalOut = contentText.ifBlank { resultObj?.toString() ?: raw }.take(3_200)
-                McpCallResult(!isToolError, finalOut)
             }
+
+            val (statusCode, firstRes) = invokeCall(sessionId)
+            val needsSessionHandshake = !firstRes.ok && (
+                statusCode == 400 || statusCode == 404 ||
+                    firstRes.output.contains("session", ignoreCase = true) ||
+                    firstRes.output.contains("initialize", ignoreCase = true)
+                )
+            if (needsSessionHandshake) {
+                mcpSessionIds.remove(cleanUrl)
+                val freshSid = performMcpInitialize(cleanUrl, bearerToken, client)
+                if (!freshSid.isNullOrBlank() && freshSid != sessionId) {
+                    sessionId = freshSid
+                    return@withContext invokeCall(sessionId).second
+                }
+            }
+            firstRes
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {

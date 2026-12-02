@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -86,7 +83,7 @@ object SolAppFunctionBridge {
 
         return buildString {
             append("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) AppFunctions 能力注册表")
-            append(" [AppFunctionManager=").append(if (hasApi36Service) "API36就绪" else "兼容桥接").append("]：\n")
+            append(" [AppFunctionManager=").append(if (hasApi36Service) "API${Build.VERSION.SDK_INT}就绪" else "兼容桥接").append("]：\n")
             found.take(20).forEach { f ->
                 append("- [").append(f.source).append("] ").append(f.pkg).append(" :: ").append(f.id)
                     .append(" — ").append(f.title).append('\n')

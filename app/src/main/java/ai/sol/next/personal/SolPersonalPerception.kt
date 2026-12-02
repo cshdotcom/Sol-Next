@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -214,6 +211,39 @@ class SolPersonalPerception(
             .takeIf { it.matches(SAFE_CLASS_REGEX) }
             .orEmpty()
         recordEventAsync(nowMs, pkg, kind, safeClass)
+
+        // Wire throttled on-device NPU/SNN screen perception (extracts safe non-password features on the
+        // callback thread so AccessibilityNodeInfo is never retained across threads, then runs NPU off-main).
+        val uptimeMs = SystemClock.uptimeMillis()
+        val shouldPerceiveNpu = (
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                pkg != lastNeuralPkg ||
+                nowMs - lastNeuralAtMs >= 10_000L
+            ) && (uptimeMs - lastNeuralPerceiveUptimeMs >= NEURAL_THROTTLE_MS)
+        if (shouldPerceiveNpu) {
+            lastNeuralPerceiveUptimeMs = uptimeMs
+            val features = extractSafeFeatures(pkg, rootProvider)
+            if (features != null) {
+                perceptionExecutor.execute {
+                    val archetype = runCatching {
+                        perceiveScreenOnNpu(
+                            pkg,
+                            features.summary,
+                            features.elementCount,
+                            features.clickableCount,
+                            features.editableCount,
+                            features.elementCount < 6,
+                        )
+                    }.getOrNull()?.trim().orEmpty()
+                    if (archetype.isNotEmpty()) {
+                        lastScreenArchetype = archetype
+                        lastNeuralPkg = pkg
+                        lastNeuralAtMs = System.currentTimeMillis()
+                        runCatching { refreshLivePerception() }
+                    }
+                }
+            }
+        }
     }
 
     fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -223,10 +253,9 @@ class SolPersonalPerception(
         val notif = sbn.notification ?: return
         if (notif.visibility == Notification.VISIBILITY_SECRET) return
 
-        val rawTitle = notif.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim().take(60)
-        val rawBig = notif.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim().take(120)
-        val rawShort = notif.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().trim().take(120)
-        val rawBody = (rawBig.ifBlank { rawShort }).replace('\n', ' ').replace(Regex("\\s+"), " ").trim().take(90)
+        val (extractedTitle, extractedBody) = SolNoticeListenerService.extractNotificationTitleAndText(notif)
+        val rawTitle = extractedTitle.take(60)
+        val rawBody = extractedBody.replace('\n', ' ').replace(Regex("\\s+"), " ").trim().take(90)
         val combined = listOf(rawTitle, rawBody).filter { it.isNotBlank() }.joinToString("：")
         if (SENSITIVE_REGEX.containsMatchIn(combined)) return
 
@@ -238,7 +267,9 @@ class SolPersonalPerception(
             safeBody.isNotBlank() -> safeBody
             else -> ""
         }.take(115)
-        val label = appLabelOf(pkg)
+        val baseLabel = appLabelOf(pkg)
+        val isClone = runCatching { sbn.user != null && sbn.user != android.os.Process.myUserHandle() }.getOrDefault(false)
+        val label = if (isClone && !baseLabel.contains("分身")) "${baseLabel}分身" else baseLabel
         val displayEntry = if (safeDetail.isNotBlank()) "$label · $safeDetail" else "$label: 新通知"
         synchronized(noticeLock) {
             recentNotices.remove(displayEntry)

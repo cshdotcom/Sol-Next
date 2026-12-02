@@ -1,18 +1,50 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
-// License: Sol Next Source-Available License v1.0 (see LICENSE).
-// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
-// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
-// re-implementing, or generating derivative code/works (including via AI coding assistants).
+// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
 
 //! Sol-Next Rust v3.10 Streaming SSE Incremental Action Extractor (`stream_parser`):
 //! Parses growing partial `os_batch_actions` JSON arguments chunk-by-chunk as tokens arrive,
 //! emitting each complete atomic action object `{ ... }` the instant its closing brace arrives
 //! so the background virtual display executes Step 1 while DeepSeek is still streaming Steps 2..N.
 
+/// Compacts a balanced JSON object slice onto a single line without raw `\r`/`\n`,
+/// preserving all characters inside string literals (escaping any stray unescaped `\r`/`\n`
+/// inside strings so newline-delimited JNI transport can never split a step mid-object).
+fn compact_json_single_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if in_string {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                out.push(ch);
+                escaped = true;
+            } else if ch == '"' {
+                out.push(ch);
+                in_string = false;
+            } else if ch == '\n' {
+                out.push_str("\\n");
+            } else if ch == '\r' {
+                out.push_str("\\r");
+            } else {
+                out.push(ch);
+            }
+        } else if ch == '"' {
+            out.push(ch);
+            in_string = true;
+        } else if !ch.is_ascii_whitespace() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Extracts all complete, balanced top-level JSON objects inside `"steps": [ ... ]`
 /// from a partial (possibly truncated) JSON arguments string.
 ///
-/// Returns complete JSON step objects separated by `\n`.
+/// Each returned JSON step object is compacted to a single line so `\n`-delimited
+/// JNI transport never corrupts pretty-printed / multiline JSON steps.
 pub fn extract_completed_batch_steps(partial_json: &str) -> Vec<String> {
     let bytes = partial_json.as_bytes();
     let len = bytes.len();
@@ -59,9 +91,9 @@ pub fn extract_completed_batch_steps(partial_json: &str) -> Vec<String> {
                         && let Some(start) = obj_start.take()
                     {
                         if let Ok(slice) = std::str::from_utf8(&bytes[start..=i]) {
-                            let trimmed = slice.trim();
-                            if trimmed.contains("\"tool\"") {
-                                out.push(trimmed.to_string());
+                            let compacted = compact_json_single_line(slice.trim());
+                            if compacted.contains("\"tool\"") || compacted.contains("\"op\"") {
+                                out.push(compacted);
                             }
                         }
                     }
@@ -195,7 +227,15 @@ pub fn extract_completed_dsl_statements(partial_json: &str) -> Vec<String> {
         // Decode valid UTF-8 char slice safely
         if let Ok(rest) = std::str::from_utf8(&bytes[i..]) {
             if let Some(ch) = rest.chars().next() {
-                current.push(ch);
+                if ch == '\n' || ch == '\r' {
+                    let t = current.trim();
+                    if !t.is_empty() {
+                        out.push(format!("DSL:{t}"));
+                    }
+                    current.clear();
+                } else {
+                    current.push(ch);
+                }
                 i += ch.len_utf8();
                 continue;
             }
@@ -296,5 +336,16 @@ mod tests {
                 "DSL:d 200,500>800,500",
             ]
         );
+    }
+
+    #[test]
+    fn extracts_multiline_pretty_printed_json_steps_as_single_lines() {
+        let pretty = "{\n  \"steps\": [\n    {\n      \"tool\": \"os_open_app\",\n      \"query\": \"微信\"\n    },\n    {\n      \"tool\": \"os_type\",\n      \"text\": \"第一行\\n第二行 with spaces\"\n    },\n    {\n      \"tool\": \"os_click_text\",\n      \"query\": \"发";
+        let joined = extract_completed_steps_newline(pretty);
+        let lines: Vec<&str> = joined.lines().collect();
+        assert_eq!(lines.len(), 2, "joined={joined:?}");
+        assert_eq!(lines[0], r#"{"tool":"os_open_app","query":"微信"}"#);
+        assert_eq!(lines[1], r#"{"tool":"os_type","text":"第一行\n第二行 with spaces"}"#);
+        assert!(lines.iter().all(|l| !l.contains('\n') && !l.contains('\r')));
     }
 }

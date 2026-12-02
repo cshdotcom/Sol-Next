@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.plugins
@@ -36,16 +33,45 @@ class SolConnectorPluginStore(
 ) {
     @Serializable
     data class ConnectorConfig(
-        val version: Int = 1,
+        val version: Int = 4,
         val feishu: SolConnectorPluginClient.FeishuConfig = SolConnectorPluginClient.FeishuConfig(),
+        /** User-selected active Feishu transport (`"openapi"` | `"webhook"` | `""` auto). */
+        val feishuTransportMode: String = "",
         val wechat: SolConnectorPluginClient.WechatConfig = SolConnectorPluginClient.WechatConfig(),
+        val telegram: SolConnectorPluginClient.TelegramConfig = SolConnectorPluginClient.TelegramConfig(),
+        val whatsapp: SolConnectorPluginClient.WhatsappConfig = SolConnectorPluginClient.WhatsappConfig(),
     ) {
+        val resolvedFeishuMode: String
+            get() = when (feishuTransportMode.trim().lowercase(Locale.ROOT)) {
+                FEISHU_MODE_OPENAPI -> when {
+                    feishu.hasOpenApi || feishu.hasQrAppCredentials -> FEISHU_MODE_OPENAPI
+                    feishu.hasWebhook -> FEISHU_MODE_WEBHOOK
+                    else -> FEISHU_MODE_OPENAPI
+                }
+                FEISHU_MODE_WEBHOOK -> when {
+                    feishu.hasWebhook -> FEISHU_MODE_WEBHOOK
+                    feishu.hasOpenApi || feishu.hasQrAppCredentials -> FEISHU_MODE_OPENAPI
+                    else -> FEISHU_MODE_WEBHOOK
+                }
+                else -> when {
+                    feishu.qrConnectedAtMs > 0L && (feishu.hasOpenApi || feishu.hasQrAppCredentials) -> FEISHU_MODE_OPENAPI
+                    feishu.hasWebhook -> FEISHU_MODE_WEBHOOK
+                    feishu.hasOpenApi || feishu.hasQrAppCredentials -> FEISHU_MODE_OPENAPI
+                    else -> ""
+                }
+            }
         val feishuConnected: Boolean get() = feishu.isReady
         val feishuQrConnected: Boolean get() = feishu.enabled && feishu.hasQrAppCredentials
         val wechatIlinkConnected: Boolean get() = wechat.enabled && wechat.hasIlinkSession
         val wecomConnected: Boolean get() = wechat.enabled && wechat.hasWecomWebhook
         val wechatConnected: Boolean get() = wechat.isReady
-        val connectedCount: Int get() = (if (feishuConnected) 1 else 0) + (if (wechatConnected) 1 else 0)
+        val telegramConnected: Boolean get() = telegram.isReady
+        val whatsappConnected: Boolean get() = whatsapp.isReady
+        val connectedCount: Int
+            get() = (if (feishuConnected) 1 else 0) +
+                (if (wechatConnected) 1 else 0) +
+                (if (telegramConnected) 1 else 0) +
+                (if (whatsappConnected) 1 else 0)
     }
 
     private val json = Json {
@@ -65,8 +91,44 @@ class SolConnectorPluginStore(
     }
 
     fun updateFeishu(transform: (SolConnectorPluginClient.FeishuConfig) -> SolConnectorPluginClient.FeishuConfig) {
+        updateFeishuInternal(modeOverride = null, transform = transform)
+    }
+
+    fun setFeishuTransportMode(mode: String) {
+        val normalized = normalizeFeishuMode(mode)
         synchronized(lock) {
-            val next = _config.value.copy(feishu = transform(_config.value.feishu))
+            val next = _config.value.copy(feishuTransportMode = normalized)
+            _config.value = next
+            saveLocked(next)
+        }
+    }
+
+    private fun updateFeishuInternal(
+        modeOverride: String?,
+        transform: (SolConnectorPluginClient.FeishuConfig) -> SolConnectorPluginClient.FeishuConfig,
+    ) {
+        synchronized(lock) {
+            val cur = _config.value
+            val prevFeishu = cur.feishu
+            val nextFeishu = transform(prevFeishu)
+            val webhookChanged = nextFeishu.webhookUrl.trim() != prevFeishu.webhookUrl.trim() ||
+                nextFeishu.webhookSecret.trim() != prevFeishu.webhookSecret.trim()
+            val openApiChanged = nextFeishu.appId.trim() != prevFeishu.appId.trim() ||
+                nextFeishu.appSecret.trim() != prevFeishu.appSecret.trim() ||
+                nextFeishu.receiveId.trim() != prevFeishu.receiveId.trim() ||
+                nextFeishu.qrConnectedAtMs != prevFeishu.qrConnectedAtMs
+            val hasOpenApiCreds = nextFeishu.hasOpenApi || nextFeishu.hasQrAppCredentials
+            val nextMode = when {
+                modeOverride != null -> normalizeFeishuMode(modeOverride)
+                !nextFeishu.hasWebhook && !hasOpenApiCreds -> ""
+                !nextFeishu.hasWebhook && hasOpenApiCreds -> FEISHU_MODE_OPENAPI
+                nextFeishu.hasWebhook && !hasOpenApiCreds -> FEISHU_MODE_WEBHOOK
+                webhookChanged && !openApiChanged -> FEISHU_MODE_WEBHOOK
+                openApiChanged && !webhookChanged -> FEISHU_MODE_OPENAPI
+                nextFeishu.qrConnectedAtMs > prevFeishu.qrConnectedAtMs -> FEISHU_MODE_OPENAPI
+                else -> cur.feishuTransportMode
+            }
+            val next = cur.copy(feishu = nextFeishu, feishuTransportMode = nextMode)
             _config.value = next
             saveLocked(next)
         }
@@ -81,11 +143,35 @@ class SolConnectorPluginStore(
     }
 
     fun clearFeishu() {
-        updateFeishu { SolConnectorPluginClient.FeishuConfig() }
+        updateFeishuInternal(modeOverride = "") { SolConnectorPluginClient.FeishuConfig() }
     }
 
     fun clearWechat() {
         updateWechat { SolConnectorPluginClient.WechatConfig() }
+    }
+
+    fun updateTelegram(transform: (SolConnectorPluginClient.TelegramConfig) -> SolConnectorPluginClient.TelegramConfig) {
+        synchronized(lock) {
+            val next = _config.value.copy(telegram = transform(_config.value.telegram))
+            _config.value = next
+            saveLocked(next)
+        }
+    }
+
+    fun updateWhatsapp(transform: (SolConnectorPluginClient.WhatsappConfig) -> SolConnectorPluginClient.WhatsappConfig) {
+        synchronized(lock) {
+            val next = _config.value.copy(whatsapp = transform(_config.value.whatsapp))
+            _config.value = next
+            saveLocked(next)
+        }
+    }
+
+    fun clearTelegram() {
+        updateTelegram { SolConnectorPluginClient.TelegramConfig() }
+    }
+
+    fun clearWhatsapp() {
+        updateWhatsapp { SolConnectorPluginClient.WhatsappConfig() }
     }
 
     /** Persists encrypted credentials obtained from Tencent official WeChat iLink QR confirmation. */
@@ -118,7 +204,7 @@ class SolConnectorPluginStore(
 
     /** Persists encrypted credentials provisioned automatically by Feishu/Lark official QR registration. */
     fun applyFeishuQrLogin(res: ai.sol.next.core.plugins.SolQrConnectorAuthClient.FeishuQrPollResult) {
-        updateFeishu { prev ->
+        updateFeishuInternal(modeOverride = FEISHU_MODE_OPENAPI) { prev ->
             prev.copy(
                 enabled = true,
                 appId = res.appId.trim(),
@@ -133,7 +219,7 @@ class SolConnectorPluginStore(
 
     /** Clears QR-provisioned Feishu app credentials while preserving any manual Webhook if present. */
     fun disconnectFeishuQr() {
-        updateFeishu { prev ->
+        updateFeishuInternal(modeOverride = null) { prev ->
             prev.copy(
                 appId = "",
                 appSecret = "",
@@ -160,7 +246,12 @@ class SolConnectorPluginStore(
 
         return when {
             channel == "feishu" || feishuHook.isNotBlank() || (appId.isNotBlank() && appSecret.isNotBlank()) -> {
-                updateFeishu { prev ->
+                val scannedMode = when {
+                    appId.isNotBlank() && appSecret.isNotBlank() && feishuHook.isBlank() -> FEISHU_MODE_OPENAPI
+                    feishuHook.isNotBlank() && appId.isBlank() -> FEISHU_MODE_WEBHOOK
+                    else -> null
+                }
+                updateFeishuInternal(modeOverride = scannedMode) { prev ->
                     prev.copy(
                         enabled = true,
                         webhookUrl = feishuHook.ifBlank { prev.webhookUrl },
@@ -197,9 +288,55 @@ class SolConnectorPluginStore(
             }
         }
         if (cfg.feishuConnected) {
-            parts += if (cfg.feishuQrConnected) "飞书已扫码" else "飞书已连"
+            parts += if (cfg.resolvedFeishuMode == FEISHU_MODE_OPENAPI && cfg.feishuQrConnected) "飞书已扫码" else "飞书已连"
         }
+        if (cfg.telegramConnected) parts += "Telegram已连"
+        if (cfg.whatsappConnected) parts += "WhatsApp已连"
         return if (parts.isEmpty()) "未连接" else parts.joinToString(" · ")
+    }
+
+    suspend fun pushToTelegram(title: String, content: String, targetChatId: String = ""): SolConnectorPluginClient.PushResult {
+        val tg = _config.value.telegram.let { cur ->
+            if (targetChatId.isNotBlank()) cur.copy(chatId = targetChatId.trim()) else cur
+        }
+        return client.sendTelegramMessage(config = tg, title = title, markdownContent = content)
+    }
+
+    suspend fun pushToWhatsapp(title: String, content: String, targetPhone: String = ""): SolConnectorPluginClient.PushResult {
+        val raw = _config.value.whatsapp.let { cur ->
+            if (targetPhone.isNotBlank()) cur.copy(recipientPhone = targetPhone.trim()) else cur
+        }
+        // Strict credential isolation: Bridge mode MUST NEVER receive Cloud API `accessToken`,
+        // and Cloud API mode MUST NEVER receive `bridgeBearerToken`.
+        val isolated = if (raw.hasCloudApi) {
+            raw.copy(bridgeBearerToken = "")
+        } else {
+            raw.copy(accessToken = "")
+        }
+        return client.sendWhatsappMessage(config = isolated, title = title, markdownContent = content)
+    }
+
+    suspend fun testTelegram(): SolConnectorPluginClient.PushResult {
+        val cfg = _config.value.telegram.copy(enabled = true)
+        return client.sendTelegramMessage(
+            config = cfg,
+            title = "Sol Next Telegram 插件连接成功",
+            markdownContent = "你好！这是来自 Sol Next v9.5.5 的 Telegram Bot 连接测试消息。凭据已通过 Android KeyStore AES-256-GCM 硬件加密存储。",
+        )
+    }
+
+    suspend fun testWhatsapp(): SolConnectorPluginClient.PushResult {
+        val raw = _config.value.whatsapp.copy(enabled = true)
+        val isolated = if (raw.hasCloudApi) {
+            raw.copy(bridgeBearerToken = "")
+        } else {
+            raw.copy(accessToken = "")
+        }
+        return client.sendWhatsappMessage(
+            config = isolated,
+            title = "Sol Next WhatsApp 插件连接成功",
+            markdownContent = "你好！这是来自 Sol Next v9.5.5 的 WhatsApp 连接测试消息。凭据已通过 Android KeyStore AES-256-GCM 硬件加密存储。",
+        )
     }
 
     suspend fun pushToWechatIlink(title: String, content: String): SolConnectorPluginClient.PushResult {
@@ -224,8 +361,21 @@ class SolConnectorPluginStore(
         )
     }
 
+    private fun effectiveFeishuConfigForDispatch(
+        cfg: ConnectorConfig,
+        forceEnabled: Boolean = false,
+    ): SolConnectorPluginClient.FeishuConfig {
+        val raw = if (forceEnabled) cfg.feishu.copy(enabled = true) else cfg.feishu
+        return when (cfg.resolvedFeishuMode) {
+            // Strict transport isolation: an older saved Webhook MUST NEVER intercept OpenAPI messages!
+            FEISHU_MODE_OPENAPI -> raw.copy(webhookUrl = "", webhookSecret = "")
+            FEISHU_MODE_WEBHOOK -> raw.copy(appId = "", appSecret = "", receiveId = "")
+            else -> raw
+        }
+    }
+
     suspend fun pushToFeishu(title: String, content: String): SolConnectorPluginClient.PushResult =
-        client.pushFeishu(_config.value.feishu, title = title, markdownContent = content)
+        client.pushFeishu(effectiveFeishuConfigForDispatch(_config.value), title = title, markdownContent = content)
 
     suspend fun pushToWecom(title: String, content: String): SolConnectorPluginClient.PushResult {
         val wc = _config.value.wechat
@@ -251,7 +401,7 @@ class SolConnectorPluginStore(
     }
 
     suspend fun testFeishu(): SolConnectorPluginClient.PushResult {
-        val cfg = _config.value.feishu.copy(enabled = true)
+        val cfg = effectiveFeishuConfigForDispatch(_config.value, forceEnabled = true)
         return client.pushFeishu(
             config = cfg,
             title = "Sol Next 飞书插件连接成功",
@@ -304,11 +454,16 @@ class SolConnectorPluginStore(
         if (ch == "status" || act == "status") {
             return buildString {
                 appendLine("✓ 插件连接状态：")
-                appendLine("- 飞书插件：${if (cfg.feishuConnected) "已连接（${if (cfg.feishu.hasWebhook) "群机器人 Webhook" else "开放平台自建应用"}，自动推送=${if (cfg.feishu.autoPushReports) "开" else "关"}）" else "未配置"}")
-                appendLine("- 微信插件：${if (cfg.wechatConnected) "已开启（企微机器人=${if (cfg.wecomConnected) "已连接" else "未配置"}，默认微信联系人=${cfg.wechat.defaultContact.ifBlank { "文件传输助手" }}）" else "未配置"}")
+                val feishuModeLabel = if (cfg.resolvedFeishuMode == FEISHU_MODE_OPENAPI) "开放平台自建应用" else "群机器人 Webhook"
+                appendLine("- 飞书插件：${if (cfg.feishuConnected) "已连接（$feishuModeLabel，自动推送=${if (cfg.feishu.autoPushReports) "开" else "关"}）" else "未配置"}")
+                appendLine("- 微信插件：${if (cfg.wechatConnected) "已开启（个人微信扫码=${if (cfg.wechatIlinkConnected) "已连接" else "未扫码"}，企微机器人=${if (cfg.wecomConnected) "已连接" else "未配置"}，默认微信联系人=${cfg.wechat.defaultContact.ifBlank { "文件传输助手" }}）" else "未配置"}")
+                appendLine("- Telegram 插件：${if (cfg.telegramConnected) "已连接（Chat ID=${cfg.telegram.chatId.take(12)}，自动推送=${if (cfg.telegram.autoPushReports) "开" else "关"}）" else "未配置"}")
+                appendLine("- WhatsApp 插件：${if (cfg.whatsappConnected) "已连接（${if (cfg.whatsapp.hasCloudApi) "Cloud API" else "桥接 Webhook"}，自动推送=${if (cfg.whatsapp.autoPushReports) "开" else "关"}）" else "未配置"}")
             }.trim()
         }
         return when (ch) {
+            "telegram", "tg", "电报" -> pushToTelegram(title.ifBlank { "Sol Next 任务报告" }, content, target).message
+            "whatsapp", "wa", "whatsup" -> pushToWhatsapp(title.ifBlank { "Sol Next 任务报告" }, content, target).message
             "feishu", "lark", "飞书" -> {
                 val res = pushToFeishu(
                     title = title.ifBlank { "Sol Next 任务报告" },
@@ -324,40 +479,97 @@ class SolConnectorPluginStore(
                 res.message
             }
             "wechat", "wx", "微信" -> {
-                if (cfg.wechatIlinkConnected && cfg.wechat.ilinkUserId.isNotBlank() && target.isBlank()) {
-                    val ilinkRes = pushToWechatIlink(title = title.ifBlank { "Sol Next 任务报告" }, content = content)
+                val cleanTarget = target.trim()
+                val safeTitle = title.ifBlank { "Sol Next 任务报告" }
+                if (cleanTarget.isNotEmpty()) {
+                    // Explicit recipient target: NEVER silently post a personal contact message to a WeCom group webhook!
+                    if (cfg.wechatIlinkConnected &&
+                        cfg.wechat.ilinkUserId.isNotBlank() &&
+                        cleanTarget.equals(cfg.wechat.ilinkUserId.trim(), ignoreCase = true)
+                    ) {
+                        return pushToWechatIlink(title = safeTitle, content = content).message
+                    }
+                    if (cfg.wecomConnected && matchesWecomGroupWebhookTarget(cleanTarget, cfg.wechat.wecomWebhookUrl)) {
+                        return pushToWecom(title = safeTitle, content = content).message
+                    }
+                    return if (cfg.wecomConnected) {
+                        "✗ 目标不匹配：指定收件人「$cleanTarget」不是当前已配置的企业微信群 Webhook，已拒绝误发到企微群。如需发送到个人微信联系人「$cleanTarget」，请使用 app_open(app=\"微信\") 进入「$cleanTarget」会话发送。"
+                    } else {
+                        "✗ 目标不匹配：无法通过微信插件直推至个人联系人「$cleanTarget」（未配置匹配的直推目标）。请使用 app_open(app=\"微信\") 进入「$cleanTarget」会话发送内容。"
+                    }
+                }
+                if (cfg.wechatIlinkConnected && cfg.wechat.ilinkUserId.isNotBlank()) {
+                    val ilinkRes = pushToWechatIlink(title = safeTitle, content = content)
                     if (ilinkRes.ok) return ilinkRes.message
                 }
-                if (cfg.wecomConnected && target.isBlank()) {
+                if (cfg.wecomConnected) {
                     pushToWecom(
-                        title = title.ifBlank { "Sol Next 任务报告" },
+                        title = safeTitle,
                         content = content,
                     ).message
                 } else {
-                    val contact = target.ifBlank { cfg.wechat.defaultContact.ifBlank { "文件传输助手" } }
-                    if (cfg.wecomConnected) {
-                        val res = pushToWecom(title = title.ifBlank { "Sol Next 任务报告" }, content = content)
-                        if (res.ok) return res.message
-                    }
+                    val contact = cfg.wechat.defaultContact.ifBlank { "文件传输助手" }
                     "微信插件提示：未配置企业微信 Webhook 或尚未在微信里与已扫码绑定的机器人发消息激活会话；若需直接发送到个人微信联系人「$contact」，请使用 app_open(app=\"微信\") 进入「$contact」并发送内容（将遵循安全确认设置）。"
                 }
             }
             "all", "both" -> {
+                val safeTitle = title.ifBlank { "Sol Next 任务报告" }
                 val results = mutableListOf<String>()
+                var okCount = 0
+                var failCount = 0
                 if (cfg.feishuConnected) {
-                    results += "飞书：${pushToFeishu(title.ifBlank { "Sol Next 任务报告" }, content).message}"
+                    val r = pushToFeishu(safeTitle, content)
+                    if (r.ok) okCount++ else failCount++
+                    results += "飞书：${r.message}"
+                }
+                if (cfg.wechatIlinkConnected && cfg.wechat.ilinkUserId.isNotBlank()) {
+                    val r = pushToWechatIlink(safeTitle, content)
+                    if (r.ok) okCount++ else failCount++
+                    results += "个人微信：${r.message}"
                 }
                 if (cfg.wecomConnected) {
-                    results += "企业微信：${pushToWecom(title.ifBlank { "Sol Next 任务报告" }, content).message}"
+                    val r = pushToWecom(safeTitle, content)
+                    if (r.ok) okCount++ else failCount++
+                    results += "企业微信：${r.message}"
                 }
-                if (results.isEmpty()) {
-                    "尚未配置任何已连接的飞书或企业微信推送插件，请在「设置 › 连接插件（微信 · 飞书）」配置。"
-                } else {
-                    results.joinToString("\n")
+                if (cfg.telegramConnected) {
+                    val r = pushToTelegram(safeTitle, content, target)
+                    if (r.ok) okCount++ else failCount++
+                    results += "Telegram：${r.message}"
+                }
+                if (cfg.whatsappConnected) {
+                    val r = pushToWhatsapp(safeTitle, content, target)
+                    if (r.ok) okCount++ else failCount++
+                    results += "WhatsApp：${r.message}"
+                }
+                when {
+                    results.isEmpty() ->
+                        "✗ 尚未配置任何已连接的微信、飞书、Telegram 或 WhatsApp 推送插件，请在「设置 › 连接插件」配置。"
+                    okCount > 0 ->
+                        "✓ 已推送 $okCount 个通道${if (failCount > 0) "（$failCount 个失败）" else ""}：\n${results.joinToString("\n")}"
+                    else ->
+                        "✗ 全部推送通道均失败：\n${results.joinToString("\n")}"
                 }
             }
-            else -> "不支持的插件通道：$channel（支持 feishu | wechat | wecom | all | status）"
+            else -> "不支持的插件通道：$channel（支持 feishu | wechat | wecom | telegram | whatsapp | all | status）"
         }
+    }
+
+    private fun migrateWhatsappCredentialsIfNeeded(cfg: ConnectorConfig): Pair<ConnectorConfig, Boolean> {
+        if (cfg.version >= 3) return cfg to false
+        val wa = cfg.whatsapp
+        val savedInBridgeMode = wa.webhookBridgeUrl.trim().isNotEmpty() && wa.phoneNumberId.trim().isEmpty()
+        val migratedWa = if (savedInBridgeMode && wa.bridgeBearerToken.isBlank() && wa.accessToken.isNotBlank()) {
+            // Migrate legacy bridge token ONLY into bridge mode and clear Cloud API accessToken.
+            wa.copy(
+                bridgeBearerToken = wa.accessToken.trim(),
+                accessToken = "",
+            )
+        } else {
+            // Cloud API mode keeps `accessToken` exclusively; never copy it into `bridgeBearerToken`.
+            wa
+        }
+        return cfg.copy(version = 3, whatsapp = migratedWa) to true
     }
 
     private fun load() = synchronized(lock) {
@@ -368,7 +580,41 @@ class SolConnectorPluginStore(
                 json.decodeFromString<ConnectorConfig>(plain)
             }
         }.getOrNull()
-        _config.value = loaded ?: ConnectorConfig()
+        if (loaded == null) {
+            _config.value = ConnectorConfig()
+        } else {
+            val (migrated, needsSave) = migrateWhatsappCredentialsIfNeeded(loaded)
+            _config.value = migrated
+            if (needsSave) {
+                saveLocked(migrated)
+            }
+        }
+    }
+
+    private fun normalizeFeishuMode(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+        FEISHU_MODE_OPENAPI -> FEISHU_MODE_OPENAPI
+        FEISHU_MODE_WEBHOOK -> FEISHU_MODE_WEBHOOK
+        else -> ""
+    }
+
+    private fun matchesWecomGroupWebhookTarget(target: String, webhookUrl: String): Boolean {
+        val t = target.trim()
+        if (t.isEmpty()) return false
+        val cleanUrl = webhookUrl.trim()
+        if (cleanUrl.isNotEmpty() && t.equals(cleanUrl, ignoreCase = true)) return true
+        val low = t.lowercase(Locale.ROOT)
+        return low in setOf(
+            "wecom",
+            "qywx",
+            "wecom_webhook",
+            "webhook",
+            "企业微信",
+            "企微",
+            "企业微信群",
+            "企微群",
+            "企微机器人",
+            "企业微信机器人",
+        )
     }
 
     private fun saveLocked(cfg: ConnectorConfig) {
@@ -380,5 +626,10 @@ class SolConnectorPluginStore(
             tmp.writeBytes(encrypted)
             tmp.renameTo(storeFile)
         }
+    }
+
+    companion object {
+        const val FEISHU_MODE_OPENAPI = "openapi"
+        const val FEISHU_MODE_WEBHOOK = "webhook"
     }
 }

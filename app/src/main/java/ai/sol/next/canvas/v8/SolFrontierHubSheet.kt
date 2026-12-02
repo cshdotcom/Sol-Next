@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.v8
@@ -82,6 +79,8 @@ fun SolFrontierHubSheet(
 
     var activeTab by remember { mutableIntStateOf(0) }
     var busyMessage by remember { mutableStateOf("") }
+    // Hoisted above tab switches so generated HTML5 mini-apps are never lost when changing tabs!
+    var generatedMiniApps by remember { mutableStateOf<List<SolGenMiniAppEngine.MiniAppSpec>>(emptyList()) }
     val toast: (String) -> Unit = remember(app) {
         { msg -> runCatching { Toast.makeText(app, msg, Toast.LENGTH_SHORT).show() } }
     }
@@ -135,6 +134,8 @@ fun SolFrontierHubSheet(
                 )
                 2 -> FrontierMiniAppsTab(
                     app = app,
+                    generatedMiniApps = generatedMiniApps,
+                    onMiniAppGenerated = { spec -> generatedMiniApps = listOf(spec) + generatedMiniApps },
                     onBusy = { busyMessage = it },
                     onToast = toast,
                 )
@@ -623,12 +624,13 @@ private fun FrontierSkillsTab(
 @Composable
 private fun FrontierMiniAppsTab(
     app: SolNextApp,
+    generatedMiniApps: List<SolGenMiniAppEngine.MiniAppSpec>,
+    onMiniAppGenerated: (SolGenMiniAppEngine.MiniAppSpec) -> Unit,
     onBusy: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var miniAppIdea by remember { mutableStateOf("") }
-    var generatedMiniApps by remember { mutableStateOf<List<SolGenMiniAppEngine.MiniAppSpec>>(emptyList()) }
     var sandboxExpr by remember { mutableStateOf("(199.5 * 3 + 89.2 - 50) * 0.88") }
     var sandboxOutput by remember { mutableStateOf("") }
 
@@ -662,7 +664,7 @@ private fun FrontierMiniAppsTab(
                         else scope.launch {
                             onBusy("🎨 正在生成单文件交互 HTML5 小应用…")
                             val appSpec = SolGenMiniAppEngine.generateMiniApp(app.mesh, idea)
-                            generatedMiniApps = listOf(appSpec) + generatedMiniApps
+                            onMiniAppGenerated(appSpec)
                             miniAppIdea = ""
                             onBusy("")
                             exportAndOpen(appSpec)
@@ -1067,7 +1069,9 @@ private fun FrontierMemoryGraphTab(
         if (titansEntries.isEmpty()) {
             Text("完成高价值任务后自动沉淀长期记忆，也可点右上角手动置顶偏好。", style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
         } else {
-            titansEntries.take(10).forEach { m ->
+            var showAllMemories by remember { mutableStateOf(false) }
+            val visibleMemories = if (showAllMemories) titansEntries else titansEntries.take(10)
+            visibleMemories.forEach { m ->
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -1095,6 +1099,23 @@ private fun FrontierMemoryGraphTab(
                             modifier = Modifier.clip(SolShapes.Pill).background(DawnTokens.RedSoft).dawnPressable(onClick = { app.titansMemory.deleteById(m.id) }, pressedScale = 0.94f).padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
+                }
+            }
+            if (titansEntries.size > 10) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(SolShapes.Pill)
+                        .background(DawnTokens.BlueSoft)
+                        .dawnPressable(onClick = { showAllMemories = !showAllMemories }, pressedScale = 0.96f)
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (showAllMemories) "收起记忆列表" else "展开全部 ${titansEntries.size} 条记忆",
+                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = DawnTokens.Blue,
+                    )
                 }
             }
         }
@@ -1127,7 +1148,9 @@ private fun FrontierMemoryGraphTab(
         if (kgEdges.isEmpty()) {
             Text("暂未积累知识图谱三元组。完成比价/调研/账单任务后将自动抽取实体关系。", style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
         } else {
-            kgEdges.take(10).forEach { e ->
+            var showAllEdges by remember { mutableStateOf(false) }
+            val visibleEdges = if (showAllEdges) kgEdges else kgEdges.take(10)
+            visibleEdges.forEach { e ->
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1143,6 +1166,23 @@ private fun FrontierMemoryGraphTab(
                         style = SolType.BodyStrong.copy(fontSize = 13.sp),
                         color = DawnTokens.Red,
                         modifier = Modifier.clip(CircleShape).dawnPressable(onClick = { app.knowledgeGraph.deleteById(e.id) }, pressedScale = 0.88f).padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (kgEdges.size > 10) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(SolShapes.Pill)
+                        .background(DawnTokens.GreenSoft)
+                        .dawnPressable(onClick = { showAllEdges = !showAllEdges }, pressedScale = 0.96f)
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (showAllEdges) "收起图谱关系" else "展开全部 ${kgEdges.size} 条关系",
+                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = DawnTokens.Green,
                     )
                 }
             }

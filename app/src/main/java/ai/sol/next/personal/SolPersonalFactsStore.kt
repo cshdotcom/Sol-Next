@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
@@ -50,6 +47,10 @@ class SolPersonalFactsStore internal constructor(
     private val cipher = SolLocalCipher(cipherAlias)
     private val lock = Any()
 
+    @Volatile
+    var loadFailed: Boolean = false
+        private set
+
     private val _facts = MutableStateFlow<List<SolPersonalFact>>(loadInternal())
     val facts: StateFlow<List<SolPersonalFact>> = _facts.asStateFlow()
 
@@ -61,30 +62,29 @@ class SolPersonalFactsStore internal constructor(
         val clean = SolPrivacyRedactor.redact(fact.trim()).trim().take(240)
         require(clean.isNotEmpty()) { "记忆内容不能为空" }
         val cleanCat = normalizeCategory(category)
+        val cleanExplicitId = explicitId?.trim()?.takeIf { it.isNotEmpty() }
         return synchronized(lock) {
+            if (loadFailed && !tryRecoverIfLoadFailedLocked()) {
+                throw IllegalStateException("个人记忆加密库暂时无法解锁，已阻止覆写以保护原有记忆")
+            }
             val current = _facts.value
-            val existing = current.firstOrNull {
-                (explicitId != null && it.id == explicitId) || it.fact.equals(clean, ignoreCase = true)
-            }
-            if (existing != null) {
-                val updatedEntry = existing.copy(
-                    id = explicitId?.takeIf { it.isNotBlank() } ?: existing.id,
-                    fact = clean,
-                    category = cleanCat,
-                    createdAtMs = System.currentTimeMillis(),
-                )
-                val updated = (listOf(updatedEntry) + current.filterNot { it.id == existing.id }).take(MAX_FACTS)
-                persistInternal(updated)
-                _facts.value = updated
-                return@synchronized updatedEntry
-            }
+            val matchById = cleanExplicitId?.let { targetId -> current.firstOrNull { it.id == targetId } }
+            val matchByFact = current.firstOrNull { it.fact.equals(clean, ignoreCase = true) }
+            val existing = matchById ?: matchByFact
+            val resolvedId = cleanExplicitId ?: existing?.id ?: "f_${UUID.randomUUID().toString().take(8)}"
             val entry = SolPersonalFact(
-                id = explicitId?.takeIf { it.isNotBlank() } ?: "f_${UUID.randomUUID().toString().take(8)}",
+                id = resolvedId,
                 fact = clean,
                 category = cleanCat,
                 createdAtMs = System.currentTimeMillis(),
             )
-            val updated = (listOf(entry) + current).take(MAX_FACTS)
+            // Deduplicate by BOTH resolvedId and matched text/id so LazyColumn never sees duplicate keys.
+            val remaining = current.filterNot { item ->
+                item.id == resolvedId ||
+                    (existing != null && item.id == existing.id) ||
+                    item.fact.equals(clean, ignoreCase = true)
+            }
+            val updated = (listOf(entry) + remaining).take(MAX_FACTS)
             persistInternal(updated)
             _facts.value = updated
             entry
@@ -104,6 +104,7 @@ class SolPersonalFactsStore internal constructor(
     }
 
     fun deleteFact(id: String): Boolean = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized false
         val current = _facts.value
         val updated = current.filterNot { it.id == id }
         if (updated.size == current.size) return@synchronized false
@@ -113,6 +114,7 @@ class SolPersonalFactsStore internal constructor(
     }
 
     fun deleteByText(factText: String): Boolean = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized false
         val clean = factText.trim()
         if (clean.isEmpty()) return@synchronized false
         val current = _facts.value
@@ -135,25 +137,54 @@ class SolPersonalFactsStore internal constructor(
     }
 
     fun clearAll() = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) {
+            throw IllegalStateException("个人记忆加密库暂时无法解锁，已阻止清空覆写")
+        }
         persistInternal(emptyList())
         _facts.value = emptyList()
     }
 
     fun clearAllFacts() = clearAll()
 
+    private fun tryRecoverIfLoadFailedLocked(): Boolean {
+        val reloaded = loadInternal()
+        if (loadFailed) return false
+        _facts.value = reloaded
+        return true
+    }
+
     private fun loadInternal(): List<SolPersonalFact> = synchronized(lock) {
-        if (!file.isFile) return emptyList()
-        runCatching {
-            val plain = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
+        if (!file.isFile) {
+            loadFailed = false
+            return emptyList()
+        }
+        val rawBytes = try {
+            file.readBytes()
+        } catch (_: Throwable) {
+            loadFailed = true
+            return emptyList()
+        }
+        if (rawBytes.isEmpty()) {
+            loadFailed = false
+            return emptyList()
+        }
+        return runCatching {
+            val plain = cipher.decrypt(rawBytes).toString(Charsets.UTF_8)
             val arr = factsJson.parseToJsonElement(plain).jsonArray
-            buildList(arr.size) {
+            val seenIds = HashSet<String>(arr.size)
+            val loaded = buildList(arr.size) {
                 for (i in arr.indices) {
                     val obj = runCatching { arr[i].jsonObject }.getOrNull() ?: continue
                     val fact = (obj["fact"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     if (fact.isNotEmpty()) {
+                        var candidateId = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifBlank { null } ?: "f_$i"
+                        if (!seenIds.add(candidateId)) {
+                            candidateId = "f_${i}_${UUID.randomUUID().toString().take(6)}"
+                            seenIds.add(candidateId)
+                        }
                         add(
                             SolPersonalFact(
-                                id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.ifBlank { null } ?: "f_$i",
+                                id = candidateId,
                                 fact = fact,
                                 category = normalizeCategory((obj["category"] as? JsonPrimitive)?.contentOrNull.orEmpty()),
                                 createdAtMs = (obj["createdAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
@@ -162,10 +193,17 @@ class SolPersonalFactsStore internal constructor(
                     }
                 }
             }
-        }.getOrDefault(emptyList())
+            loadFailed = false
+            loaded
+        }.getOrElse {
+            // Existing non-empty vault file failed to decrypt/parse — block destructive overwrites!
+            loadFailed = true
+            emptyList()
+        }
     }
 
     private fun persistInternal(items: List<SolPersonalFact>) {
+        if (loadFailed) return
         runCatching {
             val arr = buildJsonArray {
                 for (item in items) {

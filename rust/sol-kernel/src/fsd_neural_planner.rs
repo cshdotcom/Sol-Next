@@ -1,8 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
-// License: Sol Next Source-Available License v1.0 (see LICENSE).
-// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
-// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
-// re-implementing, or generating derivative code/works (including via AI coding assistants).
+// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
 
 //! Sol-Next 7.0 · Rust Kernel v5.00 — Tesla FSD v13/v14 End-to-End Neural Control Framework.
 //!
@@ -391,6 +387,7 @@ pub struct BevOccupancyReport {
 struct BevOccupancyState {
     prev_luma: [f32; BEV_CELLS],
     has_prev: bool,
+    ema_motion_flux: f32,
 }
 
 impl BevOccupancyState {
@@ -398,6 +395,7 @@ impl BevOccupancyState {
         Self {
             prev_luma: [0.0; BEV_CELLS],
             has_prev: false,
+            ema_motion_flux: 0.0,
         }
     }
 }
@@ -412,13 +410,17 @@ pub fn analyze_bev_occupancy_rgba(
     height: usize,
     stride_bytes: usize,
 ) -> BevOccupancyReport {
-    if width < 16 || height < 9 || stride_bytes < width * 4 || rgba.len() < stride_bytes * height {
+    let valid_buf = width >= 16
+        && height >= 9
+        && stride_bytes >= width.saturating_mul(4)
+        && stride_bytes.checked_mul(height).is_some_and(|need| rgba.len() >= need);
+    if !valid_buf {
         return BevOccupancyReport {
             motion_flux: 0.0,
             modal_emergence: 0.0,
             occupancy_ratio: 0.0,
-            settled: true,
-            recommended_wait_ms: 0,
+            settled: false,
+            recommended_wait_ms: 35,
         };
     }
 
@@ -458,8 +460,12 @@ pub fn analyze_bev_occupancy_rgba(
 
     let mut flux_sum = 0.0_f32;
     let mut center_flux = 0.0_f32;
-    let mut prev_available = false;
-    if let Ok(mut guard) = GLOBAL_BEV_STATE.lock() {
+    let prev_available: bool;
+    let ema_motion_flux: f32;
+    {
+        let mut guard = GLOBAL_BEV_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.has_prev {
             prev_available = true;
             for i in 0..BEV_CELLS {
@@ -471,6 +477,21 @@ pub fn analyze_bev_occupancy_rgba(
                     center_flux += d;
                 }
             }
+            let inst_flux = (flux_sum / (BEV_CELLS as f32)).clamp(0.0, 1.0);
+            let inst_center = (center_flux / (center_count.max(1) as f32)).clamp(0.0, 1.0);
+            let inst_peak = inst_flux.max(inst_center);
+            // Asymmetric attack/decay persistence filter: spikes raise EMA immediately while
+            // decay requires consecutive calm frames before declaring the animation settled.
+            guard.ema_motion_flux = if inst_peak >= guard.ema_motion_flux {
+                inst_peak
+            } else {
+                (guard.ema_motion_flux * 0.40 + inst_peak * 0.60).clamp(0.0, 1.0)
+            };
+            ema_motion_flux = guard.ema_motion_flux;
+        } else {
+            prev_available = false;
+            guard.ema_motion_flux = 0.0;
+            ema_motion_flux = 0.0;
         }
         guard.prev_luma = cur_luma;
         guard.has_prev = true;
@@ -492,11 +513,17 @@ pub fn analyze_bev_occupancy_rgba(
     let modal_emergence = (dim_scrim_contrast * 1.45 + center_surge * 0.85).clamp(0.0, 1.0);
     let occupancy_ratio = (occupied as f32 / BEV_CELLS as f32).clamp(0.0, 1.0);
 
-    let settled = motion_flux < 0.055;
+    // Require a valid prior baseline frame AND calm global flux, calm center surge, and decayed
+    // persistence EMA so localized modals or persistent motion/instability stay `settled = false`.
+    let settled = prev_available
+        && motion_flux < 0.055
+        && center_surge < 0.065
+        && ema_motion_flux < 0.055;
     let recommended_wait_ms = if settled {
         0
     } else {
-        ((motion_flux * 320.0).round() as u32).clamp(35, 180)
+        let effective_flux = motion_flux.max(center_surge).max(ema_motion_flux);
+        ((effective_flux * 320.0).round() as u32).clamp(35, 180)
     };
 
     BevOccupancyReport {
@@ -509,10 +536,12 @@ pub fn analyze_bev_occupancy_rgba(
 }
 
 pub fn reset_bev_occupancy_state() {
-    if let Ok(mut guard) = GLOBAL_BEV_STATE.lock() {
-        guard.has_prev = false;
-        guard.prev_luma = [0.0; BEV_CELLS];
-    }
+    let mut guard = GLOBAL_BEV_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.has_prev = false;
+    guard.prev_luma = [0.0; BEV_CELLS];
+    guard.ema_motion_flux = 0.0;
 }
 
 // ============================================================================
@@ -683,12 +712,18 @@ mod tests {
         let h = 36usize;
         let stride = w * 4;
         let mut frame_a = vec![40u8; stride * h];
+
+        // Invalid/undersized buffer must never falsely claim settled
+        let r_bad = analyze_bev_occupancy_rgba(&frame_a[..16], w, h, stride);
+        assert!(!r_bad.settled && r_bad.recommended_wait_ms >= 35);
+
+        // First valid frame establishes baseline (no prior frame yet -> cannot claim settled)
         let r1 = analyze_bev_occupancy_rgba(&frame_a, w, h, stride);
-        assert!(r1.settled, "first frame should settle");
+        assert!(!r1.settled && r1.recommended_wait_ms >= 35, "first frame must await baseline confirmation: {:?}", r1);
 
         // Identical second frame -> zero flux, settled = true, 0ms wait
         let r2 = analyze_bev_occupancy_rgba(&frame_a, w, h, stride);
-        assert!(r2.settled && r2.motion_flux < 0.01 && r2.recommended_wait_ms == 0);
+        assert!(r2.settled && r2.motion_flux < 0.01 && r2.recommended_wait_ms == 0, "r2={:?}", r2);
 
         // Sudden bright center modal popup while border stays dim -> motion_flux spikes + modal_emergence high!
         for y in 8..28 {
@@ -703,6 +738,35 @@ mod tests {
         assert!(!r3.settled, "modal jump should flag motion flux: {:?}", r3);
         assert!(r3.modal_emergence > 0.65, "modal emergence should trigger: {:?}", r3);
         assert!(r3.recommended_wait_ms >= 35);
+
+        // Single calm frame right after a huge jump stays unsettled (hysteresis guards 30fps duplicate frames),
+        // then consecutive calm frames settle cleanly to 0ms wait.
+        let r4 = analyze_bev_occupancy_rgba(&frame_a, w, h, stride);
+        assert!(!r4.settled, "single calm frame after large spike should keep settled=false: {:?}", r4);
+        let mut converged = r4;
+        for _ in 0..4 {
+            converged = analyze_bev_occupancy_rgba(&frame_a, w, h, stride);
+            if converged.settled {
+                break;
+            }
+        }
+        assert!(converged.settled && converged.recommended_wait_ms == 0, "consecutive calm frames must settle: {:?}", converged);
+
+        // Localized center-only motion (small global flux < 0.055, but center_surge >= 0.065) -> settled = false!
+        for y in 10..26 {
+            for x in 18..46 {
+                let off = y * stride + x * 4;
+                frame_a[off] = 200;
+                frame_a[off + 1] = 200;
+                frame_a[off + 2] = 200;
+            }
+        }
+        let r_center = analyze_bev_occupancy_rgba(&frame_a, w, h, stride);
+        assert!(
+            !r_center.settled && r_center.motion_flux < 0.055,
+            "localized center surge must stay unsettled even when global flux is small: {:?}",
+            r_center
+        );
     }
 
     #[test]

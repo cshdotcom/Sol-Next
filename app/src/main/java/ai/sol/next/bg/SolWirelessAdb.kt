@@ -1,15 +1,13 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.bg
 
 import ai.sol.next.R
 import ai.sol.next.canvas.SolCanvasActivity
+import ai.sol.next.os.SolAndroid17Compat
 import ai.sol.next.core.adb.AdbConnectPort
 import ai.sol.next.core.adb.AdbConnection
 import ai.sol.next.core.adb.AdbConnectionException
@@ -86,8 +84,9 @@ import javax.net.ssl.SSLException
  *  2. **Zero-Switch Notification Reply Backup**: Posts a high-priority ongoing notification with
  *     `RemoteInput` so even without Accessibility, the user types the 6 digits right from the shade
  *     without leaving the Settings dialog.
- *  3. **Android 14-16 Safe mDNS Discovery**: Uses `NsdManager.registerServiceInfoCallback` on API 34+
- *     with automatic fallback to `resolveService`, plus immediate direct connect when screen-read port is known.
+ *  3. **Android 14–17 Safe mDNS Discovery**: Uses `NsdManager.registerServiceInfoCallback` on API 34+
+ *     with automatic fallback to `resolveService`, checks Android 17 `ACCESS_LOCAL_NETWORK` before
+ *     mDNS discovery, and supports immediate direct `host:port` / `127.0.0.1` connect fallback.
  */
 class SolWirelessAdb(
     context: Context,
@@ -171,7 +170,7 @@ class SolWirelessAdb(
     /**
      * Reads `Settings.Global.ADB_ENABLED` ("USB 调试").
      *
-     * On AOSP Android 11–16, `AdbService.stopAdbd()` ONLY calls `ctl.stop=adbd` when BOTH
+     * On AOSP Android 11–17, `AdbService.stopAdbd()` ONLY calls `ctl.stop=adbd` when BOTH
      * `mIsAdbUsbEnabled` AND `mIsAdbWifiEnabled` are false. Keeping `adb_enabled=1` ensures that
      * turning off Wi-Fi (which flips `adb_wifi_enabled` to 0) NEVER triggers `ctl.stop=adbd` /
      * `KillProcessGroup(adbd)`, so `SolBgHelperMain` stays 100% online with Wi-Fi OFF!
@@ -448,7 +447,9 @@ class SolWirelessAdb(
         autoWatchJob?.cancel()
         val devOn = isDeveloperOptionsEnabled()
         val wifiOn = isWifiConnected()
+        val localNetOk = SolAndroid17Compat.hasLocalNetworkPermission(app)
         val startMsg = when {
+            !localNetOk -> LOCAL_NETWORK_PERMISSION_HINT
             !wifiOn -> "请先连接 Wi-Fi，再打开系统「无线调试」点「使用配对码配对设备」即可自动配对"
             !devOn -> "请先在「关于手机」连续点击 7 次版本号开启「开发者选项」，再开启「无线调试」自动配对"
             else -> "全自动配对已就绪：进入「无线调试」点「使用配对码配对设备」即可自动读码完成（也可直接在顶部通知栏输入）"
@@ -457,13 +458,17 @@ class SolWirelessAdb(
             autoWatching = true,
             devOptionsEnabled = devOn,
             wifiConnected = wifiOn,
-            isError = false,
+            isError = !localNetOk,
             statusMessage = startMsg,
         )
         postPairingNotification(
             mode = NotifyMode.WAITING,
             port = null,
-            detail = "点开「使用配对码配对设备」后将自动读码配对；也可点下方直接输入 6 位码（无需切后台）",
+            detail = if (!localNetOk) {
+                "$LOCAL_NETWORK_PERMISSION_HINT（仍支持无障碍读屏直连或手动输入端口）"
+            } else {
+                "点开「使用配对码配对设备」后将自动读码配对；也可点下方直接输入 6 位码（无需切后台）"
+            },
         )
 
         autoWatchJob = scope.launch {
@@ -483,7 +488,7 @@ class SolWirelessAdb(
                 }
                 override fun onStopDiscoveryFailed(type: String, errorCode: Int) {}
             }
-            if (mgr != null) {
+            if (mgr != null && SolAndroid17Compat.hasLocalNetworkPermission(app)) {
                 val started = runCatching {
                     mgr.discoverServices(AdbServiceTypes.PAIRING, NsdManager.PROTOCOL_DNS_SD, listener)
                     true
@@ -504,10 +509,12 @@ class SolWirelessAdb(
                             discoveryActive.set(false)
                         }
                     } else {
-                        // Fallback slow poll only if persistent NSD registration failed
-                        val ep = runCatching { findLocalEndpoints(AdbServiceTypes.PAIRING, 2_500L).firstOrNull() }.getOrNull()
-                        if (ep != null) {
-                            onLivePairingEndpointDiscovered(ep.port, ep.host)
+                        // Fallback slow poll only if persistent NSD registration failed AND local network permission is granted
+                        if (SolAndroid17Compat.hasLocalNetworkPermission(app)) {
+                            val ep = runCatching { findLocalEndpoints(AdbServiceTypes.PAIRING, 2_500L).firstOrNull() }.getOrNull()
+                            if (ep != null) {
+                                onLivePairingEndpointDiscovered(ep.port, ep.host)
+                            }
                         }
                         delay(1_800L)
                     }
@@ -758,14 +765,29 @@ class SolWirelessAdb(
 
     /** Actively scan mDNS for pairing & connect ports. */
     suspend fun discoverPorts(): Pair<Int?, Int?> = withContext(Dispatchers.IO) {
-        val pairPort = runCatching { findLocalPorts(AdbServiceTypes.PAIRING, 1_800L).firstOrNull() }.getOrNull()
+        val localNetOk = SolAndroid17Compat.hasLocalNetworkPermission(app)
+        val pairPort = if (localNetOk) {
+            runCatching { findLocalPorts(AdbServiceTypes.PAIRING, 1_800L).firstOrNull() }.getOrNull()
+        } else {
+            null
+        }
         val connPort = runCatching {
-            readSysPropTlsPort() ?: findLocalPorts(AdbServiceTypes.CONNECT, 1_800L).firstOrNull()
+            readSysPropTlsPort() ?: if (localNetOk) {
+                findLocalPorts(AdbServiceTypes.CONNECT, 1_800L).firstOrNull()
+            } else {
+                null
+            }
         }.getOrNull()
         if (pairPort != null) cachedLivePairingPort = pairPort
         _state.value = _state.value.copy(
             discoveredPairingPort = pairPort,
             discoveredConnectPort = connPort,
+            statusMessage = if (!localNetOk && pairPort == null && connPort == null) {
+                LOCAL_NETWORK_PERMISSION_HINT
+            } else {
+                _state.value.statusMessage
+            },
+            isError = if (!localNetOk && pairPort == null && connPort == null) true else _state.value.isError,
         )
         pairPort to connPort
     }
@@ -860,10 +882,12 @@ class SolWirelessAdb(
                 val discovered = findLocalEndpoints(AdbServiceTypes.PAIRING, 3_500L)
                     .filter { it.port !in triedPorts }
                 if (discovered.isEmpty() && triedPorts.isEmpty()) {
-                    val hint = if (fromNotificationOrAuto) {
-                        "未发现活跃配对端口：请确保「使用配对码配对设备」弹窗保持打开且已连接 Wi-Fi"
-                    } else {
-                        "未发现配对端口：切回本应用会关闭系统配对弹窗！请点「一键自动配对」，在无线调试页自动读码或通过顶部通知栏输入"
+                    val hint = when {
+                        !SolAndroid17Compat.hasLocalNetworkPermission(app) -> LOCAL_NETWORK_PERMISSION_HINT
+                        fromNotificationOrAuto ->
+                            "未发现活跃配对端口：请确保「使用配对码配对设备」弹窗保持打开且已连接 Wi-Fi"
+                        else ->
+                            "未发现配对端口：切回本应用会关闭系统配对弹窗！请点「一键自动配对」，在无线调试页自动读码或通过顶部通知栏输入"
                     }
                     updateState(busy = false, msg = hint, error = true)
                     return@withContext false
@@ -961,8 +985,7 @@ class SolWirelessAdb(
         }
         if (!silent) updateState(busy = true, msg = "正在发现本机无线调试连接端口…", error = false)
         return try {
-            script.refresh()
-            delay(100L)
+            script.refreshNow()
 
             val id: AdbIdentity = runCatching { identities().forConnect() }.getOrElse {
                 if (!silent) updateState(busy = false, msg = "尚未完成无线调试配对，请点击「一键全自动配对」", error = true)
@@ -1168,10 +1191,12 @@ class SolWirelessAdb(
                     _state.value = _state.value.copy(paired = false)
                     "无线调试授权已失效，请点击「一键全自动配对」重新配对一次"
                 }
-                else -> if (ai.sol.next.os.SolRomAdapter.detect().isHarmonyOs) {
-                    "当前鸿蒙未检测到 ADB TCP 端口：可直接点击下方「免无线调试开启本地虚拟屏」即刻享受满血版！"
-                } else {
-                    "未检测到无线调试端口：请确认系统「无线调试」开关已打开（需连接 Wi-Fi）"
+                else -> when {
+                    !SolAndroid17Compat.hasLocalNetworkPermission(app) -> LOCAL_NETWORK_PERMISSION_HINT
+                    ai.sol.next.os.SolRomAdapter.detect().isHarmonyOs ->
+                        "当前鸿蒙未检测到 ADB TCP 端口：可直接点击下方「免无线调试开启本地虚拟屏」即刻享受满血版！"
+                    else ->
+                        "未检测到无线调试端口：请确认系统「无线调试」开关已打开（需连接 Wi-Fi）"
                 }
             }
             if (!silent) updateState(busy = false, msg = msg, error = true)
@@ -1206,8 +1231,7 @@ class SolWirelessAdb(
         }
         if (!silent) updateState(busy = true, msg = "正在进行鸿蒙免配对码 TCP 5555 直连探测…", error = false)
         return try {
-            script.refresh()
-            delay(80L)
+            script.refreshNow()
             val id = runCatching { identities().forConnect() }.getOrElse { identities().forPairing() }
             val candidatePorts = LinkedHashSet<Int>().apply {
                 manualPort?.takeIf { it in 1..65535 }?.let { add(it) }
@@ -1278,6 +1302,11 @@ class SolWirelessAdb(
 
     fun forgetPairing() {
         stopAutoPairingWatch()
+        networkReconnectJob?.cancel()
+        networkReconnectJob = null
+        helperRecoveryJob?.cancel()
+        helperRecoveryJob = null
+        val savedId = runCatching { identities().forConnect() }.getOrNull()
         runCatching { identities().forget() }
         prefs.edit()
             .remove(KEY_PAIRED)
@@ -1287,8 +1316,38 @@ class SolWirelessAdb(
             .apply()
         _state.value = WirelessUiState(
             paired = false,
-            statusMessage = "已清除本机无线调试配对密钥，可重新一键全自动配对",
+            statusMessage = "已清除本机无线调试配对密钥并关闭本地 TCP 通道，可重新一键全自动配对",
         )
+        scope.launch {
+            // 1. Cleanly close lingering tcpip:5555 daemon back to USB-only mode if it was armed.
+            if (savedId != null) {
+                val tcpPort = readSysPropLegacyTcpPort() ?: if (probeLocalTcpPort(5555)) 5555 else null
+                if (tcpPort != null) {
+                    runCatching {
+                        AdbConnection.openLegacyTcp(
+                            host = "127.0.0.1",
+                            port = tcpPort,
+                            identity = savedId,
+                            timeoutMs = 1_500,
+                            userPromptTimeoutMs = 1_000,
+                        ).use { adb ->
+                            adb.open("usb:").use { it.readText() }
+                        }
+                        Log.i(TAG, "Disabled lingering tcpip:$tcpPort via adb usb: during forgetPairing")
+                    }.onFailure { err ->
+                        Log.w(TAG, "Could not disable tcpip:$tcpPort on forgetPairing: ${err.message}")
+                    }
+                }
+            }
+            // 2. Tear down active uid=2000 helper displays & revoke nonces so no daemon lingers.
+            runCatching {
+                if (hub.connected.value) {
+                    hub.resetAndDisconnect()
+                }
+            }
+            // 3. Atomically overwrite usb-start.sh so no stale nonce remains on disk.
+            script.refreshNow()
+        }
     }
 
     private enum class NotifyMode { WAITING, FOUND_PORT, WORKING, DONE }
@@ -1397,6 +1456,13 @@ class SolWirelessAdb(
         findLocalEndpoints(serviceType, timeoutMs).map { it.port }.distinct()
 
     private suspend fun findLocalEndpoints(serviceType: String, timeoutMs: Long): List<ResolvedEndpoint> {
+        if (!SolAndroid17Compat.hasLocalNetworkPermission(app)) {
+            Log.w(TAG, "Skipping NSD/mDNS discovery ($serviceType) on Android 17+: ACCESS_LOCAL_NETWORK denied")
+            if (!_state.value.statusMessage.contains("本地网络")) {
+                updateState(busy = _state.value.busy, msg = LOCAL_NETWORK_PERMISSION_HINT, error = false)
+            }
+            return emptyList()
+        }
         val mgr = nsd ?: return emptyList()
         val found = Channel<NsdServiceInfo>(Channel.UNLIMITED)
         val listener = object : NsdManager.DiscoveryListener {
@@ -1520,6 +1586,7 @@ class SolWirelessAdb(
 
         const val KEY_NOTIFY_CODE = "sol_pairing_code"
         const val EXTRA_NOTIFY_PORT = "sol_pairing_port"
+        const val LOCAL_NETWORK_PERMISSION_HINT = "Android 17 需先授予「本地网络」权限以自动发现无线调试端口"
 
         private val CODE_6 = Regex("""\d{6}""")
         private val LABELED_CODE_6 = Regex("""(?:配对码|pairing\s*code)\D{0,10}(\d[\d\s\-]{4,8}\d)""", RegexOption.IGNORE_CASE)

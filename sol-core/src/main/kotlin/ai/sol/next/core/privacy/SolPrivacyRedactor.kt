@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.privacy
@@ -79,11 +76,19 @@ object SolPrivacyRedactor {
     // `Authorization: Bearer <token>` / `Basic <base64>` pasted from docs, curl commands or screens
     private val AUTH_HEADER_REGEX = Regex("""(?i)(\b(?:Bearer|Basic)\s+)([A-Za-z0-9._~+/=-]{12,})""")
 
-    // Explicit credential label followed by secret value (密码/密钥, 密钥, password, token, secret, api_key, CVV, PIN)
-    private val SECRET_FIELD_REGEX = Regex(
-        """((?:[\u4e00-\u9fa5]{0,4}(?:密码|密钥|口令)(?:\s*/\s*(?:密码|密钥|口令))?|api[_\-\s]?key|access[_\-\s]?key|secret[_\-\s]?key|auth[_\-\s]?token|access[_\-\s]?token|refresh[_\-\s]?token|password|passwd|passcode|secret|token|cvv|cvc|pin码|pin)\s*[:：=]\s*)([^\s,，;；"'\n]{3,64})""",
+    // Quoted credential field values in JSON / YAML / JS objects (`"password": "secret"`, `'api_key': 'xyz'`)
+    private val QUOTED_SECRET_FIELD_REGEX = Regex(
+        """((?:[\u4e00-\u9fa5]{0,4}(?:密码|密钥|口令)(?:\s*/\s*(?:密码|密钥|口令))?|api[_\-\s]?key|access[_\-\s]?key|secret[_\-\s]?key|auth[_\-\s]?token|access[_\-\s]?token|refresh[_\-\s]?token|password|passwd|passcode|secret|token|cvv|cvc|pin码|pin)["']?\s*[:：=]\s*)(["'])([^"'\n]{3,128})\2""",
         RegexOption.IGNORE_CASE,
     )
+
+    // Unquoted explicit credential label followed by secret value (密码/密钥, 密钥, password, token, secret, api_key, CVV, PIN)
+    private val SECRET_FIELD_REGEX = Regex(
+        """((?:[\u4e00-\u9fa5]{0,4}(?:密码|密钥|口令)(?:\s*/\s*(?:密码|密钥|口令))?|api[_\-\s]?key|access[_\-\s]?key|secret[_\-\s]?key|auth[_\-\s]?token|access[_\-\s]?token|refresh[_\-\s]?token|password|passwd|passcode|secret|token|cvv|cvc|pin码|pin)\s*[:：=]\s*)([^\s,，;；"'\n}\]]{3,128})""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val NON_SECRET_LITERAL_VALUES = setOf("null", "true", "false", "none", "undefined", "redacted")
 
     // PRC mobile phone number (used in strict/export/log redaction mode so default agent dialing stays intact)
     private val CN_MOBILE_REGEX = Regex("""(?<![\d.])((?:\+?86[- ]?)?1[3-9]\d)[- ]?\d{4}[- ]?(\d{4})(?![\d.])""")
@@ -146,9 +151,19 @@ object SolPrivacyRedactor {
                 "${m.groupValues[1]}[API密钥已本机脱敏]"
             }
         }
+        out = QUOTED_SECRET_FIELD_REGEX.replace(out) { m ->
+            val quote = m.groupValues[2]
+            val valPart = m.groupValues[3]
+            if (valPart.startsWith("[") || valPart.lowercase() in NON_SECRET_LITERAL_VALUES) {
+                m.value
+            } else {
+                hits++
+                "${m.groupValues[1]}$quote[敏感凭据已本机脱敏]$quote"
+            }
+        }
         out = SECRET_FIELD_REGEX.replace(out) { m ->
             val valPart = m.groupValues[2]
-            if (valPart.startsWith("[")) {
+            if (valPart.startsWith("[") || valPart.lowercase() in NON_SECRET_LITERAL_VALUES) {
                 m.value
             } else {
                 hits++

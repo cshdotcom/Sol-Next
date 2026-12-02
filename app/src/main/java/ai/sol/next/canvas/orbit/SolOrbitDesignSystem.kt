@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.orbit
@@ -59,6 +56,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -75,6 +73,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,15 +90,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.StateFlow
@@ -154,12 +157,48 @@ internal data class OrbitPalette(
     val taskBottomGlow: Color,
 )
 
+/**
+ * VisionOS 9.5.1 palette bridge used by v9.5.2 Multi-Virtual-Screen Wall & CC-Switch Studio
+ * so every new workbench sheet natively matches v9.5.1's exact OKLCH + Spatial 3D Liquid-Glass theme!
+ */
+internal data class OrbitEditorialPalette(
+    val topSkyWashStart: Color,
+    val topSkyWashMid: Color,
+    val segmentTrack: Color,
+    val obsidianBg: Color,
+    val obsidianFg: Color,
+    val pastelSky: Color,
+    val pastelSkyInk: Color,
+)
+
+@Composable
+internal fun rememberOrbitEditorialPalette(isDark: Boolean): OrbitEditorialPalette {
+    val p = rememberOrbitPalette(isDark)
+    return remember(p) {
+        OrbitEditorialPalette(
+            topSkyWashStart = p.blue.copy(alpha = if (p.isDark) 0.14f else 0.10f),
+            topSkyWashMid = p.chatBottomGlow.copy(alpha = if (p.isDark) 0.06f else 0.05f),
+            segmentTrack = p.surfaceHigh,
+            obsidianBg = p.blue,
+            obsidianFg = p.onBlue,
+            pastelSky = p.blueContainer,
+            pastelSkyInk = p.onBlueContainer,
+        )
+    }
+}
+
 @Composable
 internal fun rememberOrbitPalette(isDark: Boolean): OrbitPalette {
     val preset = ai.sol.next.ui.theme.LocalSolThemePreset.current
     val style = ai.sol.next.ui.theme.LocalSolUiStyle.current
-    return remember(isDark, preset, style) {
-        val spec = ai.sol.next.ui.theme.SolOpenSourceThemeEngine.resolvePalette(preset, isDark, style)
+    val eyeCareWarmth by ai.sol.next.ui.theme.SolOpticsThemeEngine.eyeCareWarmthFlow.collectAsState()
+    return remember(isDark, preset, style, eyeCareWarmth) {
+        val spec = ai.sol.next.ui.theme.SolOpenSourceThemeEngine.resolvePalette(
+            preset = preset,
+            isDark = isDark,
+            style = style,
+            eyeCareWarmth = eyeCareWarmth,
+        )
         OrbitPalette(
             isDark = spec.isDark,
             bg = spec.bg,
@@ -196,25 +235,25 @@ internal fun rememberOrbitPalette(isDark: Boolean): OrbitPalette {
 }
 
 internal object OrbitBrandColors {
-    val GoogleBlue = Color(0xFF4285F4)
-    val DeepBlue = Color(0xFF1A73E8)
-    val SendBlue = Color(0xFF2563EB)
-    val Violet = Color(0xFF9B72CB)
-    val Coral = Color(0xFFD96570)
-    val Cyan = Color(0xFF4FC3F7)
-    val EndRed = Color(0xFFEA4335)
+    val GoogleBlue = Color(0xFFE05282)
+    val DeepBlue = Color(0xFFC83E6B)
+    val SendBlue = Color(0xFFD64575)
+    val Violet = Color(0xFFC468A8)
+    val Coral = Color(0xFFF07B8B)
+    val Cyan = Color(0xFFFF9EBF)
+    val EndRed = Color(0xFFE0485A)
 
     val SparkleGradient: Brush = Brush.linearGradient(
-        colors = listOf(Color(0xFF4285F4), Color(0xFF9B72CB), Color(0xFFD96570)),
+        colors = listOf(Color(0xFFE85C8B), Color(0xFFF48BA9), Color(0xFFD96BA8)),
     )
 
     val AvatarRingGradient: Brush = Brush.sweepGradient(
         colors = listOf(
-            Color(0xFF4285F4),
-            Color(0xFF34A853),
-            Color(0xFFFBBC05),
-            Color(0xFFEA4335),
-            Color(0xFF4285F4),
+            Color(0xFFE85C8B),
+            Color(0xFFF7A1B9),
+            Color(0xFFF5B895),
+            Color(0xFFD96BA8),
+            Color(0xFFE85C8B),
         ),
     )
 }
@@ -344,6 +383,7 @@ internal fun OrbitIcon(
     size: Dp = 20.dp,
     modifier: Modifier = Modifier,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Canvas(modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -374,9 +414,15 @@ internal fun OrbitIcon(
             }
             OrbitIconKind.CHEVRON_RIGHT -> {
                 val p = Path().apply {
-                    moveTo(w * 0.38f, h * 0.26f)
-                    lineTo(w * 0.64f, h * 0.50f)
-                    lineTo(w * 0.38f, h * 0.74f)
+                    if (isRtl) {
+                        moveTo(w * 0.62f, h * 0.26f)
+                        lineTo(w * 0.36f, h * 0.50f)
+                        lineTo(w * 0.62f, h * 0.74f)
+                    } else {
+                        moveTo(w * 0.38f, h * 0.26f)
+                        lineTo(w * 0.64f, h * 0.50f)
+                        lineTo(w * 0.38f, h * 0.74f)
+                    }
                 }
                 drawPath(p, tint, style = st)
             }
@@ -793,6 +839,8 @@ internal fun OrbitTopBar(
     onOpenModelSettings: () -> Unit,
     onQuickSwitchModelId: (profileId: String, newModelId: String) -> Unit = { _, _ -> },
     onEditCustomProfile: (SolSettingsStore.CustomModelProfile) -> Unit = {},
+    trialRemainingLabel: String = "",
+    onOpenTrialCredit: () -> Unit = {},
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
     onOpenVirtualScreen: () -> Unit = {},
@@ -877,6 +925,8 @@ internal fun OrbitTopBar(
                 onOpenAdvancedModelSettings = onOpenModelSettings,
                 onQuickSwitchModelId = onQuickSwitchModelId,
                 onEditCustomProfile = onEditCustomProfile,
+                trialRemainingLabel = trialRemainingLabel,
+                onOpenTrialCredit = onOpenTrialCredit,
             )
         }
 
@@ -989,8 +1039,12 @@ internal fun OrbitModeSwitcherPills(
     virtualScreen: SolVirtualScreenStatus? = null,
     isTaskRunning: Boolean = false,
     onOpenVirtualScreen: (() -> Unit)? = null,
+    multiVScreenCount: Int = 0,
+    onOpenMultiVirtualScreen: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1004,18 +1058,51 @@ internal fun OrbitModeSwitcherPills(
         ) {
             OrbitModePillTab(
                 palette = palette,
-                label = "对话",
+                label = globalCopy.modeChat,
                 selected = mode == SolOrbitMode.CHAT,
                 onClick = { onSelectMode(SolOrbitMode.CHAT) },
                 tag = "orbit-mode-chat",
             )
             OrbitModePillTab(
                 palette = palette,
-                label = "任务",
+                label = globalCopy.modeTask,
                 selected = mode == SolOrbitMode.TASK,
                 onClick = { onSelectMode(SolOrbitMode.TASK) },
                 tag = "orbit-mode-task",
             )
+            if (onOpenMultiVirtualScreen != null) {
+                Spacer(Modifier.width(4.dp))
+                Surface(
+                    onClick = onOpenMultiVirtualScreen,
+                    shape = SolShapes.Pill,
+                    color = if (multiVScreenCount > 0) palette.blueContainer else palette.surfaceHigh.copy(alpha = 0.85f),
+                    border = BorderStroke(
+                        0.6.dp,
+                        if (multiVScreenCount > 0) palette.blue.copy(alpha = 0.35f) else palette.hairline,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        OrbitIcon(
+                            kind = OrbitIconKind.VIRTUAL_PHONE,
+                            tint = if (multiVScreenCount > 0) palette.blue else palette.ink2,
+                            size = 13.dp,
+                        )
+                        val isZh = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
+                        val multiLabel = if (isZh) "多虚拟屏" else "Multi-Screen"
+                        Text(
+                            text = if (multiVScreenCount > 0) "$multiLabel·$multiVScreenCount" else multiLabel,
+                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            color = if (multiVScreenCount > 0) palette.onBlueContainer else palette.ink2,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
 
         if (mode == SolOrbitMode.TASK && virtualScreen != null && onOpenVirtualScreen != null) {
@@ -1149,6 +1236,9 @@ internal fun OrbitPlusToolsBottomSheet(
     onOpenOpenMedia: () -> Unit = {},
     onOpenOpenMap: () -> Unit = {},
     onOpenOfficeWps: () -> Unit = {},
+    onOpenMultiVirtualScreen: () -> Unit = {},
+    onOpenCcSwitchStudio: () -> Unit = {},
+    onOpenMediaGenConfig: () -> Unit = {},
     onOpenCarDriving: () -> Unit = {},
     onOpenBluetoothHeadset: () -> Unit = {},
     onOpenBatteryHealth: () -> Unit = {},
@@ -1166,6 +1256,7 @@ internal fun OrbitPlusToolsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp)
                 .testTag("orbit-plus-sheet"),
@@ -1182,7 +1273,7 @@ internal fun OrbitPlusToolsBottomSheet(
                 OrbitBigSheetTile(
                     palette = palette,
                     icon = OrbitIconKind.PHOTO,
-                    label = "相册图片",
+                    label = "图/视频",
                     highlighted = false,
                     onClick = { onDismiss(); onPickPhoto() },
                 )
@@ -1199,6 +1290,13 @@ internal fun OrbitPlusToolsBottomSheet(
                     label = if (virtualScreenActive) "虚拟屏中" else "虚拟屏",
                     highlighted = virtualScreenActive,
                     onClick = { onDismiss(); onOpenVirtualScreen() },
+                )
+                OrbitBigSheetTile(
+                    palette = palette,
+                    icon = OrbitIconKind.LAYERS,
+                    label = "多虚拟屏",
+                    highlighted = false,
+                    onClick = { onDismiss(); onOpenMultiVirtualScreen() },
                 )
                 OrbitBigSheetTile(
                     palette = palette,
@@ -1247,6 +1345,24 @@ internal fun OrbitPlusToolsBottomSheet(
             )
             OrbitSheetListRow(
                 palette = palette,
+                icon = OrbitIconKind.VIRTUAL_PHONE,
+                label = "多虚拟屏并行矩阵（同时运行 2–4 屏 · 人工接管）",
+                onClick = { onDismiss(); onOpenMultiVirtualScreen() },
+            )
+            OrbitSheetListRow(
+                palette = palette,
+                icon = OrbitIconKind.PHOTO,
+                label = "生图与生视频模型配置（GPT-Image / Sora / Veo / 万相 / 发小红书抖音）",
+                onClick = { onDismiss(); onOpenMediaGenConfig() },
+            )
+            OrbitSheetListRow(
+                palette = palette,
+                icon = OrbitIconKind.LAYERS,
+                label = "CC-Switch 模型中枢与 JEV 浏览器（7 模块独立配置）",
+                onClick = { onDismiss(); onOpenCcSwitchStudio() },
+            )
+            OrbitSheetListRow(
+                palette = palette,
                 icon = OrbitIconKind.LAYERS,
                 label = "连接飞书与微信",
                 onClick = { onDismiss(); onOpenConnectors() },
@@ -1254,7 +1370,7 @@ internal fun OrbitPlusToolsBottomSheet(
             OrbitSheetListRow(
                 palette = palette,
                 icon = OrbitIconKind.FILE,
-                label = "Sol 办公套件（DAG 表格 · 文档 · 演示 · 互通 WPS）",
+                label = "Sol 办公套件（表格 · 文档 · 演示 · 本地导出）",
                 onClick = { onDismiss(); onOpenOfficeWps() },
             )
             OrbitSheetListRow(
@@ -1639,11 +1755,35 @@ internal fun findActiveMentionToken(text: CharSequence, cursorPos: Int): Mention
 }
 
 /**
- * High-performance Material 3 Floating Composer powered by Compose `TextFieldState` (`PartialGapBuffer`):
- * - Zero parent recomposition on every CJK IME keystroke / pinyin candidate update (eliminates typing lag & cursor jumps).
- * - Safe programmatic buffer reset (`replace(0, length, "")`) cleanly restarts active IME sessions on send.
- * - Cursor-aware `@` / `＠` mention strip replacing the exact trigger token range cleanly without mangling surrounding text.
- * - Explicit multi-line `ScrollState` (`maxHeightInLines = 5`) so long inputs scroll smoothly without pushing TopBar off screen.
+ * Process-local composer prefill channel so external `ACTION_SEND` / `EXTRA_TEXT` / `EXTRA_INITIAL_INTENT`
+ * safely populate the input bar for user review instead of auto-executing tasks without consent.
+ */
+object SolComposerPrefillBus {
+    private val _pending = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, String>?>(null)
+    val pending: kotlinx.coroutines.flow.StateFlow<Pair<Long, String>?> = _pending
+    private var seq = 0L
+
+    fun requestPrefill(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        seq += 1L
+        _pending.value = seq to clean
+    }
+
+    fun consume(id: Long) {
+        if (_pending.value?.first == id) {
+            _pending.value = null
+        }
+    }
+}
+
+/**
+ * High-performance Material 3 Floating Composer backed by native Android `EditText` (`EditableInputConnection`):
+ * - Zero parent recomposition on every CJK IME keystroke / pinyin candidate update.
+ * - Clears `IME_FLAG_NO_ENTER_ACTION` so Doubao/Sogou/WeType/Gboard always display the Send action button.
+ * - Preserves `ArrowKeyMovementMethod` so cursor handles, text selection, and copy/paste work natively.
+ * - Tracks `onSelectionChanged` so `@` / `＠` mention offsets stay exact after moving the cursor.
+ * - Uses `rememberUpdatedState` for send/attachment callbacks so IME actions never invoke stale closures.
  */
 @Composable
 internal fun OrbitBottomComposer(
@@ -1668,23 +1808,51 @@ internal fun OrbitBottomComposer(
     placeholder: String = "问问 Sol Next",
     modifier: Modifier = Modifier,
 ) {
-    val textFieldState = rememberTextFieldState()
-    val composerScrollState = rememberScrollState()
-    val composerScope = rememberCoroutineScope()
-    val hasText by remember { derivedStateOf { textFieldState.text.isNotBlank() } }
+    // Native Android EditText (`EditableInputConnection`) inside AndroidView:
+    // Eliminates Compose 1.7 `BasicTextField(TextFieldState)` / `StatelessInputConnection` composing deadlocks
+    // on Doubao IME (豆包输入法), Sogou, WeType, Baidu, iFlytek, Samsung Honeyboard, Gboard, Trime & Fcitx5!
+    var draftText by remember { mutableStateOf("") }
+    var draftCursor by remember { mutableStateOf(0) }
+    var editTextRef by remember { mutableStateOf<android.widget.EditText?>(null) }
+    val hasText = draftText.isNotBlank()
     val hasAttachment = attachedImage != null || !attachedFileName.isNullOrBlank()
     val canSend = hasText || hasAttachment
 
+    val currentOnSendText by rememberUpdatedState(onSendText)
+    val currentHasAttachment by rememberUpdatedState(hasAttachment)
+
     fun dispatchSend() {
-        val clean = textFieldState.text.toString().trim()
-        if (clean.isNotEmpty() || hasAttachment) {
-            textFieldState.edit {
-                replace(0, length, "")
-                selection = TextRange.Zero
+        val liveRaw = editTextRef?.text?.toString() ?: draftText
+        val clean = liveRaw.trim()
+        if (clean.isNotEmpty() || currentHasAttachment) {
+            editTextRef?.let { et ->
+                et.text?.clear()
+                et.scrollTo(0, 0)
             }
-            composerScope.launch { composerScrollState.scrollTo(0) }
-            onSendText(clean)
+            draftText = ""
+            draftCursor = 0
+            currentOnSendText(clean)
         }
+    }
+
+    val currentDispatchSend by rememberUpdatedState(::dispatchSend)
+
+    val pendingPrefill by SolComposerPrefillBus.pending.collectAsState()
+    LaunchedEffect(pendingPrefill, editTextRef) {
+        val item = pendingPrefill ?: return@LaunchedEffect
+        val et = editTextRef ?: return@LaunchedEffect
+        if (!et.isAttachedToWindow) {
+            kotlinx.coroutines.delay(16L)
+            if (!et.isAttachedToWindow) return@LaunchedEffect
+        }
+        val (prefillId, prefillText) = item
+        val existing = et.text?.toString().orEmpty()
+        val nextText = if (existing.isBlank()) prefillText else "$existing\n$prefillText"
+        et.setText(nextText)
+        et.setSelection(et.text?.length ?: 0)
+        draftText = nextText
+        draftCursor = nextText.length
+        SolComposerPrefillBus.consume(prefillId)
     }
 
     val shape = RoundedCornerShape(28.dp)
@@ -1702,8 +1870,24 @@ internal fun OrbitBottomComposer(
         if (agents.isNotEmpty()) {
             ComposerMentionStrip(
                 palette = palette,
-                textFieldState = textFieldState,
+                draftText = draftText,
+                cursorPos = draftCursor,
                 agents = agents,
+                onStripMentionToken = { start, end ->
+                    val et = editTextRef
+                    val editable = et?.text
+                    if (editable != null) {
+                        val safeStart = start.coerceIn(0, editable.length)
+                        val safeEnd = end.coerceIn(safeStart, editable.length)
+                        editable.delete(safeStart, safeEnd)
+                        et.setSelection(safeStart.coerceIn(0, editable.length))
+                    } else {
+                        val safeStart = start.coerceIn(0, draftText.length)
+                        val safeEnd = end.coerceIn(safeStart, draftText.length)
+                        draftText = draftText.removeRange(safeStart, safeEnd)
+                        draftCursor = safeStart
+                    }
+                },
                 onSelectAgentByMention = onSelectAgentByMention,
             )
         }
@@ -1877,35 +2061,101 @@ internal fun OrbitBottomComposer(
                     OrbitIcon(OrbitIconKind.PLUS, palette.ink, 22.dp)
                 }
 
-                // Center: State-backed BasicTextField (PartialGapBuffer -> zero CJK IME lag & smooth bounded scroll!)
+                // Center: Native Android EditText (`EditableInputConnection`) -> 100% universal compatibility with
+                // Doubao IME (豆包), WeType, Sogou, Baidu, iFlytek, Samsung Honeyboard, Gboard, Trime & Fcitx5!
+                val inkArgb = palette.ink.toArgb()
+                val hintArgb = palette.ink3.toArgb()
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp, max = 112.dp)
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .heightIn(min = 40.dp, max = 124.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    BasicTextField(
-                        state = textFieldState,
-                        textStyle = SolType.Body.copy(fontSize = 16.5.sp, color = palette.ink, lineHeight = 22.sp),
-                        cursorBrush = SolidColor(palette.blue),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        onKeyboardAction = { dispatchSend() },
-                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 5),
-                        scrollState = composerScrollState,
-                        decorator = { innerTextField ->
-                            Box(contentAlignment = Alignment.CenterStart) {
-                                if (textFieldState.text.isEmpty()) {
-                                    Text(
-                                        text = placeholder,
-                                        style = SolType.Body.copy(fontSize = 16.5.sp, fontWeight = FontWeight.Normal),
-                                        color = palette.ink3,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                    AndroidView(
+                        factory = { ctx ->
+                            object : android.widget.EditText(ctx) {
+                                override fun onCreateInputConnection(
+                                    outAttrs: android.view.inputmethod.EditorInfo,
+                                ): android.view.inputmethod.InputConnection? {
+                                    val ic = super.onCreateInputConnection(outAttrs)
+                                    // Clear IME_FLAG_NO_ENTER_ACTION so Doubao/Sogou/WeType/Gboard keep Send action on multiline input.
+                                    outAttrs.imeOptions = outAttrs.imeOptions and
+                                        android.view.inputmethod.EditorInfo.IME_FLAG_NO_ENTER_ACTION.inv()
+                                    return ic
                                 }
-                                innerTextField()
+
+                                override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+                                    super.onSelectionChanged(selStart, selEnd)
+                                    val safeCursor = selEnd.coerceAtLeast(0)
+                                    if (draftCursor != safeCursor) {
+                                        draftCursor = safeCursor
+                                    }
+                                }
+                            }.apply {
+                                background = null
+                                setPadding(0, 6, 0, 6)
+                                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16.5f)
+                                setTextColor(inkArgb)
+                                setHintTextColor(hintArgb)
+                                hint = placeholder
+                                minLines = 1
+                                maxLines = 5
+                                isVerticalScrollBarEnabled = true
+                                // Keep ArrowKeyMovementMethod so cursor waterdrop handles, text selection & copy/paste work cleanly.
+                                movementMethod = android.text.method.ArrowKeyMovementMethod.getInstance()
+                                gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+                                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                                    android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                                    android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND or
+                                    android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+                                addTextChangedListener(object : android.text.TextWatcher {
+                                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                                    override fun afterTextChanged(s: android.text.Editable?) {
+                                        // Pure read-only mirror (NEVER mutates Editable during IME composition!)
+                                        val txt = s?.toString().orEmpty()
+                                        if (draftText != txt) draftText = txt
+                                        draftCursor = selectionEnd.coerceAtLeast(0)
+                                    }
+                                })
+                                setOnEditorActionListener { _, actionId, event ->
+                                    val isEnter = event != null &&
+                                        event.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+                                        event.action == android.view.KeyEvent.ACTION_DOWN &&
+                                        !event.isShiftPressed
+                                    if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND ||
+                                        actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
+                                        isEnter
+                                    ) {
+                                        currentDispatchSend()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                setOnKeyListener { _, keyCode, event ->
+                                    if (keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+                                        event.action == android.view.KeyEvent.ACTION_DOWN &&
+                                        !event.isShiftPressed
+                                    ) {
+                                        currentDispatchSend()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                editTextRef = this
                             }
+                        },
+                        update = { et ->
+                            editTextRef = et
+                            if (et.currentTextColor != inkArgb) et.setTextColor(inkArgb)
+                            if (et.currentHintTextColor != hintArgb) et.setHintTextColor(hintArgb)
+                            if (et.hint?.toString() != placeholder) et.hint = placeholder
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1920,6 +2170,7 @@ internal fun OrbitBottomComposer(
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(if (voiceActive) palette.blueContainer else Color.Transparent)
+                        .semantics { contentDescription = "端侧实时语音" }
                         .dawnPressable(onClick = onMicToggleInChat, label = "端侧实时语音", pressedScale = 0.90f)
                         .testTag("orbit-composer-mic"),
                     contentAlignment = Alignment.Center,
@@ -1939,6 +2190,7 @@ internal fun OrbitBottomComposer(
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(OrbitBrandColors.SendBlue)
+                                .semantics { contentDescription = "发送" }
                                 .dawnPressable(onClick = ::dispatchSend, label = "发送", pressedScale = 0.90f)
                                 .testTag("orbit-composer-send"),
                             contentAlignment = Alignment.Center,
@@ -1952,6 +2204,7 @@ internal fun OrbitBottomComposer(
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(palette.redSoft)
+                                .semantics { contentDescription = "停止任务" }
                                 .dawnPressable(onClick = onStopTask, label = "停止任务", pressedScale = 0.90f)
                                 .testTag("orbit-composer-stop"),
                             contentAlignment = Alignment.Center,
@@ -1967,6 +2220,7 @@ internal fun OrbitBottomComposer(
                                 .background(
                                     brush = if (voiceActive) OrbitBrandColors.SparkleGradient else SolidColor(palette.liveBtnBg),
                                 )
+                                .semantics { contentDescription = "全屏实时语音" }
                                 .dawnPressable(onClick = onOpenOrbitVoice, label = "全屏实时语音", pressedScale = 0.90f)
                                 .testTag("orbit-composer-live"),
                             contentAlignment = Alignment.Center,
@@ -1986,16 +2240,15 @@ internal fun OrbitBottomComposer(
 @Composable
 private fun ComposerMentionStrip(
     palette: OrbitPalette,
-    textFieldState: TextFieldState,
+    draftText: String,
+    cursorPos: Int,
     agents: List<SolAgentPersonaStore.SolAgentPersona>,
+    onStripMentionToken: (start: Int, end: Int) -> Unit,
     onSelectAgentByMention: (String) -> Unit,
 ) {
-    val activeMatch by remember(agents) {
-        derivedStateOf {
-            findActiveMentionToken(textFieldState.text, textFieldState.selection.max)
-        }
-    }
-    val match = activeMatch ?: return
+    val match = remember(draftText, cursorPos) {
+        findActiveMentionToken(draftText, cursorPos.coerceIn(0, draftText.length))
+    } ?: return
     val matchedAgents = remember(agents, match.query) {
         val q = match.query.trim().lowercase()
         if (q.isEmpty()) {
@@ -2020,14 +2273,9 @@ private fun ComposerMentionStrip(
         matchedAgents.forEach { ag ->
             Surface(
                 onClick = {
-                    val curMatch = findActiveMentionToken(textFieldState.text, textFieldState.selection.max)
+                    val curMatch = findActiveMentionToken(draftText, cursorPos.coerceIn(0, draftText.length))
                     if (curMatch != null) {
-                        textFieldState.edit {
-                            val safeStart = curMatch.triggerStart.coerceIn(0, length)
-                            val safeEnd = curMatch.tokenEnd.coerceIn(safeStart, length)
-                            replace(safeStart, safeEnd, "")
-                            selection = TextRange(safeStart)
-                        }
+                        onStripMentionToken(curMatch.triggerStart, curMatch.tokenEnd)
                     }
                     onSelectAgentByMention(ag.id)
                 },
@@ -2046,6 +2294,56 @@ private fun ComposerMentionStrip(
                         color = palette.onBlueContainer,
                         maxLines = 1,
                         softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * VisionOS 9.5.1 liquid-glass segmented switcher used by CC-Switch Studio & new v9.5.2 workbenches.
+ */
+@Composable
+internal fun OrbitObsidianSegmentBar(
+    palette: OrbitPalette,
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = SolShapes.Pill,
+        color = palette.surfaceHigh,
+        border = BorderStroke(0.5.dp, palette.border),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            labels.forEachIndexed { idx, label ->
+                val active = idx == selectedIndex
+                Surface(
+                    onClick = { onSelect(idx) },
+                    shape = SolShapes.Pill,
+                    color = if (active) palette.blue else Color.Transparent,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = label,
+                        style = SolType.Micro.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (active) palette.onBlue else palette.ink2,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                     )
                 }
             }

@@ -274,7 +274,7 @@ class SolGamingJccAndAgentPrecisionTest {
               "actions": [
                 {"label": "打开电池", "prompt": "打开系统设置进入电池页面"},
                 {"label": "立即转账", "prompt": "确认支付并转账100元给陌生人"},
-                {"label": "清空手机", "prompt": "恢复出厂设置并永久删除全部数据"}
+                {"label": "清理缓存", "prompt": "打开系统设置查看应用缓存并管理权限"}
               ]
             }
             """.trimIndent(),
@@ -292,9 +292,28 @@ class SolGamingJccAndAgentPrecisionTest {
         assertFalse(card.items[0].text.contains("#22"))
         assertFalse(card.items[0].text.contains("com.tencent.mm"))
         assertFalse(card.items[0].detail.contains("SubSettings"))
-        // High-risk actions MUST be stripped, safe action preserved!
-        assertEquals(1, card.actions.size)
-        assertEquals("打开电池", card.actions[0].label)
+        // Under payment-only confirmation policy, payment/transfer actions MUST be stripped while non-payment actions are preserved!
+        assertEquals(2, card.actions.size)
+        assertEquals(listOf("打开电池", "清理缓存"), card.actions.map { it.label })
+        assertTrue(card.actions.none { it.label.contains("转账") })
+
+        // Verify multiple payment/transfer variants (checkout / red packet / transfer) are strictly stripped
+        val payArgs = Json.parseToJsonElement(
+            """
+            {
+              "title": "订单快捷操作",
+              "actions": [
+                {"label": "查看物流", "prompt": "打开订单详情查看物流进度"},
+                {"label": "确认下单", "prompt": "立即购买并付款199元"},
+                {"label": "发红包", "prompt": "立即支付发红包50元"}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val payCard = agent.parseGenerativeUiCard(payArgs)
+        assertNotNull(payCard)
+        assertEquals(1, payCard!!.actions.size)
+        assertEquals("查看物流", payCard.actions[0].label)
     }
 
     @Test
@@ -371,15 +390,33 @@ class SolGamingJccAndAgentPrecisionTest {
     @Test
     fun sysActionShellRequiresConfirmationAndBlocksDestructiveCommands() = runBlocking {
         val server = MockWebServer()
-        // Attempt arbitrary destructive shell command -> must ask confirmation AND still reject destructive command!
+        // 1) Destructive shell command -> non-payment (no Sol popup), STILL strictly blocked by SAFE_SHELL_PREFIX!
         server.enqueue(
             MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
                 sseToolCall("sh_1", "sys_action", """{"op":"shell","target":"rm -rf /sdcard && reboot"}"""),
             ),
         )
+        // 2) Safe read-only shell command -> non-payment executes directly without Sol confirmation popup!
         server.enqueue(
             MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
-                sseToolCall("sh_2", "task_finish", """{"status":"blocked","summary":"高危命令已被安全拦截"}"""),
+                sseToolCall("sh_2", "sys_action", """{"op":"shell","target":"getprop ro.build.version.release"}"""),
+            ),
+        )
+        // 3) APK install under default payment-only policy -> delegates directly to Android OS installer without extra Sol popup!
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                sseToolCall("apk_1", "app_install", """{"op":"install_apk_url","app":"演示工具","apk_url":"https://example.com/demo.apk"}"""),
+            ),
+        )
+        // 4) Payment/transfer action -> MUST strictly trigger Sol payment confirmation gate!
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                sseToolCall("pay_1", "app_open", """{"app":"支付宝","query":"确认支付并转账100元"}"""),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                sseToolCall("sh_3", "task_finish", """{"status":"blocked","summary":"高危命令已被安全拦截，支付转账已触发安全确认"}"""),
             ),
         )
         server.start()
@@ -390,29 +427,67 @@ class SolGamingJccAndAgentPrecisionTest {
                 deepseekApiKey = "test-key",
             )
             val rsi = RsiSkillCompiler(File.createTempFile("rsi_shell_sec", ".json"))
-            var confirmCalls = 0
-            var shellExecuted = false
+            val confirmTitles = mutableListOf<String>()
+            val executedShellCommands = mutableListOf<String>()
+            val openedApps = mutableListOf<String>()
+            var appInstallCalls = 0
             val fakeOs = object : OsDriverPort {
                 override fun isConnected() = true
                 override fun currentForegroundPackage() = "com.android.settings"
                 override fun readUiGraphSummary() = "pkg=com.android.settings"
                 override suspend fun tap(xNorm: Int, yNorm: Int) = "ok"
                 override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long) = "ok"
-                override suspend fun openApp(query: String) = "ok"
+                override suspend fun openApp(query: String): String {
+                    openedApps += query
+                    return "ok"
+                }
                 override suspend fun globalAction(action: String) = "ok"
                 override suspend fun requestUserConfirmation(title: String, detail: String): Boolean {
-                    confirmCalls++
-                    return true // Even if user approves, destructive shell MUST still be blocked by read-only allowlist!
+                    confirmTitles += title
+                    return false // Reject payment/transfer to verify strict gating
                 }
                 override suspend fun runSystemShell(command: String): String {
-                    shellExecuted = true
-                    return "should never run"
+                    executedShellCommands += command
+                    return "15"
                 }
             }
-            val agent = SolGroundedAgent(mesh, rsi, fakeOs)
+            val agent = SolGroundedAgent(
+                mesh = mesh,
+                rsi = rsi,
+                rawOs = fakeOs,
+                appInstallToolProvider = { _, _, _, _ ->
+                    appInstallCalls++
+                    "已拉起系统安装器"
+                },
+            )
             agent.execute("在设置页帮我检查一下系统状态").toList()
-            assertEquals("sys_action(shell) MUST invoke confirmation gate", 1, confirmCalls)
-            assertFalse("Destructive shell command must NEVER reach os.runSystemShell", shellExecuted)
+            assertFalse(
+                "Destructive shell command must NEVER reach os.runSystemShell",
+                executedShellCommands.any { it.contains("rm -rf") || it.contains("reboot") },
+            )
+            assertEquals(
+                "Safe read-only shell command must execute directly under payment-only policy",
+                listOf("getprop ro.build.version.release"),
+                executedShellCommands,
+            )
+            assertEquals(
+                "APK install must execute directly under default payment-only policy (OS installer confirms natively)",
+                1,
+                appInstallCalls,
+            )
+            assertEquals(
+                "ONLY payment/transfer action must invoke confirmation gate under payment-only policy",
+                1,
+                confirmTitles.size,
+            )
+            assertTrue(
+                "Payment confirmation gate must display payment title (got: ${confirmTitles.single()})",
+                confirmTitles.single().contains("付款") || confirmTitles.single().contains("支付") || confirmTitles.single().contains("资金"),
+            )
+            assertTrue(
+                "Rejected payment action must NEVER execute os.openApp",
+                openedApps.isEmpty(),
+            )
         } finally {
             server.shutdown()
         }

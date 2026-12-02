@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Built-In Bluetooth Headset Companion)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.bluetooth
@@ -185,7 +182,13 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
     private var btReceiverRegistered = false
     @Volatile private var a2dpProxy: BluetoothA2dp? = null
     @Volatile private var a2dpProxyRequested = false
+    @Volatile private var lastTempA2dpProbeAtMs = 0L
     @Volatile private var cachedBroadcastCodec: Pair<String, BluetoothCodecProfile>? = null
+
+    private data class AudioFxApplyResult(
+        val eqApplied: Boolean,
+        val bassApplied: Boolean,
+    )
 
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
@@ -203,16 +206,52 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
 
     private val a2dpServiceListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
-            if (profile == BluetoothProfile.A2DP) {
-                a2dpProxy = proxy as? BluetoothA2dp
-                refresh()
+            if (profile != BluetoothProfile.A2DP) return
+            val a2dp = proxy as? BluetoothA2dp ?: return
+            val keepBound = synchronized(monitorLock) {
+                if (monitorRefCount > 0) {
+                    a2dpProxy = a2dp
+                    true
+                } else {
+                    a2dpProxy = null
+                    a2dpProxyRequested = false
+                    false
+                }
+            }
+            if (keepBound) {
+                refreshInternal(allowTempA2dpProbe = false)
+            } else {
+                // One-shot refresh while monitorRefCount == 0: read live codec once and immediately close
+                // the temporary BluetoothA2dp Binder proxy so it NEVER leaks!
+                val adapter = runCatching { btManager?.adapter }.getOrNull()
+                try {
+                    if (isBluetoothConnectPermissionGranted()) {
+                        val activeDev = _state.value.activeDevice
+                        val btDev = if (activeDev != null) resolveActiveA2dpDevice(a2dp, adapter, activeDev) else null
+                        val codec = readA2dpCodecProfileReflect(a2dp, btDev)
+                        if (codec != null) {
+                            val addrKey = activeDev?.rawAddress?.trim()?.uppercase(Locale.ROOT)
+                                ?.takeIf { it.isNotEmpty() }
+                                ?: runCatching { btDev?.address?.trim()?.uppercase(Locale.ROOT) }
+                                    .getOrNull()
+                                    ?.takeIf { it.isNotEmpty() }
+                                ?: "ACTIVE"
+                            cachedBroadcastCodec = addrKey to codec
+                        }
+                    }
+                } finally {
+                    runCatching { adapter?.closeProfileProxy(BluetoothProfile.A2DP, a2dp) }
+                }
+                refreshInternal(allowTempA2dpProbe = false)
             }
         }
 
         override fun onServiceDisconnected(profile: Int) {
             if (profile == BluetoothProfile.A2DP) {
-                a2dpProxy = null
-                a2dpProxyRequested = false
+                synchronized(monitorLock) {
+                    a2dpProxy = null
+                    a2dpProxyRequested = false
+                }
             }
         }
     }
@@ -360,6 +399,10 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
      * real headset battery percentages, and current media/voice volume levels.
      */
     fun refresh() {
+        refreshInternal(allowTempA2dpProbe = true)
+    }
+
+    private fun refreshInternal(allowTempA2dpProbe: Boolean) {
         val adapter: BluetoothAdapter? = runCatching { btManager?.adapter }.getOrNull()
         val btEnabled = runCatching { adapter?.isEnabled == true }.getOrDefault(false)
         val permGranted = isBluetoothConnectPermissionGranted()
@@ -412,7 +455,7 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
         val estimatedRemainingMin = observeActiveDeviceBatteryDrain(activeDevice)
 
         if (btEnabled && permGranted && activeDevice != null) {
-            ensureA2dpProxyBound(adapter)
+            ensureA2dpProxyBound(adapter, allowWhenUnmonitored = allowTempA2dpProbe)
         }
         val (codecProfile, codecSummary) = inspectLiveCodecTelemetry(
             adapter = adapter,
@@ -706,10 +749,19 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
         intent.extras?.get(EXTRA_A2DP_CODEC_STATUS)
     }.getOrNull()
 
-    private fun ensureA2dpProxyBound(adapter: BluetoothAdapter?) {
+    private fun ensureA2dpProxyBound(
+        adapter: BluetoothAdapter?,
+        allowWhenUnmonitored: Boolean = true,
+    ) {
         if (adapter == null || !isBluetoothConnectPermissionGranted()) return
         synchronized(monitorLock) {
             if (a2dpProxy != null || a2dpProxyRequested) return
+            if (monitorRefCount == 0) {
+                if (!allowWhenUnmonitored) return
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastTempA2dpProbeAtMs < TEMP_A2DP_PROBE_COOLDOWN_MS) return
+                lastTempA2dpProbeAtMs = now
+            }
             val enabled = runCatching { adapter.isEnabled }.getOrDefault(false)
             if (!enabled) return
             a2dpProxyRequested = true
@@ -940,17 +992,14 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
 
     private fun ensureAudioFxAttachedAndSynced() {
         val current = _state.value
-        val available = synchronized(audioFxLock) {
+        val fx = synchronized(audioFxLock) {
             if (equalizer == null && bassBoost == null) {
                 audioFxProbed = false
             }
-            val attached = ensureAudioFxLocked()
-            if (attached) {
-                applyAudioFxLocked(current.eqBandLevelsDb, current.bassBoostStrength)
-            }
-            attached
+            ensureAudioFxLocked()
+            applyAudioFxLocked(current.eqBandLevelsDb, current.bassBoostStrength)
         }
-        _state.update { it.copy(eqAvailable = available) }
+        _state.update { it.copy(eqAvailable = fx.eqApplied) }
     }
 
     private fun ensureAudioFxLocked(): Boolean {
@@ -968,12 +1017,13 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
         return eq != null || bb != null
     }
 
-    private fun applyAudioFxLocked(bandsDb: List<Int>, bassStrength: Int): Boolean {
-        var applied = false
+    private fun applyAudioFxLocked(bandsDb: List<Int>, bassStrength: Int): AudioFxApplyResult {
+        var eqApplied = false
         val eq = equalizer
         if (eq != null) {
-            val ok = runCatching {
+            eqApplied = runCatching {
                 val numBands = eq.numberOfBands.toInt().coerceAtLeast(0)
+                if (numBands <= 0) return@runCatching false
                 val range = eq.bandLevelRange
                 val minMb = range.getOrElse(0) { -1500 }.toInt()
                 val maxMb = range.getOrElse(1) { 1500 }.toInt()
@@ -998,13 +1048,16 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
                 equalizer = null
                 false
             }
-            if (ok) applied = true
         }
 
+        var bassApplied = false
         val bb = bassBoost
         if (bb != null) {
-            val ok = runCatching {
+            bassApplied = runCatching {
                 val clamped = bassStrength.coerceIn(0, 1000)
+                if (clamped > 0 && !bb.strengthSupported) {
+                    return@runCatching false
+                }
                 if (bb.strengthSupported) {
                     bb.setStrength(clamped.toShort())
                 }
@@ -1016,9 +1069,8 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
                 bassBoost = null
                 false
             }
-            if (ok) applied = true
         }
-        return applied
+        return AudioFxApplyResult(eqApplied = eqApplied, bassApplied = bassApplied)
     }
 
     fun applyEqPreset(preset: BtEqPreset) {
@@ -1028,21 +1080,30 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
         val bass = preset.bassBoostStrength.coerceIn(0, 1000)
         persistEqPrefs(preset, bands, bass)
 
-        val hwOk = synchronized(audioFxLock) {
+        val fx = synchronized(audioFxLock) {
+            if (equalizer == null && bassBoost == null) {
+                audioFxProbed = false
+            }
             ensureAudioFxLocked()
             applyAudioFxLocked(bands, bass)
+        }
+        val statusMsg = when {
+            fx.eqApplied && (bass == 0 || fx.bassApplied) ->
+                "✓ 已向系统全局 AudioFX 写入音效「${preset.labelZh}」"
+            fx.eqApplied ->
+                "✓ 已写入五段均衡器「${preset.labelZh}」（当前系统不支持全局重低音增强）"
+            fx.bassApplied && bass > 0 ->
+                "已应用重低音增强，但系统全局五段均衡器不可用，仅保存偏好「${preset.labelZh}」"
+            else ->
+                "硬件均衡器写入失败（当前系统限制全局 AudioFX），仅已保存偏好「${preset.labelZh}」"
         }
         _state.update {
             it.copy(
                 eqPreset = preset,
                 eqBandLevelsDb = bands,
                 bassBoostStrength = bass,
-                eqAvailable = hwOk || equalizer != null || bassBoost != null,
-                statusMessage = if (hwOk) {
-                    "✓ 已切换专属音效「${preset.labelZh}」"
-                } else {
-                    "已保存音效偏好「${preset.labelZh}」（当前系统限制全局硬件均衡器）"
-                },
+                eqAvailable = fx.eqApplied,
+                statusMessage = statusMsg,
             )
         }
     }
@@ -1060,7 +1121,8 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
         } ?: current.eqPreset
         persistEqPrefs(matchedPreset, nextBands, current.bassBoostStrength)
 
-        val hwOk = synchronized(audioFxLock) {
+        val fx = synchronized(audioFxLock) {
+            if (equalizer == null) audioFxProbed = false
             ensureAudioFxLocked()
             applyAudioFxLocked(nextBands, current.bassBoostStrength)
         }
@@ -1068,7 +1130,12 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
             it.copy(
                 eqPreset = matchedPreset,
                 eqBandLevelsDb = nextBands,
-                eqAvailable = hwOk || equalizer != null || bassBoost != null,
+                eqAvailable = fx.eqApplied,
+                statusMessage = if (fx.eqApplied) {
+                    "✓ 已更新五段均衡器（${if (clampedDb >= 0) "+$clampedDb" else "$clampedDb"} dB）"
+                } else {
+                    "系统限制全局硬件均衡器，滑块仅保存偏好（未写入蓝牙硬件 DSP）"
+                },
             )
         }
     }
@@ -1081,7 +1148,8 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
         } ?: current.eqPreset
         persistEqPrefs(matchedPreset, current.eqBandLevelsDb, clamped)
 
-        val hwOk = synchronized(audioFxLock) {
+        val fx = synchronized(audioFxLock) {
+            if (bassBoost == null) audioFxProbed = false
             ensureAudioFxLocked()
             applyAudioFxLocked(current.eqBandLevelsDb, clamped)
         }
@@ -1089,7 +1157,12 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
             it.copy(
                 eqPreset = matchedPreset,
                 bassBoostStrength = clamped,
-                eqAvailable = hwOk || equalizer != null || bassBoost != null,
+                eqAvailable = fx.eqApplied,
+                statusMessage = if (fx.bassApplied) {
+                    "✓ 已更新重低音增强（${(clamped / 10f).roundToInt()}%）"
+                } else {
+                    "当前系统不支持全局硬件重低音增强，仅已保存偏好"
+                },
             )
         }
     }
@@ -1105,12 +1178,14 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
     /**
      * Calibrates left/right earbud stereo balance (`-1f` full left .. `0f` center .. `+1f` full right),
      * persisted in SharedPreferences and applied directly to stereo acoustic tests & calibration pulses.
+     * Note: Android does not expose a public API for third-party apps to alter global system-wide
+     * Bluetooth A2DP L/R balance (system-wide balance lives in Android Accessibility › Audio Adjustment).
      */
     fun setStereoBalance(balance: Float) {
         val clamped = balance.coerceIn(-1f, 1f)
         val snapped = if (abs(clamped) < 0.03f) 0f else (clamped * 100f).roundToInt() / 100f
         prefs.edit().putFloat(K_STEREO_BALANCE, snapped).apply()
-        val msg = "左右耳立体声校准：${formatStereoBalanceDb(snapped)}"
+        val msg = "应用内声道校准：${formatStereoBalanceDb(snapped)}（仅作用于本页试听与校准音；系统全局平衡请至手机「无障碍 › 音频调节」）"
         _state.update {
             it.copy(
                 stereoBalance = snapped,
@@ -1650,10 +1725,13 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
 
         val job = scope.launch {
             var recorder: AudioRecord? = null
-            var commDeviceSet = false
+            var commDeviceChanged = false
+            var previousCommDevice: AudioDeviceInfo? = null
             var legacyScoStarted = false
+            var previousScoOn = false
             var modeChanged = false
             var previousMode = AudioManager.MODE_NORMAL
+            var wasInCommunication = false
             var peakLevel = 0f
 
             try {
@@ -1661,29 +1739,40 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
                 val wantsBtMic = preferredInput != null && isBluetoothMicType(preferredInput.type)
                 if (mgr != null && wantsBtMic) {
                     previousMode = runCatching { mgr.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+                    wasInCommunication = (previousMode == AudioManager.MODE_IN_COMMUNICATION)
                     if (previousMode != AudioManager.MODE_IN_CALL) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            previousCommDevice = runCatching { mgr.communicationDevice }.getOrNull()
                             val commDevices = runCatching { mgr.availableCommunicationDevices }.getOrDefault(emptyList())
                             val commTarget = commDevices.firstOrNull { it.type == TYPE_BLE_HEADSET_COMPAT }
                                 ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
                             if (commTarget != null) {
-                                runCatching {
-                                    mgr.mode = AudioManager.MODE_IN_COMMUNICATION
-                                    modeChanged = true
+                                if (!wasInCommunication) {
+                                    runCatching {
+                                        mgr.mode = AudioManager.MODE_IN_COMMUNICATION
+                                        modeChanged = true
+                                    }
                                 }
-                                commDeviceSet = runCatching { mgr.setCommunicationDevice(commTarget) }.getOrDefault(false)
+                                if (previousCommDevice?.id != commTarget.id) {
+                                    commDeviceChanged = runCatching { mgr.setCommunicationDevice(commTarget) }.getOrDefault(false)
+                                }
                             }
                         } else {
                             @Suppress("DEPRECATION")
                             runCatching {
-                                mgr.mode = AudioManager.MODE_IN_COMMUNICATION
-                                modeChanged = true
-                                mgr.startBluetoothSco()
-                                mgr.isBluetoothScoOn = true
-                                legacyScoStarted = true
+                                previousScoOn = mgr.isBluetoothScoOn
+                                if (!wasInCommunication) {
+                                    mgr.mode = AudioManager.MODE_IN_COMMUNICATION
+                                    modeChanged = true
+                                }
+                                if (!previousScoOn) {
+                                    mgr.startBluetoothSco()
+                                    mgr.isBluetoothScoOn = true
+                                    legacyScoStarted = true
+                                }
                             }
                         }
-                        if (commDeviceSet || legacyScoStarted) {
+                        if (commDeviceChanged || legacyScoStarted) {
                             delay(160L)
                         }
                     }
@@ -1793,23 +1882,25 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
                 runCatching { recorder?.release() }
                 val mgr = audioManager
                 if (mgr != null) {
-                    if (commDeviceSet && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        runCatching { mgr.clearCommunicationDevice() }
+                    if (commDeviceChanged && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (wasInCommunication) {
+                            previousCommDevice?.let { prevDev ->
+                                runCatching { mgr.setCommunicationDevice(prevDev) }
+                            }
+                        } else {
+                            runCatching { mgr.clearCommunicationDevice() }
+                        }
                     }
-                    if (legacyScoStarted) {
+                    if (legacyScoStarted && !previousScoOn) {
                         @Suppress("DEPRECATION")
                         runCatching {
                             mgr.isBluetoothScoOn = false
                             mgr.stopBluetoothSco()
                         }
                     }
-                    if (modeChanged) {
+                    if (modeChanged && !wasInCommunication) {
                         runCatching {
-                            mgr.mode = if (previousMode == AudioManager.MODE_IN_COMMUNICATION) {
-                                AudioManager.MODE_NORMAL
-                            } else {
-                                previousMode
-                            }
+                            mgr.mode = previousMode
                         }
                     }
                 }
@@ -1979,12 +2070,19 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
                 val q = arg.trim()
                 if (q.isEmpty()) {
                     val list = BtEqPreset.entries.joinToString(" / ") { "${it.labelZh}(${it.id})" }
-                    "当前蓝牙专属音效为「${_state.value.eqPreset.labelZh}」，可选预设：$list"
+                    val hwNote = if (_state.value.eqAvailable) "（系统全局 AudioFX 已接管）" else "（当前系统限制全局硬件均衡器，仅保存偏好）"
+                    "当前蓝牙音效偏好为「${_state.value.eqPreset.labelZh}」$hwNote，可选预设：$list"
                 } else {
                     val matched = matchEqPreset(q)
                     if (matched != null) {
                         applyEqPreset(matched)
-                        "✓ 已为蓝牙耳机切换专属音效「${matched.labelZh}」"
+                        _state.value.statusMessage.ifBlank {
+                            if (_state.value.eqAvailable) {
+                                "✓ 已向系统全局 AudioFX 写入音效「${matched.labelZh}」"
+                            } else {
+                                "硬件均衡器写入失败（当前系统限制全局 AudioFX），仅已保存偏好「${matched.labelZh}」"
+                            }
+                        }
                     } else {
                         val list = BtEqPreset.entries.joinToString(" / ") { it.labelZh }
                         "未找到名为「$q」的音效预设，支持：$list"
@@ -2012,11 +2110,12 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
                 if (parsed == null) {
                     val b = _state.value.stereoBalance
                     val pct = (abs(b) * 100f).roundToInt()
-                    when {
-                        b == 0f -> "当前左右耳立体声处于居中平衡状态（0%）。"
-                        b < 0f -> "当前左右耳立体声偏左 ${pct}%。"
-                        else -> "当前左右耳立体声偏右 ${pct}%。"
+                    val base = when {
+                        b == 0f -> "当前应用内试听声道平衡为居中（0%）"
+                        b < 0f -> "当前应用内试听声道平衡偏左 ${pct}%"
+                        else -> "当前应用内试听声道平衡偏右 ${pct}%"
                     }
+                    "$base（仅作用于本页试听与校准音；系统全局左右耳平衡请前往手机「无障碍 › 音频调节」）。"
                 } else {
                     val normalized = if (abs(parsed) > 1f) (parsed / 100f) else parsed
                     setStereoBalance(normalized)
@@ -2135,6 +2234,7 @@ class SolBluetoothHeadsetEngine private constructor(context: Context) {
         private const val AUDIO_TRACK_SAMPLE_RATE = 44_100
         private const val FINDER_DURATION_MS = 12_000L
         private const val SYNC_PULSE_BEATS = 12
+        private const val TEMP_A2DP_PROBE_COOLDOWN_MS = 10_000L
         private const val DRAIN_MIN_DROP_PERCENT = 2
         private const val DRAIN_MIN_ELAPSED_MS = 30_000L
         private const val DRAIN_ANCHOR_MAX_AGE_MS = 18L * 3_600_000L

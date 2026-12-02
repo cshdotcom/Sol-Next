@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.orbit
@@ -129,7 +126,7 @@ import java.util.Locale
 
 /**
  * Sol Next Flagship Main Conversation & Task Execution Screen:
- * - Top bar: `[=]  Sol Next DeepSeek Flash ⌄    [✎] [3D Spirit Fox Logo]` with anchored Model Dropdown
+ * - Top bar: `[=]  Sol Next 公益体验 / 自定义模型 ⌄    [✎] [3D Spirit Fox Logo]` with anchored Model Dropdown
  * - Serene centered welcome hero (`SolOrbitLogoMark` + bold greeting + 2x2 hairline starter cards)
  * - Bottom luminous sky-blue (`对话`) / periwinkle-indigo (`任务`) studio atmospheric glow
  * - Centered `对话 | 任务` floating capsule toggle + 1-tap Virtual Screen status pill directly above the composer
@@ -179,6 +176,8 @@ fun SolOrbitMainScreen(
     onSelectQuickEffort: (String) -> Unit,
     onQuickSwitchModelId: (profileId: String, newModelId: String) -> Unit = { _, _ -> },
     onEditCustomProfile: (SolSettingsStore.CustomModelProfile) -> Unit = {},
+    trialRemainingLabel: String = "",
+    onOpenTrialCredit: () -> Unit = {},
     onOpenPlusMenu: () -> Unit,
     onTriggerOtaUpgrade: () -> Unit,
     onDismissOtaBanner: () -> Unit,
@@ -208,6 +207,8 @@ fun SolOrbitMainScreen(
     onOpenBluetoothHeadset: () -> Unit = {},
     onOpenBatteryHealth: () -> Unit = {},
     onOpenEssentialApp: (String) -> Unit = {},
+    multiVScreenCount: Int = 0,
+    onOpenMultiVirtualScreen: (() -> Unit)? = null,
     onToggleInChatVoice: () -> Unit,
     onOpenOrbitVoice: () -> Unit,
     onToggleVoiceMute: () -> Unit,
@@ -216,18 +217,30 @@ fun SolOrbitMainScreen(
     onCopyText: (String) -> Unit,
     onFeedback: (String, Boolean) -> Unit,
     onRegenerate: (String, Boolean) -> Unit,
+    onEditAndResendUserMessage: (turnId: String, editedText: String) -> Unit = { _, _ -> },
     onPushToFeishu: (String, String) -> Unit,
     onPushToWechat: (String, String) -> Unit,
     onExportReport: (String, String) -> Unit,
     onSaveRoutine: (String, String) -> Unit,
     onSaveSkill: (String, String, List<String>) -> Unit,
+    onPublishMediaToPlatform: (SolConversationStore.PersistedMediaAttachment, String) -> Unit = { _, _ -> },
+    onSaveMediaToGallery: (SolConversationStore.PersistedMediaAttachment) -> Unit = {},
+    onShareMediaSystem: (SolConversationStore.PersistedMediaAttachment) -> Unit = {},
+    savedLanguageCode: String = "auto",
+    onSelectAppLanguage: (String) -> Unit = {},
+    onOpenFlashMiniApps: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberOrbitPalette(isDark)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
+    var languagePickerOpen by remember { mutableStateOf(false) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val uiScope = rememberCoroutineScope()
     var topModelMenuOpen by remember { mutableStateOf(false) }
+    var editingUserTurn by remember(activeThreadId) { mutableStateOf<Pair<String, String>?>(null) }
     val feedbackState = remember { mutableStateMapOf<String, Int>() }
     val listState = rememberLazyListState()
     var userScrolledUp by remember(activeThreadId) { mutableStateOf(false) }
@@ -236,7 +249,7 @@ fun SolOrbitMainScreen(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
-                    if (available.y > 10f) {
+                    if (available.y > 44f) {
                         focusManager.clearFocus()
                         if (listState.canScrollForward) {
                             userScrolledUp = true
@@ -293,6 +306,7 @@ fun SolOrbitMainScreen(
                 isStopped = t.replyText == "已停止本次执行。",
                 isTaskTurn = turnIsTask,
                 genUi = richGenUi[t.id],
+                mediaAttachments = t.mediaAttachments,
             )
         }
         if (activeTurnForMode != null) {
@@ -311,6 +325,7 @@ fun SolOrbitMainScreen(
                 isStopped = false,
                 isTaskTurn = !activeTurnForMode.conversational,
                 genUi = activeTurnForMode.genUi ?: richGenUi[activeTurnForMode.id],
+                mediaAttachments = activeTurnForMode.mediaAttachments,
             )
         }
         result
@@ -405,7 +420,7 @@ fun SolOrbitMainScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            // 1. Top App Bar (`[=] Sol Next DeepSeek Flash ⌄  [✎] [Original Logo]`)
+            // 1. Top App Bar (`[=] Sol Next <Active Model / ¥5.00 公益体验> ⌄  [✎] [Original Logo]`)
             OrbitTopBar(
                 palette = palette,
                 activeModelName = activeModelName,
@@ -423,6 +438,8 @@ fun SolOrbitMainScreen(
                 onOpenModelSettings = onOpenModelSettings,
                 onQuickSwitchModelId = onQuickSwitchModelId,
                 onEditCustomProfile = onEditCustomProfile,
+                trialRemainingLabel = trialRemainingLabel,
+                onOpenTrialCredit = onOpenTrialCredit,
                 onOpenDrawer = onOpenDrawer,
                 onNewChat = onNewChat,
                 onOpenVirtualScreen = onOpenVirtualPhoneOverlay,
@@ -531,6 +548,10 @@ fun SolOrbitMainScreen(
                     onOpenBatteryHealth = onOpenBatteryHealth,
                     onOpenEssentialApp = onOpenEssentialApp,
                     onOpenVirtualScreen = onOpenVirtualPhoneOverlay,
+                    onOpenLanguagePicker = { languagePickerOpen = true },
+                    onOpenUnicef = { ai.sol.next.i18n.SolGlobalEqualityCopy.openUnicefPortal(context, activeLang) },
+                    onOpenWelfareQuota = onOpenTrialCredit,
+                    onOpenFlashMiniApps = onOpenFlashMiniApps,
                     onQuickPrompt = { prompt ->
                         focusManager.clearFocus()
                         keyboard?.hide()
@@ -564,6 +585,7 @@ fun SolOrbitMainScreen(
                                 isTaskTurn = turn.isTaskTurn,
                                 virtualScreen = virtualScreen,
                                 genUi = turn.genUi,
+                                mediaAttachments = turn.mediaAttachments,
                                 feedbackVote = feedbackState[turn.turnId] ?: 0,
                                 onStop = onStopCurrent,
                                 onOpenVirtualScreen = onOpenVirtualPhoneOverlay,
@@ -580,11 +602,17 @@ fun SolOrbitMainScreen(
                                     onFeedback(turn.userText, false)
                                 },
                                 onRegenerate = { onRegenerate(turn.userText, turn.isTaskTurn) },
+                                onEditUserMessage = {
+                                    editingUserTurn = turn.turnId to turn.userText
+                                },
                                 onPushToFeishu = { onPushToFeishu(turn.userText.take(24), turn.replyText) },
                                 onPushToWechat = { onPushToWechat(turn.userText.take(24), turn.replyText) },
                                 onExportReport = { onExportReport(turn.userText.take(24), turn.replyText) },
                                 onSaveRoutine = { onSaveRoutine(turn.userText.take(18), turn.userText) },
                                 onSaveSkill = { onSaveSkill(turn.userText.take(22), turn.userText, turn.logs) },
+                                onPublishMediaToPlatform = onPublishMediaToPlatform,
+                                onSaveMediaToGallery = onSaveMediaToGallery,
+                                onShareMediaSystem = onShareMediaSystem,
                                 onRunPrompt = submitCurrentMode,
                             )
                         }
@@ -668,6 +696,8 @@ fun SolOrbitMainScreen(
                 virtualScreen = virtualScreen,
                 isTaskRunning = isPhoneTaskRunning,
                 onOpenVirtualScreen = onOpenVirtualPhoneOverlay,
+                multiVScreenCount = multiVScreenCount,
+                onOpenMultiVirtualScreen = onOpenMultiVirtualScreen,
             )
 
             // 6. State-backed Floating Single-Pill Composer (`TextFieldState` -> zero CJK IME lag, inline attachments & `@` mentions)
@@ -695,14 +725,82 @@ fun SolOrbitMainScreen(
                 onRemoveAttachedImage = onRemoveAttachedImage,
                 onRemoveAttachedFile = onRemoveAttachedFile,
                 placeholder = when {
-                    isTaskMode && isPhoneTaskRunning -> "输入指令实时调整任务"
-                    activeAgent != null -> "问问「${activeAgent.name}」"
-                    isTaskMode -> "描述要执行的手机任务"
-                    else -> "问问 Sol Next"
+                    isTaskMode && isPhoneTaskRunning -> globalCopy.composerHintSteer
+                    activeAgent != null -> "${activeAgent.name}"
+                    isTaskMode -> globalCopy.composerHintTask
+                    else -> globalCopy.composerHintChat
                 },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
             )
         }
+    }
+
+    if (languagePickerOpen) {
+        OrbitGlobalLanguagePickerDialog(
+            palette = palette,
+            savedLanguageCode = savedLanguageCode,
+            onSelectLanguage = onSelectAppLanguage,
+            onDismiss = { languagePickerOpen = false },
+        )
+    }
+
+    editingUserTurn?.let { (targetTurnId, originalText) ->
+        var editedDraft by remember(targetTurnId, originalText) { mutableStateOf(originalText) }
+        val trimmedEdit = editedDraft.trim()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { editingUserTurn = null },
+            containerColor = palette.sheetBg,
+            title = {
+                Text(
+                    text = "编辑并重发消息",
+                    style = SolType.Title.copy(fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = palette.ink,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "修改后将从该条消息起重新生成回复。",
+                        style = SolType.Micro.copy(fontSize = 12.sp),
+                        color = palette.ink3,
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = editedDraft,
+                        onValueChange = { editedDraft = it },
+                        minLines = 2,
+                        maxLines = 6,
+                        placeholder = { Text("输入修改后的内容…", style = SolType.Caption) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("orbit-edit-user-msg-input"),
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { editingUserTurn = null }) {
+                    Text("取消", color = palette.ink2)
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = trimmedEdit.isNotEmpty(),
+                    onClick = {
+                        editingUserTurn = null
+                        userScrolledUp = false
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        onEditAndResendUserMessage(targetTurnId, trimmedEdit)
+                    },
+                ) {
+                    Text(
+                        text = "保存并重发",
+                        color = if (trimmedEdit.isNotEmpty()) palette.blue else palette.ink3,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -720,6 +818,7 @@ private data class DisplayedConversationTurn(
     val isStopped: Boolean,
     val isTaskTurn: Boolean,
     val genUi: SolGenerativeUiSpec?,
+    val mediaAttachments: List<SolConversationStore.PersistedMediaAttachment> = emptyList(),
 )
 
 private data class OrbitStarterPromptCard(
@@ -758,33 +857,39 @@ private fun OrbitCenteredIdleStage(
     onOpenBatteryHealth: () -> Unit = {},
     onOpenEssentialApp: (String) -> Unit = {},
     onOpenVirtualScreen: () -> Unit = {},
+    onOpenLanguagePicker: () -> Unit = {},
+    onOpenUnicef: () -> Unit = {},
+    onOpenWelfareQuota: () -> Unit = {},
+    onOpenFlashMiniApps: () -> Unit = {},
     onQuickPrompt: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val starterCards = remember(isTaskMode, activeAgent?.id) {
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
+    val starterCards = remember(isTaskMode, activeAgent?.id, globalCopy) {
         when {
             activeAgent != null && activeAgent.starterPrompts.isNotEmpty() -> {
                 val icons = listOf(OrbitIconKind.GEM, OrbitIconKind.EDIT, OrbitIconKind.SEARCH, OrbitIconKind.BRAIN)
                 activeAgent.starterPrompts.take(4).mapIndexed { index, prompt ->
                     OrbitStarterPromptCard(
-                        title = "快捷指令 ${index + 1}",
+                        title = "${activeAgent.name} ${index + 1}",
                         prompt = prompt,
                         icon = icons[index % icons.size],
                     )
                 }
             }
-            isTaskMode -> listOf(
-                OrbitStarterPromptCard("天气与状态", "查一下今天天气与手机电量", OrbitIconKind.SEARCH),
-                OrbitStarterPromptCard("地图出行", "打开高德地图搜索附近的咖啡馆", OrbitIconKind.VIRTUAL_PHONE),
-                OrbitStarterPromptCard("定时提醒", "每天早上 8 点提醒我查看日程", OrbitIconKind.CLOCK),
-                OrbitStarterPromptCard("跨应用代办", "帮我整理今天的重要待办与消息", OrbitIconKind.LAYERS),
-            )
-            else -> listOf(
-                OrbitStarterPromptCard("实时资讯", "联网查今天最新的 AI 科技动态", OrbitIconKind.SEARCH),
-                OrbitStarterPromptCard("高效写作", "帮我起草一份简洁的本周工作周报", OrbitIconKind.EDIT),
-                OrbitStarterPromptCard("深度思考", "总结一下高效管理时间的核心方法", OrbitIconKind.BRAIN),
-                OrbitStarterPromptCard("灵感规划", "为我规划一个轻松充实的周末行程", OrbitIconKind.CLOCK),
-            )
+            isTaskMode -> {
+                val icons = listOf(OrbitIconKind.SEARCH, OrbitIconKind.VIRTUAL_PHONE, OrbitIconKind.CLOCK, OrbitIconKind.LAYERS)
+                globalCopy.starterTask.mapIndexed { idx, (t, p) ->
+                    OrbitStarterPromptCard(t, p, icons[idx % icons.size])
+                }
+            }
+            else -> {
+                val icons = listOf(OrbitIconKind.SEARCH, OrbitIconKind.EDIT, OrbitIconKind.BRAIN, OrbitIconKind.CLOCK)
+                globalCopy.starterChat.mapIndexed { idx, (t, p) ->
+                    OrbitStarterPromptCard(t, p, icons[idx % icons.size])
+                }
+            }
         }
     }
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -801,7 +906,7 @@ private fun OrbitCenteredIdleStage(
     ) {
         // Reserve clean top breathing clearance below the floating 3D Dynamic Island
         if (!imeOpen) {
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(14.dp))
         }
         // Flagship 3D Research Spirit Fox Logo over soft airy studio radial halo
         val haloSize = if (imeOpen) 66.dp else 94.dp
@@ -841,10 +946,17 @@ private fun OrbitCenteredIdleStage(
                         size = 22.dp,
                         onClick = onOpenStarPet,
                     )
-                    val streakSuffix = if (starPetState.streakDays > 0) " · 第${starPetState.streakDays}天" else ""
-                    val waterSuffix = if (starPetState.waterCupsToday > 0) " · 喝水${starPetState.waterCupsToday}/8" else ""
+                    val isZhPet = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
+                    val petPillText = if (isZhPet) {
+                        val streakSuffix = if (starPetState.streakDays > 0) " · 第${starPetState.streakDays}天" else ""
+                        val waterSuffix = if (starPetState.waterCupsToday > 0) " · 喝水${starPetState.waterCupsToday}/8" else ""
+                        "${starPetState.name} · ${starPetState.mood.labelZh}$streakSuffix$waterSuffix"
+                    } else {
+                        val streakEn = if (starPetState.streakDays > 0) " · Day ${starPetState.streakDays}" else ""
+                        "Sol Pet · Companion$streakEn"
+                    }
                     Text(
-                        text = "${starPetState.name} · ${starPetState.mood.labelZh}$streakSuffix$waterSuffix",
+                        text = petPillText,
                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink2,
                         maxLines = 1,
@@ -898,27 +1010,21 @@ private fun OrbitCenteredIdleStage(
             }
         }
 
-        val warmGreeting = remember {
+        val warmGreeting = remember(globalCopy) {
             val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            when (h) {
-                in 5..10 -> "早安，今天想先搞定哪件事？"
-                in 11..13 -> "午安，需要我顺手办点什么？"
-                in 14..17 -> "下午好，一起推进今天的目标"
-                in 18..22 -> "晚上好，想聊点什么或做份复盘？"
-                else -> "夜深了，交给我来帮你快速收尾"
-            }
+            globalCopy.greetingForHour(h)
         }
         Text(
             text = when {
-                activeAgent != null -> "「${activeAgent.name}」已就绪"
-                isTaskMode -> "告诉我，我来帮你直接办妥"
+                activeAgent != null -> activeAgent.name
+                isTaskMode -> globalCopy.homeTitleTask
                 else -> warmGreeting
             },
             style = SolType.Title.copy(
-                fontSize = if (imeOpen) 20.sp else 24.sp,
+                fontSize = if (imeOpen) 20.sp else 23.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.45).sp,
-                lineHeight = if (imeOpen) 28.sp else 32.sp,
+                letterSpacing = (-0.4).sp,
+                lineHeight = if (imeOpen) 28.sp else 31.sp,
             ),
             color = palette.ink,
             textAlign = TextAlign.Center,
@@ -927,25 +1033,33 @@ private fun OrbitCenteredIdleStage(
         Text(
             text = when {
                 activeAgent != null -> activeAgent.subtitle
-                isTaskMode -> "独立虚拟屏静默执行，主屏随时对话无打扰"
-                else -> "写作、深度研究、实时语音与跨应用智能代办"
+                isTaskMode -> globalCopy.homeSubtitleTask
+                else -> globalCopy.homeSubtitleChat
             },
-            style = SolType.Micro.copy(fontSize = 13.sp, lineHeight = 19.sp),
-            color = palette.ink3,
+            style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+            color = palette.ink2,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
 
         AnimatedVisibility(visible = !imeOpen) {
             Column(
                 modifier = Modifier
-                    .padding(top = 24.dp, bottom = 8.dp)
+                    .padding(top = 16.dp, bottom = 8.dp)
                     .fillMaxWidth()
                     .widthIn(max = 404.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // Love & Peace · World Unity, Equality & Inclusion Card + 1-Tap 36-Language Switcher
+                OrbitEqualityHarmonyCard(
+                    palette = palette,
+                    globalCopy = globalCopy,
+                    compact = true,
+                    onOpenLanguagePicker = onOpenLanguagePicker,
+                )
+
                 // Spacious 2x2 starter prompt cards with crisp 0.5dp hairline borders
                 starterCards.chunked(2).forEach { pair ->
                     Row(
@@ -1014,45 +1128,60 @@ private fun OrbitCenteredIdleStage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val isZhChip = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.GEM,
-                        label = "效率工坊",
+                        label = if (isZhChip) "闪应用" else "Flash Apps",
                         accent = true,
+                        onClick = onOpenFlashMiniApps,
+                    )
+                    OrbitHomeStudioChip(
+                        palette = palette,
+                        icon = OrbitIconKind.LAYERS,
+                        label = globalCopy.chipSuperHub,
                         onClick = onOpenSuperHub,
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.LAYERS,
-                        label = if (runningParallelCount > 0) "并发任务 ($runningParallelCount)" else "并发任务",
+                        label = if (runningParallelCount > 0) "${globalCopy.chipParallel} ($runningParallelCount)" else globalCopy.chipParallel,
                         accent = runningParallelCount > 0,
                         onClick = onOpenParallelTasks,
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.VIRTUAL_PHONE,
-                        label = "远程编程",
+                        label = globalCopy.chipRemoteCode,
                         onClick = onOpenDesktopCli,
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.GRID_LIBRARY,
-                        label = "知识库",
+                        label = globalCopy.chipKnowledge,
                         onClick = onOpenKnowledgeVault,
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.TOOLS,
-                        label = "主题工坊",
+                        label = globalCopy.chipTheme,
                         onClick = onOpenThemeStudio,
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = if (showSystemApps) OrbitIconKind.CHEVRON_UP else OrbitIconKind.CHEVRON_DOWN,
-                        label = if (showSystemApps) "收起工具" else "内置应用",
+                        label = if (showSystemApps) globalCopy.chipCollapseApps else globalCopy.chipBuiltInApps,
                         onClick = { showSystemApps = !showSystemApps },
                     )
                 }
+
+                // Built-In UNICEF (联合国儿童基金会) Child-Care Advocacy & Public-Welfare Quota Entry
+                OrbitUnicefChildCareCard(
+                    palette = palette,
+                    globalCopy = globalCopy,
+                    onOpenUnicef = onOpenUnicef,
+                    onOpenWelfareQuota = onOpenWelfareQuota,
+                )
 
                 // Expandable Built-In System & Studio Apps rail (keeps initial hero spacious & serene)
                 AnimatedVisibility(visible = showSystemApps) {
@@ -1066,7 +1195,7 @@ private fun OrbitCenteredIdleStage(
                     ) {
                         val builtInApps = listOf(
                             Triple(OrbitIconKind.PHONE_CALL, "拨号", { onOpenEssentialApp("dialer") }),
-                            Triple(OrbitIconKind.FILE, "文档/WPS", onOpenOfficeWps),
+                            Triple(OrbitIconKind.FILE, "文档办公", onOpenOfficeWps),
                             Triple(OrbitIconKind.MIC, "车载投屏", onOpenCarDriving),
                             Triple(OrbitIconKind.SPEAKER, "蓝牙耳机", onOpenBluetoothHeadset),
                             Triple(OrbitIconKind.BRAIN, "电池健康", onOpenBatteryHealth),
@@ -1228,6 +1357,7 @@ private fun OrbitConversationTurn(
     isTaskTurn: Boolean,
     virtualScreen: SolVirtualScreenStatus,
     genUi: SolGenerativeUiSpec?,
+    mediaAttachments: List<SolConversationStore.PersistedMediaAttachment> = emptyList(),
     feedbackVote: Int,
     onStop: () -> Unit,
     onOpenVirtualScreen: () -> Unit,
@@ -1238,11 +1368,15 @@ private fun OrbitConversationTurn(
     onThumbUp: () -> Unit,
     onThumbDown: () -> Unit,
     onRegenerate: () -> Unit,
+    onEditUserMessage: (() -> Unit)? = null,
     onPushToFeishu: () -> Unit,
     onPushToWechat: () -> Unit,
     onExportReport: () -> Unit,
     onSaveRoutine: () -> Unit,
     onSaveSkill: () -> Unit,
+    onPublishMediaToPlatform: (SolConversationStore.PersistedMediaAttachment, String) -> Unit = { _, _ -> },
+    onSaveMediaToGallery: (SolConversationStore.PersistedMediaAttachment) -> Unit = {},
+    onShareMediaSystem: (SolConversationStore.PersistedMediaAttachment) -> Unit = {},
     onRunPrompt: (String) -> Unit,
 ) {
     var thoughtExpanded by remember(turnId) { mutableStateOf(isRunning) }
@@ -1259,7 +1393,11 @@ private fun OrbitConversationTurn(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (userText.isNotBlank()) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Box(
                     modifier = Modifier
                         .widthIn(max = 296.dp)
@@ -1272,6 +1410,53 @@ private fun OrbitConversationTurn(
                         style = SolType.Body.copy(fontSize = 15.5.sp, lineHeight = 22.sp),
                         color = palette.ink,
                     )
+                }
+                if (!isRunning) {
+                    Row(
+                        modifier = Modifier.padding(end = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(SolShapes.Pill)
+                                .clickable { onCopyRaw(userText) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .semantics { contentDescription = "复制我的消息" },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            OrbitIcon(OrbitIconKind.COPY, palette.ink3, 12.dp)
+                            Text(
+                                text = "复制",
+                                style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                color = palette.ink3,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        if (onEditUserMessage != null) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(SolShapes.Pill)
+                                    .clickable(onClick = onEditUserMessage)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .semantics { contentDescription = "编辑并重发消息" }
+                                    .testTag("orbit-edit-user-msg-$turnId"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                OrbitIcon(OrbitIconKind.EDIT, palette.ink3, 12.dp)
+                                Text(
+                                    text = "编辑",
+                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                    color = palette.ink3,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1367,10 +1552,22 @@ private fun OrbitConversationTurn(
                     }
                 }
 
+                if (mediaAttachments.isNotEmpty()) {
+                    OrbitInlineMediaGallery(
+                        palette = palette,
+                        mediaList = mediaAttachments,
+                        onPublishXiaohongshu = { onPublishMediaToPlatform(it, "xiaohongshu") },
+                        onPublishDouyin = { onPublishMediaToPlatform(it, "douyin") },
+                        onSaveToGallery = onSaveMediaToGallery,
+                        onShareSystem = onShareMediaSystem,
+                    )
+                }
+
                 if (genUi != null) {
                     OrbitGenUiCard(
                         palette = palette,
                         spec = genUi,
+                        fallbackContent = replyText,
                         onCopy = onCopyRaw,
                         onSpeak = onSpeakRaw,
                         onRunPrompt = onRunPrompt,
@@ -2739,13 +2936,31 @@ private fun OrbitInlineActionPill(
 private fun OrbitGenUiCard(
     palette: OrbitPalette,
     spec: SolGenerativeUiSpec,
+    fallbackContent: String = "",
     onCopy: (String) -> Unit = {},
     onSpeak: (String) -> Unit = {},
     onRunPrompt: (String) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val cleanBadge = remember(spec.badge) {
         val b = spec.badge.trim()
         if (b.isBlank() || b.equals("Generative UI", ignoreCase = true)) "智能卡片" else b
+    }
+    val compiledPayload = remember(spec.title, spec.items, fallbackContent) {
+        fallbackContent.trim().ifBlank {
+            buildString {
+                if (spec.title.isNotBlank()) appendLine(spec.title.trim())
+                spec.items.forEachIndexed { idx, it ->
+                    val t = it.text.trim()
+                    val d = it.detail.trim()
+                    if (t.isNotBlank()) {
+                        append("${idx + 1}. $t")
+                        if (d.isNotBlank()) append("（$d）")
+                        if (idx < spec.items.lastIndex) appendLine()
+                    }
+                }
+            }.trim()
+        }
     }
 
     Column(
@@ -2880,9 +3095,56 @@ private fun OrbitGenUiCard(
                             .clickable {
                                 val p = act.prompt.trim()
                                 when {
-                                    p.startsWith("sol://copy:") -> onCopy(p.removePrefix("sol://copy:").trim())
-                                    p.startsWith("sol://speak:") -> onSpeak(p.removePrefix("sol://speak:").trim())
-                                    else -> onRunPrompt(p)
+                                    p.startsWith("sol://copy:", ignoreCase = true) -> {
+                                        val txt = p.substring("sol://copy:".length).trim().ifBlank { compiledPayload }
+                                        if (txt.isNotBlank()) onCopy(txt)
+                                    }
+                                    p.startsWith("sol://speak:", ignoreCase = true) -> {
+                                        val txt = p.substring("sol://speak:".length).trim().ifBlank { compiledPayload }
+                                        if (txt.isNotBlank()) onSpeak(txt)
+                                    }
+                                    else -> {
+                                        val local = SolSessionHub.parseLocalGenUiAction(
+                                            actionPrompt = p,
+                                            fallbackContent = compiledPayload,
+                                            defaultKey = spec.title.ifBlank { "屏幕要点" }.take(18),
+                                        )
+                                        when (local) {
+                                            is SolSessionHub.LocalGenUiAction.Copy -> {
+                                                val txt = local.payload.trim().ifBlank { compiledPayload }
+                                                if (txt.isNotBlank()) onCopy(txt)
+                                            }
+                                            is SolSessionHub.LocalGenUiAction.Speak -> {
+                                                val txt = local.payload.trim().ifBlank { compiledPayload }
+                                                if (txt.isNotBlank()) onSpeak(txt)
+                                            }
+                                            is SolSessionHub.LocalGenUiAction.SaveFact -> {
+                                                val factValue = local.value.trim().ifBlank { compiledPayload }
+                                                val solApp = context.applicationContext as? ai.sol.next.SolNextApp
+                                                if (factValue.isNotBlank() && solApp != null) {
+                                                    val factLine = if (local.key.isNotBlank() && !factValue.startsWith(local.key)) {
+                                                        "${local.key}：$factValue"
+                                                    } else {
+                                                        factValue
+                                                    }
+                                                    solApp.personalTwin.encryptedFactsStore.addFact(
+                                                        fact = factLine.take(240),
+                                                        category = local.category.ifBlank { "偏好" },
+                                                    )
+                                                    runCatching {
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            "✓ 已加密存入个人记忆",
+                                                            android.widget.Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                } else if (factValue.isNotBlank()) {
+                                                    onRunPrompt("记住：${local.key}：$factValue")
+                                                }
+                                            }
+                                            null -> if (p.isNotBlank()) onRunPrompt(p)
+                                        }
+                                    }
                                 }
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),

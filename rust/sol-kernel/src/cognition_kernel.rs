@@ -1,8 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
-// License: Sol Next Source-Available License v1.0 (see LICENSE).
-// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
-// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
-// re-implementing, or generating derivative code/works (including via AI coding assistants).
+// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
 
 //! Sol-Next Native Cognitive Hyper-Kernel (`cognition_kernel`):
 //! Zero-dependency, sub-microsecond structural screen fingerprinting, UTF-8 fuzzy selector
@@ -294,7 +290,7 @@ pub fn classify_risk_text(text: &str) -> i32 {
     if trimmed.is_empty() {
         return RISK_SAFE;
     }
-    let parts: Vec<&str> = trimmed.split('|').collect();
+    let parts: Vec<&str> = trimmed.splitn(3, '|').collect();
     if parts.len() >= 3 {
         return classify_risk_fast(parts[0], parts[1], parts[2]);
     }

@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.6.0 Hi-Res Flagship Audio & Media Studio UI)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.media
@@ -279,17 +276,27 @@ fun SolOpenMediaSheet(
                 onSelect = { activeTab = it },
             )
 
-            // Quiet transient feedback only during active scan/search or warning
-            val isWarn = state.statusMessage.contains("拦截") ||
-                state.statusMessage.contains("失败") ||
-                state.statusMessage.contains("出错") ||
-                state.statusMessage.contains("无法") ||
-                state.statusMessage.contains("权限")
-            if (state.crawling || isWarn) {
+            // Show all meaningful feedback messages (empty search, favorite toggled, EQ switched, scan results, warnings)
+            var dismissedStatus by remember { mutableStateOf("") }
+            val msg = state.statusMessage.trim()
+            val isWarn = msg.contains("拦截") ||
+                msg.contains("失败") ||
+                msg.contains("出错") ||
+                msg.contains("无法") ||
+                msg.contains("权限") ||
+                msg.contains("未找到") ||
+                msg.contains("没有找到") ||
+                msg.contains("暂无") ||
+                msg.contains("为空")
+            val isDefaultBootMsg = msg.startsWith("已就绪 · ")
+            val showBanner = state.crawling || (msg.isNotBlank() && !isDefaultBootMsg && msg != dismissedStatus)
+            if (showBanner) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = if (isWarn) palette.redSoft else palette.surfaceHigh,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { if (!state.crawling) dismissedStatus = msg },
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -304,11 +311,12 @@ fun SolOpenMediaSheet(
                             )
                         }
                         Text(
-                            text = state.statusMessage,
+                            text = msg,
                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = if (isWarn) palette.red else palette.ink2,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -679,13 +687,7 @@ private fun NowPlayingStageTab(
                 palette = palette,
                 label = if (state.crawling) "扫描中…" else "扫描本机",
                 active = false,
-                onClick = {
-                    if (state.audioLibrary.size <= 4) {
-                        onScanLocal()
-                    } else {
-                        onOpenLibrary()
-                    }
-                },
+                onClick = { onScanLocal() },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -998,12 +1000,10 @@ private fun FluidSpectrum32Canvas(
             when {
                 isLiveDsp -> bins.getOrElse(i) { 0f }.coerceIn(0f, 1f)
                 isPlaying -> {
-                    // Calm organic harmonic envelope for remote MediaPlayer streams
+                    // Real FFT unavailable (e.g. RECORD_AUDIO denied): show calm uniform baseline instead of fake animated audio peaks
                     val norm = i.toFloat() / (barCount - 1)
-                    val bell = sin(norm * PI).toFloat()
-                    val waveA = 0.5f + 0.5f * sin(ambientPhase + i * 0.42f)
-                    val waveB = 0.5f + 0.5f * sin(ambientPhase * 1.7f - i * 0.27f)
-                    ((0.10f + 0.52f * bell * (0.6f * waveA + 0.4f * waveB))).coerceIn(0.04f, 0.72f)
+                    val subtleEnvelope = 0.08f + 0.06f * sin(norm * PI).toFloat()
+                    subtleEnvelope.coerceIn(0.05f, 0.16f)
                 }
                 else -> 0.03f
             }

@@ -1,8 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (All Rights Reserved)
-// License: Sol Next Source-Available License v1.0 (see LICENSE).
-// PERMITTED: Reading, learning, and security/privacy auditing & analysis.
-// PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
-// re-implementing, or generating derivative code/works (including via AI coding assistants).
+// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
 
 //! Sol-Next v9.3.0 Hardware NPU & OpenCL / Qualcomm QNN Hexagon HTP Accelerator Engine.
 //!
@@ -181,6 +177,11 @@ mod android_npu {
         compilation: *mut c_void,
         rows: usize,
         cols: usize,
+        // Owned heap buffers passed to `ANeuralNetworksModel_setOperandValue`.
+        // NNAPI does NOT copy operand buffers >128 bytes, so these must outlive
+        // `compilation` and `model` (Rust runs `Drop::drop` before dropping fields).
+        weights: Box<[f32]>,
+        bias: Box<[f32]>,
     }
 
     // SAFETY: Accessed exclusively while holding `FC_CACHE` mutex.
@@ -301,6 +302,12 @@ mod android_npu {
         let model_inputs = [0u32];
         let model_outputs = [4u32];
 
+        // Box weights and bias BEFORE `ANeuralNetworksModel_setOperandValue` so NNAPI holds
+        // pointers to stable heap allocations that remain valid for the entire lifetime of
+        // `model` and `compilation` (NNAPI does not copy buffers > 128 bytes).
+        let weights_box: Box<[f32]> = weights.to_vec().into_boxed_slice();
+        let bias_box: Box<[f32]> = bias.to_vec().into_boxed_slice();
+
         let ok = unsafe {
             ANeuralNetworksModel_addOperand(model, &op_in) == ANEURALNETWORKS_NO_ERROR
                 && ANeuralNetworksModel_addOperand(model, &op_w) == ANEURALNETWORKS_NO_ERROR
@@ -310,14 +317,14 @@ mod android_npu {
                 && ANeuralNetworksModel_setOperandValue(
                     model,
                     1,
-                    weights.as_ptr() as *const c_void,
-                    weights.len() * 4,
+                    weights_box.as_ptr() as *const c_void,
+                    weights_box.len() * core::mem::size_of::<f32>(),
                 ) == ANEURALNETWORKS_NO_ERROR
                 && ANeuralNetworksModel_setOperandValue(
                     model,
                     2,
-                    bias.as_ptr() as *const c_void,
-                    bias.len() * 4,
+                    bias_box.as_ptr() as *const c_void,
+                    bias_box.len() * core::mem::size_of::<f32>(),
                 ) == ANEURALNETWORKS_NO_ERROR
                 && ANeuralNetworksModel_setOperandValue(
                     model,
@@ -394,6 +401,8 @@ mod android_npu {
             compilation,
             rows,
             cols,
+            weights: weights_box,
+            bias: bias_box,
         })
     }
 
@@ -401,17 +410,26 @@ mod android_npu {
         if rows == 0 || cols == 0 || weights.len() < rows * cols || bias.len() < rows || input.len() < cols || out.len() < rows {
             return false;
         }
-        let key = hash_fc_spec(&weights[..rows * cols], &bias[..rows], rows, cols);
+        let w_slice = &weights[..rows * cols];
+        let b_slice = &bias[..rows];
+        let key = hash_fc_spec(w_slice, b_slice, rows, cols);
         let cache = FC_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         let Ok(mut guard) = cache.lock() else {
             return false;
         };
 
-        if !guard.contains_key(&key) {
-            let Some(compiled) = compile_fc_on_npu(&weights[..rows * cols], &bias[..rows], rows, cols) else {
+        let cache_hit = guard.get(&key).is_some_and(|layer| {
+            layer.rows == rows
+                && layer.cols == cols
+                && layer.weights.as_ref() == w_slice
+                && layer.bias.as_ref() == b_slice
+        });
+        if !cache_hit {
+            let Some(compiled) = compile_fc_on_npu(w_slice, b_slice, rows, cols) else {
                 return false;
             };
             if guard.len() >= MAX_CACHED_LAYERS
+                && !guard.contains_key(&key)
                 && let Some(&evict_k) = guard.keys().next()
             {
                 guard.remove(&evict_k);

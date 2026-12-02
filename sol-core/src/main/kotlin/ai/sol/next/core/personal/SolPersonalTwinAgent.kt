@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.personal
@@ -206,6 +203,8 @@ class SolPersonalTwinAgent(
 
         try {
             val effort = reasoningEffortProvider().ifBlank { "low" }
+            val lastRoundToolOutputs = mutableListOf<String>()
+            var hitToolRoundCap = false
             for (round in 0 until MAX_TOOL_ROUNDS) {
                 val roundBuf = StringBuilder()
                 val completion = mesh.streamChat(
@@ -226,13 +225,15 @@ class SolPersonalTwinAgent(
                     break
                 }
 
-                // Append proper OpenAI assistant message WITH tool_calls
+                // Append proper OpenAI assistant message WITH tool_calls AND reasoningContent passback
                 convo += SolMeshClient.ChatMessage(
                     role = "assistant",
                     content = completion.text,
                     toolCalls = completion.toolCalls,
+                    reasoningContent = completion.reasoningContent,
                 )
 
+                lastRoundToolOutputs.clear()
                 for (tc in completion.toolCalls) {
                     toolsUsed += tc.name
                     val output = executeTool(
@@ -244,6 +245,7 @@ class SolPersonalTwinAgent(
                             delegatedGoalInTurn = normGoal
                         },
                     )
+                    if (output.isNotBlank()) lastRoundToolOutputs += output
                     // Append proper OpenAI role="tool" message matched by tool_call_id
                     convo += SolMeshClient.ChatMessage(
                         role = "tool",
@@ -252,12 +254,46 @@ class SolPersonalTwinAgent(
                     )
                 }
                 _state.update { it.copy(streamingReply = "") }
+                if (round == MAX_TOOL_ROUNDS - 1) {
+                    hitToolRoundCap = true
+                }
+            }
+
+            // If the final tool round (turn 6) returned tool calls, run one tool-free synthesis turn
+            // so tool results are NEVER swallowed into a generic fallback message!
+            if (hitToolRoundCap && finalReply.isBlank()) {
+                val synthBuf = StringBuilder()
+                val synth = try {
+                    mesh.streamChat(
+                        modelAlias = modelAlias,
+                        messages = convo,
+                        toolsJson = null,
+                        taskHint = "personal_twin_final",
+                        reasoningEffort = effort,
+                        onToken = { chunk ->
+                            synthBuf.append(chunk)
+                            _state.update { it.copy(streamingReply = synthBuf.toString()) }
+                        },
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                val synthesizedText = synth?.text?.ifBlank { synthBuf.toString() }?.trim().orEmpty()
+                if (synthesizedText.isNotBlank()) {
+                    finalReply.append(synthesizedText)
+                } else if (lastRoundToolOutputs.isNotEmpty()) {
+                    finalReply.append(lastRoundToolOutputs.joinToString("\n").take(1_600))
+                }
             }
 
             val assistantMsg = TwinMessage(
                 id = newId("a"),
                 role = "assistant",
-                text = finalReply.toString().trim().ifBlank { "我已收到并处理完成。" },
+                text = finalReply.toString().trim()
+                    .ifBlank { lastRoundToolOutputs.joinToString("\n").take(1_600) }
+                    .ifBlank { "我已收到并处理完成。" },
                 taskId = delegatedTaskId,
                 toolsUsed = toolsUsed.distinct(),
                 createdAtMs = clock(),

@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.orbit
@@ -87,6 +84,7 @@ import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -112,6 +110,8 @@ internal fun OrbitModelDropdownMenu(
     onOpenAdvancedModelSettings: () -> Unit,
     onQuickSwitchModelId: (profileId: String, newModelId: String) -> Unit = { _, _ -> },
     onEditCustomProfile: (SolSettingsStore.CustomModelProfile) -> Unit = {},
+    trialRemainingLabel: String = "",
+    onOpenTrialCredit: () -> Unit = {},
 ) {
     var effortExpanded by remember(expanded) { mutableStateOf(false) }
     var quickSwitchTarget by remember { mutableStateOf<SolSettingsStore.CustomModelProfile?>(null) }
@@ -136,32 +136,40 @@ internal fun OrbitModelDropdownMenu(
                 .fillMaxWidth()
                 .padding(vertical = 6.dp),
         ) {
-            // Featured Free Built-In DeepSeek V4.1 Flash Hero Card
-            val flashSelected = activeProfileId == SolSettingsStore.BUILTIN_DEEPSEEK_FLASH
+            // Explicitly Selectable ¥5.00 Public-Welfare Quota Hero Card
+            val charitySelected = activeProfileId == SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
+                activeProfileId == SolSettingsStore.BUILTIN_DEEPSEEK_FLASH ||
+                activeProfileId == SolSettingsStore.BUILTIN_DEEPSEEK_PRO
+            val charityBalanceBadge = if (trialRemainingLabel.isNotBlank()) {
+                "剩 $trialRemainingLabel / ¥5.00"
+            } else {
+                "公益体验"
+            }
             Sol3DSpatialCard(
                 onClick = {
-                    onSelectProfile(SolSettingsStore.BUILTIN_DEEPSEEK_FLASH)
+                    onSelectProfile(SolSettingsStore.BUILTIN_CHARITY_QUOTA)
                     onDismiss()
                 },
                 shape = RoundedCornerShape(20.dp),
-                containerColor = if (flashSelected) palette.blueContainer.copy(alpha = 0.56f) else palette.surface.copy(alpha = 0.84f),
-                borderColor = if (flashSelected) palette.blue else palette.border,
+                containerColor = if (charitySelected) palette.blueContainer.copy(alpha = 0.56f) else palette.surface.copy(alpha = 0.84f),
+                borderColor = if (charitySelected) palette.blue else palette.border,
                 isDark = palette.isDark,
-                accentTint = if (flashSelected) palette.blue else Color.Unspecified,
-                elevation = if (flashSelected) 6.dp else 4.dp,
+                accentTint = if (charitySelected) palette.blue else Color.Unspecified,
+                elevation = if (charitySelected) 6.dp else 4.dp,
                 interactiveTilt = true,
                 maxTiltDeg = 4.5f,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("orbit-charity-quota-option"),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                        if (flashSelected) {
+                        if (charitySelected) {
                             OrbitIcon(OrbitIconKind.CHECK, palette.blue, 17.dp)
                         } else {
                             OrbitSparkleMark(size = 15.dp)
@@ -173,15 +181,16 @@ internal fun OrbitModelDropdownMenu(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             Text(
-                                text = "DeepSeek V4.1 Flash",
-                                style = SolType.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                text = "¥5.00 公益体验额度",
+                                style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             Text(
-                                text = "免费内置",
-                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                text = charityBalanceBadge,
+                                style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.green,
                                 maxLines = 1,
                                 softWrap = false,
@@ -192,7 +201,11 @@ internal fun OrbitModelDropdownMenu(
                             )
                         }
                         Text(
-                            text = "登录后免配 Key 即可畅享 · 极速对话与任务",
+                            text = if (charitySelected) {
+                                "当前使用公益体验通道 · 可随时切换至下方自有模型"
+                            } else {
+                                "点击切换使用 ¥5.00 公益体验额度（官方 DeepSeek 通道）"
+                            },
                             style = SolType.Micro.copy(fontSize = 12.sp),
                             color = palette.ink3,
                             maxLines = 1,
@@ -204,13 +217,17 @@ internal fun OrbitModelDropdownMenu(
 
             OrbitDropdownModelRow(
                 palette = palette,
-                title = "DeepSeek Pro",
-                subtitle = "免费内置 · 复杂分析与长链路深度推理",
-                badge = "深度",
-                selected = activeProfileId == SolSettingsStore.BUILTIN_DEEPSEEK_PRO,
+                title = "公益额度详情与助学申请",
+                subtitle = if (trialRemainingLabel.isNotBlank()) {
+                    "查看实时余额（剩 $trialRemainingLabel / ¥5.00）或同步网关账号"
+                } else {
+                    "查看 ¥5.00 公益体验额度、真机校验或邮件申请助学额度"
+                },
+                badge = if (trialRemainingLabel.isNotBlank()) trialRemainingLabel else "详情",
+                selected = false,
                 onClick = {
-                    onSelectProfile(SolSettingsStore.BUILTIN_DEEPSEEK_PRO)
                     onDismiss()
+                    onOpenTrialCredit()
                 },
             )
 
@@ -295,6 +312,16 @@ internal fun OrbitModelDropdownMenu(
                 color = palette.hairline,
             )
 
+            val normalizedMode = when (deepseekEffort.trim().lowercase()) {
+                "medium", "balanced" -> "medium"
+                "high", "deep", "max" -> "high"
+                else -> "low"
+            }
+            val responseModeLabel = when (normalizedMode) {
+                "medium" -> "标准模式"
+                "high" -> "深度模式"
+                else -> "极速模式"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -304,13 +331,13 @@ internal fun OrbitModelDropdownMenu(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "思考等级",
+                    text = "响应模式",
                     style = SolType.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal),
                     color = palette.ink,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = if (deepseekEffort == "high") "深度" else "最低",
+                    text = responseModeLabel,
                     style = SolType.Micro.copy(fontSize = 12.5.sp),
                     color = palette.ink3,
                 )
@@ -326,8 +353,8 @@ internal fun OrbitModelDropdownMenu(
                 Column(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                     OrbitEffortOptionRow(
                         palette = palette,
-                        label = "最低（极速默认 · 响应最快）",
-                        selected = deepseekEffort != "high",
+                        label = "极速模式（默认 · 响应最快）",
+                        selected = normalizedMode == "low",
                         onClick = {
                             onSelectEffort("low")
                             onDismiss()
@@ -335,8 +362,17 @@ internal fun OrbitModelDropdownMenu(
                     )
                     OrbitEffortOptionRow(
                         palette = palette,
-                        label = "深度（复杂规划与代码推理）",
-                        selected = deepseekEffort == "high",
+                        label = "标准模式（速度与质量平衡）",
+                        selected = normalizedMode == "medium",
+                        onClick = {
+                            onSelectEffort("medium")
+                            onDismiss()
+                        },
+                    )
+                    OrbitEffortOptionRow(
+                        palette = palette,
+                        label = "深度模式（复杂规划与代码分析）",
+                        selected = normalizedMode == "high",
                         onClick = {
                             onSelectEffort("high")
                             onDismiss()
@@ -373,7 +409,7 @@ internal fun OrbitModelDropdownMenu(
                         color = palette.blue,
                     )
                     Text(
-                        text = "支持 Sub2API · New API · 深度链接导入 · OAuth",
+                        text = "支持兼容聚合中转 · 深度链接导入 · OAuth",
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                         maxLines = 1,
@@ -394,13 +430,22 @@ internal fun OrbitModelDropdownMenu(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                    OrbitIcon(OrbitIconKind.SETTINGS, palette.ink2, 16.dp)
+                    OrbitIcon(OrbitIconKind.LAYERS, palette.ink2, 16.dp)
                 }
-                Text(
-                    text = "模型与网关管理",
-                    style = SolType.Micro.copy(fontSize = 13.5.sp),
-                    color = palette.ink2,
-                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "CC-Switch 模型中枢 · JEV 引擎",
+                        style = SolType.Micro.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                        color = palette.ink,
+                    )
+                    Text(
+                        text = "7 模块独立槽位 · 生图/生视频/视觉/本地模型/JEV",
+                        style = SolType.Micro.copy(fontSize = 11.5.sp),
+                        color = palette.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -421,8 +466,8 @@ internal fun OrbitModelDropdownMenu(
 internal fun profileBadgeLabel(profile: SolSettingsStore.CustomModelProfile): String {
     if (profile.authMode == "subscription_oauth") return "订阅"
     return when (SolProviderGateway.normalizeProtocol(profile.protocol)) {
-        SolProviderGateway.PROTO_SUB2API -> "Sub2API"
-        SolProviderGateway.PROTO_NEWAPI -> "New API"
+        SolProviderGateway.PROTO_SUB2API -> "聚合中转"
+        SolProviderGateway.PROTO_NEWAPI -> "标准中转"
         SolProviderGateway.PROTO_ANTHROPIC -> "Claude"
         SolProviderGateway.PROTO_OPENAI_RESPONSES -> "Responses"
         else -> "API"
@@ -663,13 +708,11 @@ internal fun OrbitQuickModelIdDialog(
                             fetching = true
                             fetchMsg = "正在拉取 /v1/models…"
                             scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    SolProviderGateway.fetchGatewayModels(
-                                        baseUrl = profile.baseUrl,
-                                        apiKey = profile.apiKey,
-                                        protocol = profile.protocol,
-                                    )
-                                }
+                                val res = fetchGatewayModelsSafely(
+                                    baseUrl = profile.baseUrl,
+                                    apiKey = profile.apiKey,
+                                    protocol = profile.protocol,
+                                )
                                 fetching = false
                                 fetchMsg = res.message
                                 if (res.ok && res.models.isNotEmpty()) {
@@ -858,7 +901,7 @@ internal fun OrbitAddCustomModelDialog(
                         color = palette.ink,
                     )
                     Text(
-                        text = "深度适配 Sub2API · New API · OpenAI · Claude · 一键导入",
+                        text = "深度适配兼容聚合中转 · OpenAI · Claude · 一键导入",
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                     )
@@ -925,7 +968,7 @@ internal fun OrbitAddCustomModelDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "兼容 New API / Sub2API 导出的 ccswitch://v1/import?... 链接或 JSON 配置，粘贴后自动识别接口地址、密钥、协议与默认模型。",
+                            text = "兼容标准中转网关导出的深度导入链接或 JSON 配置，粘贴后自动识别接口地址、密钥、协议与默认模型。",
                             style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                             color = palette.ink,
                         )
@@ -943,8 +986,8 @@ internal fun OrbitAddCustomModelDialog(
                             OutlinedTextField(
                                 value = importRaw,
                                 onValueChange = { importRaw = it; errorMsg = null },
-                                label = { Text("粘贴 ccswitch:// 链接或 JSON 配置") },
-                                placeholder = { Text("ccswitch://v1/import?name=Sub2API&endpoint=https://.../v1&apiKey=...") },
+                                label = { Text("粘贴导入链接或 JSON 配置") },
+                                placeholder = { Text("ccswitch://v1/import?name=MyGateway&endpoint=https://.../v1&apiKey=...") },
                                 minLines = 3,
                                 maxLines = 5,
                                 shape = RoundedCornerShape(14.dp),
@@ -1027,7 +1070,11 @@ internal fun OrbitAddCustomModelDialog(
                                             maxLines = 1,
                                         )
                                         Text(
-                                            text = spec.subtitle,
+                                            text = if (spec.id == "chatgpt_plus") {
+                                                "ChatGPT / OpenAI 订阅直连 · OAuth 访问令牌接入"
+                                            } else {
+                                                spec.subtitle
+                                            },
                                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                                             color = palette.ink3,
                                             maxLines = 2,
@@ -1195,8 +1242,8 @@ internal fun OrbitAddCustomModelDialog(
                                 Text("接口协议", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
                                 listOf(
                                     SolProviderGateway.PROTO_AUTO to "自动识别",
-                                    SolProviderGateway.PROTO_SUB2API to "Sub2API",
-                                    SolProviderGateway.PROTO_NEWAPI to "New API",
+                                    SolProviderGateway.PROTO_SUB2API to "聚合中转",
+                                    SolProviderGateway.PROTO_NEWAPI to "标准中转",
                                     SolProviderGateway.PROTO_OPENAI to "OpenAI",
                                     SolProviderGateway.PROTO_OPENAI_RESPONSES to "Responses",
                                     SolProviderGateway.PROTO_ANTHROPIC to "Claude 原生",
@@ -1239,7 +1286,7 @@ internal fun OrbitAddCustomModelDialog(
                             OutlinedTextField(
                                 value = displayName,
                                 onValueChange = { displayName = it; errorMsg = null },
-                                label = { Text("服务商名称（如 Sub2API / 我的 New API）") },
+                                label = { Text("服务商名称（如我的聚合中转）") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
@@ -1294,9 +1341,7 @@ internal fun OrbitAddCustomModelDialog(
                                         fetchingModels = true
                                         fetchModelsMsg = "正在拉取…"
                                         scope.launch {
-                                            val res = withContext(Dispatchers.IO) {
-                                                SolProviderGateway.fetchGatewayModels(cleanUrl, cleanKey, protocol)
-                                            }
+                                            val res = fetchGatewayModelsSafely(cleanUrl, cleanKey, protocol)
                                             fetchingModels = false
                                             fetchModelsMsg = res.message
                                             if (res.ok && res.models.isNotEmpty()) {
@@ -1370,19 +1415,27 @@ internal fun OrbitAddCustomModelDialog(
 
             if (modeTab != "import") {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("思考等级：", style = SolType.Micro.copy(fontSize = 12.5.sp), color = palette.ink2, maxLines = 1, softWrap = false)
+                    Text("响应模式：", style = SolType.Micro.copy(fontSize = 12.5.sp), color = palette.ink2, maxLines = 1, softWrap = false)
                     FilterChip(
-                        selected = effort == "low",
+                        selected = effort != "medium" && effort != "high" && effort != "max",
                         onClick = { effort = "low" },
-                        label = { Text("最低 · Flash", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                        label = { Text("极速模式", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     )
                     FilterChip(
-                        selected = effort == "high",
+                        selected = effort == "medium",
+                        onClick = { effort = "medium" },
+                        label = { Text("标准模式", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    )
+                    FilterChip(
+                        selected = effort == "high" || effort == "max",
                         onClick = { effort = "high" },
-                        label = { Text("深度 · Pro", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                        label = { Text("深度模式", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     )
                 }
 
@@ -1393,7 +1446,7 @@ internal fun OrbitAddCustomModelDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "保存前可测速并自动检测 New API / Sub2API 余额",
+                        text = "保存前可测速并自动检测中转网关余额",
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = palette.ink3,
                         modifier = Modifier.weight(1f),
@@ -1407,12 +1460,13 @@ internal fun OrbitAddCustomModelDialog(
                             val cleanModel = modelId.trim().ifBlank {
                                 if (isSub) selectedSub.defaultModel else SolSettingsStore.defaultModelForBaseUrl(cleanUrl)
                             }
+                            val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
                             if (cleanUrl.isBlank()) {
                                 testResultOk = false
                                 testResultMsg = "请先填写 API Base URL"
                                 return@OutlinedButton
                             }
-                            if (cleanKey.isBlank()) {
+                            if (cleanKey.isBlank() && !isLocal) {
                                 testResultOk = false
                                 testResultMsg = if (isSub) "请先粘贴订阅授权令牌后再测试" else "请先填写 API Key 后再测试"
                                 return@OutlinedButton
@@ -1432,7 +1486,11 @@ internal fun OrbitAddCustomModelDialog(
                                         )
                                     }
                                     val b = async(Dispatchers.IO) {
-                                        SolProviderGateway.probeGatewayBalance(cleanUrl, cleanKey)
+                                        if (cleanKey.isNotBlank() && !isLocal) {
+                                            probeGatewayBalanceSafely(cleanUrl, cleanKey)
+                                        } else {
+                                            SolProviderGateway.BalanceProbeResult(available = false, summary = "")
+                                        }
                                     }
                                     c.await() to b.await()
                                 }
@@ -1510,13 +1568,17 @@ internal fun OrbitAddCustomModelDialog(
                             val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(
                                 (if (isSub) selectedSub.baseUrl else baseUrl).trim(),
                             )
-                            val cleanModel = modelId.trim().ifBlank { selectedSub.defaultModel }
+                            val cleanModel = modelId.trim().ifBlank {
+                                if (isSub) selectedSub.defaultModel
+                                else SolSettingsStore.defaultModelForBaseUrl(cleanUrl)
+                            }
                             if (cleanUrl.isBlank()) {
                                 errorMsg = "请填写 API Base URL"
                                 return@Sol3DFloatingPill
                             }
-                            if (cleanKey.isBlank() && !cleanUrl.contains("11434")) {
-                                errorMsg = if (isSub) "请粘贴订阅授权令牌，或先点击上方一键网页登录" else "请填写 API Key"
+                            val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+                            if (cleanKey.isBlank() && !isLocal) {
+                                errorMsg = if (isSub) "请粘贴订阅授权令牌，或先点击上方一键网页登录" else "请填写 API Key（本机或局域网私有推理服务可留空）"
                                 return@Sol3DFloatingPill
                             }
                             onSave(
@@ -1552,6 +1614,63 @@ internal fun OrbitAddCustomModelDialog(
 }
 
 /**
+ * Sanitizes an API key/token for HTTP header safety by stripping control chars, whitespace,
+ * and non-ASCII characters so OkHttp `.header(...)` can never throw [IllegalArgumentException].
+ */
+private fun sanitizeHttpHeaderToken(raw: String): String =
+    raw.trim().filter { ch -> ch.code in 0x21..0x7E }
+
+/**
+ * Safe wrapper around [SolProviderGateway.fetchGatewayModels]: validates the endpoint URL with
+ * [toHttpUrlOrNull], sanitizes API key header characters, and catches all exceptions so malformed
+ * user inputs never crash the app.
+ */
+private suspend fun fetchGatewayModelsSafely(
+    baseUrl: String,
+    apiKey: String,
+    protocol: String,
+): SolProviderGateway.ModelsFetchResult = withContext(Dispatchers.IO) {
+    val cleanBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+    if (cleanBase.isBlank()) {
+        return@withContext SolProviderGateway.ModelsFetchResult(false, message = "请先填写 API Base URL")
+    }
+    val endpoint = "${cleanBase.trimEnd('/')}/models"
+    if (endpoint.toHttpUrlOrNull() == null) {
+        return@withContext SolProviderGateway.ModelsFetchResult(false, message = "API Base URL 格式无效，请检查地址后重试")
+    }
+    val rawKey = apiKey.trim()
+    val safeKey = sanitizeHttpHeaderToken(rawKey)
+    if (rawKey.isNotBlank() && safeKey.isBlank()) {
+        return@withContext SolProviderGateway.ModelsFetchResult(false, message = "API Key 包含非法或非 ASCII 字符，请核对后重试")
+    }
+    runCatching {
+        SolProviderGateway.fetchGatewayModels(cleanBase, safeKey, protocol)
+    }.getOrElse { err ->
+        val safeReason = sanitizeSecretFromMessage(err.message.orEmpty(), rawKey)
+            .ifBlank { err.javaClass.simpleName }
+            .take(80)
+        SolProviderGateway.ModelsFetchResult(false, message = "拉取模型列表失败：$safeReason")
+    }
+}
+
+private fun probeGatewayBalanceSafely(
+    baseUrl: String,
+    apiKey: String,
+): SolProviderGateway.BalanceProbeResult {
+    val cleanBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+    if (cleanBase.isBlank() || cleanBase.toHttpUrlOrNull() == null) {
+        return SolProviderGateway.BalanceProbeResult(available = false, summary = "")
+    }
+    val safeKey = sanitizeHttpHeaderToken(apiKey)
+    if (safeKey.isBlank()) {
+        return SolProviderGateway.BalanceProbeResult(available = false, summary = "")
+    }
+    return runCatching {
+        SolProviderGateway.probeGatewayBalance(cleanBase, safeKey)
+    }.getOrDefault(SolProviderGateway.BalanceProbeResult(available = false, summary = ""))
+}
+
+/**
  * Executes a lightweight real round-trip probe (`max_tokens: 4`) against OpenAI Chat,
  * OpenAI Responses (`/responses`), or Anthropic Messages (`/messages`, dual header for Sub2API/New API).
  */
@@ -1562,7 +1681,7 @@ private suspend fun probeCustomModelConnectivity(
     explicitProtocol: String = SolProviderGateway.PROTO_AUTO,
 ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
     val wire = SolProviderGateway.resolveWireProtocol(baseUrl, explicitProtocol, modelId)
-    val base = baseUrl.trimEnd('/')
+    val base = baseUrl.trim().trimEnd('/')
     val (endpoint, payload) = when (wire) {
         SolProviderGateway.PROTO_ANTHROPIC -> "$base/messages" to buildJsonObject {
             put("model", modelId)
@@ -1593,30 +1712,40 @@ private suspend fun probeCustomModelConnectivity(
         }.toString()
     }
 
-    val client = SolSharedHttp.newBuilder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(14, TimeUnit.SECONDS)
-        .build()
-
-    val reqBuilder = Request.Builder()
-        .url(endpoint)
-        .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-    if (wire == SolProviderGateway.PROTO_ANTHROPIC) {
-        reqBuilder
-            .header("x-api-key", apiKey)
-            .header("anthropic-version", "2023-06-01")
-        if (!base.contains("api.anthropic.com", ignoreCase = true)) {
-            reqBuilder.header("Authorization", "Bearer $apiKey")
-        }
-    } else {
-        reqBuilder
-            .header("Authorization", "Bearer $apiKey")
-            .header("HTTP-Referer", "https://solnext.ai")
+    val parsedUrl = endpoint.toHttpUrlOrNull()
+        ?: return@withContext false to "API Base URL 格式无效，请检查地址是否包含有效域名与协议（http/https）"
+    val rawKey = apiKey.trim()
+    val safeKey = sanitizeHttpHeaderToken(rawKey)
+    if (rawKey.isNotBlank() && safeKey.isBlank()) {
+        return@withContext false to "API Key 包含非法或非 ASCII 字符，请核对后重试"
     }
 
     val t0 = System.nanoTime()
     runCatching {
+        val client = SolSharedHttp.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(14, TimeUnit.SECONDS)
+            .build()
+
+        val reqBuilder = Request.Builder()
+            .url(parsedUrl)
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if (wire == SolProviderGateway.PROTO_ANTHROPIC) {
+            if (safeKey.isNotBlank()) {
+                reqBuilder.header("x-api-key", safeKey)
+            }
+            reqBuilder.header("anthropic-version", "2023-06-01")
+            if (safeKey.isNotBlank() && !base.contains("api.anthropic.com", ignoreCase = true)) {
+                reqBuilder.header("Authorization", "Bearer $safeKey")
+            }
+        } else {
+            if (safeKey.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer $safeKey")
+            }
+            reqBuilder.header("HTTP-Referer", "https://solnext.ai")
+        }
+
         client.newCall(reqBuilder.build()).execute().use { resp ->
             val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             when {
@@ -1628,7 +1757,7 @@ private suspend fun probeCustomModelConnectivity(
             }
         }
     }.getOrElse { err ->
-        val safeReason = sanitizeSecretFromMessage(err.message.orEmpty(), apiKey)
+        val safeReason = sanitizeSecretFromMessage(err.message.orEmpty(), rawKey)
             .ifBlank { err.javaClass.simpleName }
             .take(96)
         false to "网络连接失败：$safeReason"

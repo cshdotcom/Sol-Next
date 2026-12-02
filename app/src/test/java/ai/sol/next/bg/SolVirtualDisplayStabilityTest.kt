@@ -16,35 +16,40 @@ class SolVirtualDisplayStabilityTest {
 
     @Test
     fun optimalVirtualDisplaySpecPreservesAspectLogicalDpAnd8PxAlignment() {
-        // 1080x2400 @ 420dpi -> exact 720x1600 @ 280dpi
+        // 1080x2400 @ 420dpi stays EXACT 1:1 1080x2400 @ 420dpi (zero giant-font scaling bug!)
         assertEquals(
-            Triple(720, 1600, 280),
+            Triple(1080, 2400, 420),
             SolDisplayGeometry.computeOptimalVirtualDisplaySpec(1080, 2400, 420),
         )
-        // 2K flagship 1440x3200 @ 560dpi -> exact 720x1600 @ 280dpi
+        // 2K flagship 1440x3200 @ 560dpi -> crisp native 1080x2400 @ 420dpi (identical 411.4dp logical width!)
         assertEquals(
-            Triple(720, 1600, 280),
+            Triple(1080, 2400, 420),
             SolDisplayGeometry.computeOptimalVirtualDisplaySpec(1440, 3200, 560),
         )
-        // Landscape startup (2400x1080 @ 420dpi) -> 1600x720 @ 280dpi (never distorted into square!)
+        // Landscape startup (2400x1080 @ 420dpi) -> exact 2400x1080 @ 420dpi (never distorted!)
         assertEquals(
-            Triple(1600, 720, 280),
+            Triple(2400, 1080, 420),
             SolDisplayGeometry.computeOptimalVirtualDisplaySpec(2400, 1080, 420),
         )
-        // Rounding precision: 1200x2400 @ 450dpi -> exact 270dpi (not truncated 269dpi)
+        // Rounding precision: 1200x2400 @ 450dpi -> 1080x2160 @ 405dpi (identical 426.6dp logical width!)
         assertEquals(
-            Triple(720, 1440, 270),
+            Triple(1080, 2160, 405),
             SolDisplayGeometry.computeOptimalVirtualDisplaySpec(1200, 2400, 450),
         )
-        // Xiaomi 1.5K 1220x2712 @ 480dpi -> 8-pixel aligned on both axes, aspect ratio within 0.5%
+        // Xiaomi 1.5K 1220x2712 @ 480dpi -> 8-pixel aligned 1080x2400, anti-giant-font DPI <= 454 (logical width >= 380dp)
         val (xw, xh, xdpi) = SolDisplayGeometry.computeOptimalVirtualDisplaySpec(1220, 2712, 480)
         assertEquals(0, xw % 8)
         assertEquals(0, xh % 8)
-        assertEquals(720, xw)
-        assertEquals(1600, xh)
-        assertTrue("Expected scaled DPI in 275..290, got $xdpi", xdpi in 275..290)
+        assertEquals(1080, xw)
+        assertEquals(2400, xh)
+        assertTrue("Expected crisp native DPI in 415..440, got $xdpi", xdpi in 415..440)
 
-        // Already <= 720 short side stays native
+        // Anti-giant-font guard: oversized physical DPI (e.g. 1080x2400 @ 560dpi) clamps DPI so logical width >= 380dp!
+        val (gw, _, gdpi) = SolDisplayGeometry.computeOptimalVirtualDisplaySpec(1080, 2400, 560)
+        val logicalDp = gw * 160f / gdpi.toFloat()
+        assertTrue("Anti-giant-font guard must preserve >= 380dp logical width, got $logicalDp", logicalDp >= 379.5f)
+
+        // Already <= 1080 short side stays native (720x1600 @ 320dpi -> 360dp logical width)
         assertEquals(
             Triple(720, 1600, 320),
             SolDisplayGeometry.computeOptimalVirtualDisplaySpec(720, 1600, 320),
@@ -243,11 +248,11 @@ class SolVirtualDisplayStabilityTest {
         assertTrue((api34 and SolBgShellService.FLAG_OWN_FOCUS) != 0)
         assertEquals(0, api34 and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED)
 
-        // Android 15/16 (API 35/36): HYPEROS_NO_STEAL_TRUSTED has OWN_FOCUS + STEAL_TOP_FOCUS_DISABLED, NO OWN_DISPLAY_GROUP
+        // Android 15/16 (API 35/36): HYPEROS_NO_STEAL_TRUSTED has OWN_FOCUS, omits STEAL_TOP_FOCUS_DISABLED (AOSP landscape rotation bug) & OWN_DISPLAY_GROUP
         val hyper35 = SolBgShellService.buildDisplayFlagsForTier(35, SolBgShellService.Companion.DisplayFlagTier.HYPEROS_NO_STEAL_TRUSTED)
         assertTrue((hyper35 and SolBgShellService.FLAG_TRUSTED) != 0)
         assertTrue((hyper35 and SolBgShellService.FLAG_OWN_FOCUS) != 0)
-        assertTrue((hyper35 and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED) != 0)
+        assertEquals(0, hyper35 and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED)
         assertEquals(0, hyper35 and SolBgShellService.FLAG_OWN_DISPLAY_GROUP)
     }
 
@@ -347,14 +352,16 @@ class SolVirtualDisplayStabilityTest {
 
     @Test
     fun android13ImeAntiStealFocusRestoreAndTypingYieldAreStrictlyScoped() {
-        // Focus snapback activates ONLY on API <= 33 + secondary display + valid Display-0 taskId
-        assertTrue(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = 42))
-        assertTrue(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 31, displayId = 2, d0TaskId = 1))
-        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 34, displayId = 5, d0TaskId = 42))
-        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 35, displayId = 5, d0TaskId = 42))
-        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 0, d0TaskId = 42))
-        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = null))
-        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = 0))
+        // Focus snapback activates ONLY on API <= 33 + secondary display + valid Display-0 taskId + Display-0 IME open!
+        assertTrue(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = 42, display0ImeVisible = true))
+        assertTrue(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 31, displayId = 2, d0TaskId = 1, display0ImeVisible = true))
+        // Never rip focus away from a virtual display game (《问道》) when Display 0 has no keyboard open!
+        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = 42, display0ImeVisible = false))
+        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 34, displayId = 5, d0TaskId = 42, display0ImeVisible = true))
+        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 35, displayId = 5, d0TaskId = 42, display0ImeVisible = true))
+        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 0, d0TaskId = 42, display0ImeVisible = true))
+        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = null, display0ImeVisible = true))
+        assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = 0, display0ImeVisible = true))
 
         // Active-typing yield pauses ONLY on API <= 33 when Display-0 IME is open in a 3rd-party app & user typed recently
         assertEquals(
@@ -425,5 +432,427 @@ class SolVirtualDisplayStabilityTest {
                 elapsedYieldMs = 0L,
             ),
         )
+
+        // Android <= 13 avoidMoveToFront: ONLY when Display 0 IME is actively open so games like 《问道》
+        // on an empty VirtualDisplay receive top-resumed window focus & active GL render loops!
+        assertFalse(SolBgShellService.shouldUseAvoidMoveToFrontOnLegacy(sdkInt = 33, hasExistingOtherTaskOnVd = false, display0ImeVisible = false))
+        assertTrue(SolBgShellService.shouldUseAvoidMoveToFrontOnLegacy(sdkInt = 33, hasExistingOtherTaskOnVd = true, display0ImeVisible = true))
+        assertTrue(SolBgShellService.shouldUseAvoidMoveToFrontOnLegacy(sdkInt = 33, hasExistingOtherTaskOnVd = false, display0ImeVisible = true))
+        assertFalse(SolBgShellService.shouldUseAvoidMoveToFrontOnLegacy(sdkInt = 33, hasExistingOtherTaskOnVd = true, display0ImeVisible = false))
+        assertFalse(SolBgShellService.shouldUseAvoidMoveToFrontOnLegacy(sdkInt = 34, hasExistingOtherTaskOnVd = false, display0ImeVisible = true))
+
+        // Verify landscape game (《问道》) on portrait physical buffer (1080x2400) with FLAG_ROTATES_WITH_CONTENT
+        // counter-rotates sideways buffer into upright 2400x1080 with 100% identical logical & input geometry!
+        val landscapeGameVp = SolDisplayGeometry(1080, 2400, android.view.Surface.ROTATION_90)
+            .resolveRenderAndInputViewport(1080, 2400, alreadyRotatedByContent = true)
+        assertFalse(landscapeGameVp.skipRotation)
+        assertEquals(2400, landscapeGameVp.logicalWidth)
+        assertEquals(1080, landscapeGameVp.logicalHeight)
+        assertEquals(2400, landscapeGameVp.inputWidth)
+        assertEquals(1080, landscapeGameVp.inputHeight)
+
+        // Fallback tier without FLAG_ROTATES_WITH_CONTENT keeps SurfaceFlinger orientation=0 -> skipRotation = true
+        val fallbackTierVp = SolDisplayGeometry(1080, 2400, android.view.Surface.ROTATION_90)
+            .resolveRenderAndInputViewport(1080, 2400, alreadyRotatedByContent = false)
+        assertTrue(fallbackTierVp.skipRotation)
+        assertEquals(1080, fallbackTierVp.logicalWidth)
+        assertEquals(2400, fallbackTierVp.logicalHeight)
+
+        // Matching-orientation landscape buffer skips redundant counter-rotation
+        val alreadyLandscapeBufVp = SolDisplayGeometry(1080, 2400, android.view.Surface.ROTATION_90)
+            .resolveRenderAndInputViewport(2400, 1080, alreadyRotatedByContent = true)
+        assertTrue(alreadyLandscapeBufVp.skipRotation)
+        assertEquals(2400, alreadyLandscapeBufVp.logicalWidth)
+        assertEquals(1080, alreadyLandscapeBufVp.logicalHeight)
+
+        // Directed multi-screen compound command must NOT be hijacked as open_app, and supports 拼多多 / B站 aliases
+        val compoundCmd = SolMultiVirtualScreenPool.parseDirectedSlotRequestStatic("在1打开淘宝买手机")
+        assertNotNull(compoundCmd)
+        assertEquals(1, compoundCmd!!.screenNumber)
+        assertEquals("run", compoundCmd.actionKind)
+        val openPdd = SolMultiVirtualScreenPool.parseDirectedSlotRequestStatic("在2打开拼多多")
+        assertNotNull(openPdd)
+        assertEquals("open_app", openPdd!!.actionKind)
+        assertEquals("拼多多", openPdd.commandBody)
+
+        assertEquals(
+            SolDualDisplayDriver.LEGACY_TYPING_YIELD_SLICE_MS,
+            SolDualDisplayDriver.computeAndroid13ImeShieldYieldMs(
+                sdkInt = 33,
+                targetDisplayId = 6,
+                imeVisibleOnDisplay0 = true,
+                msSinceLastTyping = 400L,
+                elapsedYieldMs = 0L,
+            ),
+        )
+        assertEquals(
+            0L,
+            SolDualDisplayDriver.computeAndroid13ImeShieldYieldMs(
+                sdkInt = 34,
+                targetDisplayId = 6,
+                imeVisibleOnDisplay0 = true,
+                msSinceLastTyping = 100L,
+                elapsedYieldMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun android17Api37DisplayFlagsAndCompatGatesAreExact() {
+        // Android 17 (API 37 / Cinnamon Bun): FULL_A16 preserves full trusted + own-focus + no-steal + own-display-group flags
+        val full37 = SolBgShellService.buildDisplayFlagsForTier(
+            ai.sol.next.os.SolAndroid17Compat.ANDROID_17_API,
+            SolBgShellService.Companion.DisplayFlagTier.FULL_A16,
+        )
+        assertTrue((full37 and SolBgShellService.FLAG_TRUSTED) != 0)
+        assertTrue((full37 and SolBgShellService.FLAG_OWN_DISPLAY_GROUP) != 0)
+        assertTrue((full37 and SolBgShellService.FLAG_ALWAYS_UNLOCKED) != 0)
+        assertTrue((full37 and SolBgShellService.FLAG_TOUCH_FEEDBACK_DISABLED) != 0)
+        assertTrue((full37 and SolBgShellService.FLAG_OWN_FOCUS) != 0)
+        assertEquals(0, full37 and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED)
+        assertTrue((full37 and SolBgShellService.FLAG_ALLOWS_CONTENT_MODE_SWITCH) != 0)
+
+        // Android 17 HYPEROS_NO_STEAL_TRUSTED omits OWN_DISPLAY_GROUP & STEAL_TOP_FOCUS_DISABLED while keeping OWN_FOCUS
+        val hyper37 = SolBgShellService.buildDisplayFlagsForTier(
+            37,
+            SolBgShellService.Companion.DisplayFlagTier.HYPEROS_NO_STEAL_TRUSTED,
+        )
+        assertTrue((hyper37 and SolBgShellService.FLAG_TRUSTED) != 0)
+        assertTrue((hyper37 and SolBgShellService.FLAG_OWN_FOCUS) != 0)
+        assertEquals(0, hyper37 and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED)
+        assertEquals(0, hyper37 and SolBgShellService.FLAG_OWN_DISPLAY_GROUP)
+
+        // Android 17 UNTRUSTED_FALLBACK strips ALL privileged flags cleanly
+        val untrusted37 = SolBgShellService.buildDisplayFlagsForTier(
+            37,
+            SolBgShellService.Companion.DisplayFlagTier.UNTRUSTED_FALLBACK,
+        )
+        assertEquals(0, untrusted37 and SolBgShellService.FLAG_TRUSTED)
+        assertEquals(0, untrusted37 and SolBgShellService.FLAG_OWN_DISPLAY_GROUP)
+        assertEquals(0, untrusted37 and SolBgShellService.FLAG_OWN_FOCUS)
+        assertEquals(0, untrusted37 and SolBgShellService.FLAG_STEAL_TOP_FOCUS_DISABLED)
+        assertTrue((untrusted37 and SolBgShellService.FLAG_PUBLIC) != 0)
+        assertTrue((untrusted37 and SolBgShellService.FLAG_OWN_CONTENT_ONLY) != 0)
+
+        // SolAndroid17Compat constants & API-37 runtime policy predicates
+        assertEquals(37, ai.sol.next.os.SolAndroid17Compat.ANDROID_17_API)
+        assertEquals(
+            "android.permission.ACCESS_LOCAL_NETWORK",
+            ai.sol.next.os.SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK,
+        )
+        assertFalse(ai.sol.next.os.SolAndroid17Compat.isAndroid17OrAbove(36))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.isAndroid17OrAbove(37))
+        assertFalse(ai.sol.next.os.SolAndroid17Compat.requiresLocalNetworkPermission(36))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.requiresLocalNetworkPermission(37))
+        assertFalse(ai.sol.next.os.SolAndroid17Compat.shouldDeferBootForegroundService(36))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.shouldDeferBootForegroundService(37))
+
+        // Wireless ADB runtime permission list adds ACCESS_LOCAL_NETWORK strictly on API 37+
+        assertFalse(
+            ai.sol.next.os.SolPermissionBootstrap.wirelessAdbRuntimePermissions(36)
+                .contains(ai.sol.next.os.SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK),
+        )
+        assertTrue(
+            ai.sol.next.os.SolPermissionBootstrap.wirelessAdbRuntimePermissions(37)
+                .contains(ai.sol.next.os.SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK),
+        )
+
+        // Dynamic ADPF display refresh-rate work duration budget (60..240Hz)
+        assertEquals(16_666_666L, ai.sol.next.os.SolAndroid17Compat.computeTargetWorkDurationNs(60))
+        assertEquals(8_333_333L, ai.sol.next.os.SolAndroid17Compat.computeTargetWorkDurationNs(120))
+        assertEquals(6_944_444L, ai.sol.next.os.SolAndroid17Compat.computeTargetWorkDurationNs(144))
+        assertEquals(4_166_666L, ai.sol.next.os.SolAndroid17Compat.computeTargetWorkDurationNs(240))
+        assertEquals(4_166_666L, ai.sol.next.os.SolAndroid17Compat.computeTargetWorkDurationNs(360))
+        assertEquals(16_666_666L, ai.sol.next.os.SolAndroid17Compat.computeTargetWorkDurationNs(30))
+
+        // Android 17 MemoryLimiter:AnonSwap trim thresholds
+        assertFalse(ai.sol.next.os.SolAndroid17Compat.shouldTrimTransientCaches(5))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.shouldTrimTransientCaches(10))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.shouldTrimTransientCaches(80))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.shouldTrimIdleVirtualScreens(10))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.shouldTrimIdleVirtualScreens(15))
+        assertFalse(ai.sol.next.os.SolAndroid17Compat.shouldTrimIdleVirtualScreens(20)) // UI_HIDDEN
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.shouldTrimIdleVirtualScreens(40))
+        assertTrue(ai.sol.next.os.SolAndroid17Compat.shouldTrimIdleVirtualScreens(80))
+    }
+
+    @Test
+    fun zeroAnimGlobalGameVetoPolicyProtectsGamesWhileKeepingUiTurbo() {
+        // 1. Turbo disabled or zero UI leases -> always RESTORED
+        assertEquals(
+            SolDualDisplayDriver.ZeroAnimScaleMode.RESTORED,
+            SolDualDisplayDriver.resolveDesiredZeroAnimMode(
+                turboEnabled = false,
+                activeUiLeaseCount = 1,
+                activeGameVetoCount = 0,
+            ),
+        )
+        assertEquals(
+            SolDualDisplayDriver.ZeroAnimScaleMode.RESTORED,
+            SolDualDisplayDriver.resolveDesiredZeroAnimMode(
+                turboEnabled = true,
+                activeUiLeaseCount = 0,
+                activeGameVetoCount = 1,
+            ),
+        )
+
+        // 2. Pure UI task with zero active games -> FULL_ZERO (all 3 scales = 0)
+        assertEquals(
+            SolDualDisplayDriver.ZeroAnimScaleMode.FULL_ZERO,
+            SolDualDisplayDriver.resolveDesiredZeroAnimMode(
+                turboEnabled = true,
+                activeUiLeaseCount = 1,
+                activeGameVetoCount = 0,
+            ),
+        )
+
+        // 3. Parallel UI task + ANY active native/mini-game -> NEVER FULL_ZERO!
+        //    Hybrid mode keeps animator_duration_scale alive (GAME_SAFE_TRANSITION_ONLY); strict mode restores all.
+        assertEquals(
+            SolDualDisplayDriver.ZeroAnimScaleMode.GAME_SAFE_TRANSITION_ONLY,
+            SolDualDisplayDriver.resolveDesiredZeroAnimMode(
+                turboEnabled = true,
+                activeUiLeaseCount = 2,
+                activeGameVetoCount = 1,
+                allowHybridTransitionOnlyDuringParallelGame = true,
+            ),
+        )
+        assertEquals(
+            SolDualDisplayDriver.ZeroAnimScaleMode.RESTORED,
+            SolDualDisplayDriver.resolveDesiredZeroAnimMode(
+                turboEnabled = true,
+                activeUiLeaseCount = 2,
+                activeGameVetoCount = 1,
+                allowHybridTransitionOnlyDuringParallelGame = false,
+            ),
+        )
+    }
+
+    @Test
+    fun universalGameRuntimeClassifierDetectsNativeEngineLibsAndMiniGames() {
+        val testDisplayId = 9091
+        SolGameRuntimeClassifier.clearDisplay(testDisplayId)
+        try {
+            // Layer 1: Native engine .so matching across Unity / Unreal / Cocos / Godot / Laya
+            assertTrue(SolGameRuntimeClassifier.matchesEngineNativeLibName("libunity.so"))
+            assertTrue(SolGameRuntimeClassifier.matchesEngineNativeLibName("libil2cpp.so"))
+            assertTrue(SolGameRuntimeClassifier.matchesEngineNativeLibName("libUE4.so"))
+            assertTrue(SolGameRuntimeClassifier.matchesEngineNativeLibName("libUnreal.so"))
+            assertTrue(SolGameRuntimeClassifier.matchesEngineNativeLibName("libcocos2dlua.so"))
+            assertTrue(SolGameRuntimeClassifier.matchesEngineNativeLibName("libgodot_android.so"))
+            assertTrue(SolGameRuntimeClassifier.matchesEngineNativeLibName("liblaya.so"))
+            assertFalse(SolGameRuntimeClassifier.matchesEngineNativeLibName("libsqlite.so"))
+            assertFalse(SolGameRuntimeClassifier.matchesEngineNativeLibName("libmmkv.so"))
+
+            // Layer 1: Package-name heuristic (never misclassifies super-apps statically)
+            assertTrue(SolGameRuntimeClassifier.isStaticGamePackageByNameOnly("com.gbits.atm"))
+            assertTrue(SolGameRuntimeClassifier.isStaticGamePackageByNameOnly("com.tencent.tmgp.sgame"))
+            assertTrue(SolGameRuntimeClassifier.isStaticGamePackageByNameOnly("com.miHoYo.Yuanshen"))
+            assertFalse(SolGameRuntimeClassifier.isStaticGamePackageByNameOnly("com.tencent.mm"))
+            assertFalse(SolGameRuntimeClassifier.isStaticGamePackageByNameOnly("com.ss.android.ugc.aweme"))
+            assertFalse(SolGameRuntimeClassifier.isStaticGamePackageByNameOnly("com.taobao.taobao"))
+
+            // Layer 2: Activity class signatures
+            assertTrue(SolGameRuntimeClassifier.isGameActivityClass("com.unity3d.player.UnityPlayerActivity"))
+            assertTrue(SolGameRuntimeClassifier.isGameActivityClass("com.tencent.mm.plugin.appbrand.ui.WAGameActivity"))
+            assertTrue(SolGameRuntimeClassifier.isGameActivityClass("com.bytedance.minigame.MiniGameActivity"))
+            assertFalse(SolGameRuntimeClassifier.isGameActivityClass("com.tencent.mm.ui.LauncherUI"))
+
+            // Layer 3: WeChat mini-game dynamic signal + sticky hysteresis + clean release back to LauncherUI
+            assertTrue(
+                SolGameRuntimeClassifier.updateDynamicDisplaySignal(
+                    displayId = testDisplayId,
+                    pkg = "com.tencent.mm",
+                    activityClass = "com.tencent.mm.plugin.appbrand.ui.AppBrandUI",
+                    hasFullscreenCanvasSurface = true,
+                    sparseClickableTextNodes = 2,
+                    isLandscape = false,
+                    isContinuousRenderSurface = true,
+                    nowMs = 1_000L,
+                ),
+            )
+            assertTrue(SolGameRuntimeClassifier.hasDynamicGameOnDisplay(testDisplayId))
+            // Exiting mini-game back to WeChat main chat list (LauncherUI, non-canvas) clears dynamic veto cleanly
+            assertFalse(
+                SolGameRuntimeClassifier.updateDynamicDisplaySignal(
+                    displayId = testDisplayId,
+                    pkg = "com.tencent.mm",
+                    activityClass = "com.tencent.mm.ui.LauncherUI",
+                    hasFullscreenCanvasSurface = false,
+                    sparseClickableTextNodes = 40,
+                    isLandscape = false,
+                    isContinuousRenderSurface = false,
+                    nowMs = 2_000L,
+                ),
+            )
+            assertFalse(SolGameRuntimeClassifier.hasDynamicGameOnDisplay(testDisplayId))
+
+            // Goal text heuristic
+            assertTrue(SolGameRuntimeClassifier.isLikelyGameGoal("帮我在王者荣耀里领每日奖励"))
+            assertTrue(SolGameRuntimeClassifier.isLikelyGameGoal("打开微信小游戏玩羊了个羊"))
+            assertFalse(SolGameRuntimeClassifier.isLikelyGameGoal("去淘宝搜蓝牙耳机并按销量排序"))
+        } finally {
+            SolGameRuntimeClassifier.clearDisplay(testDisplayId)
+        }
+    }
+
+    @Test
+    fun naturalParallelMultiScreenFanOutSplitsIndependentAndGuardsDependencies() {
+        // 1. Natural 3-app parallel fan-out when Shell VD is connected
+        val threeApps = SolMultiVirtualScreenPool.parseParallelRequestStatic(
+            task = "同时查高德路线、美团评分、帮我回复微信",
+            shellConnected = true,
+        )
+        assertNotNull(threeApps)
+        assertEquals(3, threeApps!!.size)
+
+        // Natural implicit fan-out requires live Shell VD connection so non-ADB mode stays single-threaded
+        assertNull(
+            SolMultiVirtualScreenPool.parseParallelRequestStatic(
+                task = "同时查高德路线、美团评分、帮我回复微信",
+                shellConnected = false,
+            ),
+        )
+
+        // 2. Bilingual / "一边...一边..." comparison fan-out
+        val compare = SolMultiVirtualScreenPool.parseParallelRequestStatic(
+            task = "一边在京东搜蓝牙耳机，一边在拼多多搜蓝牙耳机",
+            shellConnected = true,
+        )
+        assertNotNull(compare)
+        assertEquals(2, compare!!.size)
+
+        // 3. Same-package coalescing prevents Android singleTask thrashing across sibling VDs
+        assertNull(
+            SolMultiVirtualScreenPool.parseParallelRequestStatic(
+                task = "同时在淘宝搜耳机、在淘宝看购物车",
+                shellConnected = true,
+            ),
+        )
+
+        // 4. Data-dependent sequential chains MUST NOT be split in parallel!
+        assertNull(
+            SolMultiVirtualScreenPool.parseParallelRequestStatic(
+                task = "查完京东价格把结果发给微信里的张三",
+                shellConnected = true,
+            ),
+        )
+
+        // 5. Explicit multi-screen command works regardless of shellConnected
+        val explicit = SolMultiVirtualScreenPool.parseParallelRequestStatic(
+            task = "打开两个虚拟屏，一个打开淘宝，一个打开京东",
+            shellConnected = false,
+        )
+        assertNotNull(explicit)
+        assertEquals(2, explicit!!.size)
+    }
+
+    @Test
+    fun pipFitRectEffectiveMaxScaleAndFourSidedCutoutBoundsAreExact() {
+        // 1. ContentScale.Fit rect for 16:9 landscape game inside 1000x1000 viewport
+        val rect = ai.sol.next.canvas.SolPipSizing.computeContentFitRect(
+            contentW = 1600f,
+            contentH = 900f,
+            containerW = 1000f,
+            containerH = 1000f,
+        )
+        assertEquals(0f, rect.offsetX, 1e-3f)
+        assertEquals(1000f, rect.drawnW, 1e-3f)
+        assertEquals(562.5f, rect.drawnH, 1e-3f)
+        assertEquals(218.75f, rect.offsetY, 1e-3f)
+
+        // 2. Letterbox DOWN rejected (requireInside=true), active joystick MOVE clamped cleanly (requireInside=false)
+        assertNull(
+            ai.sol.next.canvas.SolPipSizing.mapViewportTouchToFraction(
+                x = 500f,
+                y = 50f,
+                contentW = 1600f,
+                contentH = 900f,
+                containerW = 1000f,
+                containerH = 1000f,
+                requireInside = true,
+            ),
+        )
+        val center = ai.sol.next.canvas.SolPipSizing.mapViewportTouchToFraction(
+            x = 500f,
+            y = 500f,
+            contentW = 1600f,
+            contentH = 900f,
+            containerW = 1000f,
+            containerH = 1000f,
+            requireInside = true,
+        )
+        assertNotNull(center)
+        assertEquals(0.5f, center!!.first, 1e-3f)
+        assertEquals(0.5f, center.second, 1e-3f)
+
+        val clampedEdge = ai.sol.next.canvas.SolPipSizing.mapViewportTouchToFraction(
+            x = -60f,
+            y = 999f,
+            contentW = 1600f,
+            contentH = 900f,
+            containerW = 1000f,
+            containerH = 1000f,
+            requireInside = false,
+        )
+        assertNotNull(clampedEdge)
+        assertEquals(0f, clampedEdge!!.first, 1e-3f)
+        assertEquals(1f, clampedEdge.second, 1e-3f)
+
+        // 3. computeEffectiveMaxScale eliminates zoom dead-zone hysteresis
+        val baseW = 480f
+        val aspect = 0.45f
+        val availW = 1040f
+        val availH = 620f
+        val inset = 24f
+        val chrome = 144f
+        val effMax = ai.sol.next.canvas.SolPipSizing.computeEffectiveMaxScale(
+            baseWidthPx = baseW,
+            aspect = aspect,
+            availableWidth = availW,
+            availableHeight = availH,
+            inset = inset,
+            chromeHeight = chrome,
+        )
+        val atEffMax = ai.sol.next.canvas.SolPipSizing.computeWindowSize(
+            requestedWidth = baseW * effMax,
+            aspect = aspect,
+            availableWidth = availW,
+            availableHeight = availH,
+            inset = inset,
+            chromeHeight = chrome,
+            minWidth = 200f,
+        )
+        val atHardMax = ai.sol.next.canvas.SolPipSizing.computeWindowSize(
+            requestedWidth = baseW * ai.sol.next.canvas.SolPipSizing.MAX_SCALE,
+            aspect = aspect,
+            availableWidth = availW,
+            availableHeight = availH,
+            inset = inset,
+            chromeHeight = chrome,
+            minWidth = 200f,
+        )
+        assertEquals(atHardMax.width, atEffMax.width, 1.5f)
+        assertEquals(atHardMax.height, atEffMax.height, 1.5f)
+
+        // 4. 4-sided landscape display cutout & nav-bar safe bounds
+        val b = ai.sol.next.canvas.SolPipPhysics.Bounds(
+            width = 2400f,
+            height = 1080f,
+            pipWidth = 600f,
+            pipHeight = 360f,
+            margin = 20f,
+            top = 40f,
+            bottom = 48f,
+            left = 120f,
+            right = 80f,
+        )
+        assertEquals(140f to 60f, b.position(ai.sol.next.canvas.SolPipPhysics.Corner.TopStart))
+        assertEquals(1700f to 60f, b.position(ai.sol.next.canvas.SolPipPhysics.Corner.TopEnd))
+        assertEquals(140f to 652f, b.position(ai.sol.next.canvas.SolPipPhysics.Corner.BottomStart))
+        assertEquals(1700f to 652f, b.position(ai.sol.next.canvas.SolPipPhysics.Corner.BottomEnd))
+        val (cx, cy) = b.centeredPosition()
+        assertEquals(120f + ((2400f - 120f - 80f) - 600f) / 2f, cx, 1e-3f)
+        assertEquals(40f + ((1080f - 40f - 48f) - 360f) / 2f, cy, 1e-3f)
     }
 }

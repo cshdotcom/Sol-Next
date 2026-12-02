@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
@@ -60,6 +57,7 @@ class SolNegativeSampleStore(
         val failCount: Int = 1,
         val lastReason: String = "",
         val updatedAtMs: Long = 0L,
+        val cooldownUntilMs: Long = 0L,
     )
 
     @Serializable
@@ -284,6 +282,14 @@ class SolNegativeSampleStore(
         synchronized(lock) {
             pruneExpiredLocked(now)
             val prev = methodFailures[k]
+            val nextFailCount = if (prev == null) 1 else (prev.failCount + 1).coerceAtMost(99)
+            // Exponential cooldown: 1st transient miss = 30s probe (prevents 6h ban on 1-off animation glitch!),
+            // 2nd = 2m, 3rd = 4m, 4th = 8m ... capped at METHOD_SKIP_TTL_MS (6h).
+            val cooldownMs = if (nextFailCount == 1) {
+                FIRST_MISS_COOLDOWN_MS
+            } else {
+                (60_000L shl (nextFailCount - 1).coerceAtMost(9)).coerceAtMost(METHOD_SKIP_TTL_MS)
+            }
             methodFailures[k] = if (prev == null) {
                 MethodFailureRecord(
                     pkg = p,
@@ -292,15 +298,17 @@ class SolNegativeSampleStore(
                     actionKind = actionKind.trim().uppercase(),
                     methodTag = methodTag.trim().uppercase(),
                     targetKey = targetKey.trim().lowercase().take(40),
-                    failCount = 1,
+                    failCount = nextFailCount,
                     lastReason = reason.take(80),
                     updatedAtMs = now,
+                    cooldownUntilMs = now + cooldownMs,
                 )
             } else {
                 prev.copy(
-                    failCount = (prev.failCount + 1).coerceAtMost(99),
+                    failCount = nextFailCount,
                     lastReason = reason.take(80),
                     updatedAtMs = now,
+                    cooldownUntilMs = now + cooldownMs,
                 )
             }
             trimMethodFailuresLocked()
@@ -347,7 +355,8 @@ class SolNegativeSampleStore(
                 methodFailures.remove(k)
                 return false
             }
-            return rec.failCount >= 1
+            val effectiveUntil = if (rec.cooldownUntilMs > 0L) rec.cooldownUntilMs else (rec.updatedAtMs + METHOD_SKIP_TTL_MS)
+            return rec.failCount >= 1 && now < effectiveUntil
         }
     }
 
@@ -541,6 +550,7 @@ class SolNegativeSampleStore(
     companion object {
         const val DEAD_ZONE_RADIUS = 24
         const val BLACKLIST_HIT_THRESHOLD = 2
+        const val FIRST_MISS_COOLDOWN_MS = 30_000L // 30s initial cooldown -> 2m -> 4m -> ... -> 6h backoff
         const val BLACKLIST_TTL_MS = 24L * 60L * 60L * 1000L // 24h persistent immunity
         const val METHOD_SKIP_TTL_MS = 6L * 60L * 60L * 1000L // 6h skip broken write/submit tier
         const val MAX_DEAD_ZONES_PER_CONTEXT = 24

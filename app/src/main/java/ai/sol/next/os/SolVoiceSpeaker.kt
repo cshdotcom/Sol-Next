@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -82,6 +79,9 @@ class SolVoiceSpeaker(
     val previewingSid: StateFlow<Int?> = _previewingSid.asStateFlow()
 
     @Volatile private var tts: TextToSpeech? = null
+    @Volatile private var altMaleTts: TextToSpeech? = null
+    @Volatile private var altMaleTtsReady = false
+    private val altMaleTtsInitStarted = AtomicBoolean(false)
     @Volatile private var cloudJob: Job? = null
     @Volatile private var cloudPlayer: MediaPlayer? = null
     @Volatile private var isShutdown = false
@@ -104,6 +104,8 @@ class SolVoiceSpeaker(
 
     private val doneCallbacks = ConcurrentHashMap<String, () -> Unit>()
     private val watchdogRunnables = ConcurrentHashMap<String, Runnable>()
+    private val pendingWatchdogDurationsMs = ConcurrentHashMap<String, Long>()
+    @Volatile private var queueStartWatchdog: Runnable? = null
 
     init {
         if (initialEnabled) {
@@ -189,6 +191,16 @@ class SolVoiceSpeaker(
             }
         }
         if (usable) {
+            if (engine != null) {
+                val zhMaleCheck = SolVoiceTts.selectBestLocalVoiceWithGender(
+                    engine = engine,
+                    targetLocale = Locale.SIMPLIFIED_CHINESE,
+                    preferMale = true,
+                )
+                if (zhMaleCheck.gender != SolVoiceTts.VoiceGender.MALE) {
+                    maybeWarmAlternateMaleEngine(engine, Locale.SIMPLIFIED_CHINESE)
+                }
+            }
             queued?.let { item ->
                 speakNow(
                     text = item.text,
@@ -204,10 +216,12 @@ class SolVoiceSpeaker(
     }
 
     private fun configureEngine(engine: TextToSpeech): Boolean {
-        val zhCn = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+        val preferredLocale = SolVoiceTts.resolveTargetLocale(appContext, "", preferEnglishOverride = null)
+        val pref = engine.setLanguage(preferredLocale)
+        val zhCn = if (isLanguageUsable(pref)) pref else engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
         val zh = if (isLanguageUsable(zhCn)) zhCn else engine.setLanguage(Locale.CHINESE)
         val def = if (isLanguageUsable(zh)) zh else engine.setLanguage(Locale.getDefault())
-        if (!isLanguageUsable(zhCn) && !isLanguageUsable(zh) && !isLanguageUsable(def)) {
+        if (!isLanguageUsable(pref) && !isLanguageUsable(zhCn) && !isLanguageUsable(zh) && !isLanguageUsable(def)) {
             return false
         }
         engine.setSpeechRate(SolRealtimeVoiceConfig.DEFAULT_TTS_SPEECH_RATE)
@@ -221,6 +235,15 @@ class SolVoiceSpeaker(
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 _speaking.value = true
+                clearQueueStartWatchdog()
+                val id = utteranceId ?: return
+                val durationMs = pendingWatchdogDurationsMs.remove(id) ?: return
+                watchdogRunnables.remove(id)?.let { mainHandler.removeCallbacks(it) }
+                val watchdog = Runnable {
+                    if (doneCallbacks.containsKey(id)) finish(id)
+                }
+                watchdogRunnables[id] = watchdog
+                mainHandler.postDelayed(watchdog, durationMs)
             }
 
             override fun onDone(utteranceId: String?) = finish(utteranceId)
@@ -235,12 +258,31 @@ class SolVoiceSpeaker(
         return true
     }
 
+    private fun armQueueStartWatchdog(utteranceId: String) {
+        clearQueueStartWatchdog()
+        val guard = Runnable {
+            queueStartWatchdog = null
+            if (pendingWatchdogDurationsMs.containsKey(utteranceId) && doneCallbacks.containsKey(utteranceId)) {
+                finish(utteranceId)
+            }
+        }
+        queueStartWatchdog = guard
+        mainHandler.postDelayed(guard, QUEUE_START_TIMEOUT_MS)
+    }
+
+    private fun clearQueueStartWatchdog() {
+        queueStartWatchdog?.let { mainHandler.removeCallbacks(it) }
+        queueStartWatchdog = null
+    }
+
     private fun finish(utteranceId: String?) {
         utteranceId?.let { id ->
+            pendingWatchdogDurationsMs.remove(id)
             watchdogRunnables.remove(id)?.let { mainHandler.removeCallbacks(it) }
         }
         val cb = utteranceId?.let { doneCallbacks.remove(it) }
         if (doneCallbacks.isEmpty() && cloudJob?.isActive != true) {
+            clearQueueStartWatchdog()
             _speaking.value = false
             abandonDuckFocus()
             notifyStopGuard(speaking = false)
@@ -286,9 +328,14 @@ class SolVoiceSpeaker(
         speak(rawMarkdown, force = false)
     }
 
+    /** Explicit read-aloud helper that always speaks even when ambient auto-TTS is off. */
+    fun speakAloud(rawMarkdown: String, onDone: (() -> Unit)? = null) {
+        speak(rawMarkdown, force = true, onDone = onDone)
+    }
+
     /**
      * Speaks [rawMarkdown] via Android built-in `TextToSpeech` (default) or optional BYOK Cloud TTS.
-     * @param force bypass the global auto-speak toggle (explicit voice-initiated turns).
+     * @param force bypass the global auto-speak toggle (explicit voice-initiated / read-aloud turns).
      * @param onDone invoked once playback finishes, errors, is interrupted, or is skipped.
      */
     fun speak(rawMarkdown: String, force: Boolean = false, onDone: (() -> Unit)? = null) {
@@ -428,26 +475,19 @@ class SolVoiceSpeaker(
         cloudJob = cloudScope.launch {
             var handedOffToSystem = false
             try {
-                val url = SolVoiceTts.buildCloudTtsSpeechUrl(cfg.cloudTtsBaseUrl)
-                val key = cfg.cloudTtsApiKey.trim()
-                val audioBytes = if (SolCloudAsrClient.isAllowedAsrUrl(url) && key.isNotEmpty()) {
-                    val payload = SolVoiceTts.buildCloudTtsRequestJson(
-                        model = cfg.cloudTtsModel,
-                        voice = cfg.cloudTtsVoice,
-                        input = text.take(MAX_SPOKEN_CHARS),
-                        responseFormat = "mp3",
-                    )
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("Authorization", "Bearer $key")
-                        .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                        .build()
-                    runCatching {
-                        SolCloudAsrClient.sharedVoiceHttp.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body?.bytes()?.takeIf { it.size >= 64 } else null
-                        }
-                    }.getOrNull()
-                } else null
+                val effectiveSid = if (sidOverride >= 0) {
+                    SolLocalNeuralTts.normalizeVoiceSid(sidOverride)
+                } else {
+                    SolLocalNeuralTts.resolvePreferredSid(appContext)
+                }
+                val effectiveSpeed = (speedOverride ?: cfg.ttsSpeechRate).coerceIn(0.55f, 1.8f)
+                val audioBytes = SolVoiceTts.fetchCloudTtsAudioBytes(
+                    text = text.take(MAX_SPOKEN_CHARS),
+                    cfg = cfg,
+                    sid = effectiveSid,
+                    speed = effectiveSpeed,
+                    responseFormat = "mp3",
+                )
 
                 val played = if (audioBytes != null && cloudGen.get() == gen) {
                     acquireDuckFocus()
@@ -471,7 +511,8 @@ class SolVoiceSpeaker(
                         }
                     }
                 }
-            } catch (_: CancellationException) {
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
                 if (!handedOffToSystem) {
                     if (doneCallbacks.isEmpty() && cloudGen.get() == gen) {
@@ -558,11 +599,56 @@ class SolVoiceSpeaker(
         val queued = synchronized(ttsLock) { pending.also { pending = null } }
         queued?.onDone?.let { cb -> runCatching { cb() } }
         runCatching { tts?.stop() }
+        runCatching { altMaleTts?.stop() }
+        clearQueueStartWatchdog()
+        pendingWatchdogDurationsMs.clear()
         watchdogRunnables.keys.toList().forEach { id ->
             watchdogRunnables.remove(id)?.let { mainHandler.removeCallbacks(it) }
         }
         val waiters = doneCallbacks.keys.toList().mapNotNull { doneCallbacks.remove(it) }
         waiters.forEach { runCatching { it() } }
+    }
+
+    private fun maybeWarmAlternateMaleEngine(primary: TextToSpeech, targetLocale: Locale) {
+        if (altMaleTtsReady || !altMaleTtsInitStarted.compareAndSet(false, true)) return
+        val altPkg = runCatching {
+            val defaultPkg = primary.defaultEngine.orEmpty()
+            val engines = primary.engines.orEmpty().mapNotNull { it.name }
+            listOf("com.google.android.tts", "com.iflytek.speechcloud", "com.xiaomi.mibrain.speech")
+                .firstOrNull { cand -> cand != defaultPkg && cand in engines }
+        }.getOrNull() ?: return
+        mainHandler.post {
+            if (isShutdown) return@post
+            runCatching {
+                var created: TextToSpeech? = null
+                created = TextToSpeech(appContext, { status ->
+                    mainHandler.post {
+                        val eng = created
+                        if (status == TextToSpeech.SUCCESS && eng != null && !isShutdown && configureEngine(eng)) {
+                            runCatching { eng.setLanguage(targetLocale) }
+                            altMaleTts = eng
+                            altMaleTtsReady = true
+                        } else {
+                            runCatching { eng?.shutdown() }
+                        }
+                    }
+                }, altPkg)
+            }
+        }
+    }
+
+    private fun resolveEngineForSid(primary: TextToSpeech, targetLocale: Locale, effectiveSid: Int): TextToSpeech {
+        if (effectiveSid != SolLocalNeuralTts.SID_ZH_MALE_CALM) return primary
+        val primaryPick = SolVoiceTts.selectBestLocalVoiceWithGender(primary, targetLocale, preferMale = true)
+        if (primaryPick.gender == SolVoiceTts.VoiceGender.MALE) return primary
+        val alt = altMaleTts
+        if (altMaleTtsReady && alt != null) {
+            val altPick = SolVoiceTts.selectBestLocalVoiceWithGender(alt, targetLocale, preferMale = true)
+            if (altPick.gender == SolVoiceTts.VoiceGender.MALE) return alt
+        } else {
+            maybeWarmAlternateMaleEngine(primary, targetLocale)
+        }
+        return primary
     }
 
     private fun speakNow(
@@ -573,8 +659,8 @@ class SolVoiceSpeaker(
         speedOverride: Float? = null,
     ) {
         stopCloudOnly()
-        val engine = synchronized(ttsLock) { tts }
-        if (engine == null) {
+        val primaryEngine = synchronized(ttsLock) { tts }
+        if (primaryEngine == null) {
             onDone?.invoke()
             return
         }
@@ -584,37 +670,43 @@ class SolVoiceSpeaker(
         } else {
             SolLocalNeuralTts.resolvePreferredSid(appContext)
         }
-        val useEnglish = preferEnglish || (!text.any { it in '\u4E00'..'\u9FFF' } && SolLocalNeuralTts.isEnglishVoiceSid(effectiveSid))
+        val targetLocale = SolVoiceTts.resolveTargetLocale(
+            context = appContext,
+            text = text,
+            preferEnglishOverride = if (preferEnglish) true else null,
+        )
+        val engine = resolveEngineForSid(primaryEngine, targetLocale, effectiveSid)
         val baseRate = speedOverride ?: (cfg?.ttsSpeechRate ?: SolRealtimeVoiceConfig.DEFAULT_TTS_SPEECH_RATE)
         val basePitch = cfg?.ttsPitch ?: SolRealtimeVoiceConfig.DEFAULT_TTS_PITCH
-        val (rateAdj, pitchAdj) = when (effectiveSid) {
-            SolLocalNeuralTts.SID_ZH_FEMALE_WARM -> 0.96f to 1.04f
-            SolLocalNeuralTts.SID_ZH_MALE_CALM -> 1.04f to 0.88f
-            SolLocalNeuralTts.SID_EN_SOL -> 1.02f to 1.00f
-            else -> 1.00f to 1.00f
-        }
         runCatching {
-            engine.setSpeechRate((baseRate * rateAdj).coerceIn(0.6f, 1.8f))
-            engine.setPitch((basePitch * pitchAdj).coerceIn(0.6f, 1.6f))
-            val bestVoice = SolVoiceTts.selectBestLocalVoice(
+            val selected = SolVoiceTts.selectBestLocalVoiceWithGender(
                 engine = engine,
-                preferEnglish = useEnglish,
+                targetLocale = targetLocale,
                 preferMale = effectiveSid == SolLocalNeuralTts.SID_ZH_MALE_CALM,
             )
-            if (bestVoice == null || engine.setVoice(bestVoice) != TextToSpeech.SUCCESS) {
-                if (useEnglish) {
-                    val us = engine.setLanguage(Locale.US)
-                    if (!isLanguageUsable(us)) engine.setLanguage(Locale.ENGLISH)
-                } else {
-                    val zhCn = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                    if (!isLanguageUsable(zhCn)) engine.setLanguage(Locale.CHINESE)
+            val appliedVoiceOk = selected.voice != null && engine.setVoice(selected.voice) == TextToSpeech.SUCCESS
+            if (!appliedVoiceOk) {
+                val rc = engine.setLanguage(targetLocale)
+                if (!isLanguageUsable(rc)) {
+                    val base = engine.setLanguage(Locale(targetLocale.language))
+                    if (!isLanguageUsable(base)) {
+                        engine.setLanguage(if (targetLocale.language.equals("zh", ignoreCase = true)) Locale.CHINESE else Locale.ENGLISH)
+                    }
                 }
             }
+            val effectiveGender = if (appliedVoiceOk) selected.gender else SolVoiceTts.VoiceGender.UNKNOWN
+            val (rateAdj, pitchAdj) = SolVoiceTts.resolvePresetProsody(effectiveSid, effectiveGender)
+            engine.setSpeechRate((baseRate * rateAdj).coerceIn(0.55f, 1.8f))
+            engine.setPitch((basePitch * pitchAdj).coerceIn(0.50f, 1.6f))
         }
 
         val priorIds = doneCallbacks.keys.toList()
-        priorIds.forEach { oldId ->
+        clearQueueStartWatchdog()
+        pendingWatchdogDurationsMs.clear()
+        watchdogRunnables.keys.toList().forEach { oldId ->
             watchdogRunnables.remove(oldId)?.let { mainHandler.removeCallbacks(it) }
+        }
+        priorIds.forEach { oldId ->
             doneCallbacks.remove(oldId)?.let { runCatching { it() } }
         }
         acquireDuckFocus()
@@ -642,9 +734,13 @@ class SolVoiceSpeaker(
             } else {
                 queuedAny = true
                 if (isLast) {
-                    val watchdog = Runnable { if (doneCallbacks.containsKey(id)) finish(id) }
-                    watchdogRunnables[id] = watchdog
-                    mainHandler.postDelayed(watchdog, estimateMaxSpeechMs(text))
+                    // Arm speech duration watchdog in UtteranceProgressListener.onStart() rather than enqueue time.
+                    pendingWatchdogDurationsMs[id] = estimateMaxSpeechMs(sentence)
+                    if (isFirst) {
+                        armQueueStartWatchdog(id)
+                    }
+                } else if (isFirst) {
+                    armQueueStartWatchdog(id)
                 }
             }
         }
@@ -705,6 +801,9 @@ class SolVoiceSpeaker(
             tts.also { tts = null }
         }
         runCatching { engine?.shutdown() }
+        runCatching { altMaleTts?.shutdown() }
+        altMaleTts = null
+        altMaleTtsReady = false
         runCatching { cloudScope.cancel() }
         runCatching { cloudExecutor.shutdownNow() }
     }
@@ -712,6 +811,7 @@ class SolVoiceSpeaker(
     companion object {
         private const val MAX_SPOKEN_CHARS = 360
         private const val INIT_TIMEOUT_MS = 5_000L
+        private const val QUEUE_START_TIMEOUT_MS = 15_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         internal fun estimateMaxSpeechMs(text: String): Long = 4_000L + text.length * 260L

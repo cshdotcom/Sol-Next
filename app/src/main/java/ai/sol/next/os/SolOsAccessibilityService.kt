@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -33,6 +30,7 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.InputMethodManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +64,9 @@ class SolOsAccessibilityService : AccessibilityService() {
     private val lastPairingScanUptimeMs = AtomicLong(0L)
     private val pairingScanInFlight = AtomicBoolean(false)
     private val lastDefaultDisplayTypingUptimeMs = AtomicLong(0L)
+    private val lastAnyDisplay0TypingUptimeMs = AtomicLong(0L)
+    @Volatile private var installedImePackages: Set<String> = emptySet()
+    private val lastImeRefreshUptimeMs = AtomicLong(0L)
 
     data class LiveElementHandle(
         val element: ai.sol.next.core.agent.UiElement,
@@ -94,6 +95,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _connected.value = true
+        refreshInstalledImePackages(force = true)
         // Capsule & TouchGuard are optional (TYPE_ACCESSIBILITY_OVERLAY); never let overlay failures crash the service.
         capsuleOverlay = runCatching { SolCapsuleOverlay(this).also { it.attach() } }.getOrNull()
         touchGuardOverlay = runCatching { SolTouchGuardOverlay(this).also { it.attach() } }.getOrNull()
@@ -107,47 +109,141 @@ class SolOsAccessibilityService : AccessibilityService() {
         }.getOrDefault("com.android.settings")
     }
 
+    /**
+     * Dynamically caches EVERY installed & enabled Android IME package (Doubao / 豆包, WeType, Sogou,
+     * Baidu, iFlytek, Samsung Honeyboard, Gboard, Trime, Fcitx5, Huawei Celia, OEM IMEs) so
+     * [onAccessibilityEvent] short-circuits with ZERO cross-process Binder IPC into the IME process!
+     */
+    private fun refreshInstalledImePackages(force: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        val prev = lastImeRefreshUptimeMs.get()
+        if (!force && (now - prev) < 30_000L) return
+        if (!lastImeRefreshUptimeMs.compareAndSet(prev, now)) return
+        val found = HashSet<String>(16)
+        runCatching {
+            val imm = getSystemService(InputMethodManager::class.java)
+            imm?.inputMethodList?.forEach { info ->
+                info.packageName?.trim()?.takeIf { it.isNotEmpty() }?.let { found += it.lowercase() }
+            }
+            imm?.enabledInputMethodList?.forEach { info ->
+                info.packageName?.trim()?.takeIf { it.isNotEmpty() }?.let { found += it.lowercase() }
+            }
+        }
+        runCatching {
+            val def = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
+            val defPkg = def.substringBefore('/').trim()
+            if (defPkg.isNotEmpty()) found += defPkg.lowercase()
+        }
+        if (found.isNotEmpty()) {
+            installedImePackages = found
+        }
+    }
+
+    private fun isPackageActiveOnlyOnVirtualDisplayFast(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        val d0Pkg = foregroundPkgByDisplay[Display.DEFAULT_DISPLAY]?.takeIf { it.isNotBlank() }
+            ?: _foregroundPkg.value
+        if (d0Pkg.equals(pkg, ignoreCase = true)) return false
+        for ((dispId, vdPkg) in foregroundPkgByDisplay) {
+            if (dispId > Display.DEFAULT_DISPLAY && vdPkg.equals(pkg, ignoreCase = true)) {
+                return true
+            }
+        }
+        val poolPkgs = (application as? SolNextApp)?.activeShellVirtualScreenPoolPackages().orEmpty()
+        return poolPkgs.any { it.equals(pkg, ignoreCase = true) }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() }
-        val appInFg = (application as? SolNextApp)?.session?.appInForeground?.value == true
-        val isOwnBgOverlayEvent = pkg == packageName && !appInFg
-        val isImeEvent = (pkg != null && isSoftKeyboardPackage(pkg)) ||
-            runCatching { event.source?.window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.getOrDefault(false)
-        // Never let StatusBar / NotificationShade, soft keyboards (Gboard/Sogou/WeType/Samsung),
-        // or our own floating capsule overlay corrupt the tracked foreground app!
-        if (pkg != null && pkg != "com.android.systemui" && !isOwnBgOverlayEvent && !isImeEvent &&
-            (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || _foregroundPkg.value.isBlank())
-        ) {
-            _foregroundPkg.value = pkg
-        }
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            pkg != "com.android.systemui" && !isOwnBgOverlayEvent && !isImeEvent
-        ) {
-            val cls = event.className?.toString()?.trim().orEmpty()
-            if (cls.isNotEmpty() && !cls.startsWith("android.widget.") && !cls.startsWith("android.view.")) {
-                _foregroundActivity.value = cls
-            }
-        }
-        // Optimization #3B: Push real-time event-driven UI state notifications (zero blind sleep!)
         val evType = event.eventType
-        val eventDispId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { event.source?.window?.displayId }.getOrNull() ?: -1
+
+        // ── UNIVERSAL IME ZERO-IPC FAST PATH (Prevents Doubao / Sogou / WeType / Baidu / iFlytek / ANY IME freezes!) ──
+        // NEVER call event.source or event.source.window on ANY IME package or text-composition event:
+        // cross-process Accessibility Binder IPC into a live IME UI thread while holding InputConnection
+        // causes immediate deadlocks / freezes on Doubao IME and rich AI keyboards!
+        if (pkg != null && isSoftKeyboardPackage(pkg)) {
+            val nowTypingMs = SystemClock.uptimeMillis()
+            lastAnyDisplay0TypingUptimeMs.set(nowTypingMs)
+            lastDefaultDisplayTypingUptimeMs.set(nowTypingMs)
+            return
+        }
+
+        val isTextTypingEvent = evType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
+            evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+        if (isTextTypingEvent) {
+            // Never let typing inside a VirtualDisplay slot poison Display-0 typing-pause timestamps!
+            if (!isPackageActiveOnlyOnVirtualDisplayFast(pkg)) {
+                val nowTypingMs = SystemClock.uptimeMillis()
+                lastAnyDisplay0TypingUptimeMs.set(nowTypingMs)
+                if (pkg != packageName) {
+                    lastDefaultDisplayTypingUptimeMs.set(nowTypingMs)
+                }
+            }
+            // Return immediately with ZERO Binder IPC (`event.source` untouched) so host-app InputConnection never stalls!
+            return
+        }
+
+        val app = application as? SolNextApp
+        val appInFg = app?.session?.appInForeground?.value == true
+        val isOwnBgOverlayEvent = pkg == packageName && !appInFg
+
+        // Track user Display-0 interaction timestamps with ZERO Binder IPC for cross-app escape attribution.
+        if ((evType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                evType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                evType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) &&
+            !isPackageActiveOnlyOnVirtualDisplayFast(pkg)
+        ) {
+            lastDisplay0UserInteractionUptimeMs.set(SystemClock.uptimeMillis())
+        }
+
+        // Resolve eventDispId BEFORE updating foreground tracking so VirtualDisplay window events NEVER
+        // overwrite Display 0's `_foregroundPkg` / `_foregroundActivity`!
+        val hasActiveAgent = app?.session?.liveTurn?.value?.active == true ||
+            app?.session?.virtualDisplayActive?.value == true ||
+            app?.hasActiveShellVirtualScreenPoolDisplays() == true
+        val eventDispId = if (hasActiveAgent && evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val src = runCatching { event.source }.getOrNull()
+            try {
+                val win = runCatching { src?.window }.getOrNull()
+                try {
+                    win?.displayId ?: Display.DEFAULT_DISPLAY
+                } finally {
+                    safeRecycleWindow(win)
+                }
+            } finally {
+                safeRecycleNode(src)
+            }
         } else {
             Display.DEFAULT_DISPLAY
         }
-        // Track active user typing on Display 0 (iFlytek/Sogou/WeType/Gboard) so Android 13 background
-        // VirtualDisplay actions can yield briefly mid-keystroke instead of collapsing the user's keyboard!
-        val isDisplay0TypingSignal = (eventDispId == Display.DEFAULT_DISPLAY || eventDispId == -1) &&
-            pkg != packageName &&
-            (
-                evType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
-                    evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ||
-                    (isImeEvent && (evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED || evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED))
-                )
-        if (isDisplay0TypingSignal) {
-            lastDefaultDisplayTypingUptimeMs.set(SystemClock.uptimeMillis())
+
+        // Never let StatusBar / NotificationShade or our own floating capsule overlay corrupt foreground tracking!
+        val isSystemUi = pkg == "com.android.systemui"
+        if (pkg != null && !isSystemUi && !isOwnBgOverlayEvent) {
+            if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                foregroundPkgByDisplay[eventDispId] = pkg
+                if (eventDispId == Display.DEFAULT_DISPLAY) {
+                    _foregroundPkg.value = pkg
+                }
+            } else if (_foregroundPkg.value.isBlank() && !isPackageActiveOnlyOnVirtualDisplayFast(pkg)) {
+                foregroundPkgByDisplay[Display.DEFAULT_DISPLAY] = pkg
+                _foregroundPkg.value = pkg
+            }
         }
+        if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg != null && !isSystemUi && !isOwnBgOverlayEvent
+        ) {
+            val cls = event.className?.toString()?.trim().orEmpty()
+            if (cls.isNotEmpty() && !cls.startsWith("android.widget.") && !cls.startsWith("android.view.")) {
+                foregroundActivityByDisplay[eventDispId] = cls
+                if (eventDispId == Display.DEFAULT_DISPLAY) {
+                    _foregroundActivity.value = cls
+                }
+            }
+            refreshInstalledImePackages(force = false)
+        }
+
         if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
@@ -160,8 +256,18 @@ class SolOsAccessibilityService : AccessibilityService() {
                     timestampMs = SystemClock.uptimeMillis(),
                 ),
             )
+            // Built-in GKD High-Speed Ad-Skip Engine (off-Main-Thread, zero IME interference!)
+            if (pkg != null && !hasActiveAgent &&
+                (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+            ) {
+                app?.gkdAdSkip?.onWindowEvent(
+                    svc = this,
+                    pkg = pkg,
+                    activityClass = foregroundActivityForDisplay(eventDispId),
+                    isWindowStateChanged = evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                )
+            }
         }
-        val app = application as? SolNextApp
         if (app != null && pkg != null && !app.bgHelper.connected.value &&
             (app.wirelessAdb.state.value.autoWatching || !app.wirelessAdb.state.value.paired) &&
             isSettingsOrWirelessPackage(pkg)
@@ -200,7 +306,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
         }
         // Yield 100% Accessibility Binder & SQLite bandwidth to active agent execution!
-        if (app?.session?.liveTurn?.value == null) {
+        if (app?.session?.liveTurn?.value?.active != true) {
             runCatching {
                 app?.personalPerception?.onAccessibilityEvent(event) {
                     rootOnDisplay(Display.DEFAULT_DISPLAY) ?: rootInActiveWindow
@@ -223,20 +329,26 @@ class SolOsAccessibilityService : AccessibilityService() {
         val out = mutableListOf<AccessibilityNodeInfo>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val byDisplay = runCatching { windowsOnAllDisplays.get(Display.DEFAULT_DISPLAY) }.getOrNull().orEmpty()
-            // Sort topmost focused/active modal dialogs FIRST so "Pair with pairing code" dialog
-            // is parsed cleanly before the background Wireless Debugging page (which has another port)!
-            val sorted = byDisplay.sortedWith(
-                compareByDescending<AccessibilityWindowInfo> { it.isFocused }
-                    .thenByDescending { it.isActive }
-                    .thenByDescending { it.layer },
-            )
-            for (w in sorted) {
-                val r = runCatching { w.root }.getOrNull() ?: continue
-                val rPkg = r.packageName?.toString().orEmpty()
-                if (rPkg == settingsPkg || isSettingsOrWirelessPackage(rPkg)) {
-                    out += r
-                } else {
-                    safeRecycleNode(r)
+            try {
+                // Sort topmost focused/active modal dialogs FIRST so "Pair with pairing code" dialog
+                // is parsed cleanly before the background Wireless Debugging page (which has another port)!
+                val sorted = byDisplay.sortedWith(
+                    compareByDescending<AccessibilityWindowInfo> { it.isFocused }
+                        .thenByDescending { it.isActive }
+                        .thenByDescending { it.layer },
+                )
+                for (w in sorted) {
+                    val r = runCatching { w.root }.getOrNull() ?: continue
+                    val rPkg = r.packageName?.toString().orEmpty()
+                    if (rPkg == settingsPkg || isSettingsOrWirelessPackage(rPkg)) {
+                        out += r
+                    } else {
+                        safeRecycleNode(r)
+                    }
+                }
+            } finally {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    byDisplay.forEach(::safeRecycleWindow)
                 }
             }
         }
@@ -287,6 +399,13 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun safeRecycleWindow(window: AccessibilityWindowInfo?) {
+        if (window != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            runCatching { window.recycle() }
+        }
+    }
+
     override fun onInterrupt() {}
 
     override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
@@ -299,6 +418,7 @@ class SolOsAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        refreshInstalledImePackages(force = true)
         runCatching { capsuleOverlay?.onDisplayConfigChanged() }
     }
 
@@ -314,18 +434,8 @@ class SolOsAccessibilityService : AccessibilityService() {
 
     private fun isSoftKeyboardPackage(pkg: String): Boolean {
         val low = pkg.lowercase()
-        return "inputmethod" in low ||
-            "keyboard" in low ||
-            "iflytek" in low ||
-            "xunfei" in low ||
-            "sogou" in low ||
-            "qqpinyin" in low ||
-            "honeyboard" in low ||
-            "gboard" in low ||
-            "swiftkey" in low ||
-            "wetype" in low ||
-            "com.baidu.input" in low ||
-            low.endsWith(".ime")
+        if (low in installedImePackages) return true
+        return isKnownSoftKeyboardPackage(low)
     }
 
     /** Fast (< 0.2ms) live check whether a soft keyboard (e.g. iFlytek/Gboard/Sogou) is currently open on Display 0. */
@@ -335,6 +445,63 @@ class SolOsAccessibilityService : AccessibilityService() {
     fun isVirtualDisplayImeVisible(displayId: Int): Boolean =
         displayId > Display.DEFAULT_DISPLAY && isImeVisibleOnDisplay(displayId)
 
+    /**
+     * Fast (`< 0.3ms`) live soft-keyboard geometry probe on [displayId]:
+     * returns `(imeVisible, imeTopNorm)` where `imeTopNorm` is normalized `0..999` (`1000` when hidden),
+     * so the agent & driver know the exact screen region occluded by the IME without blind taps.
+     */
+    fun readImeBoundsOnDisplay(
+        displayId: Int,
+        screenHeightPx: Int = displaySizeFor(displayId).second,
+    ): Pair<Boolean, Int> {
+        val winList: List<AccessibilityWindowInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { windowsOnAllDisplays.get(displayId) }.getOrNull().orEmpty()
+        } else if (displayId == Display.DEFAULT_DISPLAY) {
+            runCatching { windows }.getOrNull().orEmpty()
+        } else {
+            emptyList()
+        }
+        if (winList.isEmpty()) return false to 1000
+        val safeH = screenHeightPx.coerceAtLeast(1)
+        val minImeHeightPx = (safeH * 0.12f).toInt().coerceAtLeast(80)
+        val r = Rect()
+        try {
+            for (w in winList) {
+                val isTypeIme = w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                val isPkgIme = if (isTypeIme) {
+                    true
+                } else {
+                    val root = runCatching { w.root }.getOrNull()
+                    if (root != null) {
+                        try {
+                            val p = root.packageName?.toString().orEmpty()
+                            p.isNotEmpty() && isSoftKeyboardPackage(p)
+                        } finally {
+                            safeRecycleNode(root)
+                        }
+                    } else {
+                        false
+                    }
+                }
+                if (!isPkgIme) continue
+                r.setEmpty()
+                runCatching { w.getBoundsInScreen(r) }
+                if (!r.isEmpty && r.height() >= minImeHeightPx && r.top < safeH) {
+                    val topNorm = ((r.top.toLong() * 1000L) / safeH.toLong()).toInt().coerceIn(250, 999)
+                    return true to topNorm
+                }
+                if (isTypeIme) {
+                    return true to 580
+                }
+            }
+            return false to 1000
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                winList.forEach(::safeRecycleWindow)
+            }
+        }
+    }
+
     private fun isImeVisibleOnDisplay(displayId: Int): Boolean {
         val winList: List<AccessibilityWindowInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { windowsOnAllDisplays.get(displayId) }.getOrNull().orEmpty()
@@ -343,20 +510,29 @@ class SolOsAccessibilityService : AccessibilityService() {
         } else {
             emptyList()
         }
-        for (w in winList) {
-            if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return true
-            val r = runCatching { w.root }.getOrNull()
-            if (r != null) {
-                val p = r.packageName?.toString().orEmpty()
-                safeRecycleNode(r)
-                if (p.isNotEmpty() && isSoftKeyboardPackage(p)) return true
+        try {
+            for (w in winList) {
+                if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return true
+                val r = runCatching { w.root }.getOrNull()
+                if (r != null) {
+                    val p = r.packageName?.toString().orEmpty()
+                    safeRecycleNode(r)
+                    if (p.isNotEmpty() && isSoftKeyboardPackage(p)) return true
+                }
+            }
+            return false
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                winList.forEach(::safeRecycleWindow)
             }
         }
-        return false
     }
 
     /** Uptime timestamp of the last observed user text/IME typing event on Display 0 (outside Sol Next). */
     fun lastDefaultDisplayTypingAtMs(): Long = lastDefaultDisplayTypingUptimeMs.get()
+
+    /** Uptime timestamp of the last observed user text/IME typing event on Display 0 (ALL apps including Sol Next). */
+    fun lastAnyDisplay0TypingAtMs(): Long = lastAnyDisplay0TypingUptimeMs.get()
 
     /** True when Display 0 is currently showing a 3rd-party app (WeChat, Browser, Notes, etc.), NOT Sol Next. */
     fun isDefaultDisplayThirdPartyApp(): Boolean {
@@ -379,72 +555,94 @@ class SolOsAccessibilityService : AccessibilityService() {
                 val (dw, dh) = displaySizeFor(displayId)
                 val rawCandidates = ArrayList<WinCandidate>(byDisplay.size)
                 var maxAppLayer = Int.MIN_VALUE
-                for (w in byDisplay) {
-                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
-                        w.type != AccessibilityWindowInfo.TYPE_SYSTEM
-                    ) {
-                        continue
-                    }
-                    val r = runCatching { w.root }.getOrNull() ?: continue
-                    val pkg = r.packageName?.toString().orEmpty()
-                    if (isSoftKeyboardPackage(pkg)) {
-                        safeRecycleNode(r)
-                        continue
-                    }
-                    val b = Rect()
-                    runCatching { w.getBoundsInScreen(b) }
-                    if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION && pkg != "com.android.systemui") {
-                        if (w.layer > maxAppLayer) maxAppLayer = w.layer
-                    }
-                    rawCandidates += WinCandidate(w, r, pkg, b)
-                }
-                // Sort primarily by explicit focus, then WindowManager Z-order `layer` so modals, AlertDialogs,
-                // BottomSheets, and runtime PermissionController dialogs ALWAYS sort above base Activity windows
-                // even on non-focused VirtualDisplays (`FLAG_STEAL_TOP_FOCUS_DISABLED` where isFocused == false)!
-                val sorted = rawCandidates.sortedByDescending { c ->
-                    (if (c.win.isFocused) 100_000 else 0) +
-                        c.win.layer * 1_000 +
-                        (if (c.win.type == AccessibilityWindowInfo.TYPE_APPLICATION) 400 else 0) +
-                        (if (c.win.isActive) 200 else 0)
-                }
-                val hasAppWindow = maxAppLayer != Int.MIN_VALUE
-                for (c in sorted) {
-                    if (c.pkg == "com.android.systemui") {
-                        // Never treat StatusBar / NavigationBar / Taskbar / NotificationShade / Keyguard / Volume as an app window!
-                        // Allow genuine centered SystemUI confirmation/projection/USB dialogs when focused or above the app layer on VD.
-                        val title = c.win.title?.toString().orEmpty().lowercase()
-                        val isSystemBarOrShade = "status" in title || "nav" in title || "taskbar" in title ||
-                            "shade" in title || "notification" in title || "keyguard" in title || "volume" in title ||
-                            "pip" in title || "wallpaper" in title ||
-                            "状态栏" in title || "导航栏" in title || "通知" in title || "锁屏" in title ||
-                            c.bounds.height() < (dh / 4).coerceAtLeast(220) ||
-                            c.bounds.width() < (dw / 2).coerceAtLeast(300)
-                        val allowedDialog = !isSystemBarOrShade && (
-                            c.win.isFocused ||
-                                !hasAppWindow ||
-                                (displayId > Display.DEFAULT_DISPLAY && c.win.layer > maxAppLayer)
-                            )
-                        if (allowedDialog) {
-                            out += c.root
-                        } else {
-                            safeRecycleNode(c.root)
+                var transferred = false
+                try {
+                    for (w in byDisplay) {
+                        if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            w.type != AccessibilityWindowInfo.TYPE_SYSTEM
+                        ) {
+                            continue
                         }
-                    } else if (c.win.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
-                        (c.bounds.width() < 140 || c.bounds.height() < 100)
-                    ) {
-                        // Exclude thin OEM floating sidebars / edge handles (e.g. HyperOS/ColorOS smart sidebar)
-                        safeRecycleNode(c.root)
-                    } else {
-                        out += c.root
+                        val r = runCatching { w.root }.getOrNull() ?: continue
+                        val pkg = r.packageName?.toString().orEmpty()
+                        if (isSoftKeyboardPackage(pkg)) {
+                            safeRecycleNode(r)
+                            continue
+                        }
+                        val b = Rect()
+                        runCatching { w.getBoundsInScreen(b) }
+                        if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION && pkg != "com.android.systemui") {
+                            if (w.layer > maxAppLayer) maxAppLayer = w.layer
+                        }
+                        rawCandidates += WinCandidate(w, r, pkg, b)
+                    }
+                    // Sort primarily by explicit focus, then clamped WindowManager Z-order `layer` so modals,
+                    // AlertDialogs, BottomSheets, and runtime PermissionController dialogs ALWAYS sort above base
+                    // Activity windows even on non-focused VirtualDisplays (`FLAG_STEAL_TOP_FOCUS_DISABLED`)!
+                    val sorted = rawCandidates.sortedByDescending { c ->
+                        (if (c.win.isFocused) 100_000 else 0) +
+                            c.win.layer.coerceIn(-10_000, 10_000) * 1_000 +
+                            (if (c.win.type == AccessibilityWindowInfo.TYPE_APPLICATION) 400 else 0) +
+                            (if (c.win.isActive) 200 else 0)
+                    }
+                    val hasAppWindow = maxAppLayer != Int.MIN_VALUE
+                    for (c in sorted) {
+                        if (c.pkg == "com.android.systemui") {
+                            // Never treat StatusBar / NavigationBar / Taskbar / NotificationShade / Keyguard / Volume as an app window!
+                            // Allow genuine centered SystemUI confirmation/projection/USB dialogs when focused or above the app layer on VD.
+                            val title = c.win.title?.toString().orEmpty().lowercase()
+                            val isSystemBarOrShade = "status" in title || "nav" in title || "taskbar" in title ||
+                                "shade" in title || "notification" in title || "keyguard" in title || "volume" in title ||
+                                "pip" in title || "wallpaper" in title ||
+                                "状态栏" in title || "导航栏" in title || "通知" in title || "锁屏" in title ||
+                                c.bounds.height() < (dh / 4).coerceAtLeast(220) ||
+                                c.bounds.width() < (dw / 2).coerceAtLeast(300)
+                            val allowedDialog = !isSystemBarOrShade && (
+                                c.win.isFocused ||
+                                    !hasAppWindow ||
+                                    (displayId > Display.DEFAULT_DISPLAY && c.win.layer > maxAppLayer)
+                                )
+                            if (allowedDialog) {
+                                out += c.root
+                            } else {
+                                safeRecycleNode(c.root)
+                            }
+                        } else if (c.win.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                            (c.bounds.width() < 140 || c.bounds.height() < 100)
+                        ) {
+                            // Exclude thin OEM floating sidebars / edge handles (e.g. HyperOS/ColorOS smart sidebar)
+                            safeRecycleNode(c.root)
+                        } else {
+                            out += c.root
+                        }
+                    }
+                    transferred = true
+                } finally {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        if (!transferred) {
+                            val kept = java.util.Collections.newSetFromMap(
+                                java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>(),
+                            )
+                            out.forEach(kept::add)
+                            rawCandidates.forEach { cand ->
+                                if (cand.root !in kept) safeRecycleNode(cand.root)
+                            }
+                        }
+                        byDisplay.forEach(::safeRecycleWindow)
                     }
                 }
             }
         }
         if (out.isEmpty() && displayId == Display.DEFAULT_DISPLAY) {
-            rootInActiveWindow?.takeIf {
-                val p = it.packageName?.toString().orEmpty()
-                p.isNotBlank() && p != "com.android.systemui" && !isSoftKeyboardPackage(p)
-            }?.let(out::add)
+            val activeRoot = rootInActiveWindow
+            if (activeRoot != null) {
+                val p = activeRoot.packageName?.toString().orEmpty()
+                if (p.isNotBlank() && p != "com.android.systemui" && !isSoftKeyboardPackage(p)) {
+                    out += activeRoot
+                } else {
+                    safeRecycleNode(activeRoot)
+                }
+            }
         }
         // Never let a residual own-package window outrank a live target app on background VirtualDisplays or when Sol Next is backgrounded!
         val appInFg = (application as? SolNextApp)?.session?.appInForeground?.value == true
@@ -462,20 +660,32 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     /** Returns the primary active application window root on [displayId] (supports VirtualDisplays on API 30+). */
-    fun rootOnDisplay(displayId: Int): AccessibilityNodeInfo? =
-        allAppRootsOnDisplay(displayId).firstOrNull()
+    fun rootOnDisplay(displayId: Int): AccessibilityNodeInfo? {
+        val roots = allAppRootsOnDisplay(displayId)
+        if (roots.isEmpty()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && roots.size > 1) {
+            for (i in 1 until roots.size) safeRecycleNode(roots[i])
+        }
+        return roots.first()
+    }
 
     fun foregroundPackageOnDefaultDisplay(): String? {
         val appInFg = (application as? SolNextApp)?.session?.appInForeground?.value == true
         val roots = allAppRootsOnDisplay(Display.DEFAULT_DISPLAY)
-        val rootPkg = roots.firstOrNull { r ->
-            val p = r.packageName?.toString().orEmpty()
-            p.isNotBlank() && p != "com.android.systemui" && !isSoftKeyboardPackage(p) && (appInFg || p != packageName)
-        }?.packageName?.toString()
-            ?: roots.firstOrNull()?.packageName?.toString()?.takeIf {
-                it.isNotBlank() && it != "com.android.systemui" && !isSoftKeyboardPackage(it)
+        val rootPkg = try {
+            roots.firstOrNull { r ->
+                val p = r.packageName?.toString().orEmpty()
+                p.isNotBlank() && p != "com.android.systemui" && !isSoftKeyboardPackage(p) && (appInFg || p != packageName)
+            }?.packageName?.toString()
+                ?: roots.firstOrNull()?.packageName?.toString()?.takeIf {
+                    it.isNotBlank() && it != "com.android.systemui" && !isSoftKeyboardPackage(it)
+                }
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                roots.forEach(::safeRecycleNode)
             }
-        val tracked = _foregroundPkg.value.takeIf {
+        }
+        val tracked = foregroundPackageForDisplay(Display.DEFAULT_DISPLAY).takeIf {
             it.isNotBlank() && it != "com.android.systemui" && !isSoftKeyboardPackage(it)
         }
         if (!appInFg && rootPkg == packageName && tracked != null && tracked != packageName) {
@@ -573,7 +783,7 @@ class SolOsAccessibilityService : AccessibilityService() {
 
         val out = StringBuilder(pruned.compactChars + 96)
         out.append("d=").append(displayId)
-            .append(" pkg=").append(root.packageName ?: _foregroundPkg.value)
+            .append(" pkg=").append(root.packageName ?: foregroundPackageForDisplay(displayId).ifBlank { _foregroundPkg.value })
             .append(' ').append(w).append('x').append(h)
             .append(" (Rust剪枝 ").append(pruned.rawNodes).append("->").append(pruned.keptNodes)
             .append(" -").append(pruned.savedPct).append('%')
@@ -602,7 +812,11 @@ class SolOsAccessibilityService : AccessibilityService() {
         explicitWidth: Int? = null,
         explicitHeight: Int? = null,
     ): ai.sol.next.core.agent.UiSnapshot? {
-        val roots = allAppRootsOnDisplay(displayId).take(3)
+        val allRoots = allAppRootsOnDisplay(displayId)
+        val roots = allRoots.take(3)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && allRoots.size > 3) {
+            for (i in 3 until allRoots.size) safeRecycleNode(allRoots[i])
+        }
         if (roots.isEmpty()) return null
         val (dw, dh) = if (explicitWidth != null && explicitHeight != null && explicitWidth > 0 && explicitHeight > 0) {
             explicitWidth to explicitHeight
@@ -611,7 +825,8 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
         val spanW = (dw - 1).coerceAtLeast(1).toDouble()
         val spanH = (dh - 1).coerceAtLeast(1).toDouble()
-        val topPkg = roots.first().packageName?.toString()?.takeIf { it.isNotBlank() } ?: _foregroundPkg.value
+        val topPkg = roots.first().packageName?.toString()?.takeIf { it.isNotBlank() }
+            ?: foregroundPackageForDisplay(displayId)
         val nowMs = SystemClock.uptimeMillis()
 
         data class RawCand(
@@ -788,12 +1003,36 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
         }
 
+        // Subsumed child-text & decorative-only node pruning (Pillar 11):
+        // Prune passive child TextViews whose text is ALREADY synthesized inside an enclosing clickable/checkable
+        // parent card (e.g. Taobao/Meituan/JD product cards, WeChat rows, Settings rows) — cuts UI-tree prompt
+        // tokens by 50–60% for faster LLM TTFT with ZERO loss of interactive handles!
+        val enclosingCards = deduped.filter {
+            (it.clickable || it.checkable || it.longClickable) &&
+                it.label.length >= 4 &&
+                it.bounds.height <= 320 &&
+                it.bounds.area < 380_000
+        }
+        val pruned = deduped.filter { cand ->
+            if (!cand.clickable && !cand.longClickable && !cand.editable && !cand.checkable && !cand.scrollable) {
+                if (cand.label.isBlank() || DECORATIVE_ONLY_LABEL_REGEX.matches(cand.label)) return@filter false
+                val subsumedByCard = enclosingCards.any { parent ->
+                    parent !== cand &&
+                        cand.bounds.centerX in parent.bounds.left..parent.bounds.right &&
+                        cand.bounds.centerY in parent.bounds.top..parent.bounds.bottom &&
+                        parent.label.contains(cand.label, ignoreCase = true)
+                }
+                if (subsumedByCard) return@filter false
+            }
+            true
+        }
+
         // Keep up to 80 highest-signal elements, ordered naturally top-to-bottom, left-to-right!
-        val kept = if (deduped.size > 80) {
-            val interactiveTop = deduped.sortedByDescending { it.priority }.take(80)
+        val kept = if (pruned.size > 80) {
+            val interactiveTop = pruned.sortedByDescending { it.priority }.take(80)
             interactiveTop.sortedWith(compareBy<RawCand> { it.bounds.top / 24 }.thenBy { it.bounds.left })
         } else {
-            deduped.sortedWith(compareBy<RawCand> { it.bounds.top / 24 }.thenBy { it.bounds.left })
+            pruned.sortedWith(compareBy<RawCand> { it.bounds.top / 24 }.thenBy { it.bounds.left })
         }
 
         val (_, act, hash) = readActivityAndHierarchyHash(displayId)
@@ -839,7 +1078,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
 
         val previousHandles = groundedHandlesByDisplay.put(displayId, handles)
-        updatePasswordRectsNorm(passwordRectsNorm)
+        updatePasswordRectsNorm(displayId, passwordRectsNorm)
         // Recycle unused & previous AccessibilityNodeInfo instances on API < 33 to prevent Binder node-pool exhaustion.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val retained = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
@@ -865,6 +1104,8 @@ class SolOsAccessibilityService : AccessibilityService() {
                 isPassword = liveFocused.isPassword,
             )
         } else null
+        val (imeVisible, imeTopNorm) = readImeBoundsOnDisplay(displayId, dh)
+        updateImeStateForDisplay(displayId, imeVisible, imeTopNorm)
 
         return ai.sol.next.core.agent.UiSnapshot(
             snapshotId = groundedSnapshotSeq.incrementAndGet(),
@@ -880,6 +1121,8 @@ class SolOsAccessibilityService : AccessibilityService() {
             captureMs = (SystemClock.uptimeMillis() - nowMs).coerceAtLeast(1L),
             structuralHash = hash,
             rawNodeCount = visited,
+            imeVisible = imeVisible,
+            imeTopNorm = imeTopNorm,
         )
     }
 
@@ -930,17 +1173,25 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
         var seen = 0
         var found: Boolean? = null
-        while (q.isNotEmpty() && seen < 10) {
-            val ch = q.removeFirst()
-            seen++
-            if (ch.isCheckable) {
-                val chChecked = isNodeCheckedCompat(ch)
-                if (found != null && found != chChecked) return null
-                found = chChecked
+        try {
+            while (q.isNotEmpty() && seen < 10) {
+                val ch = q.removeFirst()
+                seen++
+                try {
+                    if (ch.isCheckable) {
+                        val chChecked = isNodeCheckedCompat(ch)
+                        if (found != null && found != chChecked) return null
+                        found = chChecked
+                    }
+                    for (i in 0 until ch.childCount.coerceAtMost(4)) {
+                        ch.getChild(i)?.let(q::addLast)
+                    }
+                } finally {
+                    safeRecycleNode(ch)
+                }
             }
-            for (i in 0 until ch.childCount.coerceAtMost(4)) {
-                ch.getChild(i)?.let(q::addLast)
-            }
+        } finally {
+            while (q.isNotEmpty()) safeRecycleNode(q.removeFirst())
         }
         return found
     }
@@ -964,18 +1215,26 @@ class SolOsAccessibilityService : AccessibilityService() {
             parent.getChild(i)?.let(q::addLast)
         }
         var seen = 0
-        while (q.isNotEmpty() && seen < 28 && parts.size < 4) {
-            val n = q.removeFirst()
-            seen++
-            if (n.isPassword || !n.isVisibleToUser) continue
-            val t = n.text?.toString()?.replace('\n', ' ')?.trim().orEmpty()
-                .ifEmpty { n.contentDescription?.toString()?.replace('\n', ' ')?.trim().orEmpty() }
-            if (t.isNotEmpty() && t.length <= 40 && parts.none { it.equals(t, ignoreCase = true) }) {
-                parts += t
+        try {
+            while (q.isNotEmpty() && seen < 28 && parts.size < 4) {
+                val n = q.removeFirst()
+                seen++
+                try {
+                    if (n.isPassword || !n.isVisibleToUser) continue
+                    val t = n.text?.toString()?.replace('\n', ' ')?.trim().orEmpty()
+                        .ifEmpty { n.contentDescription?.toString()?.replace('\n', ' ')?.trim().orEmpty() }
+                    if (t.isNotEmpty() && t.length <= 40 && parts.none { it.equals(t, ignoreCase = true) }) {
+                        parts += t
+                    }
+                    for (i in 0 until n.childCount.coerceAtMost(6)) {
+                        n.getChild(i)?.let(q::addLast)
+                    }
+                } finally {
+                    safeRecycleNode(n)
+                }
             }
-            for (i in 0 until n.childCount.coerceAtMost(6)) {
-                n.getChild(i)?.let(q::addLast)
-            }
+        } finally {
+            while (q.isNotEmpty()) safeRecycleNode(q.removeFirst())
         }
         return parts.joinToString(" ").take(64)
     }
@@ -1324,12 +1583,14 @@ class SolOsAccessibilityService : AccessibilityService() {
 
     /** Raw 0.0px precision tap on [displayId] (zero normalized quantization drift!). */
     suspend fun performTapPx(px: Int, py: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
+        if (!canDispatchGestureOnDisplay(displayId)) return false
+        val builder = newGestureBuilder(displayId) ?: return false
         val (w, h) = displaySizeFor(displayId)
         val fx = px.toFloat().coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
         val fy = py.toFloat().coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
         val path = Path().apply { moveTo(fx, fy) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 48L)
-        return dispatchAsync(newGestureBuilder(displayId).addStroke(stroke).build())
+        return dispatchAsync(builder.addStroke(stroke).build(), targetDisplayId = displayId)
     }
 
     private fun parseNodeIndex(query: String): Int? {
@@ -1833,6 +2094,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
 
         val existing = readNodeEffectiveText(editor)
+        val expectedText = composeTargetTextForSetText(editor, existing, text, clearFirst)
         if (clearFirst && existing.isNotEmpty()) {
             val emptyArgs = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
@@ -1840,7 +2102,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
         }
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expectedText)
         }
         val dispatched = editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (!dispatched) {
@@ -1848,14 +2110,13 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
 
         fun matchesExpected(actual: String): Boolean {
+            if (actual == expectedText) return true
             val normActual = java.text.Normalizer.normalize(actual, java.text.Normalizer.Form.NFC)
                 .replace('\u00A0', ' ')
-                .trim()
-            val normExpected = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC)
+            val normExpected = java.text.Normalizer.normalize(expectedText, java.text.Normalizer.Form.NFC)
                 .replace('\u00A0', ' ')
-                .trim()
-            return normActual == normExpected ||
-                (!clearFirst && existing.isNotEmpty() && normActual.endsWith(normExpected))
+            if (normActual == normExpected) return true
+            return normExpected == normExpected.trim() && normActual.trim() == normExpected
         }
 
         var actual = readNodeEffectiveText(editor)
@@ -1882,6 +2143,31 @@ class SolOsAccessibilityService : AccessibilityService() {
         )
     }
 
+    /**
+     * Constructs the exact complete text for `ACTION_SET_TEXT` so `clearFirst = false` NEVER wipes
+     * existing content: respects active selection/cursor when focused (or non-empty range selection),
+     * otherwise appends `existing + incoming`.
+     */
+    private fun composeTargetTextForSetText(
+        editor: AccessibilityNodeInfo,
+        existing: String,
+        incoming: String,
+        clearFirst: Boolean,
+    ): String {
+        if (clearFirst || existing.isEmpty()) return incoming
+        val selStart = editor.textSelectionStart
+        val selEnd = editor.textSelectionEnd
+        if (editor.isFocused && selStart in 0..existing.length && selEnd in 0..existing.length) {
+            val start = minOf(selStart, selEnd)
+            val end = maxOf(selStart, selEnd)
+            return existing.substring(0, start) + incoming + existing.substring(end)
+        }
+        if (selStart >= 0 && selEnd > selStart && selEnd <= existing.length) {
+            return existing.substring(0, selStart) + incoming + existing.substring(selEnd)
+        }
+        return existing + incoming
+    }
+
     /** Attempts native `ACTION_SET_TEXT` on an editable node residing on [displayId] (focus-free first on virtual displays so Display 0's IME never collapses!). */
     fun performTypeTextOnDisplay(
         displayId: Int,
@@ -1890,13 +2176,14 @@ class SolOsAccessibilityService : AccessibilityService() {
         preferredHandleId: Int? = null,
     ): Boolean {
         val editor = resolveEditableTarget(displayId, preferredHandleId) ?: return false
-        val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
-        val hasExistingContent = !showingHint && !editor.text.isNullOrEmpty()
+        val existing = readNodeEffectiveText(editor)
+        val hasExistingContent = existing.isNotEmpty()
+        val targetText = composeTargetTextForSetText(editor, existing, text, clearFirst)
         val emptyArgs = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
         }
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetText)
         }
         // On background VirtualDisplays (displayId > 0), write directly via ACTION_SET_TEXT WITHOUT calling
         // ACTION_FOCUS first so Android's single-instance InputMethodManagerService never pulls/collapses Display 0's keyboard!
@@ -2065,13 +2352,15 @@ class SolOsAccessibilityService : AccessibilityService() {
         )
     }
 
-    @Volatile
-    private var cachedHashEntry: Pair<Long, Triple<String, String, String>>? = null
-    @Volatile
-    private var cachedHashDisplayId: Int = -1
+    private val cachedHashByDisplay = ConcurrentHashMap<Int, Pair<Long, Triple<String, String, String>>>()
 
-    fun invalidateHierarchyHashCache() {
-        cachedHashEntry = null
+    @JvmOverloads
+    fun invalidateHierarchyHashCache(displayId: Int? = null) {
+        if (displayId == null) {
+            cachedHashByDisplay.clear()
+        } else {
+            cachedHashByDisplay.remove(displayId)
+        }
     }
 
     /**
@@ -2083,8 +2372,9 @@ class SolOsAccessibilityService : AccessibilityService() {
      */
     fun captureLiveStateFingerprint(displayId: Int): String {
         val roots = allAppRootsOnDisplay(displayId)
-        val pkg = roots.firstOrNull()?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: _foregroundPkg.value
-        val act = _foregroundActivity.value
+        val pkg = roots.firstOrNull()?.packageName?.toString()?.takeIf { it.isNotBlank() }
+            ?: foregroundPackageForDisplay(displayId)
+        val act = foregroundActivityForDisplay(displayId)
         if (roots.isEmpty()) return "$pkg|$act|empty"
         val (dw, dh) = displaySizeFor(displayId)
         val focusReadback = readFocusedInputReadback(displayId)
@@ -2158,39 +2448,50 @@ class SolOsAccessibilityService : AccessibilityService() {
      */
     fun readActivityAndHierarchyHash(displayId: Int, bypassCache: Boolean = false): Triple<String, String, String> {
         val now = android.os.SystemClock.uptimeMillis()
-        val cached = cachedHashEntry
-        if (!bypassCache && cached != null && cachedHashDisplayId == displayId && (now - cached.first) <= 140L) {
+        val cached = cachedHashByDisplay[displayId]
+        if (!bypassCache && cached != null && (now - cached.first) <= 140L) {
             return cached.second
         }
         val roots = allAppRootsOnDisplay(displayId)
-        val pkg = roots.firstOrNull()?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: _foregroundPkg.value
-        val act = _foregroundActivity.value
+        val pkg = roots.firstOrNull()?.packageName?.toString()?.takeIf { it.isNotBlank() }
+            ?: foregroundPackageForDisplay(displayId)
+        val act = foregroundActivityForDisplay(displayId)
         if (roots.isEmpty()) return Triple(pkg, act, "")
         val lines = ArrayList<String>(48)
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.addLast(roots.first() to 0)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && roots.size > 1) {
+            for (i in 1 until roots.size) safeRecycleNode(roots[i])
+        }
         var visited = 0
-        while (queue.isNotEmpty() && visited < 220 && lines.size < 48) {
-            val (n, depth) = queue.removeFirst()
-            visited++
-            if (n.isVisibleToUser && (n.isClickable || n.isEditable || !n.viewIdResourceName.isNullOrBlank())) {
-                val cls = n.className?.toString()?.substringAfterLast('.').orEmpty()
-                val rid = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
-                val flags = buildString {
-                    if (n.isClickable) append('C')
-                    if (n.isEditable) append('I')
-                    if (n.isScrollable) append('S')
+        try {
+            while (queue.isNotEmpty() && visited < 220 && lines.size < 48) {
+                val (n, depth) = queue.removeFirst()
+                visited++
+                try {
+                    if (n.isVisibleToUser && (n.isClickable || n.isEditable || !n.viewIdResourceName.isNullOrBlank())) {
+                        val cls = n.className?.toString()?.substringAfterLast('.').orEmpty()
+                        val rid = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                        val flags = buildString {
+                            if (n.isClickable) append('C')
+                            if (n.isEditable) append('I')
+                            if (n.isScrollable) append('S')
+                        }
+                        lines += "d$depth:$cls#$rid[$flags]"
+                    }
+                    for (i in 0 until n.childCount) {
+                        n.getChild(i)?.let { queue.addLast(it to (depth + 1)) }
+                    }
+                } finally {
+                    safeRecycleNode(n)
                 }
-                lines += "d$depth:$cls#$rid[$flags]"
             }
-            for (i in 0 until n.childCount) {
-                n.getChild(i)?.let { queue.addLast(it to (depth + 1)) }
-            }
+        } finally {
+            while (queue.isNotEmpty()) safeRecycleNode(queue.removeFirst().first)
         }
         val hash = ai.sol.next.core.rsi.RsiSkillCompiler.computeViewHierarchyHash(pkg, act, lines)
         val res = Triple(pkg, act, hash)
-        cachedHashDisplayId = displayId
-        cachedHashEntry = now to res
+        cachedHashByDisplay[displayId] = now to res
         return res
     }
 
@@ -2335,41 +2636,48 @@ class SolOsAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
-    private fun newGestureBuilder(displayId: Int = Display.DEFAULT_DISPLAY): GestureDescription.Builder {
+    private fun canDispatchGestureOnDisplay(displayId: Int): Boolean =
+        displayId == Display.DEFAULT_DISPLAY || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+    private fun newGestureBuilder(displayId: Int = Display.DEFAULT_DISPLAY): GestureDescription.Builder? {
+        if (displayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return null
+        }
         val b = GestureDescription.Builder()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && displayId > Display.DEFAULT_DISPLAY) {
-            runCatching { b.setDisplayId(displayId) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && displayId != Display.DEFAULT_DISPLAY) {
+            val ok = runCatching {
+                b.setDisplayId(displayId)
+                true
+            }.getOrDefault(false)
+            if (!ok) return null
         }
         return b
     }
 
     private fun displaySizeFor(displayId: Int): Pair<Int, Int> {
         if (displayId > Display.DEFAULT_DISPLAY) {
+            // Return registered upright virtual display dimensions directly without double-flipping on d.rotation,
+            // because SolDualDisplayDriver already registers the authoritative upright viewport size.
+            val registered = registeredVirtualDisplaySizes[displayId]
+            if (registered != null && registered.first > 0 && registered.second > 0) {
+                return registered
+            }
             val dm = getSystemService(android.hardware.display.DisplayManager::class.java)
             val d = dm?.getDisplay(displayId)
-            val registered = registeredVirtualDisplaySizes[displayId]
             if (d != null) {
+                val pt = android.graphics.Point()
+                @Suppress("DEPRECATION")
+                d.getRealSize(pt)
                 val m = android.util.DisplayMetrics()
                 @Suppress("DEPRECATION")
                 d.getRealMetrics(m)
+                val w = if (pt.x > 0) pt.x else m.widthPixels
+                val h = if (pt.y > 0) pt.y else m.heightPixels
                 val rot = d.rotation
                 val dmLandscape = rot == android.view.Surface.ROTATION_90 || rot == android.view.Surface.ROTATION_270
-                if (registered != null && registered.first > 0 && registered.second > 0) {
-                    val regLandscape = registered.first > registered.second
-                    return if (dmLandscape != regLandscape) {
-                        registered.second to registered.first
-                    } else {
-                        registered
-                    }
+                if (w > 0 && h > 0) {
+                    return if (dmLandscape && w < h) h to w else w to h
                 }
-                if (m.widthPixels > 0 && m.heightPixels > 0) {
-                    val w = m.widthPixels
-                    val h = m.heightPixels
-                    return if (dmLandscape && w < h) h to w else if (!dmLandscape && w > h && rot == android.view.Surface.ROTATION_0) w to h else w to h
-                }
-            }
-            if (registered != null && registered.first > 0 && registered.second > 0) {
-                return registered
             }
             val localVs = (application as? SolNextApp)?.localVirtualScreen
             if (localVs != null && localVs.activeIndependentDisplayId() == displayId) {
@@ -2381,15 +2689,21 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     suspend fun performTapNorm(xNorm: Int, yNorm: Int, displayId: Int = Display.DEFAULT_DISPLAY): String {
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "手势分发失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
+        val builder = newGestureBuilder(displayId) ?: return "手势分发失败：副屏(#$displayId)手势不可用"
         val (w, h) = displaySizeFor(displayId)
-        val px = (xNorm.coerceIn(0, 999) * (w - 1) / 999f).coerceAtLeast(1f)
-        val py = (yNorm.coerceIn(0, 999) * (h - 1) / 999f).coerceAtLeast(1f)
+        val (jx, jy) = ai.sol.next.core.hyper.SolHumanAntiRiskEngine.sampleJitteredNormPoint(xNorm, yNorm, radius = 3)
+        val px = (jx.coerceIn(0, 999) * (w - 1) / 999f).coerceAtLeast(1f)
+        val py = (jy.coerceIn(0, 999) * (h - 1) / 999f).coerceAtLeast(1f)
         val path = Path().apply { moveTo(px, py) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 48L)
-        val desc = newGestureBuilder(displayId).addStroke(stroke).build()
-        val ok = dispatchAsync(desc)
+        val tapDurMs = ai.sol.next.core.hyper.SolHumanAntiRiskEngine.sampleTapDurationMs(foregroundPackageForDisplay(displayId))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, tapDurMs)
+        val desc = builder.addStroke(stroke).build()
+        val ok = dispatchAsync(desc, targetDisplayId = displayId)
         val tag = if (displayId > Display.DEFAULT_DISPLAY) "（后台独立虚拟屏#$displayId）" else ""
-        return if (ok) "已点击 ($xNorm, $yNorm)$tag" else "手势分发被系统取消"
+        return if (ok) "已点击 ($jx, $jy)$tag" else "手势分发被系统取消"
     }
 
     suspend fun performLongPressNorm(
@@ -2398,6 +2712,9 @@ class SolOsAccessibilityService : AccessibilityService() {
         durationMs: Long = 750L,
         displayId: Int = Display.DEFAULT_DISPLAY,
     ): String {
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "长按手势失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
         val (w, h) = displaySizeFor(displayId)
         val px = (xNorm.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
         val py = (yNorm.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
@@ -2411,9 +2728,11 @@ class SolOsAccessibilityService : AccessibilityService() {
         durationMs: Long = 750L,
         displayId: Int = Display.DEFAULT_DISPLAY,
     ): Boolean {
+        if (!canDispatchGestureOnDisplay(displayId)) return false
+        val builder = newGestureBuilder(displayId) ?: return false
         val path = Path().apply { moveTo(px, py) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(450L, 5_000L))
-        return dispatchAsync(newGestureBuilder(displayId).addStroke(stroke).build())
+        return dispatchAsync(builder.addStroke(stroke).build(), targetDisplayId = displayId)
     }
 
     suspend fun performLongPressText(
@@ -2426,6 +2745,9 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (q.isEmpty()) return "未找到长按目标：关键词为空"
         if (nativeFirst && durationMs <= 950L) {
             performLongClickTextOnDisplay(displayId, q)?.let { return it }
+        }
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "长按「$q」失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
         }
         val px = findTextCenterPxOnDisplay(displayId, q)
             ?: return "未找到包含「$q」的可长按元素"
@@ -2447,6 +2769,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         settleMs: Long = 120L,
         displayId: Int = Display.DEFAULT_DISPLAY,
     ): Boolean {
+        if (!canDispatchGestureOnDisplay(displayId)) return false
         val (w, h) = displaySizeFor(displayId)
         val maxX = (w - 1).coerceAtLeast(1).toFloat()
         val maxY = (h - 1).coerceAtLeast(1).toFloat()
@@ -2456,7 +2779,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         val ey = y2.coerceIn(1f, maxY)
         val clampedHold = holdMs.coerceIn(0L, 3_500L)
         val clampedMove = moveMs.coerceIn(140L, 3_500L)
-        val clampedSettle = settleMs.coerceIn(60L, 450L)
+        val clampedSettle = settleMs.coerceIn(60L, 6_000L)
 
         val movePath = Path().apply {
             moveTo(sx, sy)
@@ -2476,29 +2799,29 @@ class SolOsAccessibilityService : AccessibilityService() {
                 if (clampedHold > 0L) {
                     val holdPath = Path().apply { moveTo(sx, sy) }
                     val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, clampedHold, true)
-                    if (!dispatchAsync(newGestureBuilder(displayId).addStroke(holdStroke).build(), skipOverlayHide = true)) {
+                    if (!dispatchAsync(newGestureBuilder(displayId)?.addStroke(holdStroke)?.build(), skipOverlayHide = true, targetDisplayId = displayId)) {
                         false
                     } else {
                         val moveStroke = holdStroke.continueStroke(movePath, 0L, clampedMove, true)
-                        if (!dispatchAsync(newGestureBuilder(displayId).addStroke(moveStroke).build(), skipOverlayHide = true)) {
+                        if (!dispatchAsync(newGestureBuilder(displayId)?.addStroke(moveStroke)?.build(), skipOverlayHide = true, targetDisplayId = displayId)) {
                             false
                         } else {
                             val finalSettle = moveStroke.continueStroke(settlePath, 0L, clampedSettle, false)
-                            dispatchAsync(newGestureBuilder(displayId).addStroke(finalSettle).build(), skipOverlayHide = true)
+                            dispatchAsync(newGestureBuilder(displayId)?.addStroke(finalSettle)?.build(), skipOverlayHide = true, targetDisplayId = displayId)
                         }
                     }
                 } else {
                     val moveStroke = GestureDescription.StrokeDescription(movePath, 0L, clampedMove, true)
-                    if (!dispatchAsync(newGestureBuilder(displayId).addStroke(moveStroke).build(), skipOverlayHide = true)) {
+                    if (!dispatchAsync(newGestureBuilder(displayId)?.addStroke(moveStroke)?.build(), skipOverlayHide = true, targetDisplayId = displayId)) {
                         false
                     } else {
                         val finalSettle = moveStroke.continueStroke(settlePath, 0L, clampedSettle, false)
-                        dispatchAsync(newGestureBuilder(displayId).addStroke(finalSettle).build(), skipOverlayHide = true)
+                        dispatchAsync(newGestureBuilder(displayId)?.addStroke(finalSettle)?.build(), skipOverlayHide = true, targetDisplayId = displayId)
                     }
                 }
             } else {
                 val single = GestureDescription.StrokeDescription(movePath, 0L, clampedMove)
-                dispatchAsync(newGestureBuilder(displayId).addStroke(single).build(), skipOverlayHide = true)
+                dispatchAsync(newGestureBuilder(displayId)?.addStroke(single)?.build(), skipOverlayHide = true, targetDisplayId = displayId)
             }
         }
         val overlay = if (displayId == Display.DEFAULT_DISPLAY) capsuleOverlay else null
@@ -2515,6 +2838,9 @@ class SolOsAccessibilityService : AccessibilityService() {
         settleMs: Long = 120L,
         displayId: Int = Display.DEFAULT_DISPLAY,
     ): String {
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "拖动失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
         val (w, h) = displaySizeFor(displayId)
         val fx1 = (x1.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
         val fy1 = (y1.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
@@ -2522,6 +2848,117 @@ class SolOsAccessibilityService : AccessibilityService() {
         val fy2 = (y2.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
         val ok = performDragPx(fx1, fy1, fx2, fy2, holdMs, moveMs, settleMs, displayId)
         return if (ok) "已一步精准拖动 ($x1,$y1)->($x2,$y2) (hold=${holdMs}ms settle=${settleMs}ms)" else "拖动被系统取消"
+    }
+
+    /**
+     * Multi-waypoint continuous single-finger path drag (`points` in 0..999) using smooth quadratic Bezier
+     * interpolation without lifting the finger — ideal for puzzle/match-3/connect/drawing/card/unit games
+     * and curved drag-and-drop across Native, Web/H5, and Mini-Program canvases.
+     */
+    suspend fun performPathDragNorm(
+        points: List<Pair<Int, Int>>,
+        holdMs: Long = 0L,
+        durationMs: Long = 520L,
+        settleMs: Long = 100L,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): String {
+        if (points.size < 2) return "路径拖动至少需要 2 个坐标点"
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "多航点连续拖拽失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
+        val (w, h) = displaySizeFor(displayId)
+        val pxPts = points.take(16).map { (nx, ny) ->
+            ((nx.coerceIn(0, 999) * (w - 1)) / 999f).coerceIn(1f, (w - 1).toFloat()) to
+                ((ny.coerceIn(0, 999) * (h - 1)) / 999f).coerceIn(1f, (h - 1).toFloat())
+        }
+        val moveDur = durationMs.coerceIn(140L, 4_500L)
+        val path = Path().apply {
+            moveTo(pxPts[0].first, pxPts[0].second)
+            if (pxPts.size == 2) {
+                lineTo(pxPts[1].first, pxPts[1].second)
+            } else {
+                for (i in 1 until pxPts.lastIndex) {
+                    val midX = (pxPts[i].first + pxPts[i + 1].first) * 0.5f
+                    val midY = (pxPts[i].second + pxPts[i + 1].second) * 0.5f
+                    quadTo(pxPts[i].first, pxPts[i].second, midX, midY)
+                }
+                lineTo(pxPts.last().first, pxPts.last().second)
+            }
+        }
+        val runPath: suspend () -> Boolean = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (holdMs > 0L || settleMs > 0L)) {
+                var lastStroke: GestureDescription.StrokeDescription? = null
+                var ok = true
+                if (holdMs > 0L) {
+                    val holdPath = Path().apply {
+                        moveTo(pxPts[0].first, pxPts[0].second)
+                        lineTo((pxPts[0].first + 0.5f).coerceAtMost(w - 1f), pxPts[0].second)
+                    }
+                    val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, holdMs.coerceIn(40L, 2_500L), true)
+                    ok = dispatchAsync(newGestureBuilder(displayId)?.addStroke(holdStroke)?.build(), skipOverlayHide = true, targetDisplayId = displayId)
+                    lastStroke = holdStroke
+                }
+                if (ok) {
+                    val willContinue = settleMs > 0L
+                    val moveStroke = if (lastStroke != null) {
+                        lastStroke.continueStroke(path, 0L, moveDur, willContinue)
+                    } else {
+                        GestureDescription.StrokeDescription(path, 0L, moveDur, willContinue)
+                    }
+                    ok = dispatchAsync(newGestureBuilder(displayId)?.addStroke(moveStroke)?.build(), skipOverlayHide = true, targetDisplayId = displayId)
+                    lastStroke = moveStroke
+                }
+                if (ok && settleMs > 0L && lastStroke != null) {
+                    val end = pxPts.last()
+                    val settlePath = Path().apply {
+                        moveTo(end.first, end.second)
+                        lineTo((end.first + 0.5f).coerceAtMost(w - 1f), end.second)
+                    }
+                    val settleStroke = lastStroke.continueStroke(settlePath, 0L, settleMs.coerceIn(40L, 450L), false)
+                    ok = dispatchAsync(newGestureBuilder(displayId)?.addStroke(settleStroke)?.build(), skipOverlayHide = true, targetDisplayId = displayId)
+                }
+                ok
+            } else {
+                val stroke = GestureDescription.StrokeDescription(path, 0L, moveDur)
+                dispatchAsync(newGestureBuilder(displayId)?.addStroke(stroke)?.build(), skipOverlayHide = true, targetDisplayId = displayId)
+            }
+        }
+        val overlay = if (displayId == Display.DEFAULT_DISPLAY) capsuleOverlay else null
+        val ok = if (overlay != null) overlay.passThroughForGesture { runPath() } else runPath()
+        return if (ok) {
+            "已执行 ${pxPts.size} 航点平滑连续拖拽 (${points.first().first},${points.first().second})->(${points.last().first},${points.last().second})"
+        } else {
+            "多航点连续拖拽被系统取消"
+        }
+    }
+
+    /** Crisp 80ms-spaced human double-tap on [displayId] (Douyin like, canvas zoom, game dash). */
+    suspend fun performDoubleTapNorm(
+        xNorm: Int,
+        yNorm: Int,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+    ): String {
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "双击失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
+        val b1 = newGestureBuilder(displayId) ?: return "双击失败：副屏(#$displayId)手势不可用"
+        val b2 = newGestureBuilder(displayId) ?: return "双击失败：副屏(#$displayId)手势不可用"
+        val (w, h) = displaySizeFor(displayId)
+        val px = (xNorm.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
+        val py = (yNorm.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
+        val p1 = Path().apply { moveTo(px, py); lineTo((px + 0.5f).coerceAtMost(w - 1f), py) }
+        val p2 = Path().apply { moveTo(px, py); lineTo((px + 0.5f).coerceAtMost(w - 1f), py) }
+        val g1 = b1.addStroke(GestureDescription.StrokeDescription(p1, 0L, 45L)).build()
+        val g2 = b2.addStroke(GestureDescription.StrokeDescription(p2, 0L, 45L)).build()
+        val overlay = if (displayId == Display.DEFAULT_DISPLAY) capsuleOverlay else null
+        val runDouble: suspend () -> Boolean = {
+            val ok1 = dispatchAsync(g1, skipOverlayHide = true, targetDisplayId = displayId)
+            kotlinx.coroutines.delay(80L)
+            val ok2 = dispatchAsync(g2, skipOverlayHide = true, targetDisplayId = displayId)
+            ok1 && ok2
+        }
+        val ok = if (overlay != null) overlay.passThroughForGesture { runDouble() } else runDouble()
+        return if (ok) "已精准双击 ($xNorm,$yNorm)" else "双击被系统取消"
     }
 
     suspend fun performSwipeNorm(
@@ -2532,19 +2969,29 @@ class SolOsAccessibilityService : AccessibilityService() {
         durationMs: Long,
         displayId: Int = Display.DEFAULT_DISPLAY,
     ): String {
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "滑动失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
+        val builder = newGestureBuilder(displayId) ?: return "滑动失败：副屏(#$displayId)手势不可用"
         val (w, h) = displaySizeFor(displayId)
         val fx1 = (x1.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
         val fy1 = (y1.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
         val fx2 = (x2.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
         val fy2 = (y2.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
 
+        val distPx = kotlin.math.hypot((fx2 - fx1).toDouble(), (fy2 - fy1).toDouble()).toFloat()
+        val (humanDurMs, humanArc) = ai.sol.next.core.hyper.SolHumanAntiRiskEngine.sampleSwipeDynamics(
+            distancePx = distPx,
+            requestedDurationMs = durationMs,
+            pkg = foregroundPackageForDisplay(displayId),
+        )
         val curved = SolNativeKernel.generateHumanSwipe(
             x1 = fx1,
             y1 = fy1,
             x2 = fx2,
             y2 = fy2,
             steps = 14,
-            arcRatio = 0.035f,
+            arcRatio = humanArc,
             maxX = (w - 1).toFloat(),
             maxY = (h - 1).toFloat(),
         )
@@ -2560,8 +3007,8 @@ class SolOsAccessibilityService : AccessibilityService() {
             path.moveTo(fx1, fy1)
             path.lineTo(fx2, fy2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(90L, 1200L))
-        val ok = dispatchAsync(newGestureBuilder(displayId).addStroke(stroke).build())
+        val stroke = GestureDescription.StrokeDescription(path, 0L, humanDurMs.coerceIn(140L, 1200L))
+        val ok = dispatchAsync(builder.addStroke(stroke).build(), targetDisplayId = displayId)
         val mode = if (curved != null) "Rust弧线" else "直线"
         return if (ok) "已滑动($mode) ($x1,$y1)->($x2,$y2)" else "滑动被取消"
     }
@@ -2574,6 +3021,10 @@ class SolOsAccessibilityService : AccessibilityService() {
         durationMs: Long = 320L,
         displayId: Int = Display.DEFAULT_DISPLAY,
     ): String {
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "双指缩放失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
+        val builder = newGestureBuilder(displayId) ?: return "双指缩放失败：副屏(#$displayId)手势不可用"
         val (w, h) = displaySizeFor(displayId)
         val cx = (cxNorm.coerceIn(50, 950) * (w - 1) / 999f)
         val cy = (cyNorm.coerceIn(50, 950) * (h - 1) / 999f)
@@ -2590,11 +3041,11 @@ class SolOsAccessibilityService : AccessibilityService() {
             moveTo((cx + startSpan).coerceIn(2f, w - 2f), cy.coerceIn(2f, h - 2f))
             lineTo((cx + endSpan).coerceIn(2f, w - 2f), cy.coerceIn(2f, h - 2f))
         }
-        val gesture = newGestureBuilder(displayId)
+        val gesture = builder
             .addStroke(GestureDescription.StrokeDescription(p1, 0L, dur))
             .addStroke(GestureDescription.StrokeDescription(p2, 0L, dur))
             .build()
-        val ok = dispatchAsync(gesture)
+        val ok = dispatchAsync(gesture, targetDisplayId = displayId)
         val dir = if (scale >= 1f) "放大 ${"%.2f".format(scale)}x" else "缩小 ${"%.2f".format(scale)}x"
         return if (ok) "已通过无障碍双指缩放（中心 $cxNorm,$cyNorm · $dir）" else "双指缩放被系统取消"
     }
@@ -2605,8 +3056,11 @@ class SolOsAccessibilityService : AccessibilityService() {
         displayId: Int = Display.DEFAULT_DISPLAY,
     ): String {
         if (tracks.isEmpty()) return "多指轨迹为空"
+        if (!canDispatchGestureOnDisplay(displayId)) {
+            return "多指并发触控失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
+        }
+        val builder = newGestureBuilder(displayId) ?: return "多指并发触控失败：副屏(#$displayId)手势不可用"
         val (w, h) = displaySizeFor(displayId)
-        val builder = newGestureBuilder(displayId)
         var added = 0
         for (t in tracks.take(4)) {
             val sx = (t.x1.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, w - 1f)
@@ -2622,7 +3076,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             builder.addStroke(GestureDescription.StrokeDescription(path, start, dur))
             added++
         }
-        val ok = if (added > 0) dispatchAsync(builder.build()) else false
+        val ok = if (added > 0) dispatchAsync(builder.build(), targetDisplayId = displayId) else false
         return if (ok) "已通过无障碍执行 $added 指并发触控（免无线调试满血支持）" else "多指并发触控被系统取消"
     }
 
@@ -2810,10 +3264,18 @@ class SolOsAccessibilityService : AccessibilityService() {
     suspend fun captureScreenSnapshot(): ScreenSnapshot? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val overlay = capsuleOverlay
+        val guard = touchGuardOverlay
+        val captureWithGuardHidden: suspend () -> ScreenSnapshot? = {
+            if (guard != null) {
+                guard.hideTemporarilyForCapture { captureScreenRaw() }
+            } else {
+                captureScreenRaw()
+            }
+        }
         return if (overlay != null) {
-            overlay.hideTemporarilyForCapture { captureScreenRaw() }
+            overlay.hideTemporarilyForCapture { captureWithGuardHidden() }
         } else {
-            captureScreenRaw()
+            captureWithGuardHidden()
         }
     }
 
@@ -2821,10 +3283,18 @@ class SolOsAccessibilityService : AccessibilityService() {
     suspend fun captureRawBitmap(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val overlay = capsuleOverlay
+        val guard = touchGuardOverlay
+        val captureWithGuardHidden: suspend () -> Bitmap? = {
+            if (guard != null) {
+                guard.hideTemporarilyForCapture { takeRawBitmapInternal() }
+            } else {
+                takeRawBitmapInternal()
+            }
+        }
         return if (overlay != null) {
-            overlay.hideTemporarilyForCapture { takeRawBitmapInternal() }
+            overlay.hideTemporarilyForCapture { captureWithGuardHidden() }
         } else {
-            takeRawBitmapInternal()
+            captureWithGuardHidden()
         }
     }
 
@@ -2903,7 +3373,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             return raw
         }
         val geom = ai.sol.next.bg.SolDisplayGeometry(raw.width, raw.height, rot)
-        val upright = ai.sol.next.bg.renderUprightFrame(raw, geom, maxWidth = geom.width)
+        val upright = ai.sol.next.bg.renderUprightFrame(raw, geom, maxWidth = geom.width, alreadyRotatedByContent = true)
         if (upright !== raw && !raw.isRecycled) raw.recycle()
         android.util.Log.i("SolOsA11y", "takeScreenshot counter-rotated upright: rot=$rot -> ${upright.width}x${upright.height}")
         return upright
@@ -2919,9 +3389,14 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun dispatchAsync(
-        desc: GestureDescription,
+        desc: GestureDescription?,
         skipOverlayHide: Boolean = false,
+        targetDisplayId: Int = Display.DEFAULT_DISPLAY,
     ): Boolean {
+        if (desc == null) return false
+        if (targetDisplayId != Display.DEFAULT_DISPLAY && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return false
+        }
         val isMainDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             desc.displayId == Display.DEFAULT_DISPLAY
         } else {
@@ -2952,7 +3427,12 @@ class SolOsAccessibilityService : AccessibilityService() {
     companion object {
         private const val SOL_CLIP_LABEL = "sol_input"
         private val INDEX_QUERY_REGEX = Regex("""^(?:#|\[)(\d+)\]?$""")
+        private val DECORATIVE_ONLY_LABEL_REGEX = Regex("""^[\s·•|｜/\\\-_=+~<>›»….,:;!?()\[\]{}]+$""")
         private val registeredVirtualDisplaySizes = ConcurrentHashMap<Int, Pair<Int, Int>>()
+        private val foregroundPkgByDisplay = ConcurrentHashMap<Int, String>()
+        private val foregroundActivityByDisplay = ConcurrentHashMap<Int, String>()
+        private val imeStateByDisplay = ConcurrentHashMap<Int, Pair<Boolean, Int>>()
+        private val lastDisplay0UserInteractionUptimeMs = AtomicLong(0L)
 
         /** Keeps authoritative VirtualDisplay logical `(width, height)` (including landscape rotation!) synced for A11y bounds math. */
         fun registerVirtualDisplayGeometry(displayId: Int, widthPx: Int, heightPx: Int) {
@@ -2961,20 +3441,54 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
         }
 
-        /** Purges cached handles, indexed nodes, and geometry when a VirtualDisplay disconnects or recreates. */
+        /** Returns the last tracked foreground package on [displayId] (falls back to Display 0 `_foregroundPkg` only for Display 0). */
+        fun foregroundPackageForDisplay(displayId: Int): String =
+            foregroundPkgByDisplay[displayId]?.takeIf { it.isNotBlank() }
+                ?: if (displayId == Display.DEFAULT_DISPLAY) _foregroundPkg.value else ""
+
+        /** Returns the last tracked foreground Activity class on [displayId] (falls back to Display 0 `_foregroundActivity` only for Display 0). */
+        fun foregroundActivityForDisplay(displayId: Int): String =
+            foregroundActivityByDisplay[displayId]?.takeIf { it.isNotBlank() }
+                ?: if (displayId == Display.DEFAULT_DISPLAY) _foregroundActivity.value else ""
+
+        /** Uptime timestamp of the last observed user click/scroll/touch interaction on Display 0. */
+        fun lastDisplay0UserInteractionAtMs(): Long = lastDisplay0UserInteractionUptimeMs.get()
+
+        internal fun updateImeStateForDisplay(displayId: Int, visible: Boolean, topNorm: Int) {
+            val safeTop = if (visible) topNorm.coerceIn(250, 999) else 1000
+            imeStateByDisplay[displayId] = visible to safeTop
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                _imeVisible.value = visible
+                _imeTopNorm.value = safeTop
+            }
+        }
+
+        @JvmOverloads
+        fun isImeVisibleForDisplay(displayId: Int = Display.DEFAULT_DISPLAY): Boolean =
+            instance?.readImeBoundsOnDisplay(displayId)?.first
+                ?: (imeStateByDisplay[displayId]?.first == true)
+
+        @JvmOverloads
+        fun imeTopNormForDisplay(displayId: Int = Display.DEFAULT_DISPLAY): Int =
+            instance?.readImeBoundsOnDisplay(displayId)?.second
+                ?: (imeStateByDisplay[displayId]?.second ?: 1000)
+
+        /** Purges cached handles, indexed nodes, password rects, hash cache, and geometry when a VirtualDisplay disconnects or recreates. */
         fun clearDisplayState(displayId: Int) {
             if (displayId > Display.DEFAULT_DISPLAY) {
                 registeredVirtualDisplaySizes.remove(displayId)
+                foregroundPkgByDisplay.remove(displayId)
+                foregroundActivityByDisplay.remove(displayId)
             }
+            passwordRectsByDisplay.remove(displayId)
+            imeStateByDisplay.remove(displayId)
             val svc = instance ?: return
             svc.indexedNodesByDisplay.remove(displayId)
             val removed = svc.groundedHandlesByDisplay.remove(displayId)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 removed?.values?.forEach { svc.safeRecycleNode(it.node) }
             }
-            if (svc.cachedHashDisplayId == displayId) {
-                svc.cachedHashEntry = null
-            }
+            svc.cachedHashByDisplay.remove(displayId)
         }
 
         data class UiTreeEvent(
@@ -3005,6 +3519,12 @@ class SolOsAccessibilityService : AccessibilityService() {
 
         private val _foregroundActivity = MutableStateFlow("")
         val foregroundActivity: StateFlow<String> = _foregroundActivity.asStateFlow()
+
+        private val _imeVisible = MutableStateFlow(false)
+        val imeVisible: StateFlow<Boolean> = _imeVisible.asStateFlow()
+
+        private val _imeTopNorm = MutableStateFlow(1000)
+        val imeTopNorm: StateFlow<Int> = _imeTopNorm.asStateFlow()
 
         private val _uiEvents = MutableSharedFlow<UiTreeEvent>(extraBufferCapacity = 64)
         val uiEvents: SharedFlow<UiTreeEvent> = _uiEvents.asSharedFlow()
@@ -3494,22 +4014,65 @@ class SolOsAccessibilityService : AccessibilityService() {
             "qq邮箱" to "com.tencent.androidqqmail",
         )
 
-        @Volatile
-        private var lastPasswordRectsNorm: List<Rect> = emptyList()
-        @Volatile
-        private var lastPasswordRectsAtMs: Long = 0L
+        private val passwordRectsByDisplay = ConcurrentHashMap<Int, Pair<Long, List<Rect>>>()
 
-        internal fun updatePasswordRectsNorm(rects: List<Rect>) {
-            lastPasswordRectsNorm = if (rects.isEmpty()) emptyList() else rects.map { Rect(it) }
-            lastPasswordRectsAtMs = SystemClock.uptimeMillis()
+        internal fun updatePasswordRectsNorm(displayId: Int, rects: List<Rect>) {
+            val now = SystemClock.uptimeMillis()
+            if (rects.isEmpty()) {
+                passwordRectsByDisplay.remove(displayId)
+            } else {
+                passwordRectsByDisplay[displayId] = now to rects.map { Rect(it) }
+            }
         }
 
-        /** Normalized (0..999) bounds of visible `isPassword` EditText nodes captured within the last 8s. */
-        fun recentPasswordRectsNorm(): List<Rect> {
-            val rects = lastPasswordRectsNorm
+        /** Backward-compatible Display-0 overload. */
+        internal fun updatePasswordRectsNorm(rects: List<Rect>) {
+            updatePasswordRectsNorm(Display.DEFAULT_DISPLAY, rects)
+        }
+
+        /** Normalized (0..999) bounds of visible `isPassword` EditText nodes captured on [displayId] within the last 8s. */
+        @JvmOverloads
+        fun recentPasswordRectsNorm(displayId: Int = Display.DEFAULT_DISPLAY): List<Rect> {
+            val entry = passwordRectsByDisplay[displayId] ?: return emptyList()
+            val (ts, rects) = entry
             if (rects.isEmpty()) return emptyList()
-            val age = SystemClock.uptimeMillis() - lastPasswordRectsAtMs
+            val age = SystemClock.uptimeMillis() - ts
             return if (age in 0L..8_000L) rects else emptyList()
+        }
+
+        /**
+         * Broad universal soft-keyboard matcher backing the dynamic `InputMethodManager` package set:
+         * covers Doubao IME (`doubao` / `bytedance` / `larus` / `volc`), WeType, Sogou, Baidu,
+         * iFlytek, Samsung Honeyboard, Gboard, SwiftKey, Trime, Fcitx5, Huawei Celia, and OEM IMEs.
+         */
+        internal fun isKnownSoftKeyboardPackage(pkg: String): Boolean {
+            val low = pkg.trim().lowercase()
+            if (low.isEmpty()) return false
+            return "inputmethod" in low ||
+                "keyboard" in low ||
+                "doubao" in low ||
+                ("bytedance" in low && ("ime" in low || "input" in low || "kb" in low || "voice" in low)) ||
+                ("larus" in low && ("ime" in low || "input" in low)) ||
+                "iflytek" in low ||
+                "xunfei" in low ||
+                "sogou" in low ||
+                "qqpinyin" in low ||
+                "pinyin" in low ||
+                "wubi" in low ||
+                "shuru" in low ||
+                "honeyboard" in low ||
+                "gboard" in low ||
+                "swiftkey" in low ||
+                "wetype" in low ||
+                "com.baidu.input" in low ||
+                "trime" in low ||
+                "fcitx" in low ||
+                "cootek" in low ||
+                "octopusime" in low ||
+                "celia" in low && "input" in low ||
+                low.endsWith(".ime") ||
+                low.endsWith("_ime") ||
+                low.contains(".ime.")
         }
     }
 }

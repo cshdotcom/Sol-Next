@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.plugins
@@ -76,6 +73,42 @@ class SolConnectorPluginClient(
         val hasOpenApi: Boolean get() = appId.trim().isNotEmpty() && appSecret.trim().isNotEmpty() && receiveId.trim().isNotEmpty()
         val hasQrAppCredentials: Boolean get() = appId.trim().isNotEmpty() && appSecret.trim().isNotEmpty()
         val isReady: Boolean get() = enabled && (hasWebhook || hasOpenApi || hasQrAppCredentials)
+    }
+
+    @Serializable
+    data class TelegramConfig(
+        val enabled: Boolean = false,
+        val botToken: String = "",
+        val chatId: String = "",
+        val apiBaseUrl: String = "https://api.telegram.org",
+        val autoPushReports: Boolean = false,
+        val remoteCommandEnabled: Boolean = false,
+        val trustedSender: String = "",
+        val commandPrefix: String = "#sol",
+    ) {
+        val hasCredentials: Boolean get() = botToken.trim().isNotEmpty() && chatId.trim().isNotEmpty()
+        val isReady: Boolean get() = enabled && hasCredentials
+    }
+
+    @Serializable
+    data class WhatsappConfig(
+        val enabled: Boolean = false,
+        val phoneNumberId: String = "",
+        val accessToken: String = "",
+        val recipientPhone: String = "",
+        val apiBaseUrl: String = "https://graph.facebook.com",
+        val webhookBridgeUrl: String = "",
+        val autoPushReports: Boolean = false,
+        val remoteCommandEnabled: Boolean = false,
+        val trustedSender: String = "",
+        val commandPrefix: String = "#sol",
+        /** Separate auth credential strictly for custom/WAHA Bridge Webhook mode (never shared with Meta Cloud API `accessToken`). */
+        val bridgeBearerToken: String = "",
+    ) {
+        val hasCloudApi: Boolean
+            get() = phoneNumberId.trim().isNotEmpty() && accessToken.trim().isNotEmpty() && recipientPhone.trim().isNotEmpty()
+        val hasBridgeWebhook: Boolean get() = webhookBridgeUrl.trim().isNotEmpty()
+        val isReady: Boolean get() = enabled && (hasCloudApi || hasBridgeWebhook)
     }
 
     @Serializable
@@ -371,6 +404,304 @@ class SolConnectorPluginClient(
         )
     }
 
+    /**
+     * Sends a message via Official Telegram Bot API (`POST {apiBase}/bot{token}/sendMessage`).
+     * Supports automatic UTF-8 chunking (Telegram 4096-char limit) and SSRF host validation.
+     */
+    suspend fun sendTelegramMessage(
+        botToken: String,
+        chatId: String,
+        title: String,
+        content: String,
+        apiBaseUrl: String = "https://api.telegram.org",
+        allowLocalTestHost: Boolean = false,
+    ): PushResult = withContext(Dispatchers.IO) {
+        val cleanToken = botToken.trim()
+        val cleanChatId = chatId.trim()
+        val cleanBase = apiBaseUrl.trim().ifBlank { "https://api.telegram.org" }.trimEnd('/')
+        if (cleanToken.isBlank()) {
+            return@withContext PushResult(ok = false, channel = "telegram", message = "请先填写 Telegram Bot Token（在 @BotFather 创建）")
+        }
+        if (cleanChatId.isBlank()) {
+            return@withContext PushResult(ok = false, channel = "telegram", message = "请先填写 Telegram Chat ID（私聊 ID 或群组/频道 ID）")
+        }
+        val err = validateTelegramApiBaseUrl(cleanBase, allowLocalTestHost)
+        if (err != null) return@withContext PushResult(ok = false, channel = "telegram", message = err)
+
+        val safeTitle = title.trim().ifBlank { "Sol Next 任务报告" }
+        val fullText = "$safeTitle\n\n${content.trim().ifBlank { "（无内容）" }}"
+        val chunks = chunkUtf8(fullText, maxBytes = 3_800)
+        val t0 = System.nanoTime()
+        var lastCode = 200
+        val endpoint = "$cleanBase/bot$cleanToken/sendMessage"
+
+        for ((idx, chunk) in chunks.withIndex()) {
+            val partText = if (chunks.size > 1) "(${idx + 1}/${chunks.size})\n$chunk" else chunk
+            val payload = buildJsonObject {
+                put("chat_id", cleanChatId)
+                put("text", partText)
+                put("disable_web_page_preview", true)
+            }.toString()
+            val errRes = try {
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .build()
+                executeCancellable(req).use { resp ->
+                    lastCode = resp.code
+                    val raw = readBoundedUtf8(resp.body)
+                    if (!resp.isSuccessful) {
+                        "Telegram Bot API 请求失败 (HTTP ${resp.code})：${raw.take(120)}"
+                    } else {
+                        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                        val ok = obj?.get("ok")?.jsonPrimitive?.contentOrNull?.equals("true", ignoreCase = true) ?: true
+                        if (!ok) {
+                            val desc = obj?.get("description")?.jsonPrimitive?.contentOrNull ?: raw.take(100)
+                            "Telegram 返回错误：$desc"
+                        } else {
+                            null
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                "Telegram 连接异常：${e.message?.take(120) ?: e.javaClass.simpleName}"
+            }
+            if (errRes != null) {
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                return@withContext PushResult(ok = false, channel = "telegram", statusCode = lastCode, latencyMs = ms, message = errRes)
+            }
+        }
+        val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        val partNote = if (chunks.size > 1) "（自动分段 ${chunks.size} 条）" else ""
+        PushResult(
+            ok = true,
+            channel = "telegram",
+            statusCode = lastCode,
+            latencyMs = ms,
+            message = "✓ 已成功推送至 Telegram$partNote（${ms}ms）",
+        )
+    }
+
+    /**
+     * Sends a message via Official Meta WhatsApp Cloud API (`POST {apiBase}/v21.0/{phoneNumberId}/messages`)
+     * OR a user-configured HTTPS WhatsApp Bridge Webhook.
+     */
+    suspend fun sendWhatsappMessage(
+        phoneNumberId: String,
+        accessToken: String,
+        recipientPhone: String,
+        title: String,
+        content: String,
+        bridgeWebhookUrl: String = "",
+        apiBaseUrl: String = "https://graph.facebook.com",
+        allowLocalTestHost: Boolean = false,
+        bridgeBearerToken: String = "",
+    ): PushResult = withContext(Dispatchers.IO) {
+        val cleanPhoneId = phoneNumberId.trim()
+        val cleanCloudToken = accessToken.trim()
+        val cleanBridgeToken = bridgeBearerToken.trim()
+        val rawRecipient = recipientPhone.trim()
+        val cleanCloudRecipient = rawRecipient.substringBefore('@').filter { it.isDigit() || it == '+' }.removePrefix("+")
+        val cleanBridge = bridgeWebhookUrl.trim()
+        val safeTitle = title.trim().ifBlank { "Sol Next 任务报告" }
+        val fullText = "*$safeTitle*\n\n${content.trim().ifBlank { "（无内容）" }}"
+        val chunks = chunkUtf8(fullText, maxBytes = 3_600)
+        val t0 = System.nanoTime()
+        var lastCode = 200
+
+        // Mode A: Official Meta WhatsApp Business Cloud API
+        if (cleanPhoneId.isNotBlank() && cleanCloudToken.isNotBlank() && cleanCloudRecipient.isNotBlank()) {
+            val cleanBase = apiBaseUrl.trim().ifBlank { "https://graph.facebook.com" }.trimEnd('/')
+            val err = validateWhatsappApiBaseUrl(cleanBase, allowLocalTestHost)
+            if (err != null) return@withContext PushResult(ok = false, channel = "whatsapp", message = err)
+            val endpoint = "$cleanBase/v21.0/$cleanPhoneId/messages"
+            for ((idx, chunk) in chunks.withIndex()) {
+                val partText = if (chunks.size > 1) "(${idx + 1}/${chunks.size})\n$chunk" else chunk
+                val payload = buildJsonObject {
+                    put("messaging_product", "whatsapp")
+                    put("recipient_type", "individual")
+                    put("to", cleanCloudRecipient)
+                    put("type", "text")
+                    put(
+                        "text",
+                        buildJsonObject {
+                            put("preview_url", false)
+                            put("body", partText)
+                        },
+                    )
+                }.toString()
+                val errRes = try {
+                    val req = Request.Builder()
+                        .url(endpoint)
+                        .header("Authorization", "Bearer $cleanCloudToken")
+                        .post(payload.toRequestBody(JSON_MEDIA))
+                        .build()
+                    executeCancellable(req).use { resp ->
+                        lastCode = resp.code
+                        val raw = readBoundedUtf8(resp.body)
+                        if (!resp.isSuccessful) {
+                            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                            val apiMsg = obj?.get("error")?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                            "WhatsApp Cloud API 请求失败 (HTTP ${resp.code})：${(apiMsg ?: raw).take(120)}"
+                        } else {
+                            null
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    "WhatsApp Cloud API 连接异常：${e.message?.take(120) ?: e.javaClass.simpleName}"
+                }
+                if (errRes != null) {
+                    val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    return@withContext PushResult(ok = false, channel = "whatsapp", statusCode = lastCode, latencyMs = ms, message = errRes)
+                }
+            }
+            val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            val partNote = if (chunks.size > 1) "（自动分段 ${chunks.size} 条）" else ""
+            return@withContext PushResult(
+                ok = true,
+                channel = "whatsapp",
+                statusCode = lastCode,
+                latencyMs = ms,
+                message = "✓ 已成功推送至 WhatsApp$partNote（${ms}ms）",
+            )
+        }
+
+        // Mode B: User-hosted HTTPS WhatsApp Bridge Webhook (WAHA `/api/sendText` or custom webhook).
+        // SECURITY: Strictly uses `bridgeBearerToken` — NEVER forwards Meta Cloud API `accessToken`!
+        if (cleanBridge.isNotBlank()) {
+            val uri = runCatching { URI(cleanBridge) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
+            val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
+            val isLocal = host == "localhost" || host == "127.0.0.1"
+            if (uri == null || host.isBlank()) {
+                return@withContext PushResult(ok = false, channel = "whatsapp", message = "WhatsApp Bridge 地址格式无效")
+            }
+            if (!(scheme == "https" || (isLocal && allowLocalTestHost && scheme == "http"))) {
+                return@withContext PushResult(ok = false, channel = "whatsapp", message = "WhatsApp Bridge 必须使用 https:// 安全地址")
+            }
+            // Preserve WhatsApp JID suffixes (`@c.us`, `@g.us`, `@s.whatsapp.net`) intact!
+            val bridgeTarget = if (rawRecipient.contains("@")) {
+                rawRecipient.replace(Regex("""\s+"""), "")
+            } else {
+                cleanCloudRecipient
+            }
+            val isWahaSendText = cleanBridge.contains("/api/sendText", ignoreCase = true)
+            val wahaChatId = if (bridgeTarget.contains("@") || bridgeTarget.isBlank()) {
+                bridgeTarget
+            } else {
+                "$bridgeTarget@c.us"
+            }
+
+            for ((idx, chunk) in chunks.withIndex()) {
+                val partText = if (chunks.size > 1) "[${idx + 1}/${chunks.size}]\n$chunk" else chunk
+                val payload = if (isWahaSendText) {
+                    buildJsonObject {
+                        put("chatId", wahaChatId)
+                        put("session", "default")
+                        put("text", partText)
+                    }.toString()
+                } else {
+                    buildJsonObject {
+                        put("to", bridgeTarget)
+                        put("chatId", bridgeTarget)
+                        put("title", safeTitle)
+                        put("text", partText)
+                        put("message", partText)
+                    }.toString()
+                }
+                val errRes = try {
+                    val reqBuilder = Request.Builder()
+                        .url(cleanBridge)
+                        .post(payload.toRequestBody(JSON_MEDIA))
+                    if (cleanBridgeToken.isNotBlank()) {
+                        if (isWahaSendText) {
+                            reqBuilder.header("X-Api-Key", cleanBridgeToken)
+                        } else {
+                            reqBuilder.header("Authorization", "Bearer $cleanBridgeToken")
+                        }
+                    }
+                    executeCancellable(reqBuilder.build()).use { resp ->
+                        lastCode = resp.code
+                        if (!resp.isSuccessful) {
+                            val raw = readBoundedUtf8(resp.body)
+                            "WhatsApp Bridge 请求失败 (HTTP ${resp.code})：${raw.take(120)}"
+                        } else null
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    "WhatsApp Bridge 连接异常：${e.message?.take(120) ?: e.javaClass.simpleName}"
+                }
+                if (errRes != null) {
+                    val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    return@withContext PushResult(ok = false, channel = "whatsapp", statusCode = lastCode, latencyMs = ms, message = errRes)
+                }
+            }
+            val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            val partNote = if (chunks.size > 1) "（自动分段 ${chunks.size} 条）" else ""
+            return@withContext PushResult(
+                ok = true,
+                channel = "whatsapp",
+                statusCode = lastCode,
+                latencyMs = ms,
+                message = "✓ 已通过 WhatsApp Bridge 推送成功$partNote（${ms}ms）",
+            )
+        }
+
+        PushResult(
+            ok = false,
+            channel = "whatsapp",
+            message = "请先填写 WhatsApp Cloud API 凭据（Phone Number ID + Access Token + 接收手机号）或 HTTPS Bridge 地址。",
+        )
+    }
+
+    /** Convenience config-object overload for [sendTelegramMessage]. */
+    suspend fun sendTelegramMessage(
+        config: TelegramConfig,
+        title: String,
+        markdownContent: String,
+        allowLocalTestHost: Boolean = false,
+    ): PushResult {
+        if (!config.enabled) {
+            return PushResult(ok = false, channel = "telegram", message = "Telegram 插件尚未开启，请在「连接插件 › Telegram」配置。")
+        }
+        return sendTelegramMessage(
+            botToken = config.botToken,
+            chatId = config.chatId,
+            title = title,
+            content = markdownContent,
+            apiBaseUrl = config.apiBaseUrl.ifBlank { "https://api.telegram.org" },
+            allowLocalTestHost = allowLocalTestHost,
+        )
+    }
+
+    /** Convenience config-object overload for [sendWhatsappMessage]. */
+    suspend fun sendWhatsappMessage(
+        config: WhatsappConfig,
+        title: String,
+        markdownContent: String,
+        allowLocalTestHost: Boolean = false,
+    ): PushResult {
+        if (!config.enabled) {
+            return PushResult(ok = false, channel = "whatsapp", message = "WhatsApp 插件尚未开启，请在「连接插件 › WhatsApp」配置。")
+        }
+        return sendWhatsappMessage(
+            phoneNumberId = config.phoneNumberId,
+            accessToken = config.accessToken,
+            recipientPhone = config.recipientPhone,
+            title = title,
+            content = markdownContent,
+            bridgeWebhookUrl = config.webhookBridgeUrl,
+            apiBaseUrl = config.apiBaseUrl.ifBlank { "https://graph.facebook.com" },
+            allowLocalTestHost = allowLocalTestHost,
+            bridgeBearerToken = config.bridgeBearerToken,
+        )
+    }
+
     /** Dispatches to Feishu using whichever mode is configured (Webhook first, then OpenAPI App). */
     suspend fun pushFeishu(
         config: FeishuConfig,
@@ -549,11 +880,54 @@ class SolConnectorPluginClient(
             return null
         }
 
-        /** Splits text cleanly by UTF-8 byte budget without breaking multi-byte Chinese characters. */
-        internal fun chunkUtf8(text: String, maxBytes: Int = 3_800): List<String> {
-            val budget = maxBytes.coerceAtLeast(16)
+        fun validateTelegramApiBaseUrl(url: String, allowLocalTestHost: Boolean = false): String? {
+            val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return "Telegram API 地址格式无效"
+            val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+            val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+            val isLocal = host == "localhost" || host == "127.0.0.1"
+            if (isLocal && allowLocalTestHost && scheme in setOf("http", "https")) return null
+            if (scheme != "https") return "Telegram Bot API 必须使用 https:// 安全连接"
+            if (host != "api.telegram.org") return "仅允许官方 Telegram Bot API 域名（api.telegram.org）"
+            return null
+        }
+
+        fun validateWhatsappApiBaseUrl(url: String, allowLocalTestHost: Boolean = false): String? {
+            val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return "WhatsApp API 地址格式无效"
+            val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+            val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+            val isLocal = host == "localhost" || host == "127.0.0.1"
+            if (isLocal && allowLocalTestHost && scheme in setOf("http", "https")) return null
+            if (scheme != "https") return "WhatsApp Cloud API 必须使用 https:// 安全连接"
+            if (host != "graph.facebook.com") return "仅允许官方 Meta Graph API 域名（graph.facebook.com）"
+            return null
+        }
+
+        private fun utf8ByteLengthOfCodePoint(cp: Int): Int = when {
+            cp <= 0x7F -> 1
+            cp <= 0x7FF -> 2
+            cp <= 0xFFFF -> 3
+            else -> 4
+        }
+
+        /**
+         * Splits text cleanly by UTF-8 byte budget iterating Unicode code points (`Character.codePointAt` /
+         * `Character.charCount`) and reserving room for multi-part `[i/n]\n` prefixes so supplementary
+         * characters (emoji / surrogate pairs) and CJK characters are NEVER split or corrupted.
+         */
+        internal fun chunkUtf8(
+            text: String,
+            maxBytes: Int = 3_800,
+            reservePrefixBytes: Int = 20,
+        ): List<String> {
+            val hardMax = maxBytes.coerceAtLeast(16)
             val totalBytes = text.toByteArray(Charsets.UTF_8)
-            if (totalBytes.size <= budget) return listOf(text)
+            if (totalBytes.size <= hardMax) return listOf(text)
+            val effectiveReserve = if (hardMax > 64) {
+                reservePrefixBytes.coerceIn(0, hardMax / 4)
+            } else {
+                minOf(reservePrefixBytes.coerceAtLeast(0), (hardMax - 8).coerceAtLeast(0))
+            }
+            val budget = (hardMax - effectiveReserve).coerceAtLeast(4)
             val chunks = mutableListOf<String>()
             val sb = StringBuilder()
             var curBytes = 0
@@ -566,22 +940,30 @@ class SolConnectorPluginClient(
                         sb.clear()
                         curBytes = 0
                     }
-                    // Character-level safe split for extra-long single lines
+                    // Unicode code-point safe split for extra-long single lines (never splits surrogate pairs!)
                     val lineBuf = StringBuilder()
                     var lb = 0
-                    for (ch in line) {
-                        val cb = ch.toString().toByteArray(Charsets.UTF_8).size
+                    var i = 0
+                    while (i < line.length) {
+                        val cp = Character.codePointAt(line, i)
+                        val charCount = Character.charCount(cp)
+                        val cb = utf8ByteLengthOfCodePoint(cp)
                         if (lb + cb > budget && lineBuf.isNotEmpty()) {
                             chunks += lineBuf.toString()
                             lineBuf.clear()
                             lb = 0
                         }
-                        lineBuf.append(ch)
+                        lineBuf.appendCodePoint(cp)
                         lb += cb
+                        i += charCount
                     }
                     if (lineBuf.isNotEmpty()) {
-                        sb.append(lineBuf).append('\n')
-                        curBytes = lb + 1
+                        if (lb + 1 > budget) {
+                            chunks += lineBuf.toString()
+                        } else {
+                            sb.append(lineBuf).append('\n')
+                            curBytes = lb + 1
+                        }
                     }
                 } else {
                     if (curBytes + lineBytes > budget && sb.isNotEmpty()) {
@@ -594,7 +976,7 @@ class SolConnectorPluginClient(
                 }
             }
             if (sb.isNotEmpty()) chunks += sb.toString().trimEnd()
-            return chunks.ifEmpty { listOf(text.take(1_200)) }
+            return chunks.ifEmpty { listOf(text) }
         }
 
         private fun formatNow(): String =

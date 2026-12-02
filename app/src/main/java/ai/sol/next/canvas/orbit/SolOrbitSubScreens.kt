@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.orbit
@@ -37,10 +34,11 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,6 +66,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -96,6 +95,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -138,7 +138,6 @@ fun SolOrbitAgentsScreen(
     var category by remember { mutableStateOf("全部") }
     var createOpen by remember { mutableStateOf(false) }
     var editingAgent by remember { mutableStateOf<SolAgentPersonaStore.SolAgentPersona?>(null) }
-    var pendingDeleteAgent by remember { mutableStateOf<SolAgentPersonaStore.SolAgentPersona?>(null) }
     var selectedAgent by remember { mutableStateOf<SolAgentPersonaStore.SolAgentPersona?>(null) }
 
     androidx.compose.runtime.LaunchedEffect(initialSelectedAgentId, agents) {
@@ -296,7 +295,7 @@ fun SolOrbitAgentsScreen(
                                     OrbitIcon(OrbitIconKind.EDIT, palette.ink2, 16.dp)
                                 }
                                 IconButton(
-                                    onClick = { pendingDeleteAgent = gem },
+                                    onClick = { onDeleteAgent(gem.id) },
                                     modifier = Modifier
                                         .size(34.dp)
                                         .semantics { contentDescription = "删除智能体 ${gem.name}" },
@@ -493,24 +492,6 @@ fun SolOrbitAgentsScreen(
             },
         )
     }
-
-    pendingDeleteAgent?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteAgent = null },
-            containerColor = palette.sheetBg,
-            title = { Text("删除自定义智能体", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.ink) },
-            text = { Text("确定要删除「${target.name}」吗？删除后无法恢复。", fontSize = 14.sp, color = palette.ink2) },
-            dismissButton = { TextButton(onClick = { pendingDeleteAgent = null }) { Text("保留") } },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteAgent(target.id)
-                        pendingDeleteAgent = null
-                    },
-                ) { Text("确认删除", color = palette.red, fontWeight = FontWeight.SemiBold) }
-            },
-        )
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -526,13 +507,26 @@ fun SolOrbitMemoryScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberOrbitPalette(isDark)
+    val context = LocalContext.current
     val facts by app.personalTwin.encryptedFactsStore.facts.collectAsState()
     val titans by app.titansMemory.memories.collectAsState()
     val reports by app.reportArchive.reports.collectAsState()
     var addOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var editingFact by remember { mutableStateOf<ai.sol.next.personal.SolPersonalFact?>(null) }
-    var pendingDeleteFact by remember { mutableStateOf<ai.sol.next.personal.SolPersonalFact?>(null) }
+    var memoryMdViewerOpen by remember { mutableStateOf(false) }
+    var memoryMdContent by remember { mutableStateOf("") }
+    var memoryMdLoading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(memoryMdViewerOpen, facts) {
+        if (memoryMdViewerOpen) {
+            memoryMdLoading = true
+            memoryMdContent = withContext(Dispatchers.IO) {
+                runCatching { app.markdownMemory.readMemory() }.getOrDefault("")
+            }
+            memoryMdLoading = false
+        }
+    }
 
     val filteredFacts = remember(facts, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -602,6 +596,27 @@ fun SolOrbitMemoryScreen(
                 }
             }
 
+            item(key = "mem_markdown_viewer") {
+                Surface(
+                    onClick = { memoryMdViewerOpen = true },
+                    shape = RoundedCornerShape(20.dp),
+                    color = palette.surface,
+                    border = BorderStroke(0.5.dp, palette.ink.copy(alpha = if (palette.isDark) 0.11f else 0.08f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("orbit-memory-md-viewer-btn"),
+                ) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        OrbitIcon(OrbitIconKind.FILE, palette.blue, 20.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("查看 MEMORY.md", style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = palette.ink)
+                            Text("只读浏览透明 Markdown 长期记忆档案（已自动隐私脱敏）", style = SolType.Micro.copy(fontSize = 13.sp), color = palette.ink3)
+                        }
+                        OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.ink3, 16.dp)
+                    }
+                }
+            }
+
             item(key = "mem_reports_link") {
                 Surface(
                     onClick = onOpenReportArchive,
@@ -654,7 +669,12 @@ fun SolOrbitMemoryScreen(
                                 OrbitIcon(OrbitIconKind.EDIT, palette.ink2, 15.dp)
                             }
                             IconButton(
-                                onClick = { pendingDeleteFact = item },
+                                onClick = {
+                                    app.personalTwin.deleteFact(item.id)
+                                    runCatching {
+                                        android.widget.Toast.makeText(context, "已删除该条记忆", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                                 modifier = Modifier
                                     .size(34.dp)
                                     .semantics { contentDescription = "删除记忆" },
@@ -722,20 +742,62 @@ fun SolOrbitMemoryScreen(
         )
     }
 
-    pendingDeleteFact?.let { target ->
+    if (memoryMdViewerOpen) {
         AlertDialog(
-            onDismissRequest = { pendingDeleteFact = null },
+            onDismissRequest = { memoryMdViewerOpen = false },
             containerColor = palette.sheetBg,
-            title = { Text("删除已保存的信息", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.ink) },
-            text = { Text("确定要删除「${target.fact.take(36)}」吗？删除后无法恢复。", fontSize = 14.sp, color = palette.ink2) },
-            dismissButton = { TextButton(onClick = { pendingDeleteFact = null }) { Text("保留") } },
-            confirmButton = {
+            title = {
+                Text(
+                    text = "MEMORY.md（只读）",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.ink,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (memoryMdLoading) {
+                        Text(
+                            text = "正在读取 MEMORY.md…",
+                            style = SolType.Micro.copy(fontSize = 13.sp),
+                            color = palette.ink3,
+                        )
+                    } else {
+                        SelectionContainer {
+                            Text(
+                                text = memoryMdContent.ifBlank { "暂无 MEMORY.md 内容" },
+                                style = SolType.Micro.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 19.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = palette.ink2,
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
                 TextButton(
+                    enabled = !memoryMdLoading && memoryMdContent.isNotBlank(),
                     onClick = {
-                        app.personalTwin.deleteFact(target.id)
-                        pendingDeleteFact = null
+                        runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("sol_memory_md", memoryMdContent))
+                            android.widget.Toast.makeText(context, "已复制 MEMORY.md 内容", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     },
-                ) { Text("确认删除", color = palette.red, fontWeight = FontWeight.SemiBold) }
+                ) { Text("复制全文", color = palette.blue) }
+            },
+            confirmButton = {
+                TextButton(onClick = { memoryMdViewerOpen = false }) {
+                    Text("关闭", fontWeight = FontWeight.SemiBold)
+                }
             },
         )
     }
@@ -805,7 +867,6 @@ fun SolOrbitScheduledScreen(
 ) {
     val palette = rememberOrbitPalette(isDark)
     var createOpen by remember { mutableStateOf(false) }
-    var pendingDeleteRoutine by remember { mutableStateOf<SolRoutine?>(null) }
 
     Column(
         modifier = modifier
@@ -920,7 +981,7 @@ fun SolOrbitScheduledScreen(
                                 onCheckedChange = { onToggleRoutine(r.id, it) },
                             )
                             IconButton(
-                                onClick = { pendingDeleteRoutine = r },
+                                onClick = { onDeleteRoutine(r.id) },
                                 modifier = Modifier
                                     .size(32.dp)
                                     .semantics { contentDescription = "删除定时任务 ${r.title}" },
@@ -1089,24 +1150,6 @@ fun SolOrbitScheduledScreen(
             },
         )
     }
-
-    pendingDeleteRoutine?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteRoutine = null },
-            containerColor = palette.sheetBg,
-            title = { Text("删除定时任务", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.ink) },
-            text = { Text("确定要删除定时任务「${target.title}」吗？", fontSize = 14.sp, color = palette.ink2) },
-            dismissButton = { TextButton(onClick = { pendingDeleteRoutine = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteRoutine(target.id)
-                        pendingDeleteRoutine = null
-                    },
-                ) { Text("确认删除", color = palette.red, fontWeight = FontWeight.SemiBold) }
-            },
-        )
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1158,7 +1201,7 @@ fun SolOrbitExtensionsScreen(
         ) {
             OrbitExtensionCard(palette, OrbitIconKind.PLAY, "Hi-Res 音乐与影音中心", "Rust 64-bit DSP 调音、32-bit Float 高解析、本机扫描与公开音视频播放", "打开", onOpenOpenMedia)
             OrbitExtensionCard(palette, OrbitIconKind.SEARCH, "Sol 离线优先地图导航", "纯原生 Compose Canvas 瓦片引擎、156 内置地标、100 MB 离线缓存与语音导航", "导航", onOpenOpenMap)
-            OrbitExtensionCard(palette, OrbitIconKind.FILE, "Sol 办公套件（互通 WPS）", "原生 DAG 公式表格、矢量图表、演示文稿与 PDF/DOCX，一键交由 WPS 精修", "办公", onOpenOfficeWps)
+            OrbitExtensionCard(palette, OrbitIconKind.FILE, "文档办公", "原生 DAG 公式表格、矢量图表、演示文稿与 PDF/DOCX，本地编辑并一键导出", "办公", onOpenOfficeWps)
             OrbitExtensionCard(palette, OrbitIconKind.MIC, "多协议车机投屏与车载驾驶舱", "支持 Android Auto、有线双 Type-C 副屏直投、全车系浏览器无线投屏与多协议联动", "车载", onOpenCarDriving)
             OrbitExtensionCard(palette, OrbitIconKind.SPEAKER, "蓝牙耳机中心", "实时 LDAC/LHDC/aptX 编码监测、电量续航预测、均衡器与左右耳响铃查找", "耳机", onOpenBluetoothHeadset)
             OrbitExtensionCard(palette, OrbitIconKind.BRAIN, "电池健康与充放电诊断", "卡尔曼滤波等效内阻、实时充放电功率/温度曲线、80% 延寿提醒与高温保护", "电池", onOpenBatteryHealth)
@@ -1440,7 +1483,6 @@ fun SolOrbitAiCallScreen(
     }
     var historySearch by remember { mutableStateOf("") }
     var expandedRecordId by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteRecordId by remember { mutableStateOf<String?>(null) }
 
     val inCall = callState.phase != CallPhase.IDLE
     val cfg = callState.config
@@ -1453,20 +1495,18 @@ fun SolOrbitAiCallScreen(
         app.calls.refreshReadiness(probeShellAudio = false)
         app.calls.history.load()
     }
-    LaunchedEffect(inCall) {
+    LaunchedEffect(inCall, callState.aiActive) {
         if (inCall) {
             activeSection = "dial"
+            if (!callState.aiActive) {
+                micMuted = runCatching { audioMgr?.isMicrophoneMute == true }.getOrDefault(false)
+            }
         } else {
             dtmfOpen = false
             if (micMuted) {
                 micMuted = false
                 runCatching { audioMgr?.isMicrophoneMute = false }
             }
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            if (micMuted) runCatching { audioMgr?.isMicrophoneMute = false }
         }
     }
 
@@ -1661,7 +1701,7 @@ fun SolOrbitAiCallScreen(
                                 SolOrbitLogoMark(size = 30.dp)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = callState.voiceEngineLabel.ifBlank { "内置超感语音引擎 · SenseVoice ASR + Hi-Res 播报" },
+                                        text = callState.voiceEngineLabel.ifBlank { "内置超感语音引擎 · 端侧神经语音识别 + Hi-Res 播报" },
                                         style = SolType.BodyStrong.copy(fontSize = 14.sp),
                                         color = palette.ink,
                                     )
@@ -1840,18 +1880,44 @@ fun SolOrbitAiCallScreen(
                                     }
                                 }
 
-                                // Secondary Controls: Mute / Speaker / DTMF Keypad
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            micMuted = !micMuted
-                                            runCatching { audioMgr?.isMicrophoneMute = micMuted }
-                                            feedbackMsg = if (micMuted) "已静音本机麦克风" else "已恢复麦克风"
-                                        },
-                                        shape = SolShapes.Pill,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text(if (micMuted) "已静音" else "静音", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                                // Secondary Controls: Mute (human call only) / Speaker / DTMF Keypad
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (callState.aiActive) {
+                                        Surface(
+                                            shape = SolShapes.Pill,
+                                            color = palette.blueContainer.copy(alpha = 0.72f),
+                                            border = BorderStroke(0.75.dp, palette.blue.copy(alpha = 0.35f)),
+                                            modifier = Modifier
+                                                .weight(1.15f)
+                                                .testTag("ai-call-audio-takeover-pill"),
+                                        ) {
+                                            Text(
+                                                text = "AI 音频接管中",
+                                                style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                                color = palette.onBlueContainer,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                                            )
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = {
+                                                micMuted = !micMuted
+                                                runCatching { audioMgr?.isMicrophoneMute = micMuted }
+                                                feedbackMsg = if (micMuted) "已静音本机麦克风" else "已恢复麦克风"
+                                            },
+                                            shape = SolShapes.Pill,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text(if (micMuted) "已静音" else "静音", fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
+                                    }
                                     OutlinedButton(
                                         onClick = { app.calls.toggleSpeakerphone() },
                                         shape = SolShapes.Pill,
@@ -1886,28 +1952,54 @@ fun SolOrbitAiCallScreen(
                                     }
                                 }
 
-                                // Primary Controls: AI Takeover <-> Human Takeover + Hangup
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!callState.aiActive) {
+                                // Primary Controls: Incoming Ringing (Human Answer / AI Answer / Reject) or Active (AI / Human Takeover + Hangup)
+                                if (callState.phase == CallPhase.RINGING) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
-                                            onClick = { feedbackMsg = app.calls.attachAiToActiveCall() },
+                                            onClick = { feedbackMsg = app.calls.answerIncomingCall() },
+                                            shape = SolShapes.Pill,
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.green, contentColor = Color.White),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("接听", maxLines = 1, softWrap = false) }
+                                        Button(
+                                            onClick = { feedbackMsg = app.calls.answerWithAi() },
                                             shape = SolShapes.Pill,
                                             colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                             modifier = Modifier.weight(1f),
-                                        ) { Text("让 AI 接管", maxLines = 1, softWrap = false) }
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = { feedbackMsg = app.calls.takeover() },
+                                        ) { Text("AI 接听", maxLines = 1, softWrap = false) }
+                                        Button(
+                                            onClick = { feedbackMsg = app.calls.hangup() },
                                             shape = SolShapes.Pill,
+                                            colors = ButtonDefaults.buttonColors(containerColor = OrbitBrandColors.EndRed),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                             modifier = Modifier.weight(1f),
-                                        ) { Text("本人接管", maxLines = 1, softWrap = false) }
+                                        ) { Text("拒接", color = Color(0xFFFFFFFF), maxLines = 1, softWrap = false) }
                                     }
-                                    Button(
-                                        onClick = { feedbackMsg = app.calls.hangup() },
-                                        shape = SolShapes.Pill,
-                                        colors = ButtonDefaults.buttonColors(containerColor = OrbitBrandColors.EndRed),
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("挂断", color = Color(0xFFFFFFFF), maxLines = 1, softWrap = false) }
+                                } else {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (!callState.aiActive) {
+                                            Button(
+                                                onClick = { feedbackMsg = app.calls.attachAiToActiveCall() },
+                                                shape = SolShapes.Pill,
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
+                                                modifier = Modifier.weight(1f),
+                                            ) { Text("让 AI 接管", maxLines = 1, softWrap = false) }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = { feedbackMsg = app.calls.takeover() },
+                                                shape = SolShapes.Pill,
+                                                modifier = Modifier.weight(1f),
+                                            ) { Text("本人接管", maxLines = 1, softWrap = false) }
+                                        }
+                                        Button(
+                                            onClick = { feedbackMsg = app.calls.hangup() },
+                                            shape = SolShapes.Pill,
+                                            colors = ButtonDefaults.buttonColors(containerColor = OrbitBrandColors.EndRed),
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("挂断", color = Color(0xFFFFFFFF), maxLines = 1, softWrap = false) }
+                                    }
                                 }
                             }
                         }
@@ -2609,7 +2701,15 @@ fun SolOrbitAiCallScreen(
                                                     ) { Text("摘要", fontSize = 12.sp, maxLines = 1, softWrap = false) }
                                                 }
                                                 OutlinedButton(
-                                                    onClick = { pendingDeleteRecordId = rec.id },
+                                                    onClick = {
+                                                        scope.launch {
+                                                            app.calls.history.delete(rec.id)
+                                                            feedbackMsg = "已删除该条通话记录"
+                                                            runCatching {
+                                                                android.widget.Toast.makeText(context, "已删除该条通话记录", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    },
                                                     shape = SolShapes.Pill,
                                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                                     modifier = Modifier.weight(0.95f),
@@ -2622,27 +2722,6 @@ fun SolOrbitAiCallScreen(
                         }
                     }
                 }
-            }
-
-            pendingDeleteRecordId?.let { targetId ->
-                AlertDialog(
-                    onDismissRequest = { pendingDeleteRecordId = null },
-                    containerColor = palette.sheetBg,
-                    title = { Text("删除通话记录", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.ink) },
-                    text = { Text("确定要永久删除这条加密通话记录与 AI 摘要吗？", fontSize = 14.sp, color = palette.ink2) },
-                    dismissButton = { TextButton(onClick = { pendingDeleteRecordId = null }) { Text("保留") } },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                pendingDeleteRecordId = null
-                                scope.launch {
-                                    app.calls.history.delete(targetId)
-                                    feedbackMsg = "已删除该条通话记录"
-                                }
-                            },
-                        ) { Text("确认删除", color = palette.red, fontWeight = FontWeight.SemiBold) }
-                    },
-                )
             }
 
             if (!feedbackMsg.isNullOrBlank()) {

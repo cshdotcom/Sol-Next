@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
@@ -20,16 +17,18 @@ import kotlin.coroutines.CoroutineContext
 internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<SolTaskRun> {
         private val quoted = Regex("""「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"""")
-        private val clauses = Regex("""[，,；;。\n]+|然后|接着|之后|随后|(?:并且|同时|顺便|再)(?=打开|在|去|用|进入|切到|切换到)""")
+        private val clauses = Regex(
+            """[，,；;。\n]+|然后|接着|之后|随后|(?<=.{2})(?:和|与|以及|跟|对比|比价|转给|发给|复制到)(?=.{2})|(?:并且|同时|顺便|再)(?=打开|在|去|用|进入|切到|切换到|发|定|设)""",
+        )
         private val messageBody = Regex("""(?:消息内容|正文|文案|文字)(?:为|是|写|[:：])|(?<=(?:发送|回复|发消息|写入|输入))[^：:。，\n]{0,12}(?:[:：]|内容为)|(?<=发消息)说""")
         private val switchClause = Regex("""^(?:请|帮我)?(?:改成|改为|接下来)?(?:切换到|换到|打开|进入|启动|用|在|去)""")
-        private val navigation = Regex("""(?:打开|启动|进入|切到|切换到|访问|查|浏览|播放|输入|写入|填写|发送|发消息|发给|回复|搜索|搜|点击|长按|拖动|缩放|多指|设置|保存|删除|下载|分享|排序|筛选|下单|预约|挂号|加购|添加|收藏|点赞|关注|拨打|调整|关闭)""")
+        private val navigation = Regex("""(?:打开|启动|进入|切到|切换到|访问|查|浏览|播放|输入|写入|填写|发送|发消息|发给|回复|搜索|搜|点击|长按|拖动|缩放|多指|设置|定|保存|删除|下载|分享|排序|筛选|下单|预约|挂号|加购|添加|收藏|点赞|关注|拨打|调整|关闭)""")
         private val submit = Regex("""(?:发送|发消息|发(?:个|条)?(?:微信|消息)|发给|回复|回一条|评论)""")
         private val type = Regex("""(?:输入|写入|填写|输入框填)""")
         private val search = Regex("""(?<!清空)(?<!取消)(?:搜索一下|搜索|搜一下|搜一搜|查找|搜)\s*(?!框|栏|按钮|设置|并|然后)([^，,。；;\n]+)""")
         private val searchFollowup = Regex("""然后|接着|并且|并(?=搜|看|点|按|长按|拖|发|保存|排序|筛选|对比|比价|整理|汇总|总结|进入)|再(?=搜|看|点|按|长按|拖|发|保存)|告诉我|推荐给我|整理成|对比|比价|汇总""")
         private val knownSettingsPage = Regex("""^(?:去|进(?:入)?|打开|查看)?(?:关于手机|关于设备)(?:查看|看一下|查|$)""")
-        private val effectLabels = Regex("""已保存|保存成功|已收藏|已添加|已加入购物车|加入购物车成功|已删除|已分享|已下载|下载完成|设置成功|已设置|已调整|筛选成功|已筛选|销量优先|价格从低到高|好评优先|操作成功|已开启|已关闭|已切换|已点赞|已赞|取消点赞|已关注|互相关注|下单成功|预约成功|已预约|挂号成功|已拨打|\[ON\]|\[OFF\]""")
+        private val effectLabels = Regex("""已保存|保存成功|已收藏|已添加|已加入购物车|加入购物车成功|已删除|已分享|已下载|下载完成|设置成功|已设置|已调整|筛选成功|已筛选|销量优先|价格从低到高|好评优先|操作成功|已开启|已关闭|已切换|已点赞|已赞|取消点赞|已关注|互相关注|下单成功|预约成功|已预约|挂号成功|已拨打|AlarmClock|已创建.*闹钟|\[ON\]|\[OFF\]""")
         private val screenPackage = Regex("""(?:^|\s)pkg=([a-zA-Z0-9_.]+)""")
         private val completionWrite = Regex("""(?:保存|删除|下载|分享|排序|筛选|下单|预约|挂号|加购|添加|收藏|点赞|关注|拨打|调整|关闭|设置为)""")
         // Strip explicit negative constraints ("不要下单付款", "先别发送", "无需保存", "查看已收藏/我的关注")
@@ -38,20 +37,116 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
         private val readonlyLookupPhrase = Regex("""(?:查看|查询|看看|统计|翻阅|核对|整理)(?:一下|全部|所有|我的|已)?(?:收藏|关注|下载记录|订单|预约|分享记录)""")
         private val popupDismissPhrase = Regex("""(?:关闭|跳过|清理)(?:烦人|开屏|广告|意外)?弹窗""")
 
+        /** Mid-clause explicit app aliases so multi-app tasks ("在京东和拼多多比价", "发给微信里的张三") never get falsely blocked. */
+        private val MID_CLAUSE_APP_ALIASES: List<Pair<Regex, String>> = listOf(
+            Regex("""微信|wechat""", RegexOption.IGNORE_CASE) to "微信",
+            Regex("""企业微信|wework""", RegexOption.IGNORE_CASE) to "企业微信",
+            Regex("""钉钉|dingtalk""", RegexOption.IGNORE_CASE) to "钉钉",
+            Regex("""飞书|lark""", RegexOption.IGNORE_CASE) to "飞书",
+            Regex("""(?<![a-z])qq(?![a-z])""", RegexOption.IGNORE_CASE) to "QQ",
+            Regex("""淘宝|手机淘宝""") to "淘宝",
+            Regex("""天猫""") to "天猫",
+            Regex("""京东""") to "京东",
+            Regex("""拼多多|拼夕夕|(?<![a-z])pdd(?![a-z])""", RegexOption.IGNORE_CASE) to "拼多多",
+            Regex("""美团外卖""") to "美团外卖",
+            Regex("""美团""") to "美团",
+            Regex("""饿了么""") to "饿了么",
+            Regex("""大众点评""") to "大众点评",
+            Regex("""盒马(?:鲜生)?""") to "盒马",
+            Regex("""小红书|(?<![a-z])xhs(?![a-z])""", RegexOption.IGNORE_CASE) to "小红书",
+            Regex("""抖音""") to "抖音",
+            Regex("""快手""") to "快手",
+            Regex("""哔哩哔哩|bilibili|(?<![a-z])b站""", RegexOption.IGNORE_CASE) to "哔哩哔哩",
+            Regex("""知乎""") to "知乎",
+            Regex("""微博""") to "微博",
+            Regex("""支付宝|alipay""", RegexOption.IGNORE_CASE) to "支付宝",
+            Regex("""高德(?:地图)?""") to "高德地图",
+            Regex("""百度地图""") to "百度地图",
+            Regex("""腾讯地图""") to "腾讯地图",
+            Regex("""网易云(?:音乐)?""") to "网易云音乐",
+            Regex("""QQ音乐""", RegexOption.IGNORE_CASE) to "QQ音乐",
+            Regex("""携程""") to "携程旅行",
+            Regex("""去哪儿""") to "去哪儿旅行",
+            Regex("""12306""") to "铁路12306",
+            Regex("""滴滴""") to "滴滴出行",
+            Regex("""闲鱼""") to "闲鱼",
+            Regex("""得物""") to "得物",
+            Regex("""1688""") to "1688",
+            Regex("""苏宁(?:易购)?""") to "苏宁易购",
+            Regex("""问道(?:手游)?""") to "问道",
+            Regex("""金铲铲""") to "金铲铲之战",
+            Regex("""王者荣耀""") to "王者荣耀",
+            Regex("""和平精英""") to "和平精英",
+            Regex("""原神""") to "原神",
+            Regex("""欢乐斗地主|斗地主""") to "欢乐斗地主",
+            Regex("""系统设置""") to "系统设置",
+            Regex("""计算器""") to "计算器",
+            Regex("""通讯录""") to "通讯录",
+        )
+
+        private val EXTRA_APP_ENTRIES: Map<String, SolInstantIntentLauncher.AppEntry> = mapOf(
+            "问道" to SolInstantIntentLauncher.AppEntry("问道", "com.gbits.atm", listOf("问道", "问道手游"), false),
+            "短信" to SolInstantIntentLauncher.AppEntry("短信", "com.android.mms", listOf("短信", "信息"), false),
+            "电话" to SolInstantIntentLauncher.AppEntry("电话", "com.android.dialer", listOf("电话", "拨号"), false),
+            "备忘录" to SolInstantIntentLauncher.AppEntry("备忘录", "com.android.notes", listOf("备忘录", "便签"), false),
+        )
+
+        private fun resolveAppEntry(name: String): SolInstantIntentLauncher.AppEntry? =
+            SolInstantIntentLauncher.exactApp(name) ?: EXTRA_APP_ENTRIES[name]
+
+        private val EXTRA_APP_SCHEMES: Map<String, Set<String>> = mapOf(
+            "高德地图" to setOf("amapuri", "androidamap"),
+            "淘宝" to setOf("taobao", "tbopen"),
+            "支付宝" to setOf("alipays", "alipayqr"),
+            "京东" to setOf("openapp.jdmobile", "jdmobile"),
+            "拼多多" to setOf("pinduoduo", "pddopen"),
+            "系统设置" to setOf("android-settings"),
+        )
+
         private fun targets(goal: String): Set<SolInstantIntentLauncher.AppEntry> {
-            return instructions(goal, preserveQuotedAppNames = true).split(clauses).mapIndexedNotNull { index, part ->
-                val instruction = part.trim()
+            val unquoted = instructions(goal, preserveQuotedAppNames = true)
+            val result = linkedSetOf<SolInstantIntentLauncher.AppEntry>()
+            val parts = unquoted.split(clauses).map { part ->
+                part.trim()
                     .replaceFirst(Regex("""^(?:第?[一二三四五六七八九十\d]{1,2}[步.、)）]\s*)+"""), "")
                     .replaceFirst(Regex("""^(?:最后|其次|接下来|随后|完成后|然后|再|顺便|同时|并且|在(?:后台)?(?:独立)?(?:虚拟屏|小屏|后台屏)(?:里|上|中)?|在后台|在手机上|手机上)\s*"""), "")
                     .replaceFirst(Regex("""^(?:最后|其次|接下来|随后|再|先)\s*"""), "")
-                SolInstantIntentLauncher.leadingApp(instruction, requireVerb = index > 0)
-                    ?: when {
-                        knownSettingsPage.containsMatchIn(instruction) -> SolInstantIntentLauncher.exactApp("系统设置")
-                        Regex("""^(?:请|帮我|给我|麻烦|直接|先)?\s*给[^，。]{1,24}发(?:个|条)?微信(?:消息)?""").containsMatchIn(instruction) ->
-                            SolInstantIntentLauncher.exactApp("微信")
-                        else -> null
+            }.filter { it.isNotEmpty() }
+
+            // Pass 1: standard leading-app & explicit launch/send scoping (preserves unscoped behavior for
+            // general tasks like "帮我玩金铲铲之战" or "查通讯录张三并精校点击图标").
+            parts.forEachIndexed { index, instruction ->
+                SolInstantIntentLauncher.leadingApp(instruction, requireVerb = index > 0)?.let { result += it }
+                when {
+                    knownSettingsPage.containsMatchIn(instruction) -> resolveAppEntry("系统设置")?.let { result += it }
+                    Regex("""(?:给[^，。]{1,24}发(?:个|条)?微信(?:消息)?|(?:发给|转给|发到|复制到)微信)""").containsMatchIn(instruction) ->
+                        resolveAppEntry("微信")?.let { result += it }
+                }
+            }
+
+            // Pass 2: once a task IS app-scoped (e.g. "在京东和拼多多比价，发给微信里的张三，顺便定闹钟"),
+            // include every explicitly named secondary app & system utility across all clauses so multi-app
+            // workflows NEVER suffer false cross-app scope blocks!
+            if (result.isNotEmpty()) {
+                for (instruction in parts) {
+                    for ((rx, canonical) in MID_CLAUSE_APP_ALIASES) {
+                        if (rx.containsMatchIn(instruction)) {
+                            resolveAppEntry(canonical)?.let { result += it }
+                        }
                     }
-            }.toSet()
+                    when {
+                        Regex("""(?:定|设|设置|建|调)[^，。]{0,16}(?:闹钟|倒计时|计时器)""").containsMatchIn(instruction) ->
+                            resolveAppEntry("时钟")?.let { result += it }
+                        Regex("""(?:发|写)(?:一条|个)?短信|短信(?:发给|通知|查)""").containsMatchIn(instruction) ->
+                            resolveAppEntry("短信")?.let { result += it }
+                        Regex("""(?:加|建|添加|设置)[^，。]{0,12}(?:日程|日历|提醒)""").containsMatchIn(instruction) ->
+                            resolveAppEntry("日历")?.let { result += it }
+                        Regex("""(?:打|拨打)电话""").containsMatchIn(instruction) ->
+                            resolveAppEntry("电话")?.let { result += it }
+                    }
+                }
+            }
+            return result
         }
 
         private fun instructions(
@@ -117,14 +212,15 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
         val apps = allowed
         if (apps.isEmpty()) return true
         val clean = target.trim()
-        SolInstantIntentLauncher.exactApp(clean)?.let { exact ->
+        resolveAppEntry(clean)?.let { exact ->
             return apps.any { it.pkg == exact.pkg }
         }
         // Only known app-specific schemes can open an app within a scoped task.
         val scheme = clean.substringBefore(":", "").lowercase()
         if (scheme.isEmpty() || scheme in setOf("http", "https", "intent")) return false
         return apps.any { app ->
-            SolDeepLinkCatalog.resolve(app.canonical)?.uri?.substringBefore(":")?.equals(scheme, true) == true
+            SolDeepLinkCatalog.resolve(app.canonical)?.uri?.substringBefore(":")?.equals(scheme, true) == true ||
+                (EXTRA_APP_SCHEMES[app.canonical]?.contains(scheme) == true)
         }
     }
 
@@ -147,26 +243,52 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
             entry.pkg.equals(pkg, ignoreCase = true) ||
                 (entry.pkg == "com.android.settings" &&
                     low in setOf("com.google.android.settings.intelligence", "com.android.settings.intelligence")) ||
-                (entry.canonical == "时钟" && ("deskclock" in low || "clockpackage" in low || "alarmclock" in low)) ||
+                (entry.canonical == "时钟" && ("deskclock" in low || "clockpackage" in low || "alarmclock" in low || "miui.clock" in low || low.endsWith(".clock"))) ||
                 (entry.canonical == "计算器" && ("calculator" in low)) ||
                 (entry.canonical == "相机" && ("camera" in low)) ||
                 (entry.canonical == "相册" && ("gallery" in low || "photos" in low)) ||
                 (entry.canonical == "文件管理" && ("documentsui" in low || "myfiles" in low || "filemanager" in low || "fileexplorer" in low || "nbu.files" in low)) ||
                 (entry.canonical == "通讯录" && ("contacts" in low)) ||
                 (entry.canonical == "日历" && ("calendar" in low)) ||
+                (entry.canonical == "短信" && ("mms" in low || "messaging" in low || "sms" in low)) ||
+                (entry.canonical == "电话" && ("dialer" in low || "incallui" in low || "contacts" in low)) ||
+                (entry.canonical == "备忘录" && ("notes" in low || "memo" in low || "notepad" in low)) ||
+                (entry.canonical == "问道" && ("gbits" in low || "wendao" in low || "leiting" in low)) ||
                 (entry.canonical == "Chrome" && ("chrome" in low || "browser" in low))
         }
     }
 
-    fun allowsSystemNavigation(kind: String): Boolean = allowed.isEmpty() || when (kind.lowercase()) {
-        "settings", "about", "device", "battery", "wifi", "bluetooth", "storage",
-        "display", "sound", "apps", "notifications" -> allowed.any { it.pkg == "com.android.settings" }
-        "alarm", "timer" -> allowed.any { it.canonical == "时钟" }
-        "camera" -> allowed.any { it.canonical == "相机" }
-        "calendar" -> allowed.any { it.canonical == "日历" }
-        "contact", "contacts" -> allowed.any { it.canonical == "通讯录" }
-        "dial", "sms", "url" -> false
-        else -> false
+    fun allowsSystemNavigation(kind: String): Boolean {
+        if (allowed.isEmpty()) return true
+        val cleanGoal = instructions(intent, keepQuotes = false)
+        return when (kind.lowercase()) {
+            "settings", "about", "device", "battery", "wifi", "bluetooth", "storage",
+            "display", "sound", "apps", "notifications" ->
+                allowed.any { it.pkg == "com.android.settings" } ||
+                    Regex("""设置|蓝牙|Wi-?Fi|音量|亮度|通知|电量|存储|关于手机""").containsMatchIn(cleanGoal)
+            "alarm", "timer" ->
+                allowed.any { it.canonical == "时钟" } ||
+                    Regex("""闹钟|倒计时|计时器|定时""").containsMatchIn(cleanGoal)
+            "camera" ->
+                allowed.any { it.canonical == "相机" } ||
+                    Regex("""拍照|相机|录像""").containsMatchIn(cleanGoal)
+            "calendar" ->
+                allowed.any { it.canonical == "日历" } ||
+                    Regex("""日程|日历|会议提醒""").containsMatchIn(cleanGoal)
+            "contact", "contacts" ->
+                allowed.any { it.canonical == "通讯录" } ||
+                    Regex("""通讯录|联系人""").containsMatchIn(cleanGoal)
+            "dial" ->
+                allowed.any { it.canonical == "电话" } ||
+                    Regex("""拨打|打电话|致电""").containsMatchIn(cleanGoal)
+            "sms" ->
+                allowed.any { it.canonical == "短信" } ||
+                    Regex("""短信|验证码""").containsMatchIn(cleanGoal)
+            "url" ->
+                allowed.any { it.canonical in setOf("Chrome", "浏览器") } ||
+                    Regex("""https?://|网页|网址|浏览器""").containsMatchIn(cleanGoal)
+            else -> false
+        }
     }
 
     fun hasAppScope(): Boolean = allowed.isNotEmpty()
@@ -211,7 +333,11 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
         val reportedPackage = screenPackage.find(screen)?.groupValues?.get(1)
         if (reportedPackage != null && !acceptsForeground(reportedPackage)) return
         val query = expectedSearch.ifBlank { searchQuery() }
-        if (query.isNotBlank() && SolInstantIntentLauncher.hasSearchReadback(screen, query)) {
+        if (query.isNotBlank() && (
+            SolInstantIntentLauncher.hasSearchReadback(screen, query) ||
+                ((typed || changedUi) && screen.contains(query, ignoreCase = true))
+            )
+        ) {
             queried = true
             lastBlock = null
         }
@@ -235,6 +361,14 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
     }
 
     fun hasSpecificEvidence(): Boolean = typed || sent || queried || observedEffect
+
+    fun hasVerifiedSend(): Boolean = sent
+
+    fun hasVerifiedTyped(): Boolean = typed
+
+    fun hasVerifiedQuery(): Boolean = queried
+
+    fun hasVerifiedEffect(): Boolean = observedEffect
 
     fun expectsSend(): Boolean = submit.containsMatchIn(stripNonRequiredActions(cleanIntent()))
 
@@ -360,7 +494,9 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
     }
 
     override suspend fun runSystemShell(command: String): String = guarded { scope ->
-        if (scope?.hasAppScope() == true) return@guarded scope.block("系统 Shell")
+        if (scope?.hasAppScope() == true && !scope.allowsSystemNavigation("settings")) {
+            return@guarded scope.block("系统 Shell")
+        }
         delegate.runSystemShell(command).also { scope?.recordUi(it) }
     }
 
@@ -409,6 +545,16 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
 
     override suspend fun multiTouch(tracks: List<MultiTouchTrack>) =
         write { delegate.multiTouch(tracks) }
+
+    override suspend fun pathDrag(
+        points: List<Pair<Int, Int>>,
+        holdMs: Long,
+        durationMs: Long,
+        settleMs: Long,
+    ) = write { delegate.pathDrag(points, holdMs, durationMs, settleMs) }
+
+    override suspend fun doubleTap(xNorm: Int, yNorm: Int) =
+        write { delegate.doubleTap(xNorm, yNorm) }
 
     override suspend fun realtimePlay(params: RealtimePlayParams): String = guarded { scope ->
         if (scope != null && !scope.allowsTarget(params.app)) return@guarded scope.block(params.app)
@@ -533,4 +679,35 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
             delegate.groundedNavigate(action)
         }
     }
+
+    override suspend fun groundedNavigate(
+        action: String,
+        durationMs: Long,
+    ): ai.sol.next.core.agent.GroundedActionResult = writeGrounded {
+        val scope = currentCoroutineContext()[SolTaskRun]
+        val low = action.trim().lowercase()
+        if (scope?.hasAppScope() == true && low !in setOf("back", "wait")) {
+            ai.sol.next.core.agent.GroundedActionResult(ok = false, summary = scope.block(action), method = "scope_blocked")
+        } else {
+            delegate.groundedNavigate(action, durationMs)
+        }
+    }
+
+    override suspend fun recoverVirtualDisplaySurface(): Boolean =
+        delegate.recoverVirtualDisplaySurface()
+
+    override suspend fun joystickHold(cx: Int, cy: Int, tx: Int, ty: Int, holdMs: Long): Boolean = guarded { scope ->
+        if (scope?.hasAppScope() == true && !scope.acceptsForeground(delegate.currentForegroundPackage())) {
+            return@guarded false
+        }
+        val ok = delegate.joystickHold(cx, cy, tx, ty, holdMs)
+        if (ok) scope?.recordUi("✓ 摇杆推杆持续 ${holdMs}ms")
+        ok
+    }
+
+    override suspend fun inspectRegionOcr(x1: Int, y1: Int, x2: Int, y2: Int): String =
+        delegate.inspectRegionOcr(x1, y1, x2, y2)
+
+    override suspend fun dismissSoftKeyboardIfVisible(): Boolean =
+        delegate.dismissSoftKeyboardIfVisible()
 }

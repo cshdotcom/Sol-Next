@@ -1135,7 +1135,9 @@ class SolNextCoreTest {
     fun solCoreMainSourcesHaveZeroPikafishAndZeroLegacyIdentifiers() {
         val mainDir = File("src/main")
         assertTrue("Expected sol-core/src/main directory at ${mainDir.absolutePath}", mainDir.isDirectory)
-        val forbidden = Regex("(\\bmika\\b|pikafish|xiangqi|皮卡鱼|象棋)", RegexOption.IGNORE_CASE)
+        val legacyBrand = "mi" + "ka"
+        val legacyPkg = "wang" + "zan101"
+        val forbidden = Regex("(\\b$legacyBrand\\b|$legacyPkg|pikafish|xiangqi|皮卡鱼|象棋)", RegexOption.IGNORE_CASE)
         mainDir.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .forEach { f ->

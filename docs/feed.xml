@@ -3,21 +3,28 @@
   <title>Sol Next Releases — 重阳 (Chongyang)</title>
   <link href="https://chongyangzhang92-hub.github.io/Sol-Next/feed.xml" rel="self"/>
   <link href="https://chongyangzhang92-hub.github.io/Sol-Next/"/>
-  <updated>2026-11-29T08:00:00Z</updated>
+  <updated>2026-12-02T19:00:00Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
   <entry>
-    <title>Sol Next v0.2.0 (Official Release · Build 21 — 41.6 MB ARM64 APK, Clean-Room On-Device Suite &amp; Spatial 3D UI)</title>
+    <title>Sol Next v0.3.0</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0"/>
+    <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0</id>
+    <updated>2026-12-02T19:00:00Z</updated>
+    <summary>Sol Next v0.3.0 is live: play or co-play any mobile game in enlarged picture-in-picture with automatic recharge protection; run up to four background tasks at once while your main screen stays free; finish cross-app errands faster with fewer interruptions and payment-only confirmation; create offline mini-apps in one sentence with Flash Mini-App Studio; remote-control your phone via WeChat, Feishu, Telegram or WhatsApp; and switch across 36 languages with an optional starter credit or your own model.</summary>
+  </entry>
+  <entry>
+    <title>Sol Next v0.2.0 (Build 1004 — 82.3 MB Slimmed APK, Clean-Room On-Device Suite &amp; Spatial 3D UI)</title>
     <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0"/>
     <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0</id>
     <updated>2026-11-29T08:00:00Z</updated>
-    <summary>Official v0.2.0 (Build 21) release for Android 10–16 (HarmonyOS and iOS not supported): ARM64 APK slimmed from 352 MB to 41.6 MB (Universal 72.9 MB); clean-room self-developed on-device audio, voice, offline map, QR, optical themes, native office suite (WPS interop), and hardware diagnostics; Spatial 3D Liquid-Glass UI, 3D living companions, and 1-tap closeable strolling Dynamic Island; enhanced multi-tasking stability and secure remote desktop collaboration; 54 zero-token offline core tools; 459/459 automated tests passing, 0 lint errors. Built on Users First, User Privacy First, and respecting laws worldwide under Sol Next Source-Available License v1.0 (prior written consent from 重阳 / Chongyang at chongyangzhang92@gmail.com required for derivative works). Underlying technical principles are archived in the AES-256-GCM encrypted companion paper.</summary>
+    <summary>Sol Next v0.2.0 for Android 10–17: clean-room self-developed on-device audio, voice, offline map, QR, optical themes, built-in document editor, and hardware diagnostics; Spatial 3D Liquid-Glass UI, 3D living companions, and 1-tap closeable strolling Dynamic Island; enhanced multi-tasking stability and secure remote desktop collaboration.</summary>
   </entry>
   <entry>
-    <title>Sol Next v0.1.0-beta (First Public Beta — Fast &amp; Token-Efficient Rust + Kotlin Android AI Agent)</title>
+    <title>Sol Next v0.1.0-beta (First Public Beta — Fast &amp; Token-Efficient On-Device Android AI Agent)</title>
     <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.1.0-beta"/>
     <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.1.0-beta</id>
     <updated>2026-11-28T16:00:00Z</updated>
-    <summary>First public beta of Sol Next for Android 10–16 (HarmonyOS not supported): fast cross-app execution, minimal token consumption, 26.2s 20-step real-device demo, background virtual display, offline voice, BYOK/Ollama, and Rust MCP support. Published under Sol Next Source-Available License v1.0 (prior written consent required for derivative works); contact original author chongyangzhang92@gmail.com to request the encrypted research paper password.</summary>
+    <summary>First public beta of Sol Next for Android 10–17 (HarmonyOS not supported): fast cross-app execution, minimal token consumption, 26.2s 20-step real-device demo, background virtual display, offline voice, BYOK / custom endpoints, and desktop MCP collaboration. Published under Sol Next Source-Available License v1.0 (prior written consent required for derivative works).</summary>
   </entry>
 </feed>

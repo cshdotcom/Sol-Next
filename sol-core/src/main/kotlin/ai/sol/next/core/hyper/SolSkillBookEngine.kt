@@ -88,14 +88,29 @@ class SolSkillBookEngine(
             .map { it.first }
     }
 
-    /** Formats compact progressive-disclosure skill + mainstream App full-lifecycle playbook block for Turn-0. */
-    fun formatMatchedPlaybookBlock(intent: String, currentPkg: String = "", maxChars: Int = 1_350): String {
+    /** Runtime self-learning per-app landmark memory (complements 460+ built-in pre-parsed apps). */
+    val learnedAppPlaybooks: SolLearnedAppPlaybookStore = SolLearnedAppPlaybookStore(
+        storageFile = backingFile?.parentFile?.let { java.io.File(it, "learned_app_playbooks.json") },
+    )
+
+    /** Formats compact progressive-disclosure skill + mainstream App full-lifecycle + adaptive RSI block for Turn-0. */
+    fun formatMatchedPlaybookBlock(intent: String, currentPkg: String = "", maxChars: Int = 1_850): String {
         val matched = matchSkillsForIntent(intent, topK = 2)
         val appBlock = SolAppPlaybookAtlas.formatPlaybookBlock(intent, currentPkg)
-        if (matched.isEmpty() && appBlock.isBlank()) return ""
+        val learnedBlock = if (currentPkg.isNotBlank()) learnedAppPlaybooks.formatLearnedTipsFor(currentPkg) else ""
+        val rsiBlock = ai.sol.next.core.rsi.SolUniversalRsiSkillAtlas.formatAdaptiveRsiBlock(intent, currentPkg, maxChars = 540)
+        if (matched.isEmpty() && appBlock.isBlank() && rsiBlock.isBlank() && learnedBlock.isBlank()) return ""
         return buildString {
+            if (rsiBlock.isNotBlank()) {
+                append(rsiBlock)
+                if (appBlock.isNotBlank() || learnedBlock.isNotBlank() || matched.isNotEmpty()) append("\n\n")
+            }
             if (appBlock.isNotBlank()) {
                 append(appBlock)
+                if (learnedBlock.isNotBlank() || matched.isNotEmpty()) append("\n\n")
+            }
+            if (learnedBlock.isNotBlank()) {
+                append(learnedBlock)
                 if (matched.isNotEmpty()) append("\n\n")
             }
             if (matched.isNotEmpty()) {

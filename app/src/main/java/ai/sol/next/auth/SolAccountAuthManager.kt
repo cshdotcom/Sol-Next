@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.auth
@@ -42,6 +39,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
 /**
@@ -184,7 +182,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = cleanDisplay,
-            successMessage = "✓ 注册并登录成功 · 已免费激活内置 DeepSeek V4.1 Flash",
+            successMessage = "✓ 注册并登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型",
         )
     }
 
@@ -209,7 +207,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = "",
-            successMessage = "✓ 登录成功 · 已免费激活内置 DeepSeek V4.1 Flash",
+            successMessage = "✓ 登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型",
         )
     }
 
@@ -219,8 +217,10 @@ class SolAccountAuthManager internal constructor(
         newPassword: String,
         confirmPassword: String,
     ): AuthActionResult = withContext(Dispatchers.IO) {
-        val current = _account.value ?: return@withContext AuthActionResult(false, "请先登录账号")
-        if (current.sessionToken.isBlank()) {
+        val current = synchronized(accountLock) { _account.value }
+            ?: return@withContext AuthActionResult(false, "请先登录账号")
+        val requestToken = current.sessionToken
+        if (requestToken.isBlank()) {
             return@withContext AuthActionResult(false, "当前登录状态已失效，请重新登录")
         }
         if (oldPassword.isEmpty()) {
@@ -242,7 +242,7 @@ class SolAccountAuthManager internal constructor(
         val (code, obj, netErr) = executeJsonCall(
             path = "/password",
             method = "POST",
-            bearerToken = current.sessionToken,
+            bearerToken = requestToken,
             body = body,
         )
         if (netErr != null || obj == null) {
@@ -253,20 +253,30 @@ class SolAccountAuthManager internal constructor(
             val msg = extractServerMessage(obj, code, default401 = "原密码不正确，请重新输入")
             return@withContext AuthActionResult(false, msg, statusCode = code)
         }
-        val newToken = obj.str("token").ifBlank { current.sessionToken }
-        val updated = current.copy(sessionToken = newToken)
-        persistAccount(updated)
-        AuthActionResult(true, "✓ 密码修改成功，已更新加密会话", updated, statusCode = code)
+        val newToken = obj.str("token").ifBlank { requestToken }
+        val committed = synchronized(accountLock) {
+            val latest = _account.value
+            if (latest == null || latest.sessionToken != requestToken) {
+                null
+            } else {
+                val updated = latest.copy(sessionToken = newToken)
+                persistAccountUnlocked(updated)
+                updated
+            }
+        } ?: return@withContext AuthActionResult(false, "登录状态已变更，请重新登录后再试", statusCode = code)
+        AuthActionResult(true, "✓ 密码修改成功，已更新加密会话", committed, statusCode = code)
     }
 
     /** Updates the signed-in user's profile display name (`1..24` chars) on cloud & local encrypted store. */
     suspend fun updateDisplayName(newName: String): AuthActionResult = withContext(Dispatchers.IO) {
-        val current = _account.value ?: return@withContext AuthActionResult(false, "请先登录账号")
+        val current = synchronized(accountLock) { _account.value }
+            ?: return@withContext AuthActionResult(false, "请先登录账号")
         val clean = newName.trim()
         if (clean.length !in 1..24) {
             return@withContext AuthActionResult(false, "昵称长度需在 1–24 个字符之间")
         }
-        if (current.sessionToken.isBlank()) {
+        val requestToken = current.sessionToken
+        if (requestToken.isBlank()) {
             return@withContext AuthActionResult(false, "当前会话已过期，请重新登录")
         }
         val body = buildJsonObject {
@@ -275,14 +285,18 @@ class SolAccountAuthManager internal constructor(
         val (code, obj, netErr) = executeJsonCall(
             path = "/profile",
             method = "POST",
-            bearerToken = current.sessionToken,
+            bearerToken = requestToken,
             body = body,
         )
         if (netErr != null || obj == null) {
             return@withContext AuthActionResult(false, "网络异常，暂时无法同步修改昵称", statusCode = code)
         }
         if (code == 401) {
-            clearLocalSession()
+            synchronized(accountLock) {
+                if (_account.value?.sessionToken == requestToken) {
+                    clearLocalSessionUnlocked()
+                }
+            }
             return@withContext AuthActionResult(false, "登录状态已过期，请重新登录", statusCode = 401)
         }
         if (code !in 200..299 || obj.bool("ok") == false) {
@@ -290,12 +304,20 @@ class SolAccountAuthManager internal constructor(
             return@withContext AuthActionResult(false, msg, statusCode = code)
         }
         val serverName = obj.str("display_name").ifBlank { clean }.take(24)
-        val updated = current.copy(
-            displayName = serverName,
-            avatarInitial = computeAvatarInitial(serverName, current.provider),
-        )
-        persistAccount(updated)
-        AuthActionResult(true, "✓ 昵称已更新为「$serverName」", updated, statusCode = code)
+        val committed = synchronized(accountLock) {
+            val latest = _account.value
+            if (latest == null || latest.sessionToken != requestToken) {
+                null
+            } else {
+                val updated = latest.copy(
+                    displayName = serverName,
+                    avatarInitial = computeAvatarInitial(serverName, latest.provider),
+                )
+                persistAccountUnlocked(updated)
+                updated
+            }
+        } ?: return@withContext AuthActionResult(false, "登录状态已变更，已忽略过期昵称更新", statusCode = code)
+        AuthActionResult(true, "✓ 昵称已更新为「$serverName」", committed, statusCode = code)
     }
 
     /**
@@ -303,13 +325,19 @@ class SolAccountAuthManager internal constructor(
      * then wipes local AES-256-GCM credentials and immediately re-locks the Startup Gate.
      */
     suspend fun deleteAccount(password: String = ""): AuthActionResult = withContext(Dispatchers.IO) {
-        val current = _account.value ?: return@withContext AuthActionResult(false, "当前未登录任何账号")
+        val current = synchronized(accountLock) { _account.value }
+            ?: return@withContext AuthActionResult(false, "当前未登录任何账号")
+        val requestToken = current.sessionToken
         val needsPassword = current.provider == AuthProvider.PHONE || current.provider == AuthProvider.EMAIL
         if (needsPassword && password.isEmpty()) {
             return@withContext AuthActionResult(false, "请输入当前登录密码以确认永久注销账号")
         }
-        if (current.sessionToken.isBlank()) {
-            clearLocalSession()
+        if (requestToken.isBlank()) {
+            synchronized(accountLock) {
+                if (_account.value?.sessionToken == requestToken) {
+                    clearLocalSessionUnlocked()
+                }
+            }
             return@withContext AuthActionResult(true, "账号本地数据已清除")
         }
         val body = buildJsonObject {
@@ -320,7 +348,7 @@ class SolAccountAuthManager internal constructor(
         val (code, obj, netErr) = executeJsonCall(
             path = "/account",
             method = "DELETE",
-            bearerToken = current.sessionToken,
+            bearerToken = requestToken,
             body = body,
         )
         if (netErr != null || obj == null) {
@@ -330,7 +358,11 @@ class SolAccountAuthManager internal constructor(
             val msg = extractServerMessage(obj, code, default401 = "密码校验未通过，无法注销账号")
             return@withContext AuthActionResult(false, msg, statusCode = code)
         }
-        clearLocalSession()
+        synchronized(accountLock) {
+            if (_account.value?.sessionToken == requestToken) {
+                clearLocalSessionUnlocked()
+            }
+        }
         AuthActionResult(true, "账号已永久注销，云端会话与本机加密凭证已全部清除", statusCode = code)
     }
 
@@ -340,24 +372,36 @@ class SolAccountAuthManager internal constructor(
      * - Preserves the encrypted local session when offline or on transient network/5xx errors.
      */
     suspend fun refreshSession(): Boolean = withContext(Dispatchers.IO) {
-        val current = _account.value ?: return@withContext false
-        if (current.sessionToken.isBlank()) {
-            clearLocalSession()
+        val current = synchronized(accountLock) { _account.value } ?: return@withContext false
+        val requestToken = current.sessionToken
+        if (requestToken.isBlank()) {
+            synchronized(accountLock) {
+                if (_account.value?.sessionToken == requestToken) {
+                    clearLocalSessionUnlocked()
+                }
+            }
             return@withContext false
         }
         val (code, obj, netErr) = executeJsonCall(
             path = "/me",
             method = "GET",
-            bearerToken = current.sessionToken,
+            bearerToken = requestToken,
             body = null,
         )
         if (code == 401) {
-            clearLocalSession()
-            return@withContext false
+            return@withContext synchronized(accountLock) {
+                if (_account.value?.sessionToken == requestToken) {
+                    clearLocalSessionUnlocked()
+                    false
+                } else {
+                    // A newer login occurred while `/me` was in flight: never sign out the new session!
+                    _account.value != null
+                }
+            }
         }
         if (netErr != null || obj == null || code !in 200..299) {
             // Offline or transient server maintenance: preserve local encrypted session!
-            return@withContext true
+            return@withContext synchronized(accountLock) { _account.value != null }
         }
         val updatedName = obj.str("display_name").ifBlank { current.displayName }.take(28)
         val updatedPlan = obj.str("plan").ifBlank { current.plan.ifBlank { PLAN_FREE_DEEPSEEK } }
@@ -369,20 +413,122 @@ class SolAccountAuthManager internal constructor(
             plan = updatedPlan,
             entitlements = updatedEntitlements,
         )
-        if (_account.value?.uid == current.uid) {
-            persistAccount(refreshed)
+        synchronized(accountLock) {
+            if (_account.value?.sessionToken == requestToken) {
+                persistAccountUnlocked(refreshed)
+            }
         }
         true
     }
 
-    /** Exchanges a native Android Google Account selection for a real cloud `/oauth` session token. */
+    private data class PendingOAuthRecord(
+        val stateHash: String,
+        val provider: String,
+        val expiresAtMs: Long,
+    )
+
+    private val oauthStateLock = Any()
+    private var pendingOAuthRecord: PendingOAuthRecord? = null
+    private val oauthRng = SecureRandom()
+
+    private fun sha256Hex(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun savePendingOAuthLocked(record: PendingOAuthRecord?) {
+        pendingOAuthRecord = record
+        if (record == null) {
+            prefs.edit().remove(K_PENDING_OAUTH_STATE).commit()
+            return
+        }
+        val payload = buildJsonObject {
+            put("state_hash", record.stateHash)
+            put("provider", record.provider)
+            put("expires_at_ms", record.expiresAtMs)
+        }.toString()
+        val stored = runCatching { cipher.encryptStringToBase64(payload) }.getOrDefault(payload)
+        // Use commit() synchronously so Android process death during browser OAuth never loses state!
+        prefs.edit().putString(K_PENDING_OAUTH_STATE, stored).commit()
+    }
+
+    private fun loadPendingOAuthLocked(): PendingOAuthRecord? {
+        pendingOAuthRecord?.let { return it }
+        val rawStored = prefs.getString(K_PENDING_OAUTH_STATE, "").orEmpty()
+        if (rawStored.isBlank()) return null
+        val plain = if (rawStored.startsWith("{")) {
+            rawStored
+        } else {
+            runCatching { cipher.decryptStringFromBase64(rawStored) }.getOrNull().orEmpty()
+        }
+        if (plain.isBlank()) return null
+        val parsed = runCatching {
+            val o = accountJson.parseToJsonElement(plain).jsonObject
+            val hash = o.str("state_hash")
+            val prov = o.str("provider")
+            val expAt = o.long("expires_at_ms") ?: 0L
+            if (hash.length == 64 && expAt > 0L) PendingOAuthRecord(hash, prov, expAt) else null
+        }.getOrNull()
+        pendingOAuthRecord = parsed
+        return parsed
+    }
+
+    internal fun issueOAuthState(provider: String = ""): String {
+        val raw = ByteArray(24).also { oauthRng.nextBytes(it) }
+        val state = raw.joinToString("") { "%02x".format(it) }
+        val record = PendingOAuthRecord(
+            stateHash = sha256Hex(state),
+            provider = provider.trim().lowercase(),
+            expiresAtMs = System.currentTimeMillis() + 10L * 60_000L,
+        )
+        synchronized(oauthStateLock) {
+            savePendingOAuthLocked(record)
+        }
+        return state
+    }
+
+    private fun consumeAndVerifyOAuthState(receivedState: String?, callbackProvider: String? = null): Boolean {
+        val clean = receivedState?.trim().orEmpty()
+        if (clean.length < 16) return false
+        val receivedHash = sha256Hex(clean)
+        val normCbProv = callbackProvider?.trim()?.lowercase().orEmpty()
+        return synchronized(oauthStateLock) {
+            val rec = loadPendingOAuthLocked()
+            if (rec == null || System.currentTimeMillis() > rec.expiresAtMs) {
+                savePendingOAuthLocked(null)
+                return false
+            }
+            if (rec.provider.isNotBlank() && normCbProv.isNotBlank() && !rec.provider.equals(normCbProv, ignoreCase = true)) {
+                return false
+            }
+            val matched = MessageDigest.isEqual(
+                rec.stateHash.toByteArray(Charsets.UTF_8),
+                receivedHash.toByteArray(Charsets.UTF_8),
+            )
+            if (matched) {
+                savePendingOAuthLocked(null)
+            }
+            matched
+        }
+    }
+
+    /** Exchanges a verified Google OAuth ID Token (never bare email!) for a real cloud `/oauth` session token. */
     suspend fun signInWithGoogleAccountRemote(
         email: String,
         displayName: String = "",
+        idToken: String = "",
     ): AuthActionResult = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
         if (!isValidEmail(cleanEmail)) {
             return@withContext AuthActionResult(false, "请选择有效的 Google 邮箱账号")
+        }
+        val cleanIdToken = idToken.trim()
+        if (cleanIdToken.isBlank() || cleanIdToken.length < 24) {
+            return@withContext AuthActionResult(
+                ok = false,
+                message = "Google 登录必须携带有效的身份验证令牌（ID Token），请使用 Google 网页授权登录或手机号/邮箱登录",
+                statusCode = 400,
+            )
         }
         val cleanName = displayName.trim().ifBlank { cleanEmail.substringBefore('@') }.take(24)
         val body = buildJsonObject {
@@ -390,6 +536,7 @@ class SolAccountAuthManager internal constructor(
             put("subject", cleanEmail)
             put("email", cleanEmail)
             put("display_name", cleanName)
+            put("id_token", cleanIdToken)
         }
         var attempt = executeJsonCall(path = "/oauth", method = "POST", bearerToken = null, body = body)
         if (attempt.third != null) {
@@ -421,7 +568,7 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
         )
         persistAccount(acct)
-        AuthActionResult(true, "✓ Google 账号登录成功 · 已免费激活内置 DeepSeek", acct, statusCode = code)
+        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型", acct, statusCode = code)
     }
 
     /**
@@ -462,7 +609,20 @@ class SolAccountAuthManager internal constructor(
             if (email.isNotBlank()) put("email", email)
         }
         val (code, obj, netErr) = executeJsonCall(path = "/oauth", method = "POST", bearerToken = null, body = body)
-        val cloudToken = if (netErr == null && obj != null && code in 200..299) obj.str("token") else ""
+        val cloudToken = if (netErr == null && obj != null && code in 200..299 && obj.bool("ok") != false) {
+            obj.str("token")
+        } else {
+            ""
+        }
+        if (cloudToken.isBlank()) {
+            val detail = obj?.let { extractServerMessage(it, code, default401 = "云端未签发会话令牌") }
+                ?: "无法连接 Sol 云端认证服务"
+            return@withContext AuthActionResult(
+                ok = false,
+                message = "GitHub 身份（@$login）已验证，但同步 Sol 云端会话失败：$detail",
+                statusCode = code,
+            )
+        }
         val acct = SolUserAccount(
             uid = obj?.str("uid")?.ifBlank { null } ?: stableUid("github", ghId),
             provider = AuthProvider.GITHUB,
@@ -593,13 +753,15 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = cleanDisplay,
-            successMessage = "✓ 验证码登录成功 · 已免费激活内置 DeepSeek V4.1 Flash",
+            successMessage = "✓ 验证码登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型",
         )
     }
 
-    /** Builds the real cloud OAuth 2.0 start URL for WeChat / QQ / Feishu / Google. */
-    fun buildSocialOAuthStartUrl(provider: AuthProvider): String =
-        "${authBaseUrl.trimEnd('/')}/oauth/${provider.code}/start"
+    /** Builds the real cloud OAuth 2.0 start URL for WeChat / QQ / Feishu / Google with anti-CSRF state. */
+    fun buildSocialOAuthStartUrl(provider: AuthProvider): String {
+        val state = issueOAuthState(provider.code)
+        return "${authBaseUrl.trimEnd('/')}/oauth/${provider.code}/start?state=${Uri.encode(state)}"
+    }
 
     /**
      * Initiates real cloud OAuth 2.0 sign-in for WeChat, QQ, Feishu, or Google Web.
@@ -674,19 +836,26 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
         )
         persistAccount(acct)
-        AuthActionResult(true, "✓ ${resolvedProv.label} 授权登录成功 · 已免费激活内置 DeepSeek", acct, statusCode = code)
+        AuthActionResult(true, "✓ ${resolvedProv.label} 授权登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型", acct, statusCode = code)
     }
 
     /** Handles `solnext://auth/session?...` & `solnext://auth/google?...` OAuth deep-link callbacks. */
     suspend fun handleOAuthCallbackUri(uri: Uri): AuthActionResult? {
+        if (!uri.scheme.equals("solnext", ignoreCase = true) || !uri.host.equals("auth", ignoreCase = true)) {
+            return null
+        }
+        val state = uri.getQueryParameter("state")
         val seg = uri.pathSegments.firstOrNull()?.lowercase().orEmpty()
         if (seg == "session") {
             val err = uri.getQueryParameter("error")?.trim().orEmpty()
             if (err.isNotEmpty()) {
                 return AuthActionResult(false, "授权已取消或未完成（${err.take(48)}）")
             }
-            val token = uri.getQueryParameter("token").orEmpty()
             val prov = uri.getQueryParameter("provider").orEmpty()
+            if (!consumeAndVerifyOAuthState(state, callbackProvider = prov)) {
+                return AuthActionResult(false, "安全校验失败：授权回调 state 缺失或已失效，请重新发起登录", statusCode = 403)
+            }
+            val token = uri.getQueryParameter("token").orEmpty()
             return completeCloudSessionToken(token, prov)
         }
         return handleOAuthCallbackParams(
@@ -695,8 +864,10 @@ class SolAccountAuthManager internal constructor(
             provider = uri.pathSegments.firstOrNull(),
             name = uri.getQueryParameter("name"),
             email = uri.getQueryParameter("email"),
-            openId = uri.getQueryParameter("openid").orEmpty().ifBlank { uri.getQueryParameter("code").orEmpty() },
+            openId = uri.getQueryParameter("code").orEmpty().ifBlank { uri.getQueryParameter("openid").orEmpty() },
             error = uri.getQueryParameter("error"),
+            state = state,
+            idToken = uri.getQueryParameter("id_token"),
         )
     }
 
@@ -708,6 +879,8 @@ class SolAccountAuthManager internal constructor(
         email: String?,
         openId: String?,
         error: String? = null,
+        state: String? = null,
+        idToken: String? = null,
     ): AuthActionResult? {
         if (!scheme.equals("solnext", ignoreCase = true) || !host.equals("auth", ignoreCase = true)) {
             return null
@@ -718,20 +891,68 @@ class SolAccountAuthManager internal constructor(
         if (cleanError.isNotEmpty()) {
             return AuthActionResult(false, "授权已取消或未完成（${cleanError.take(40)}）")
         }
+        if (!consumeAndVerifyOAuthState(state, callbackProvider = prov)) {
+            return AuthActionResult(false, "安全校验失败：授权回调 state 缺失或不匹配，请重新发起授权登录", statusCode = 403)
+        }
         val cleanName = name?.trim().orEmpty()
         val cleanEmail = email?.trim().orEmpty()
-        val cleanOpenId = openId?.trim().orEmpty()
+        val cleanCode = openId?.trim().orEmpty()
+        val cleanIdToken = idToken?.trim().orEmpty()
         return when (prov) {
             "google" -> {
-                val resolvedEmail = when {
-                    cleanEmail.isNotBlank() -> cleanEmail
-                    cleanOpenId.isNotBlank() -> "${cleanOpenId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)}@oauth.google.user"
-                    else -> return AuthActionResult(false, "Google 授权回调缺少账号凭证")
+                if (cleanIdToken.isNotBlank() && isValidEmail(cleanEmail)) {
+                    signInWithGoogleAccountRemote(cleanEmail, cleanName, idToken = cleanIdToken)
+                } else if (cleanCode.isNotBlank()) {
+                    // Exchange one-time OAuth code on the backend; NEVER fabricate `${code}@oauth.google.user`!
+                    exchangeGoogleAuthCodeRemote(cleanCode, state.orEmpty())
+                } else {
+                    AuthActionResult(false, "Google 授权回调缺少有效的授权码或 ID Token，请重试", statusCode = 400)
                 }
-                signInWithGoogleAccountRemote(resolvedEmail, cleanName)
             }
             else -> AuthActionResult(false, "不支持的授权回调类型，请使用手机号、邮箱或 Google 登录")
         }
+    }
+
+    private suspend fun exchangeGoogleAuthCodeRemote(
+        code: String,
+        state: String,
+    ): AuthActionResult = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("provider", "google")
+            put("code", code)
+            put("redirect_uri", "solnext://auth/google")
+            put("state", state)
+        }
+        val (httpCode, obj, netErr) = executeJsonCall(
+            path = "/oauth/google/exchange",
+            method = "POST",
+            bearerToken = null,
+            body = body,
+        )
+        if (netErr != null || obj == null || httpCode !in 200..299 || obj.bool("ok") == false) {
+            val detail = obj?.let { extractServerMessage(it, httpCode, default401 = "Google 授权码交换失败") }
+                ?: "无法连接云端完成 Google 授权码交换，请改用手机号/邮箱验证码登录"
+            return@withContext AuthActionResult(false, detail, statusCode = httpCode)
+        }
+        val token = obj.str("token")
+        if (token.isBlank()) {
+            return@withContext AuthActionResult(false, "Google 授权交换未返回有效会话令牌，请重试", statusCode = httpCode)
+        }
+        val email = obj.str("email")
+        val resolvedName = obj.str("display_name").ifBlank { email.substringBefore('@').ifBlank { "Google 用户" } }.take(28)
+        val acct = SolUserAccount(
+            uid = obj.str("uid").ifBlank { stableUid("google", email.ifBlank { token.take(16) }) },
+            provider = AuthProvider.GOOGLE,
+            displayName = resolvedName,
+            email = email,
+            avatarInitial = computeAvatarInitial(resolvedName, AuthProvider.GOOGLE),
+            loggedInAtMs = System.currentTimeMillis(),
+            sessionToken = token,
+            plan = obj.str("plan").ifBlank { PLAN_FREE_DEEPSEEK },
+            entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
+        )
+        persistAccount(acct)
+        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型", acct, statusCode = httpCode)
     }
 
     /**
@@ -775,13 +996,15 @@ class SolAccountAuthManager internal constructor(
         netErr == null && code in 200..299
     }
 
-    /** Builds standard Google OAuth Web Intent for devices without native Google Account Picker. */
+    /** Builds standard Google OAuth Web Intent with cryptographic anti-CSRF state. */
     fun buildGoogleWebLoginIntent(clientId: String): Intent {
         val url = if (clientId.isNotBlank()) {
+            val state = issueOAuthState(AuthProvider.GOOGLE.code)
             "https://accounts.google.com/o/oauth2/v2/auth" +
                 "?client_id=${Uri.encode(clientId)}" +
                 "&redirect_uri=${Uri.encode("solnext://auth/google")}" +
-                "&response_type=code&scope=openid%20email%20profile"
+                "&response_type=code&scope=openid%20email%20profile" +
+                "&state=${Uri.encode(state)}"
         } else {
             "https://accounts.google.com/"
         }
@@ -886,7 +1109,13 @@ class SolAccountAuthManager internal constructor(
                 val raw = resp.body?.string().orEmpty()
                 val parsed = runCatching { accountJson.parseToJsonElement(raw).jsonObject }.getOrNull()
                     ?: buildJsonObject {
-                        if (raw.isNotBlank()) put("message", raw.take(180))
+                        val trimmedRaw = raw.trim()
+                        val looksLikeHtml = trimmedRaw.startsWith("<") || trimmedRaw.contains("<html", ignoreCase = true)
+                        if (looksLikeHtml) {
+                            put("message", "云端账号服务暂时繁忙（HTTP ${resp.code}），请稍后重试")
+                        } else if (trimmedRaw.isNotBlank()) {
+                            put("message", trimmedRaw.take(180))
+                        }
                     }
                 Triple(resp.code, parsed, null)
             }
@@ -940,6 +1169,10 @@ class SolAccountAuthManager internal constructor(
     }
 
     private fun persistAccount(account: SolUserAccount) = synchronized(accountLock) {
+        persistAccountUnlocked(account)
+    }
+
+    private fun persistAccountUnlocked(account: SolUserAccount) {
         val json = buildJsonObject {
             put("uid", account.uid)
             put("provider", account.provider.code)
@@ -1002,17 +1235,42 @@ class SolAccountAuthManager internal constructor(
         private val accountJson = Json { ignoreUnknownKeys = true; isLenient = true }
         private const val PREFS_NAME = "sol_next_account_auth_v1"
         private const val K_ACCOUNT_ENC = "account_enc_v1"
+        private const val K_PENDING_OAUTH_STATE = "pending_oauth_state_v1"
         private const val CIPHER_ALIAS = "sol-next-account-auth-aes"
 
         val COUNTRY_CODES = listOf(
-            "+86" to "中国大陆",
-            "+852" to "中国香港",
-            "+853" to "中国澳门",
-            "+886" to "中国台湾",
-            "+1" to "美国/加拿大",
-            "+44" to "英国",
-            "+81" to "日本",
-            "+65" to "新加坡",
+            "+86" to "中国大陆 · China",
+            "+852" to "中国香港 · Hong Kong",
+            "+853" to "中国澳门 · Macao",
+            "+886" to "中国台湾 · Taiwan",
+            "+1" to "US / Canada",
+            "+44" to "UK · 英国",
+            "+81" to "日本 · Japan",
+            "+82" to "한국 · South Korea",
+            "+65" to "Singapore · 新加坡",
+            "+60" to "Malaysia · 马来西亚",
+            "+62" to "Indonesia · 印度尼西亚",
+            "+66" to "ไทย · Thailand",
+            "+84" to "Việt Nam · 越南",
+            "+63" to "Philippines · 菲律宾",
+            "+91" to "India · 印度",
+            "+61" to "Australia · 澳大利亚",
+            "+33" to "France · 法国",
+            "+49" to "Deutschland · 德国",
+            "+34" to "España · 西班牙",
+            "+39" to "Italia · 意大利",
+            "+31" to "Nederland · 荷兰",
+            "+48" to "Polska · 波兰",
+            "+46" to "Sverige · 瑞典",
+            "+55" to "Brasil · 巴西",
+            "+52" to "México · 墨西哥",
+            "+7" to "Россия · Russia",
+            "+380" to "Україна · Ukraine",
+            "+90" to "Türkiye · 土耳其",
+            "+966" to "السعودية · Saudi Arabia",
+            "+971" to "الإمارات · UAE",
+            "+27" to "South Africa · 南非",
+            "+254" to "Kenya · 肯尼亚",
         )
 
         private fun defaultAuthHttpClient(): OkHttpClient =

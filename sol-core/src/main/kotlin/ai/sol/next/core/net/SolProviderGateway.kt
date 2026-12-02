@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.net
@@ -14,9 +11,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.net.URI
 import java.net.URLDecoder
@@ -25,7 +21,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Clean-room Gateway & Provider Protocol Adapter for Sol Next (Source-Available License v1.0).
+ * Clean-room Apache-2.0 Gateway & Provider Protocol Adapter for Sol Next.
  *
  * Deeply supports **Sub2API**, **New API / One API**, OpenAI Chat Completions,
  * OpenAI Responses API (`/v1/responses`), Anthropic Messages API (`/v1/messages`),
@@ -293,7 +289,7 @@ object SolProviderGateway {
 
         // Format 1: JSON object snippet (`{"name":"...", "baseUrl":"...", "apiKey":"...", "model":"..."}`)
         if (raw.startsWith("{") && raw.endsWith("}")) {
-            val obj = runCatching { lenientJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+            val obj = runCatching { lenientJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
             return parseFromMap(
                 obj.entries.associate { (k, v) ->
                     k.lowercase(Locale.ROOT) to ((v as? JsonPrimitive)?.contentOrNull.orEmpty())
@@ -398,6 +394,9 @@ object SolProviderGateway {
     private fun decodeUrlParam(raw: String): String =
         runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
 
+    internal fun sanitizeHeaderValue(raw: String): String =
+        raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
+
     /**
      * Fetches the live model catalog from `GET {baseUrl}/models` (compatible with New API, Sub2API,
      * OpenAI, OpenRouter, DeepSeek, SiliconFlow, Anthropic, and Ollama).
@@ -410,24 +409,26 @@ object SolProviderGateway {
         val cleanBase = normalizeGatewayBaseUrl(baseUrl)
         if (cleanBase.isBlank()) return ModelsFetchResult(false, message = "请先填写 API Base URL")
         val endpoint = "${cleanBase.trimEnd('/')}/models"
-        val client = SolSharedHttp.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .build()
-        val reqBuilder = Request.Builder()
-            .url(endpoint)
-            .get()
-            .header("Accept", "application/json")
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isNotEmpty()) {
-            reqBuilder.header("Authorization", "Bearer $cleanKey")
-            if (normalizeProtocol(protocol) in setOf(PROTO_ANTHROPIC, PROTO_SUB2API, PROTO_AUTO)) {
-                reqBuilder.header("x-api-key", cleanKey)
-                reqBuilder.header("anthropic-version", "2023-06-01")
-            }
-        }
+        val httpUrl = endpoint.toHttpUrlOrNull()
+            ?: return ModelsFetchResult(false, message = "API Base URL 格式无效，请检查地址")
+        val cleanKey = sanitizeHeaderValue(apiKey)
         val t0 = System.nanoTime()
         return runCatching {
+            val client = SolSharedHttp.newBuilder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .build()
+            val reqBuilder = Request.Builder()
+                .url(httpUrl)
+                .get()
+                .header("Accept", "application/json")
+            if (cleanKey.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $cleanKey")
+                if (normalizeProtocol(protocol) in setOf(PROTO_ANTHROPIC, PROTO_SUB2API, PROTO_AUTO)) {
+                    reqBuilder.header("x-api-key", cleanKey)
+                    reqBuilder.header("anthropic-version", "2023-06-01")
+                }
+            }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 val body = resp.body?.string().orEmpty()
@@ -451,7 +452,7 @@ object SolProviderGateway {
                 }
             }
         }.getOrElse { err ->
-            val safe = SolMeshClient.sanitizeErrorText(err.message.orEmpty(), listOf(cleanKey))
+            val safe = SolMeshClient.sanitizeErrorText(err.message.orEmpty(), listOf(apiKey.trim(), cleanKey))
                 .ifBlank { err.javaClass.simpleName }
                 .take(80)
             ModelsFetchResult(false, message = "拉取模型列表异常：$safe")
@@ -503,7 +504,7 @@ object SolProviderGateway {
         apiKey: String,
     ): BalanceProbeResult {
         val cleanBase = normalizeGatewayBaseUrl(baseUrl)
-        val cleanKey = apiKey.trim()
+        val cleanKey = sanitizeHeaderValue(apiKey)
         if (cleanBase.isBlank() || cleanKey.isBlank()) return BalanceProbeResult(false)
         val client = SolSharedHttp.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -511,23 +512,25 @@ object SolProviderGateway {
             .build()
 
         // 1. OpenAI / New API / Sub2API compatible `/dashboard/billing/subscription`
-        val subUrl = "${cleanBase.trimEnd('/')}/dashboard/billing/subscription"
-        runCatching {
-            val req = Request.Builder()
-                .url(subUrl)
-                .get()
-                .header("Authorization", "Bearer $cleanKey")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val obj = lenientJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    val limitUsd = (obj["hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
-                        ?: (obj["system_hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
-                    if (limitUsd != null && limitUsd >= 0.0) {
-                        return BalanceProbeResult(
-                            available = true,
-                            summary = String.format(Locale.US, "总额度 \$%.2f", limitUsd),
-                        )
+        val subUrl = "${cleanBase.trimEnd('/')}/dashboard/billing/subscription".toHttpUrlOrNull()
+        if (subUrl != null) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(subUrl)
+                    .get()
+                    .header("Authorization", "Bearer $cleanKey")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val obj = lenientJson.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject ?: return@use
+                        val limitUsd = (obj["hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
+                            ?: (obj["system_hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
+                        if (limitUsd != null && limitUsd >= 0.0) {
+                            return BalanceProbeResult(
+                                available = true,
+                                summary = String.format(Locale.US, "总额度 \$%.2f", limitUsd),
+                            )
+                        }
                     }
                 }
             }
@@ -537,18 +540,19 @@ object SolProviderGateway {
         val origin = runCatching {
             val u = URI(cleanBase)
             val portPart = if (u.port > 0) ":${u.port}" else ""
-            "${u.scheme}://${u.host}$portPart"
+            if (u.scheme.isNullOrBlank() || u.host.isNullOrBlank()) "" else "${u.scheme}://${u.host}$portPart"
         }.getOrDefault("")
-        if (origin.isNotBlank()) {
+        val selfUrl = if (origin.isNotBlank()) "$origin/api/user/self".toHttpUrlOrNull() else null
+        if (selfUrl != null) {
             runCatching {
                 val req = Request.Builder()
-                    .url("$origin/api/user/self")
+                    .url(selfUrl)
                     .get()
                     .header("Authorization", "Bearer $cleanKey")
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val root = lenientJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                        val root = lenientJson.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject ?: return@use
                         val data = root["data"] as? JsonObject ?: root
                         val quota = (data["quota"] as? JsonPrimitive)?.longOrNull
                         if (quota != null && quota >= 0L) {

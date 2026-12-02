@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
@@ -16,6 +13,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -27,11 +25,14 @@ import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -58,29 +59,51 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
     private var shieldRoot: FrameLayout? = null
     private var shieldParams: WindowManager.LayoutParams? = null
     private var shieldHintView: TextView? = null
+    private var shieldStopBtnView: TextView? = null
+    private var handbackBannerView: TextView? = null
     private var observeJob: Job? = null
     private var unlockHoldRunnable: Runnable? = null
+    private var dismissHandbackRunnable: Runnable? = null
+    private var lastHandbackSeq: Long = 0L
+    @Volatile private var explicitTakeoverMode = false
+    @Volatile private var wasTakeoverActive = false
+    @Volatile private var currentTakeoverSeq: Long = 0L
+    @Volatile private var unlockedTakeoverSeq: Long = -1L
 
     @Volatile private var shieldVisible = false
     @Volatile private var unlockedTurnId: String? = null
     @Volatile private var activeTurnId: String? = null
     private val passThroughDepth = AtomicInteger(0)
+    private val captureHideDepth = AtomicInteger(0)
+    private val passThroughMutex = Mutex()
+    private val captureHideMutex = Mutex()
 
     fun attach() {
         activeInstance = this
         observeJob?.cancel()
         observeJob = scope.launch {
+            val confirmOrAskFlow = combine(
+                app.session.pendingConfirmation,
+                ai.sol.next.interaction.SolTaskInteractionHub.activePrompt,
+            ) { pendingConfirm, askPrompt ->
+                pendingConfirm != null || askPrompt != null
+            }
             val taskFlow = combine(
                 app.session.liveTurn,
                 app.session.virtualDisplayActive,
                 app.session.appInForeground,
-                app.session.pendingConfirmation,
-            ) { live, vdActive, inFg, pendingConfirm ->
+                confirmOrAskFlow,
+                app.screenTakeover.takeoverState,
+            ) { live, vdActive, inFg, hasConfirmOrAsk, takeover ->
                 TaskSurfaceState(
                     turnId = live?.takeIf { it.active && !it.conversational }?.id,
                     vdActive = vdActive,
                     inFg = inFg,
-                    hasConfirmation = pendingConfirm != null,
+                    hasConfirmation = hasConfirmOrAsk,
+                    takeoverActive = takeover.active,
+                    takeoverStep = takeover.stepLabel,
+                    handbackNotice = takeover.handbackNotice,
+                    handbackSeq = takeover.handbackSeq,
                 )
             }
             combine(
@@ -90,19 +113,48 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
             ) { surface, keepOn, touchGuard ->
                 GuardRenderState(surface, keepOn, touchGuard)
             }.collect { st ->
-                val running = st.surface.turnId != null
+                val running = st.surface.turnId != null || st.surface.takeoverActive
                 if (st.surface.turnId != activeTurnId) {
                     activeTurnId = st.surface.turnId
                     if (!running) unlockedTurnId = null
                 }
-                setKeepAwake(running && st.keepScreenOn)
-                val shouldLockTouch = running &&
-                    st.touchGuard &&
-                    !st.surface.vdActive &&
-                    !st.surface.inFg &&
-                    !st.surface.hasConfirmation &&
-                    unlockedTurnId != st.surface.turnId
+                // Track discrete takeover sessions so user long-press unlock persists until
+                // takeover stops and a brand-new takeover session starts.
+                if (st.surface.takeoverActive && !wasTakeoverActive) {
+                    currentTakeoverSeq++
+                    unlockedTakeoverSeq = -1L
+                } else if (!st.surface.takeoverActive && wasTakeoverActive) {
+                    unlockedTakeoverSeq = -1L
+                }
+                wasTakeoverActive = st.surface.takeoverActive
+
+                setKeepAwake(running && (st.keepScreenOn || st.surface.takeoverActive))
+                explicitTakeoverMode = st.surface.takeoverActive
+                val takeoverUnlocked = currentTakeoverSeq > 0L && unlockedTakeoverSeq == currentTakeoverSeq
+                val turnUnlocked = st.surface.turnId != null && unlockedTurnId == st.surface.turnId
+                val shouldLockTouch = when {
+                    st.surface.hasConfirmation -> false
+                    st.surface.takeoverActive -> !takeoverUnlocked
+                    else -> running &&
+                        st.touchGuard &&
+                        !st.surface.vdActive &&
+                        !st.surface.inFg &&
+                        !turnUnlocked
+                }
                 setTouchShield(shouldLockTouch)
+                if (shouldLockTouch) {
+                    shieldStopBtnView?.text = currentStopButtonLabel()
+                    if (st.surface.takeoverActive) {
+                        shieldHintView?.text = st.surface.takeoverStep.ifBlank { "AI 正在接管当前屏幕 · 完成后自动交还" }
+                    }
+                }
+                if (!st.surface.takeoverActive &&
+                    st.surface.handbackSeq > lastHandbackSeq &&
+                    st.surface.handbackNotice.isNotBlank()
+                ) {
+                    lastHandbackSeq = st.surface.handbackSeq
+                    showHandbackToastBanner(st.surface.handbackNotice)
+                }
             }
         }
     }
@@ -112,25 +164,115 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
         observeJob?.cancel()
         observeJob = null
         mainHandler.removeCallbacksAndMessages(null)
+        captureHideDepth.set(0)
+        passThroughDepth.set(0)
         setKeepAwake(false)
         setTouchShield(false)
+        dismissHandbackBanner()
         scope.cancel()
     }
 
-    /** Temporarily makes the touch shield pass-through while Sol dispatches its own AI gesture on Display 0. */
-    suspend fun <T> passThroughForGesture(block: suspend () -> T): T {
-        if (!shieldVisible) return block()
-        val depth = passThroughDepth.incrementAndGet()
-        if (depth == 1) {
-            withContext(Dispatchers.Main.immediate) { applyPassThroughFlag(true) }
-            delay(28L)
-        }
-        return try {
-            block()
+    /**
+     * Temporarily hides the anti-touch shield & handback banner while Display 0 is captured for
+     * screenshots / OCR / visual grounding so the bottom pill never obscures app buttons or pollutes OCR.
+     * Serializes `0 -> 1` and `1 -> 0` transitions with [captureHideMutex] (including settle delay) so a
+     * concurrent second caller never executes before the overlay is actually hidden.
+     */
+    suspend fun <T> hideTemporarilyForCapture(block: suspend () -> T): T {
+        if (!shieldVisible && handbackBannerView == null && captureHideDepth.get() == 0) return block()
+        var entered = false
+        try {
+            captureHideMutex.withLock {
+                val depth = captureHideDepth.incrementAndGet()
+                entered = true
+                if (depth == 1) {
+                    try {
+                        withContext(Dispatchers.Main.immediate) { applyCaptureVisibility(hidden = true) }
+                        delay(36L)
+                    } catch (t: Throwable) {
+                        entered = false
+                        if (captureHideDepth.decrementAndGet() <= 0) {
+                            captureHideDepth.set(0)
+                            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                applyCaptureVisibility(hidden = false)
+                            }
+                        }
+                        throw t
+                    }
+                }
+            }
+            return block()
         } finally {
-            if (passThroughDepth.decrementAndGet() <= 0) {
-                passThroughDepth.set(0)
-                withContext(Dispatchers.Main.immediate) { applyPassThroughFlag(false) }
+            if (entered) {
+                withContext(NonCancellable) {
+                    captureHideMutex.withLock {
+                        if (captureHideDepth.decrementAndGet() <= 0) {
+                            captureHideDepth.set(0)
+                            withContext(Dispatchers.Main.immediate) {
+                                applyCaptureVisibility(hidden = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyCaptureVisibility(hidden: Boolean) {
+        val targetVis = if (hidden) View.INVISIBLE else View.VISIBLE
+        shieldRoot?.let { v ->
+            if (v.isAttachedToWindow && v.visibility != targetVis) {
+                v.visibility = targetVis
+            }
+        }
+        handbackBannerView?.let { v ->
+            if (v.isAttachedToWindow && v.visibility != targetVis) {
+                v.visibility = targetVis
+            }
+        }
+    }
+
+    /**
+     * Temporarily makes the touch shield pass-through while Sol dispatches its own AI gesture on Display 0.
+     * Serializes `0 -> 1` and `1 -> 0` transitions with [passThroughMutex] (including settle delay) so a
+     * concurrent second caller never dispatches a gesture before InputFlinger applies `FLAG_NOT_TOUCHABLE`.
+     */
+    suspend fun <T> passThroughForGesture(block: suspend () -> T): T {
+        if (!shieldVisible && passThroughDepth.get() == 0) return block()
+        var entered = false
+        try {
+            passThroughMutex.withLock {
+                val depth = passThroughDepth.incrementAndGet()
+                entered = true
+                if (depth == 1) {
+                    try {
+                        withContext(Dispatchers.Main.immediate) { applyPassThroughFlag(true) }
+                        delay(28L)
+                    } catch (t: Throwable) {
+                        entered = false
+                        if (passThroughDepth.decrementAndGet() <= 0) {
+                            passThroughDepth.set(0)
+                            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                applyPassThroughFlag(false)
+                            }
+                        }
+                        throw t
+                    }
+                }
+            }
+            return block()
+        } finally {
+            if (entered) {
+                withContext(NonCancellable) {
+                    passThroughMutex.withLock {
+                        if (passThroughDepth.decrementAndGet() <= 0) {
+                            passThroughDepth.set(0)
+                            withContext(Dispatchers.Main.immediate) {
+                                applyPassThroughFlag(false)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -209,23 +351,31 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
             shieldRoot = null
             shieldParams = null
             shieldHintView = null
+            shieldStopBtnView = null
         }
     }
 
+    private fun currentStopButtonLabel(): String =
+        if (explicitTakeoverMode || app.screenTakeover.takeoverState.value.active) "立即接回控制权" else "停止任务"
+
     @SuppressLint("ClickableViewAccessibility")
     private fun buildShieldView(): FrameLayout {
-        val density = service.resources.displayMetrics.density
+        val dm = service.resources.displayMetrics
+        val density = dm.density
         fun dp(v: Int): Int = (v * density).toInt()
+        val maxPillWidthPx = (dm.widthPixels - dp(24)).coerceIn(dp(260), dp(380))
 
         val root = FrameLayout(service).apply {
+            visibility = if (captureHideDepth.get() > 0) View.INVISIBLE else View.VISIBLE
             background = GradientDrawable().apply {
-                setColor(0x0D2B5EC4)
-                setStroke(dp(3), 0xB83E78E0.toInt())
+                setColor(0x0DC83E6B)
+                setStroke(dp(3), 0xC8E05282.toInt())
                 cornerRadius = dp(24).toFloat()
             }
             setOnTouchListener { _, event ->
                 if (event.action == MotionEvent.ACTION_DOWN) {
-                    shieldHintView?.text = "长按「解锁」0.5 秒或点「停止」接管"
+                    val stopLabel = currentStopButtonLabel()
+                    shieldHintView?.text = "长按「长按解锁」0.5 秒或点「$stopLabel」"
                     mainHandler.removeCallbacks(resetHintRunnable)
                     mainHandler.postDelayed(resetHintRunnable, 1_800L)
                 }
@@ -233,44 +383,63 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
             }
         }
 
+        // Responsive 2-row porcelain glass pill: fits 320dp–360dp narrow screens without ever clipping buttons.
         val pill = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(9), dp(10), dp(9))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(12), dp(9), dp(12), dp(9))
             background = GradientDrawable().apply {
-                setColor(0xF5FFFFFF.toInt())
-                setStroke(dp(1), 0xFFBFD4F8.toInt())
-                cornerRadius = dp(26).toFloat()
+                setColor(0xF5FFFAFB.toInt())
+                setStroke(dp(1), 0xFFF4C5D6.toInt())
+                cornerRadius = dp(22).toFloat()
             }
             elevation = dp(10).toFloat()
         }
 
         val hint = TextView(service).apply {
-            text = "防误触保护中 · 长按解锁"
+            text = if (explicitTakeoverMode) {
+                app.screenTakeover.takeoverState.value.stepLabel.ifBlank { "AI 正在接管当前屏幕 · 完成后自动交还" }
+            } else {
+                "防误触保护中 · 长按解锁或停止任务"
+            }
             setTextColor(0xFF1C222D.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
         shieldHintView = hint
 
+        val actionRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val unlockBtn = TextView(service).apply {
             text = "长按解锁"
-            setTextColor(0xFF3E78E0.toInt())
+            setTextColor(0xFFC83E6B.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(11), dp(6), dp(11), dp(6))
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
-                setColor(0xFFE3EDFF.toInt())
-                cornerRadius = dp(18).toFloat()
+                setColor(0xFFFFE4ED.toInt())
+                cornerRadius = dp(16).toFloat()
             }
             setOnTouchListener { v, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         v.alpha = 0.72f
-                        hint.text = "保持按住即可解锁接管…"
+                        hint.text = "保持按住 0.5 秒以临时解锁防误触…"
                         unlockHoldRunnable?.let { mainHandler.removeCallbacks(it) }
                         val r = Runnable {
                             unlockedTurnId = activeTurnId
+                            if (explicitTakeoverMode || wasTakeoverActive) {
+                                unlockedTakeoverSeq = currentTakeoverSeq
+                            }
                             setTouchShield(false)
                         }
                         unlockHoldRunnable = r
@@ -281,7 +450,7 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
                         v.alpha = 1f
                         unlockHoldRunnable?.let { mainHandler.removeCallbacks(it) }
                         unlockHoldRunnable = null
-                        hint.text = "防误触保护中 · 长按解锁"
+                        resetHintRunnable.run()
                         true
                     }
                     else -> true
@@ -290,32 +459,57 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
         }
 
         val stopBtn = TextView(service).apply {
-            text = "停止"
+            text = currentStopButtonLabel()
             setTextColor(0xFFDC483E.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(11), dp(6), dp(11), dp(6))
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
                 setColor(0xFFFDE6E3.toInt())
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(16).toFloat()
             }
             setOnClickListener {
                 unlockedTurnId = activeTurnId
+                if (explicitTakeoverMode || wasTakeoverActive) {
+                    unlockedTakeoverSeq = currentTakeoverSeq
+                }
                 setTouchShield(false)
-                app.session.stopCurrent()
+                if (explicitTakeoverMode || app.screenTakeover.takeoverState.value.active) {
+                    app.screenTakeover.requestImmediateHandback()
+                } else {
+                    app.session.stopCurrent()
+                }
             }
         }
+        shieldStopBtnView = stopBtn
 
-        pill.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(10)
-        })
-        pill.addView(unlockBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(6)
-        })
-        pill.addView(stopBtn)
+        actionRow.addView(
+            unlockBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            },
+        )
+        actionRow.addView(
+            stopBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+
+        pill.addView(
+            hint,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(7)
+            },
+        )
+        pill.addView(
+            actionRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
 
         val pillLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
+            maxPillWidthPx,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
         ).apply {
@@ -325,8 +519,60 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
         return root
     }
 
+    /** Non-blocking, touch-through confirmation banner shown when AI automatically returns control to the user. */
+    private fun showHandbackToastBanner(message: String) {
+        dismissHandbackBanner()
+        val density = service.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val banner = TextView(service).apply {
+            text = message
+            visibility = if (captureHideDepth.get() > 0) View.INVISIBLE else View.VISIBLE
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                setColor(0xE810B981.toInt())
+                setStroke(dp(1), 0x80FFFFFF.toInt())
+                cornerRadius = dp(24).toFloat()
+            }
+            elevation = dp(10).toFloat()
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(68)
+        }
+        runCatching {
+            wm.addView(banner, lp)
+            handbackBannerView = banner
+            val r = Runnable { dismissHandbackBanner() }
+            dismissHandbackRunnable = r
+            mainHandler.postDelayed(r, 2_800L)
+        }
+    }
+
+    private fun dismissHandbackBanner() {
+        dismissHandbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        dismissHandbackRunnable = null
+        handbackBannerView?.let { v -> runCatching { wm.removeViewImmediate(v) } }
+        handbackBannerView = null
+    }
+
     private val resetHintRunnable = Runnable {
-        shieldHintView?.text = "防误触保护中 · 长按解锁"
+        shieldStopBtnView?.text = currentStopButtonLabel()
+        shieldHintView?.text = if (explicitTakeoverMode) {
+            app.screenTakeover.takeoverState.value.stepLabel.ifBlank { "AI 正在接管当前屏幕 · 完成后自动交还" }
+        } else {
+            "防误触保护中 · 长按解锁或停止任务"
+        }
     }
 
     private data class TaskSurfaceState(
@@ -334,6 +580,10 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
         val vdActive: Boolean,
         val inFg: Boolean,
         val hasConfirmation: Boolean,
+        val takeoverActive: Boolean = false,
+        val takeoverStep: String = "",
+        val handbackNotice: String = "",
+        val handbackSeq: Long = 0L,
     )
 
     private data class GuardRenderState(

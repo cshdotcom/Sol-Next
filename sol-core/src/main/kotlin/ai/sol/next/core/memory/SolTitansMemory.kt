@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.memory
@@ -63,6 +60,10 @@ class SolTitansMemory(
     )
 
     private val lock = Any()
+    private val ioLock = Any()
+    private var writeSeq = 0L
+    @Volatile
+    private var persistedSeq = 0L
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -116,54 +117,58 @@ class SolTitansMemory(
         category: String = "任务洞察",
         forcePin: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
-    ): MemoryEntry? = synchronized(lock) {
-        val scrubbedContent = SolPrivacyRedactor.redact(content.trim())
-        val cleanContent = MULTI_WS_REGEX.replace(scrubbedContent, " ").take(360)
-        if (cleanContent.length < 6) return null
-        val scrubbedTopic = SolPrivacyRedactor.redact(topic.trim())
-        val cleanTopic = scrubbedTopic.ifBlank { cleanContent.take(24) }.take(60)
-        val surprise = if (forcePin) 0.95f else computeSurprise(cleanContent, cleanTopic)
-        if (!forcePin && surprise < SURPRISE_THRESHOLD) return null
+    ): MemoryEntry? {
+        val result: Pair<MemoryEntry, Pair<Long, ByteArray>>? = synchronized(lock) {
+            val scrubbedContent = SolPrivacyRedactor.redact(content.trim())
+            val cleanContent = MULTI_WS_REGEX.replace(scrubbedContent, " ").take(360)
+            if (cleanContent.length < 6) return@synchronized null
+            val scrubbedTopic = SolPrivacyRedactor.redact(topic.trim())
+            val cleanTopic = scrubbedTopic.ifBlank { cleanContent.take(24) }.take(60)
+            val surprise = if (forcePin) 0.95f else computeSurprise(cleanContent, cleanTopic)
+            if (!forcePin && surprise < SURPRISE_THRESHOLD) return@synchronized null
 
-        // Check for resonant existing memory -> MIRAS momentum reinforcement instead of duplicate
-        val candBg = bigrams("$cleanTopic $cleanContent")
-        val existingIdx = entries.indexOfFirst { m ->
-            jaccard(candBg, bigrams("${m.topic} ${m.content}")) >= 0.72f
-        }
-        val saved = if (existingIdx >= 0) {
-            val prev = entries[existingIdx]
-            val updated = prev.copy(
-                topic = if (cleanTopic.length > prev.topic.length) cleanTopic else prev.topic,
-                content = if (cleanContent.length >= prev.content.length) cleanContent else prev.content,
-                surpriseScore = ((prev.surpriseScore * 0.65f) + (surprise * 0.35f)).coerceIn(0f, 1f),
-                momentum = (prev.momentum * 0.7f + 0.35f).coerceAtMost(1.0f),
-                accessCount = prev.accessCount + 1,
-                pinned = prev.pinned || forcePin,
-                lastAccessedAtMs = nowMs,
-            )
-            entries[existingIdx] = updated
-            updated
-        } else {
-            val created = MemoryEntry(
-                id = "tm_" + UUID.randomUUID().toString().replace("-", "").take(10),
-                topic = cleanTopic,
-                content = cleanContent,
-                category = category.trim().ifBlank { "任务洞察" }.take(16),
-                surpriseScore = surprise,
-                momentum = (0.45f + surprise * 0.4f).coerceIn(0f, 1f),
-                accessCount = 1,
-                pinned = forcePin,
-                createdAtMs = nowMs,
-                lastAccessedAtMs = nowMs,
-            )
-            entries.add(0, created)
-            created
-        }
+            // Check for resonant existing memory -> MIRAS momentum reinforcement instead of duplicate
+            val candBg = bigrams("$cleanTopic $cleanContent")
+            val existingIdx = entries.indexOfFirst { m ->
+                jaccard(candBg, bigrams("${m.topic} ${m.content}")) >= 0.72f
+            }
+            val saved = if (existingIdx >= 0) {
+                val prev = entries[existingIdx]
+                val updated = prev.copy(
+                    topic = if (cleanTopic.length > prev.topic.length) cleanTopic else prev.topic,
+                    content = if (cleanContent.length >= prev.content.length) cleanContent else prev.content,
+                    surpriseScore = ((prev.surpriseScore * 0.65f) + (surprise * 0.35f)).coerceIn(0f, 1f),
+                    momentum = (prev.momentum * 0.7f + 0.35f).coerceAtMost(1.0f),
+                    accessCount = prev.accessCount + 1,
+                    pinned = prev.pinned || forcePin,
+                    lastAccessedAtMs = nowMs,
+                )
+                entries[existingIdx] = updated
+                updated
+            } else {
+                val created = MemoryEntry(
+                    id = "tm_" + UUID.randomUUID().toString().replace("-", "").take(10),
+                    topic = cleanTopic,
+                    content = cleanContent,
+                    category = category.trim().ifBlank { "任务洞察" }.take(16),
+                    surpriseScore = surprise,
+                    momentum = (0.45f + surprise * 0.4f).coerceIn(0f, 1f),
+                    accessCount = 1,
+                    pinned = forcePin,
+                    createdAtMs = nowMs,
+                    lastAccessedAtMs = nowMs,
+                )
+                entries.add(0, created)
+                created
+            }
 
-        pruneWithDecayLocked(nowMs)
-        persistLocked()
-        publishLocked()
-        saved
+            pruneWithDecayLocked(nowMs)
+            publishLocked()
+            saved to snapshotLocked()
+        }
+        if (result == null) return null
+        writeSnapshotToDisk(result.second.first, result.second.second)
+        return result.first
     }
 
     /**
@@ -175,56 +180,61 @@ class SolTitansMemory(
         goal: String,
         topK: Int = 5,
         nowMs: Long = System.currentTimeMillis(),
-    ): List<MemoryEntry> = synchronized(lock) {
-        if (entries.isEmpty() || goal.isBlank()) return emptyList()
-        val k = topK.coerceIn(1, 12)
-        val queryBg = bigrams(goal)
-        val resonant = ArrayList<Pair<MemoryEntry, Float>>(entries.size)
-        val pinnedFallback = ArrayList<Pair<MemoryEntry, Float>>(4)
+    ): List<MemoryEntry> {
+        var pendingWrite: Pair<Long, ByteArray>? = null
+        val selectedList = synchronized(lock) {
+            if (entries.isEmpty() || goal.isBlank()) return@synchronized emptyList()
+            val k = topK.coerceIn(1, 12)
+            val queryBg = bigrams(goal)
+            val resonant = ArrayList<Pair<MemoryEntry, Float>>(entries.size)
+            val pinnedFallback = ArrayList<Pair<MemoryEntry, Float>>(4)
 
-        for (entry in entries) {
-            val memBg = bigrams("${entry.topic} ${entry.content} ${entry.category}")
-            val jacc = jaccard(queryBg, memBg)
-            val overlap = containment(queryBg, memBg)
-            val substringHit = if (entry.topic.length >= 2 && goal.contains(entry.topic, ignoreCase = true)) 0.35f else 0f
-            val resonance = (overlap * 0.65f + jacc * 0.35f + substringHit).coerceAtMost(1f)
-            val weight = effectiveWeight(entry, nowMs)
-            if (resonance >= 0.12f) {
-                val totalScore = resonance * 0.72f + weight * 0.28f + if (entry.pinned) 0.08f else 0f
-                resonant += entry to totalScore
-            } else if (entry.pinned) {
-                pinnedFallback += entry to (resonance * 0.6f + weight * 0.4f)
-            }
-        }
-        resonant.sortByDescending { it.second }
-        val selected = resonant.take(k).toMutableList()
-        if (selected.size < k && pinnedFallback.isNotEmpty()) {
-            // Keep at most 2 low-resonance pinned entries so unrelated pins never flood the prompt
-            val pinnedCap = minOf(k - selected.size, 2)
-            pinnedFallback.sortByDescending { it.second }
-            selected += pinnedFallback.take(pinnedCap)
-        }
-
-        if (selected.isNotEmpty()) {
-            val hitIds = selected.map { it.first.id }.toSet()
-            var changed = false
-            for (i in entries.indices) {
-                val e = entries[i]
-                if (e.id in hitIds) {
-                    entries[i] = e.copy(
-                        accessCount = e.accessCount + 1,
-                        momentum = (e.momentum * 0.85f + 0.18f).coerceAtMost(1.0f),
-                        lastAccessedAtMs = nowMs,
-                    )
-                    changed = true
+            for (entry in entries) {
+                val memBg = bigrams("${entry.topic} ${entry.content} ${entry.category}")
+                val jacc = jaccard(queryBg, memBg)
+                val overlap = containment(queryBg, memBg)
+                val substringHit = if (entry.topic.length >= 2 && goal.contains(entry.topic, ignoreCase = true)) 0.35f else 0f
+                val resonance = (overlap * 0.65f + jacc * 0.35f + substringHit).coerceAtMost(1f)
+                val weight = effectiveWeight(entry, nowMs)
+                if (resonance >= 0.12f) {
+                    val totalScore = resonance * 0.72f + weight * 0.28f + if (entry.pinned) 0.08f else 0f
+                    resonant += entry to totalScore
+                } else if (entry.pinned) {
+                    pinnedFallback += entry to (resonance * 0.6f + weight * 0.4f)
                 }
             }
-            if (changed) {
-                persistLocked()
-                publishLocked()
+            resonant.sortByDescending { it.second }
+            val selected = resonant.take(k).toMutableList()
+            if (selected.size < k && pinnedFallback.isNotEmpty()) {
+                // Keep at most 2 low-resonance pinned entries so unrelated pins never flood the prompt
+                val pinnedCap = minOf(k - selected.size, 2)
+                pinnedFallback.sortByDescending { it.second }
+                selected += pinnedFallback.take(pinnedCap)
             }
+
+            if (selected.isNotEmpty()) {
+                val hitIds = selected.map { it.first.id }.toSet()
+                var changed = false
+                for (i in entries.indices) {
+                    val e = entries[i]
+                    if (e.id in hitIds) {
+                        entries[i] = e.copy(
+                            accessCount = e.accessCount + 1,
+                            momentum = (e.momentum * 0.85f + 0.18f).coerceAtMost(1.0f),
+                            lastAccessedAtMs = nowMs,
+                        )
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    publishLocked()
+                    pendingWrite = snapshotLocked()
+                }
+            }
+            selected.map { it.first }
         }
-        selected.map { it.first }
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
+        return selectedList
     }
 
     /** Formats retrieved memories into a concise, length-bounded prompt block for `SolGroundedAgent`. */
@@ -242,33 +252,47 @@ class SolTitansMemory(
         return sb.toString().trim()
     }
 
-    fun togglePin(id: String): Boolean = synchronized(lock) {
-        val idx = entries.indexOfFirst { it.id == id }
-        if (idx < 0) return false
-        entries[idx] = entries[idx].copy(pinned = !entries[idx].pinned, lastAccessedAtMs = System.currentTimeMillis())
-        persistLocked()
-        publishLocked()
-        true
+    fun togglePin(id: String): Boolean {
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
+            val idx = entries.indexOfFirst { it.id == id }
+            if (idx < 0) return@synchronized null
+            entries[idx] = entries[idx].copy(pinned = !entries[idx].pinned, lastAccessedAtMs = System.currentTimeMillis())
+            publishLocked()
+            snapshotLocked()
+        }
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
+        return pendingWrite != null
     }
 
-    fun deleteById(id: String): Boolean = synchronized(lock) {
-        val removed = entries.removeAll { it.id == id }
-        if (removed) {
-            persistLocked()
-            publishLocked()
+    fun deleteById(id: String): Boolean {
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
+            val removed = entries.removeAll { it.id == id }
+            if (removed) {
+                publishLocked()
+                snapshotLocked()
+            } else {
+                null
+            }
         }
-        removed
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
+        return pendingWrite != null
     }
 
-    fun clearUnpinned(): Int = synchronized(lock) {
-        val before = entries.size
-        entries.removeAll { !it.pinned }
-        val removed = before - entries.size
-        if (removed > 0) {
-            persistLocked()
-            publishLocked()
+    fun clearUnpinned(): Int {
+        var removed = 0
+        val pendingWrite: Pair<Long, ByteArray>? = synchronized(lock) {
+            val before = entries.size
+            entries.removeAll { !it.pinned }
+            removed = before - entries.size
+            if (removed > 0) {
+                publishLocked()
+                snapshotLocked()
+            } else {
+                null
+            }
         }
-        removed
+        pendingWrite?.let { (seq, payload) -> writeSnapshotToDisk(seq, payload) }
+        return removed
     }
 
     fun effectiveWeight(entry: MemoryEntry, nowMs: Long = System.currentTimeMillis()): Float {
@@ -314,34 +338,43 @@ class SolTitansMemory(
         }
     }
 
-    private fun persistLocked() {
-        runCatching {
-            storeFile.parentFile?.mkdirs()
-            val payload = json.encodeToString(StoreBlob(entries = entries.toList())).toByteArray(Charsets.UTF_8)
-            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-            val bak = File(storeFile.parentFile, "${storeFile.name}.bak")
-            FileOutputStream(tmp).use { fos ->
-                fos.write(payload)
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            if (storeFile.isFile && storeFile.length() > 2L) {
-                runCatching {
-                    Files.copy(storeFile.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    private fun snapshotLocked(): Pair<Long, ByteArray> {
+        val seq = ++writeSeq
+        val payload = json.encodeToString(StoreBlob(entries = entries.toList())).toByteArray(Charsets.UTF_8)
+        return seq to payload
+    }
+
+    private fun writeSnapshotToDisk(seq: Long, payload: ByteArray) {
+        synchronized(ioLock) {
+            if (seq <= persistedSeq) return
+            runCatching {
+                storeFile.parentFile?.mkdirs()
+                val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
+                val bak = File(storeFile.parentFile, "${storeFile.name}.bak")
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(payload)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
                 }
-            }
-            val moved = runCatching {
-                Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                true
-            }.getOrElse {
-                runCatching {
-                    Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                if (storeFile.isFile && storeFile.length() > 2L) {
+                    runCatching {
+                        Files.copy(storeFile.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                }
+                val moved = runCatching {
+                    Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                     true
-                }.getOrDefault(false)
-            }
-            if (!moved && !tmp.renameTo(storeFile)) {
-                storeFile.writeBytes(payload)
-                tmp.delete()
+                }.getOrElse {
+                    runCatching {
+                        Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (!moved && !tmp.renameTo(storeFile)) {
+                    storeFile.writeBytes(payload)
+                    tmp.delete()
+                }
+                persistedSeq = seq
             }
         }
     }

@@ -63,7 +63,10 @@ class SolVoiceInteractionSession(private val ctx: Context) : VoiceInteractionSes
             when (action) {
                 SolDefaultAssistAction.LIVE_VOICE -> putExtra(SolCanvasActivity.EXTRA_OPEN_VOICE_LIVE, true)
                 SolDefaultAssistAction.STAR_PET -> putExtra(SolCanvasActivity.EXTRA_OPEN_STAR_PET, true)
-                SolDefaultAssistAction.SCREEN_RADAR -> putExtra(SolCanvasActivity.EXTRA_SCREEN_RADAR, true)
+                SolDefaultAssistAction.SCREEN_RADAR -> {
+                    putExtra(SolCanvasActivity.EXTRA_SCREEN_RADAR, true)
+                    putExtra(SolCanvasActivity.EXTRA_INTERNAL_NONCE, SolCanvasActivity.INTERNAL_PROCESS_NONCE)
+                }
                 SolDefaultAssistAction.CHAT_HOME -> putExtra(SolCanvasActivity.EXTRA_OPEN_TAB, SolCanvasActivity.TAB_CHAT)
             }
         }

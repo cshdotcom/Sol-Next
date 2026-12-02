@@ -1,9 +1,6 @@
 /*
  * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.6.0 Hi-Res 32-bit Float Audio Pipeline)
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.media
@@ -13,6 +10,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
@@ -23,7 +21,10 @@ import android.media.MediaFormat
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -183,9 +184,69 @@ class SolHiResAudioPipeline(context: Context) {
     @Volatile private var currentVolume: Float = 1.0f
     @Volatile private var currentSpeed: Float = 1.0f
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val focusLock = Any()
+    private var audioFocusRequest: AudioFocusRequest? = null
+    @Volatile private var hasAudioFocus: Boolean = false
+    @Volatile private var resumeOnFocusGain: Boolean = false
+    @Volatile private var duckFactor: Float = 1.0f
+    private val duckRampGen = AtomicLong(0L)
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeOnFocusGain = false
+                duckRampGen.incrementAndGet()
+                duckFactor = 1.0f
+                val s = activeSession
+                if (s != null && !s.stopped) {
+                    val wasPlaying = !s.paused
+                    pauseInternal(abandonFocus = true, clearResumeOnGain = true)
+                    if (wasPlaying) {
+                        s.onPlaybackStateChanged(false, "其他应用正在播放音频，已暂停")
+                    }
+                } else {
+                    abandonAudioFocus()
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasAudioFocus = false
+                val s = activeSession
+                if (s != null && !s.stopped && !s.paused) {
+                    resumeOnFocusGain = true
+                    // Keep focus listener registered so AUDIOFOCUS_GAIN restores playback when transient interruption ends
+                    pauseInternal(abandonFocus = false, clearResumeOnGain = false)
+                    s.onPlaybackStateChanged(false, "音频焦点暂时被占用，稍后自动恢复")
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                val s = activeSession
+                if (s != null && !s.stopped && !s.paused) {
+                    rampDuckFactor(DUCK_VOLUME_FACTOR)
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                rampDuckFactor(1.0f)
+                val s = activeSession
+                if (resumeOnFocusGain && s != null && !s.stopped && s.paused) {
+                    resumeOnFocusGain = false
+                    if (resumeInternal(requestFocus = false)) {
+                        s.onPlaybackStateChanged(true, "已自动恢复播放")
+                    }
+                }
+            }
+        }
+    }
+
+    private val lifecycleLock = Any()
     private val sessionLock = Any()
     private val sessionCounter = AtomicLong(0L)
     @Volatile private var activeSession: PlaybackSession? = null
+    @Volatile private var released: Boolean = false
 
     private var deviceCallback: AudioDeviceCallback? = null
 
@@ -224,55 +285,102 @@ class SolHiResAudioPipeline(context: Context) {
         onPosition: (positionMs: Long, durationMs: Long) -> Unit,
         onCompleted: () -> Unit,
         onFallbackNeeded: (reason: String) -> Unit,
+        onPlaybackStateChanged: (isPlaying: Boolean, statusHint: String?) -> Unit = { _, _ -> },
     ) {
         updateDspConfig(config)
         currentSpeed = speed.coerceIn(0.5f, 2.5f)
         currentVolume = volume.coerceIn(0f, 1f)
 
-        stopInternal(emitSilentTelemetry = false)
+        var rejectedReleased = false
+        var focusGranted = true
+        synchronized(lifecycleLock) {
+            if (released) {
+                rejectedReleased = true
+            } else {
+                stopInternalLocked(emitSilentTelemetry = false)
 
-        val sid = sessionCounter.incrementAndGet()
-        val session = PlaybackSession(
-            id = sid,
-            uriString = uriString,
-            startPositionMs = startPositionMs.coerceAtLeast(0L),
-            onSpecReady = onSpecReady,
-            onPosition = onPosition,
-            onCompleted = onCompleted,
-            onFallbackNeeded = onFallbackNeeded,
-        )
-        synchronized(sessionLock) {
-            activeSession = session
-        }
+                duckRampGen.incrementAndGet()
+                duckFactor = 1.0f
+                resumeOnFocusGain = false
+                focusGranted = requestAudioFocus()
 
-        val thread = Thread(
-            { runPlaybackSession(session) },
-            "SolHiResAudio-$sid",
-        ).apply {
-            isDaemon = true
-            priority = Thread.MAX_PRIORITY
+                val sid = sessionCounter.incrementAndGet()
+                val session = PlaybackSession(
+                    id = sid,
+                    uriString = uriString,
+                    startPositionMs = startPositionMs.coerceAtLeast(0L),
+                    onSpecReady = onSpecReady,
+                    onPosition = onPosition,
+                    onCompleted = onCompleted,
+                    onFallbackNeeded = onFallbackNeeded,
+                    onPlaybackStateChanged = onPlaybackStateChanged,
+                ).apply {
+                    if (!focusGranted) paused = true
+                }
+                synchronized(sessionLock) {
+                    activeSession = session
+                }
+
+                val thread = Thread(
+                    { runPlaybackSession(session) },
+                    "SolHiResAudio-$sid",
+                ).apply {
+                    isDaemon = true
+                    priority = Thread.MAX_PRIORITY
+                }
+                session.workerThread = thread
+                thread.start()
+            }
         }
-        session.workerThread = thread
-        thread.start()
+        if (rejectedReleased) {
+            onFallbackNeeded("音频管线已释放")
+            return
+        }
+        if (!focusGranted) {
+            onPlaybackStateChanged(false, "音频焦点被占用，已暂停")
+        }
     }
 
-    fun pause(): Long {
-        val session = activeSession ?: return 0L
+    fun pause(): Long = pauseInternal(abandonFocus = true, clearResumeOnGain = true)
+
+    private fun pauseInternal(abandonFocus: Boolean, clearResumeOnGain: Boolean): Long {
+        if (clearResumeOnGain) {
+            resumeOnFocusGain = false
+        }
+        val session = activeSession
+        if (session == null) {
+            if (abandonFocus) abandonAudioFocus()
+            return 0L
+        }
         session.paused = true
         runCatching { session.audioTrack?.pause() }
+        synchronized(session.pauseMonitor) {
+            session.pauseMonitor.notifyAll()
+        }
         emitIdleTelemetry()
+        if (abandonFocus) {
+            abandonAudioFocus()
+        }
         return session.currentPositionMs.get()
     }
 
-    fun resume(): Boolean {
+    fun resume(): Boolean = resumeInternal(requestFocus = true)
+
+    private fun resumeInternal(requestFocus: Boolean): Boolean {
         val session = activeSession ?: return false
         if (session.stopped) return false
+        if (requestFocus) {
+            resumeOnFocusGain = false
+            duckRampGen.incrementAndGet()
+            duckFactor = 1.0f
+            if (!requestAudioFocus()) return false
+        }
         session.paused = false
         val track = session.audioTrack
         if (track != null) {
             runCatching {
                 applyTrackSpeed(track, currentSpeed, shouldBePlaying = true)
-                track.setVolume(currentVolume)
+                track.setVolume(effectiveVolume())
                 track.play()
             }
         }
@@ -306,7 +414,7 @@ class SolHiResAudioPipeline(context: Context) {
         val clamped = volume.coerceIn(0f, 1f)
         currentVolume = clamped
         val session = activeSession ?: return
-        runCatching { session.audioTrack?.setVolume(clamped) }
+        runCatching { session.audioTrack?.setVolume(effectiveVolume()) }
     }
 
     fun stop() {
@@ -314,15 +422,25 @@ class SolHiResAudioPipeline(context: Context) {
     }
 
     fun release() {
-        stopInternal(emitSilentTelemetry = true)
-        val cb = deviceCallback
-        deviceCallback = null
-        if (cb != null) {
-            runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
+        synchronized(lifecycleLock) {
+            released = true
+            stopInternalLocked(emitSilentTelemetry = true)
+            mainHandler.removeCallbacksAndMessages(null)
+            val cb = deviceCallback
+            deviceCallback = null
+            if (cb != null) {
+                runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
+            }
         }
     }
 
     private fun stopInternal(emitSilentTelemetry: Boolean) {
+        synchronized(lifecycleLock) {
+            stopInternalLocked(emitSilentTelemetry)
+        }
+    }
+
+    private fun stopInternalLocked(emitSilentTelemetry: Boolean) {
         val prev = synchronized(sessionLock) {
             val cur = activeSession
             activeSession = null
@@ -349,8 +467,91 @@ class SolHiResAudioPipeline(context: Context) {
                 }
             }
         }
+        abandonAudioFocus()
         if (emitSilentTelemetry) {
             emitIdleTelemetry()
+        }
+    }
+
+    private fun effectiveVolume(): Float = (currentVolume * duckFactor).coerceIn(0f, 1f)
+
+    private fun rampDuckFactor(target: Float) {
+        val gen = duckRampGen.incrementAndGet()
+        val start = duckFactor
+        val clampedTarget = target.coerceIn(0f, 1f)
+        if (abs(start - clampedTarget) < 0.01f) {
+            duckFactor = clampedTarget
+            activeSession?.audioTrack?.let { tr -> runCatching { tr.setVolume(effectiveVolume()) } }
+            return
+        }
+        val steps = 6
+        val stepDelayMs = 20L
+        fun step(i: Int) {
+            if (duckRampGen.get() != gen) return
+            val t = i.toFloat() / steps.toFloat()
+            duckFactor = start + (clampedTarget - start) * t
+            activeSession?.audioTrack?.let { tr -> runCatching { tr.setVolume(effectiveVolume()) } }
+            if (i < steps) {
+                mainHandler.postDelayed({ step(i + 1) }, stepDelayMs)
+            }
+        }
+        mainHandler.post { step(1) }
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val am = audioManager ?: run {
+            hasAudioFocus = true
+            return true
+        }
+        synchronized(focusLock) {
+            if (hasAudioFocus) return true
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(buildMusicAudioAttributes())
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build()
+                val rc = runCatching { am.requestAudioFocus(req) }
+                    .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+                if (rc == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    audioFocusRequest = req
+                }
+                rc
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    am.requestAudioFocus(
+                        audioFocusChangeListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN,
+                    )
+                }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            }
+            hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+            return hasAudioFocus
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        duckRampGen.incrementAndGet()
+        duckFactor = 1.0f
+        resumeOnFocusGain = false
+        val am = audioManager ?: return
+        synchronized(focusLock) {
+            val req = audioFocusRequest
+            audioFocusRequest = null
+            val hadFocus = hasAudioFocus || req != null
+            hasAudioFocus = false
+            if (!hadFocus) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (req != null) {
+                    runCatching { am.abandonAudioFocusRequest(req) }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { am.abandonAudioFocus(audioFocusChangeListener) }
+            }
         }
     }
 
@@ -552,6 +753,25 @@ class SolHiResAudioPipeline(context: Context) {
         var trackEncoding = AudioFormat.ENCODING_PCM_FLOAT
         var trackSampleRate = 48_000
         var producedAnyAudio = false
+        var totalWrittenFrames = 0L
+        var lastRawHead = 0L
+        var unwrappedHead = 0L
+        var drainedNaturally = false
+
+        fun resetHeadTracking() {
+            totalWrittenFrames = 0L
+            lastRawHead = 0L
+            unwrappedHead = 0L
+        }
+
+        fun readHeadFrames(track: AudioTrack): Long {
+            val raw = runCatching { track.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }.getOrDefault(lastRawHead)
+            if (raw < lastRawHead && (lastRawHead - raw) > 0x8000_0000L) {
+                unwrappedHead += (1L shl 32)
+            }
+            lastRawHead = raw
+            return unwrappedHead + raw
+        }
 
         try {
             extractor = MediaExtractor()
@@ -688,12 +908,13 @@ class SolHiResAudioPipeline(context: Context) {
                 trackSampleRate = safeRate
                 session.sampleRateHz = safeRate
                 session.audioTrack = audioTrack
+                resetHeadTracking()
 
                 dspHandle = SolNativeKernel.createAudioDsp(safeRate)
                 applyDspConfigLocked(dspHandle, latestConfig)
 
                 runCatching {
-                    audioTrack?.setVolume(currentVolume)
+                    audioTrack?.setVolume(effectiveVolume())
                     applyTrackSpeed(audioTrack!!, currentSpeed, shouldBePlaying = !session.paused)
                     if (!session.paused) {
                         audioTrack?.play()
@@ -703,6 +924,36 @@ class SolHiResAudioPipeline(context: Context) {
                 publishSpec(safeRate, dacResult)
             }
 
+            fun rebuildAudioTrack(safeRate: Int): Boolean {
+                audioTrack?.let { old ->
+                    runCatching { old.pause() }
+                    runCatching { old.flush() }
+                    runCatching { old.release() }
+                }
+                audioTrack = null
+                session.audioTrack = null
+
+                val dacResult = refreshOutputRoute(safeRate, negotiateBitPerfect = true)
+                lastDacResult = dacResult
+                val buildOut = createHiResAudioTrack(safeRate, dacResult) ?: return false
+                audioTrack = buildOut.first
+                trackEncoding = buildOut.second
+                trackSampleRate = safeRate
+                session.sampleRateHz = safeRate
+                session.audioTrack = audioTrack
+                resetHeadTracking()
+
+                runCatching {
+                    audioTrack?.setVolume(effectiveVolume())
+                    applyTrackSpeed(audioTrack!!, currentSpeed, shouldBePlaying = !session.paused)
+                    if (!session.paused) {
+                        audioTrack?.play()
+                    }
+                }
+                publishSpec(safeRate, dacResult)
+                return true
+            }
+
             // Initialize output eagerly using container format; re-configures automatically if codec reports a different rate
             openOrReconfigureOutput(sampleRate, pcmEncoding)
 
@@ -710,6 +961,8 @@ class SolHiResAudioPipeline(context: Context) {
             var inputEos = false
             var outputEos = false
             var appliedConfigVer = configVersion.get()
+            var consecutiveWriteErrors = 0
+            var trackRebuildCount = 0
 
             var stereoScratch = FloatArray(MAX_SLICE_FRAMES * 2)
             var packedByteScratch = ByteArray(MAX_SLICE_FRAMES * 2 * 4)
@@ -721,7 +974,7 @@ class SolHiResAudioPipeline(context: Context) {
             var smoothPeakL = 0f
             var smoothPeakR = 0f
 
-            while (!session.stopped && !outputEos) {
+            while (!session.stopped) {
                 // Handle seek requests cleanly even while paused
                 val seekReqUs = session.pendingSeekUs.getAndSet(-1L)
                 if (seekReqUs >= 0L) {
@@ -731,9 +984,10 @@ class SolHiResAudioPipeline(context: Context) {
                         audioTrack?.let { tr ->
                             tr.pause()
                             tr.flush()
+                            resetHeadTracking()
                             if (!session.paused) {
                                 applyTrackSpeed(tr, currentSpeed, shouldBePlaying = true)
-                                tr.setVolume(currentVolume)
+                                tr.setVolume(effectiveVolume())
                                 tr.play()
                             }
                         }
@@ -884,19 +1138,81 @@ class SolHiResAudioPipeline(context: Context) {
                                             )
                                         }
 
-                                        // Write processed 32-bit float (or Bit-Perfect 24/32-bit) PCM to AudioTrack
-                                        val track = audioTrack
-                                        if (track != null && !session.stopped) {
-                                            writeProcessedToAudioTrack(
+                                        // Write processed 32-bit float (or Bit-Perfect 24/32-bit) PCM to AudioTrack.
+                                        // Advance frameOffset strictly by actual frames written (retaining unwritten PCM on short writes),
+                                        // wait cooperatively if paused, and rebuild or fail cleanly on ERROR_DEAD_OBJECT / persistent errors.
+                                        var sliceWritten = 0
+                                        var zeroWriteRetries = 0
+                                        while (sliceWritten < framesThisSlice && !session.stopped) {
+                                            if (session.pendingSeekUs.get() >= 0L) break
+                                            if (session.paused) {
+                                                synchronized(session.pauseMonitor) {
+                                                    if (session.paused && !session.stopped && session.pendingSeekUs.get() < 0L) {
+                                                        runCatching { session.pauseMonitor.wait(40L) }
+                                                    }
+                                                }
+                                                continue
+                                            }
+                                            val track = audioTrack ?: throw IllegalStateException("AudioTrack 不可用")
+                                            val remaining = framesThisSlice - sliceWritten
+                                            val writeRes = writeProcessedToAudioTrack(
                                                 track = track,
                                                 encoding = trackEncoding,
                                                 pcmStereoFloat = stereoScratch,
-                                                frames = framesThisSlice,
+                                                frames = remaining,
                                                 byteScratch = packedByteScratch,
+                                                startFrame = sliceWritten,
                                             )
+                                            if (writeRes > 0) {
+                                                val actual = min(writeRes, remaining)
+                                                sliceWritten += actual
+                                                totalWrittenFrames += actual.toLong()
+                                                frameOffset += actual
+                                                consecutiveWriteErrors = 0
+                                                zeroWriteRetries = 0
+                                            } else if (writeRes == 0) {
+                                                if (session.paused || session.stopped || session.pendingSeekUs.get() >= 0L) {
+                                                    continue
+                                                }
+                                                zeroWriteRetries++
+                                                if (zeroWriteRetries >= MAX_ZERO_WRITE_RETRIES) {
+                                                    if (trackRebuildCount < MAX_TRACK_REBUILDS &&
+                                                        rebuildAudioTrack(trackSampleRate)
+                                                    ) {
+                                                        trackRebuildCount++
+                                                        zeroWriteRetries = 0
+                                                        continue
+                                                    }
+                                                    throw IllegalStateException("AudioTrack 写入持续无进展")
+                                                }
+                                                synchronized(session.pauseMonitor) {
+                                                    if (!session.stopped && !session.paused && session.pendingSeekUs.get() < 0L) {
+                                                        runCatching { session.pauseMonitor.wait(12L) }
+                                                    }
+                                                }
+                                            } else {
+                                                // Raw negative error code (e.g. ERROR_DEAD_OBJECT / ERROR_INVALID_OPERATION)
+                                                consecutiveWriteErrors++
+                                                val deadObject = writeRes == AudioTrack.ERROR_DEAD_OBJECT
+                                                if (deadObject || consecutiveWriteErrors >= MAX_WRITE_ERRORS) {
+                                                    if (trackRebuildCount < MAX_TRACK_REBUILDS &&
+                                                        !session.stopped &&
+                                                        rebuildAudioTrack(trackSampleRate)
+                                                    ) {
+                                                        trackRebuildCount++
+                                                        consecutiveWriteErrors = 0
+                                                        zeroWriteRetries = 0
+                                                        continue
+                                                    }
+                                                    throw IllegalStateException("AudioTrack 写入失败 ($writeRes)")
+                                                }
+                                                synchronized(session.pauseMonitor) {
+                                                    if (!session.stopped && !session.paused && session.pendingSeekUs.get() < 0L) {
+                                                        runCatching { session.pauseMonitor.wait(20L) }
+                                                    }
+                                                }
+                                            }
                                         }
-
-                                        frameOffset += framesThisSlice
                                     }
                                 }
 
@@ -920,11 +1236,96 @@ class SolHiResAudioPipeline(context: Context) {
                         }
                     }
                 }
-            }
 
-            if (outputEos && !session.stopped) {
-                emitIdleTelemetry()
-                session.onCompleted()
+                if (outputEos && !session.stopped) {
+                    var eosSeekInterrupted = false
+                    // Cooperatively pause if paused or audio focus lost; wake immediately on backward seek!
+                    while ((session.paused || !hasAudioFocus) && !session.stopped && session.pendingSeekUs.get() < 0L) {
+                        synchronized(session.pauseMonitor) {
+                            if ((session.paused || !hasAudioFocus) && !session.stopped && session.pendingSeekUs.get() < 0L) {
+                                runCatching { session.pauseMonitor.wait(40L) }
+                            }
+                        }
+                    }
+                    if (session.stopped) break
+                    if (session.pendingSeekUs.get() >= 0L) {
+                        outputEos = false
+                        continue
+                    }
+
+                    // Drain remaining frames while actively playing; pause/focus-loss pauses drain without advancing,
+                    // and any backward seek aborts drain and returns straight to the outer seek+decode loop!
+                    val drainTrack = audioTrack
+                    if (!session.stopped && drainTrack != null && totalWrittenFrames > 0L) {
+                        val headBefore = readHeadFrames(drainTrack)
+                        if (headBefore < totalWrittenFrames) {
+                            val remainingFrames = (totalWrittenFrames - headBefore).coerceAtLeast(0L)
+                            val speed = currentSpeed.coerceIn(0.5f, 2.5f).toDouble()
+                            val remainingMs = ((remainingFrames * 1000.0) / (trackSampleRate.coerceAtLeast(8_000) * speed))
+                                .toLong()
+                                .coerceAtLeast(0L)
+                            val drainBudgetMs = (remainingMs + 300L).coerceAtMost(10_000L)
+                            var activeElapsedMs = 0L
+                            var lastCheckMs = SystemClock.elapsedRealtime()
+                            var stopSignaled = false
+
+                            while (!session.stopped) {
+                                if (session.pendingSeekUs.get() >= 0L) {
+                                    eosSeekInterrupted = true
+                                    break
+                                }
+                                if (session.paused || !hasAudioFocus) {
+                                    if (stopSignaled) {
+                                        runCatching { drainTrack.pause() }
+                                    }
+                                    synchronized(session.pauseMonitor) {
+                                        if ((session.paused || !hasAudioFocus) &&
+                                            !session.stopped &&
+                                            session.pendingSeekUs.get() < 0L
+                                        ) {
+                                            runCatching { session.pauseMonitor.wait(40L) }
+                                        }
+                                    }
+                                    lastCheckMs = SystemClock.elapsedRealtime()
+                                    continue
+                                }
+                                val head = readHeadFrames(drainTrack)
+                                if (head >= totalWrittenFrames) break
+                                if (!stopSignaled) {
+                                    runCatching { drainTrack.stop() }
+                                    stopSignaled = true
+                                    lastCheckMs = SystemClock.elapsedRealtime()
+                                } else if (drainTrack.playState == AudioTrack.PLAYSTATE_PAUSED) {
+                                    runCatching { drainTrack.play() }
+                                }
+                                val now = SystemClock.elapsedRealtime()
+                                activeElapsedMs += (now - lastCheckMs).coerceAtLeast(0L)
+                                lastCheckMs = now
+                                if (activeElapsedMs >= drainBudgetMs) break
+                                val waitSlice = min(15L, drainBudgetMs - activeElapsedMs).coerceAtLeast(1L)
+                                synchronized(session.pauseMonitor) {
+                                    if (!session.stopped && !session.paused && hasAudioFocus && session.pendingSeekUs.get() < 0L) {
+                                        runCatching { session.pauseMonitor.wait(waitSlice) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (session.stopped) break
+                    if (eosSeekInterrupted || session.pendingSeekUs.get() >= 0L) {
+                        outputEos = false
+                        continue
+                    }
+                    if (session.paused || !hasAudioFocus) {
+                        // Never auto-advance to the next track while paused or interrupted by focus loss!
+                        continue
+                    }
+                    drainedNaturally = true
+                    emitIdleTelemetry()
+                    session.onCompleted()
+                    break
+                }
             }
         } catch (t: Throwable) {
             if (!session.stopped) {
@@ -932,7 +1333,7 @@ class SolHiResAudioPipeline(context: Context) {
                 if (!producedAnyAudio) {
                     session.onFallbackNeeded(t.message?.take(64) ?: "硬件直解异常，切换系统播放器")
                 } else {
-                    session.onCompleted()
+                    session.onPlaybackStateChanged(false, "音频输出异常：${t.message?.take(48) ?: "已停止"}")
                 }
             }
         } finally {
@@ -940,8 +1341,10 @@ class SolHiResAudioPipeline(context: Context) {
                 runCatching { SolNativeKernel.destroyAudioDsp(dspHandle) }
             }
             audioTrack?.let { tr ->
-                runCatching { tr.pause() }
-                runCatching { tr.flush() }
+                if (!drainedNaturally) {
+                    runCatching { tr.pause() }
+                    runCatching { tr.flush() }
+                }
                 runCatching { tr.stop() }
                 runCatching { tr.release() }
             }
@@ -953,10 +1356,15 @@ class SolHiResAudioPipeline(context: Context) {
             extractor?.let { ex ->
                 runCatching { ex.release() }
             }
+            var shouldAbandonFocus = false
             synchronized(sessionLock) {
                 if (activeSession === session) {
                     activeSession = null
+                    shouldAbandonFocus = true
                 }
+            }
+            if (shouldAbandonFocus) {
+                abandonAudioFocus()
             }
         }
     }
@@ -1150,16 +1558,21 @@ class SolHiResAudioPipeline(context: Context) {
         pcmStereoFloat: FloatArray,
         frames: Int,
         byteScratch: ByteArray,
-    ) {
+        startFrame: Int = 0,
+    ): Int {
+        if (frames <= 0) return 0
+        val startSample = startFrame shl 1
         val sampleCount = frames shl 1
-        when {
+        val endSample = startSample + sampleCount
+        return when {
             encoding == AudioFormat.ENCODING_PCM_FLOAT -> {
-                track.write(pcmStereoFloat, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+                val writtenSamples = track.write(pcmStereoFloat, startSample, sampleCount, AudioTrack.WRITE_BLOCKING)
+                if (writtenSamples < 0) writtenSamples else (writtenSamples ushr 1)
             }
 
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && encoding == AudioFormat.ENCODING_PCM_32BIT -> {
                 var o = 0
-                for (i in 0 until sampleCount) {
+                for (i in startSample until endSample) {
                     val v = (pcmStereoFloat[i].coerceIn(-1f, 1f).toDouble() * 2147483647.0).toInt()
                     byteScratch[o] = (v and 0xFF).toByte()
                     byteScratch[o + 1] = ((v ushr 8) and 0xFF).toByte()
@@ -1167,12 +1580,13 @@ class SolHiResAudioPipeline(context: Context) {
                     byteScratch[o + 3] = ((v ushr 24) and 0xFF).toByte()
                     o += 4
                 }
-                track.write(byteScratch, 0, o, AudioTrack.WRITE_BLOCKING)
+                val writtenBytes = track.write(byteScratch, 0, o, AudioTrack.WRITE_BLOCKING)
+                if (writtenBytes < 0) writtenBytes else (writtenBytes / 8)
             }
 
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
                 var o = 0
-                for (i in 0 until sampleCount) {
+                for (i in startSample until endSample) {
                     val v = (pcmStereoFloat[i].coerceIn(-1f, 1f) * 8388607f).roundToInt()
                         .coerceIn(-8388608, 8388607)
                     byteScratch[o] = (v and 0xFF).toByte()
@@ -1180,19 +1594,21 @@ class SolHiResAudioPipeline(context: Context) {
                     byteScratch[o + 2] = ((v ushr 16) and 0xFF).toByte()
                     o += 3
                 }
-                track.write(byteScratch, 0, o, AudioTrack.WRITE_BLOCKING)
+                val writtenBytes = track.write(byteScratch, 0, o, AudioTrack.WRITE_BLOCKING)
+                if (writtenBytes < 0) writtenBytes else (writtenBytes / 6)
             }
 
             else -> {
                 var o = 0
-                for (i in 0 until sampleCount) {
+                for (i in startSample until endSample) {
                     val v = (pcmStereoFloat[i].coerceIn(-1f, 1f) * 32767f).roundToInt()
                         .coerceIn(-32768, 32767)
                     byteScratch[o] = (v and 0xFF).toByte()
                     byteScratch[o + 1] = ((v ushr 8) and 0xFF).toByte()
                     o += 2
                 }
-                track.write(byteScratch, 0, o, AudioTrack.WRITE_BLOCKING)
+                val writtenBytes = track.write(byteScratch, 0, o, AudioTrack.WRITE_BLOCKING)
+                if (writtenBytes < 0) writtenBytes else (writtenBytes / 4)
             }
         }
     }
@@ -1254,6 +1670,7 @@ class SolHiResAudioPipeline(context: Context) {
         val onPosition: (positionMs: Long, durationMs: Long) -> Unit,
         val onCompleted: () -> Unit,
         val onFallbackNeeded: (reason: String) -> Unit,
+        val onPlaybackStateChanged: (isPlaying: Boolean, statusHint: String?) -> Unit,
     ) {
         val pauseMonitor = Object()
         @Volatile var paused: Boolean = false
@@ -1268,11 +1685,15 @@ class SolHiResAudioPipeline(context: Context) {
 
     companion object {
         private const val DEFAULT_OUTPUT_STATUS = "32-bit Float Hi-Res 直出"
+        private const val DUCK_VOLUME_FACTOR = 0.25f
         private const val CODEC_TIMEOUT_US = 8_000L
         private const val MAX_SLICE_FRAMES = 1024
         private const val MAX_SLICE_FRAMES_HIRES = 2048
         private const val TELEMETRY_INTERVAL_MS = 28L
         private const val POSITION_INTERVAL_MS = 250L
+        private const val MAX_WRITE_ERRORS = 4
+        private const val MAX_ZERO_WRITE_RETRIES = 40
+        private const val MAX_TRACK_REBUILDS = 2
 
         private const val INV_INT8 = 1f / 128f
         private const val INV_INT16 = 1f / 32768f

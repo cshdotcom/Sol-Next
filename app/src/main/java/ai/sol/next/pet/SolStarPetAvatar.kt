@@ -521,6 +521,7 @@ fun SolStarPetAvatar(
         // Layer 0 + 1: Studio ambient glow, voice ripples, focus/approval rings,
         // back half of 3D holographic cyan orbital ring, and dynamic feathered ground contact shadow
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
             drawBackHaloAndShadow(
                 skin = skin,
                 mood = mood,
@@ -539,7 +540,8 @@ fun SolStarPetAvatar(
             )
         }
 
-        // Layer 2: 3D Studio WebP Figurine with real-time 3D perspective camera physics & Crossfade morphing
+        // Layer 2: 3D Studio WebP Figurine + Equipped Accessory in 3D lockstep
+        val accessory = state.accessory
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -556,6 +558,12 @@ fun SolStarPetAvatar(
                 },
             contentAlignment = Alignment.Center,
         ) {
+            if (accessory == StarPetAccessory.STAR_CAPE) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
+                    drawStarCapeBack(breath = breath, accentHex = skin.accentHex)
+                }
+            }
             Crossfade(
                 targetState = drawableRes,
                 animationSpec = tween(
@@ -571,11 +579,22 @@ fun SolStarPetAvatar(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            if (accessory != StarPetAccessory.NONE) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
+                    drawEquippedAccessoryFront(
+                        accessory = accessory,
+                        breath = breath,
+                        accentColor = Color(skin.accentHex),
+                    )
+                }
+            }
         }
 
         // Layer 3: Foreground 3D overlays (front half of cyan holographic orbit, drifting sleep zZz,
         // and golden 3D petting hearts + star sparkles burst — reads burstProgress inside DrawScope!)
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
             if (showOrbitalRing) {
                 drawHolographicOrbitHalf(
                     orbitPhase = orbitPhase,
@@ -602,6 +621,210 @@ fun SolStarPetAvatar(
     }
 }
 
+private fun DrawScope.drawStarCapeBack(breath: Float, accentHex: Long) {
+    if (size.width <= 1f || size.height <= 1f) return
+    val w = size.width
+    val h = size.height
+    val flutter = (breath - 0.5f) * w * 0.03f
+    val cape = Path().apply {
+        moveTo(w * 0.28f, h * 0.54f)
+        quadraticTo(w * 0.14f - flutter, h * 0.74f, w * 0.16f - flutter, h * 0.88f)
+        quadraticTo(w * 0.50f, h * 0.94f, w * 0.84f + flutter, h * 0.88f)
+        quadraticTo(w * 0.86f + flutter, h * 0.74f, w * 0.72f, h * 0.54f)
+        close()
+    }
+    drawPath(
+        path = cape,
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF2B2366).copy(alpha = 0.90f),
+                Color(accentHex).copy(alpha = 0.58f),
+                Color(0xFF141236).copy(alpha = 0.92f),
+            ),
+            startY = h * 0.52f,
+            endY = h * 0.92f,
+        ),
+    )
+    drawPath(
+        path = cape,
+        color = SPARKLE_GOLD.copy(alpha = 0.65f),
+        style = Stroke(width = (w * 0.014f).coerceAtLeast(1.1.dp.toPx())),
+    )
+    // Starlight dots woven into the cape hem
+    val stars = listOf(0.24f to 0.78f, 0.34f to 0.84f, 0.66f to 0.84f, 0.76f to 0.77f)
+    stars.forEach { (sx, sy) ->
+        drawCircle(
+            color = SPARKLE_GOLD.copy(alpha = 0.70f + breath * 0.25f),
+            radius = (w * 0.013f).coerceAtLeast(1.2.dp.toPx()),
+            center = Offset(w * sx, h * sy),
+        )
+    }
+}
+
+private fun DrawScope.drawEquippedAccessoryFront(
+    accessory: StarPetAccessory,
+    breath: Float,
+    accentColor: Color,
+) {
+    if (size.width <= 1f || size.height <= 1f) return
+    val w = size.width
+    val h = size.height
+    val cx = w * 0.50f
+    when (accessory) {
+        StarPetAccessory.NONE -> Unit
+
+        StarPetAccessory.HALO_RING -> {
+            val haloY = h * 0.11f - breath * h * 0.018f
+            val rx = w * 0.22f
+            val ry = h * 0.055f
+            val topLeft = Offset(cx - rx, haloY - ry)
+            val ovalSize = Size(rx * 2f, ry * 2f)
+            // Soft outer aura
+            drawOval(
+                color = SPARKLE_GOLD.copy(alpha = 0.28f),
+                topLeft = Offset(topLeft.x - w * 0.02f, topLeft.y - h * 0.01f),
+                size = Size(ovalSize.width + w * 0.04f, ovalSize.height + h * 0.02f),
+                style = Stroke(width = (w * 0.05f).coerceAtLeast(3.dp.toPx())),
+            )
+            // Main luminous halo ellipse
+            drawOval(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(SPARKLE_GOLD, Color.White, ORBIT_CYAN, SPARKLE_GOLD),
+                    startX = cx - rx,
+                    endX = cx + rx,
+                ),
+                topLeft = topLeft,
+                size = ovalSize,
+                style = Stroke(width = (w * 0.028f).coerceAtLeast(1.8.dp.toPx())),
+            )
+            // Specular star glint on the ring
+            val gx = cx + rx * 0.72f
+            val gy = haloY - ry * 0.35f
+            val arm = (w * 0.045f).coerceAtLeast(2.5.dp.toPx())
+            drawLine(Color.White, Offset(gx - arm, gy), Offset(gx + arm, gy), strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(Color.White, Offset(gx, gy - arm), Offset(gx, gy + arm), strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+        }
+
+        StarPetAccessory.GEEK_HEADSET -> {
+            // Curved metallic headband arching over the crown
+            val bandTop = h * 0.14f
+            val bandRectW = w * 0.60f
+            val bandRectH = h * 0.44f
+            drawArc(
+                color = Color(0xFF1E293B),
+                startAngle = 195f,
+                sweepAngle = 150f,
+                useCenter = false,
+                topLeft = Offset(cx - bandRectW * 0.5f, bandTop),
+                size = Size(bandRectW, bandRectH),
+                style = Stroke(width = (w * 0.036f).coerceAtLeast(2.2.dp.toPx()), cap = StrokeCap.Round),
+            )
+            // Translucent cyan holographic visor across eye band
+            val visorW = w * 0.44f
+            val visorH = h * 0.115f
+            val visorTopLeft = Offset(cx - visorW * 0.5f, h * 0.35f)
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        ORBIT_CYAN.copy(alpha = 0.52f),
+                        Color(0xFF60A5FA).copy(alpha = 0.38f),
+                        ORBIT_CYAN.copy(alpha = 0.52f),
+                    ),
+                    startX = visorTopLeft.x,
+                    endX = visorTopLeft.x + visorW,
+                ),
+                topLeft = visorTopLeft,
+                size = Size(visorW, visorH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(visorH * 0.45f, visorH * 0.45f),
+            )
+            drawRoundRect(
+                color = ORBIT_CYAN_CORE.copy(alpha = 0.85f),
+                topLeft = visorTopLeft,
+                size = Size(visorW, visorH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(visorH * 0.45f, visorH * 0.45f),
+                style = Stroke(width = (w * 0.015f).coerceAtLeast(1.1.dp.toPx())),
+            )
+            // Left & right glowing earcup pods
+            val podW = w * 0.095f
+            val podH = h * 0.16f
+            val podY = h * 0.33f
+            listOf(cx - bandRectW * 0.51f, cx + bandRectW * 0.51f - podW).forEach { px ->
+                drawRoundRect(
+                    color = Color(0xFF111827),
+                    topLeft = Offset(px, podY),
+                    size = Size(podW, podH),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(podW * 0.5f, podW * 0.5f),
+                )
+                drawRoundRect(
+                    color = ORBIT_CYAN.copy(alpha = 0.85f),
+                    topLeft = Offset(px, podY),
+                    size = Size(podW, podH),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(podW * 0.5f, podW * 0.5f),
+                    style = Stroke(width = (w * 0.014f).coerceAtLeast(1.dp.toPx())),
+                )
+            }
+        }
+
+        StarPetAccessory.STAR_CAPE -> {
+            // Golden collar clasp medallion resting on the chest
+            val claspY = h * 0.62f
+            drawLine(
+                color = SPARKLE_GOLD.copy(alpha = 0.88f),
+                start = Offset(w * 0.34f, claspY - h * 0.02f),
+                end = Offset(w * 0.66f, claspY - h * 0.02f),
+                strokeWidth = (w * 0.022f).coerceAtLeast(1.5.dp.toPx()),
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = SPARKLE_GOLD,
+                radius = (w * 0.048f).coerceAtLeast(3.dp.toPx()),
+                center = Offset(cx, claspY),
+            )
+            drawCircle(
+                color = accentColor,
+                radius = (w * 0.024f).coerceAtLeast(1.6.dp.toPx()),
+                center = Offset(cx, claspY),
+            )
+        }
+
+        StarPetAccessory.CROWN -> {
+            val baseY = h * 0.21f - breath * h * 0.012f
+            val crownW = w * 0.28f
+            val crownH = h * 0.135f
+            val leftX = cx - crownW * 0.5f
+            val rightX = cx + crownW * 0.5f
+            val crownPath = Path().apply {
+                moveTo(leftX + crownW * 0.06f, baseY)
+                lineTo(leftX, baseY - crownH * 0.72f)
+                lineTo(cx - crownW * 0.18f, baseY - crownH * 0.36f)
+                lineTo(cx, baseY - crownH)
+                lineTo(cx + crownW * 0.18f, baseY - crownH * 0.36f)
+                lineTo(rightX, baseY - crownH * 0.72f)
+                lineTo(rightX - crownW * 0.06f, baseY)
+                close()
+            }
+            drawPath(
+                path = crownPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFFFF3B0), SPARKLE_GOLD, Color(0xFFD97706)),
+                    startY = baseY - crownH,
+                    endY = baseY,
+                ),
+            )
+            drawPath(
+                path = crownPath,
+                color = Color(0xFF92400E).copy(alpha = 0.55f),
+                style = Stroke(width = (w * 0.012f).coerceAtLeast(0.9.dp.toPx()), join = StrokeJoin.Round),
+            )
+            // Pearl / gem tips on the 3 peaks
+            val gemR = (w * 0.022f).coerceAtLeast(1.6.dp.toPx())
+            drawCircle(Color.White, radius = gemR, center = Offset(cx, baseY - crownH))
+            drawCircle(ORBIT_CYAN, radius = gemR * 0.85f, center = Offset(leftX, baseY - crownH * 0.72f))
+            drawCircle(ORBIT_CYAN, radius = gemR * 0.85f, center = Offset(rightX, baseY - crownH * 0.72f))
+        }
+    }
+}
+
 private fun DrawScope.drawBackHaloAndShadow(
     skin: StarPetSkin,
     mood: StarPetMood,
@@ -618,6 +841,7 @@ private fun DrawScope.drawBackHaloAndShadow(
     showOrbitalRing: Boolean,
     showVoiceRipples: Boolean,
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val w = size.width
     val h = size.height
     val cx = w * 0.5f
@@ -780,6 +1004,7 @@ private fun DrawScope.drawHolographicOrbitHalf(
     isFrontHalf: Boolean,
     isDark: Boolean,
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val w = size.width
     val h = size.height
     val cx = w * 0.5f
@@ -855,6 +1080,7 @@ private fun DrawScope.drawDriftingSleepZzz(
     isDark: Boolean,
     zzzPath: Path,
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val w = size.width
     val h = size.height
     val tint = if (isDark) SLEEP_BLUE_DARK else SLEEP_BLUE_LIGHT
@@ -920,6 +1146,7 @@ private fun DrawScope.drawPettingHeartsAndSparkles(
     seed: Int,
     paths: OverlayPaths,
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val p = progress.coerceIn(0f, 1f)
     if (p >= 0.995f) return
 
@@ -948,6 +1175,7 @@ private fun DrawScope.drawPettingHeartsAndSparkles(
         val px = cx + cos(angleRad) * reach * 1.08f
         val py = cy + sin(angleRad) * reach - h * 0.10f * p * p
         val unit = minOf(w, h) * (if (i % 2 == 0) 0.056f else 0.048f) * scalePop
+        if (unit <= 0.1f) continue
 
         if (i % 2 == 0) {
             // Warm golden-rose floating 3D heart with specular shine

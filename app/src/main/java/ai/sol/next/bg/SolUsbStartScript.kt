@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.bg
@@ -16,7 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Maintains `<externalFilesDir>/usb-start.sh` so the user can activate Sol Next's Android 16
@@ -59,9 +58,16 @@ class SolUsbStartScript(
         }
     }
 
+    /** Atomically writes and fsyncs `usb-start.sh` synchronously on IO before callers execute it. */
+    suspend fun refreshNow(): Boolean = withContext(Dispatchers.IO) {
+        writeScript(hub.connected.value)
+    }
+
+    fun refreshBlocking(): Boolean = writeScript(hub.connected.value)
+
     @Synchronized
-    private fun writeScript(connected: Boolean) {
-        val target = scriptFile() ?: return
+    private fun writeScript(connected: Boolean): Boolean {
+        val target = scriptFile() ?: return false
         val content = runCatching {
             if (connected) {
                 SolBgHandoff.buildConnectedStubScript(app.packageName, target.absolutePath)
@@ -77,20 +83,25 @@ class SolUsbStartScript(
             }
         }.getOrElse { t ->
             Log.w(TAG, "Unable to construct ${target.name}", t)
-            return
+            return false
         }
 
-        runCatching {
+        return runCatching {
             target.parentFile?.mkdirs()
             val tmp = File(target.parentFile, "${target.name}.tmp")
-            tmp.writeText(content, Charsets.UTF_8)
+            FileOutputStream(tmp).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
             if (!tmp.renameTo(target)) {
                 target.delete()
                 check(tmp.renameTo(target)) { "Atomic rename failed for ${target.absolutePath}" }
             }
+            true
         }.onFailure { t ->
             Log.w(TAG, "Unable to write ${target.absolutePath}", t)
-        }
+        }.getOrDefault(false)
     }
 
     companion object {

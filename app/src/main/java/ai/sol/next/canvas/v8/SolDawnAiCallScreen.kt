@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.v8
@@ -98,8 +95,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1143,8 +1142,23 @@ fun SolDawnAiCallScreen(
                     }
                 }
             }
-            val matchedContacts = remember(dialTarget, callState.phonePermissionsGranted) {
-                app.calls.searchContacts(dialTarget, limit = 6)
+            val contactsPermGranted = remember(callState.phonePermissionsGranted, dialDialogOpen) {
+                context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            var matchedContacts by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+            LaunchedEffect(dialTarget, contactsPermGranted) {
+                if (!contactsPermGranted) {
+                    matchedContacts = emptyList()
+                    return@LaunchedEffect
+                }
+                val query = dialTarget
+                if (query.isNotBlank()) {
+                    delay(180L)
+                }
+                matchedContacts = withContext(Dispatchers.IO) {
+                    runCatching { app.calls.searchContacts(query, limit = 6) }.getOrDefault(emptyList())
+                }
             }
             DawnTextField(
                 value = dialTarget,
@@ -1490,18 +1504,23 @@ fun SolDawnCallHistorySheet(
     onStartWirelessPairing: () -> Unit = { app.wirelessAdb.startAutoPairingAndOpenSettings(app) },
 ) {
     val history by app.calls.history.state.collectAsState()
+    val wirelessState by app.wirelessAdb.state.collectAsState()
+    val liveCallState by app.calls.state.collectAsState()
+    val effectiveCallState = liveCallState
     val scope = rememberCoroutineScope()
     var activeSection by remember { mutableStateOf(0) } // 0 = 通话记录, 1 = 代接与音色设置
     var expandedId by remember { mutableStateOf<String?>(null) }
     var diagMessage by remember { mutableStateOf<String?>(null) }
-    var greetingDraft by remember(callState.config.greeting) { mutableStateOf(callState.config.greeting) }
+    var showAllWhitelist by remember { mutableStateOf(false) }
+    var showAllBypass by remember { mutableStateOf(false) }
+    var greetingDraft by remember(effectiveCallState.config.greeting) { mutableStateOf(effectiveCallState.config.greeting) }
     var whitelistInput by remember { mutableStateOf("") }
     var bypassInput by remember { mutableStateOf("") }
     var customKeyOpen by remember { mutableStateOf(false) }
-    var customProtocol by remember(callState.config.voiceProtocol) { mutableStateOf(callState.config.voiceProtocol) }
+    var customProtocol by remember(effectiveCallState.config.voiceProtocol) { mutableStateOf(effectiveCallState.config.voiceProtocol) }
     var customApiKey by remember { mutableStateOf("") }
     val context = LocalContext.current
-    val cfg = callState.config
+    val cfg = effectiveCallState.config
     val pauseRemainingMin = remember(cfg.autoAnswerPausedUntilMs, visible) {
         (SolCallPolicy.autoAnswerPauseRemainingMs(cfg, System.currentTimeMillis()) / 60_000L).toInt()
     }
@@ -1569,6 +1588,39 @@ fun SolDawnCallHistorySheet(
             }
         }
 
+        // Sheet-level feedback banner so actions on BOTH Tab 0 (copy/save/retry) and Tab 1 show immediate feedback.
+        if (!diagMessage.isNullOrBlank()) {
+            val msg = diagMessage!!
+            val isErr = msg.startsWith("✗") || msg.contains("失败") || msg.contains("缺少")
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isErr) DawnTokens.RedSoft else DawnTokens.GreenSoft)
+                    .border(
+                        0.75.dp,
+                        if (isErr) DawnTokens.Red.copy(alpha = 0.35f) else DawnTokens.Green.copy(alpha = 0.35f),
+                        RoundedCornerShape(14.dp),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = msg,
+                    style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 16.5.sp, fontWeight = FontWeight.Medium),
+                    color = if (isErr) DawnTokens.Red else DawnTokens.Ink,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "关闭",
+                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = DawnTokens.Ink2,
+                    modifier = Modifier.clickable { diagMessage = null },
+                )
+            }
+        }
+
         if (activeSection == 0) {
             Column(
                 Modifier
@@ -1581,11 +1633,11 @@ fun SolDawnCallHistorySheet(
                     title = "来电 AI 自动代接",
                     sub = when {
                         !cfg.autoAnswer -> "开启后，AI 会礼貌接听并为你记录要点"
-                        !callState.autoAnswerBlockedReason.isNullOrBlank() -> callState.autoAnswerBlockedReason!!
+                        !effectiveCallState.autoAnswerBlockedReason.isNullOrBlank() -> effectiveCallState.autoAnswerBlockedReason!!
                         pauseRemainingMin > 0 -> "已暂停自动代接（剩余约 $pauseRemainingMin 分钟）"
                         else -> "已开启 · 来电 ${cfg.autoAnswerDelaySeconds} 秒后由 AI 接听"
                     },
-                    subWarn = cfg.autoAnswer && !callState.autoAnswerBlockedReason.isNullOrBlank(),
+                    subWarn = cfg.autoAnswer && !effectiveCallState.autoAnswerBlockedReason.isNullOrBlank(),
                     checked = cfg.autoAnswer,
                     onChange = { on ->
                         if (on) app.calls.settings.setEnabled(true)
@@ -1674,13 +1726,13 @@ fun SolDawnCallHistorySheet(
                 ) {
                     Text("Shell 高清通话全链路", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CallStatusChip("电话权限", callState.phonePermissionsGranted)
-                        CallStatusChip("Shell助手", callState.helperConnected)
-                        CallStatusChip("电话伴侣", callState.telecomReady)
-                        CallStatusChip("高清音频", callState.audioProbe.ready)
+                        CallStatusChip("电话权限", effectiveCallState.phonePermissionsGranted)
+                        CallStatusChip("Shell助手", effectiveCallState.helperConnected)
+                        CallStatusChip("电话伴侣", effectiveCallState.telecomReady)
+                        CallStatusChip("高清音频", effectiveCallState.audioProbe.ready)
                     }
                     Text(
-                        text = diagMessage ?: callState.voiceTestStatus ?: callState.audioProbe.reason,
+                        text = diagMessage ?: effectiveCallState.voiceTestStatus ?: effectiveCallState.audioProbe.reason,
                         style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.5.sp),
                         color = DawnTokens.Ink2,
                     )
@@ -1693,16 +1745,16 @@ fun SolDawnCallHistorySheet(
                                 .background(DawnTokens.Blue)
                                 .dawnPressable(
                                     onClick = {
-                                        if (!callState.phonePermissionsGranted) {
+                                        if (!effectiveCallState.phonePermissionsGranted) {
                                             onRequestCallPermissions()
-                                        } else if (!callState.helperConnected && !app.wirelessAdb.state.value.paired) {
+                                        } else if (!effectiveCallState.helperConnected && !wirelessState.paired) {
                                             onDismiss()
                                             onStartWirelessPairing()
                                         } else {
                                             scope.launch { diagMessage = app.calls.runFullSetupCheck() }
                                         }
                                     },
-                                    enabled = !callState.setupBusy,
+                                    enabled = !effectiveCallState.setupBusy,
                                     pressedScale = 0.95f,
                                 )
                                 .padding(vertical = 8.dp),
@@ -1710,9 +1762,9 @@ fun SolDawnCallHistorySheet(
                         ) {
                             Text(
                                 text = when {
-                                    callState.setupBusy -> "体检中…"
-                                    !callState.phonePermissionsGranted -> "授予电话权限"
-                                    !callState.helperConnected && !app.wirelessAdb.state.value.paired -> "开启无线调试配对"
+                                    effectiveCallState.setupBusy -> "体检中…"
+                                    !effectiveCallState.phonePermissionsGranted -> "授予电话权限"
+                                    !effectiveCallState.helperConnected && !wirelessState.paired -> "开启无线调试配对"
                                     else -> "一键全链路就绪"
                                 },
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
@@ -1726,14 +1778,14 @@ fun SolDawnCallHistorySheet(
                                 .background(DawnTokens.BlueSoft)
                                 .dawnPressable(
                                     onClick = { scope.launch { diagMessage = app.calls.testVoiceConnection().second } },
-                                    enabled = !callState.voiceTestBusy,
+                                    enabled = !effectiveCallState.voiceTestBusy,
                                     pressedScale = 0.95f,
                                 )
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                if (callState.voiceTestBusy) "测试中…" else "测试语音",
+                                if (effectiveCallState.voiceTestBusy) "测试中…" else "测试语音",
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = DawnTokens.Blue,
                             )
@@ -2010,20 +2062,33 @@ fun SolDawnCallHistorySheet(
                         }
                     }
                     if (cfg.allowedIncomingNumbers.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            cfg.allowedIncomingNumbers.take(4).forEach { num ->
-                                Box(
-                                    Modifier
-                                        .clip(SolShapes.Pill)
-                                        .background(Color(0xFFF1F4F8))
-                                        .dawnPressable(
-                                            onClick = { app.calls.settings.setAllowedNumbers(cfg.allowedIncomingNumbers - num) },
-                                            pressedScale = 0.94f,
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                ) {
-                                    Text("$num ×", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink2)
+                        val visibleAllowed = if (showAllWhitelist) cfg.allowedIncomingNumbers else cfg.allowedIncomingNumbers.take(6)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            visibleAllowed.chunked(3).forEach { rowNums ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    rowNums.forEach { num ->
+                                        Box(
+                                            Modifier
+                                                .clip(SolShapes.Pill)
+                                                .background(Color(0xFFF1F4F8))
+                                                .dawnPressable(
+                                                    onClick = { app.calls.settings.setAllowedNumbers(cfg.allowedIncomingNumbers - num) },
+                                                    pressedScale = 0.94f,
+                                                )
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        ) {
+                                            Text("$num ×", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink2)
+                                        }
+                                    }
                                 }
+                            }
+                            if (cfg.allowedIncomingNumbers.size > 6) {
+                                Text(
+                                    text = if (showAllWhitelist) "收起白名单 ▲" else "展开全部 ${cfg.allowedIncomingNumbers.size} 个号码 ▼",
+                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = DawnTokens.Blue,
+                                    modifier = Modifier.clickable { showAllWhitelist = !showAllWhitelist },
+                                )
                             }
                         }
                     }
@@ -2065,27 +2130,40 @@ fun SolDawnCallHistorySheet(
                         }
                     }
                     if (cfg.bypassIncomingNumbers.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            cfg.bypassIncomingNumbers.take(4).forEach { num ->
-                                Box(
-                                    Modifier
-                                        .clip(SolShapes.Pill)
-                                        .background(DawnTokens.GoldSoft)
-                                        .dawnPressable(
-                                            onClick = { app.calls.settings.setBypassNumbers(cfg.bypassIncomingNumbers - num) },
-                                            pressedScale = 0.94f,
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                ) {
-                                    Text("$num ×", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Amber)
+                        val visibleBypass = if (showAllBypass) cfg.bypassIncomingNumbers else cfg.bypassIncomingNumbers.take(6)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            visibleBypass.chunked(3).forEach { rowNums ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    rowNums.forEach { num ->
+                                        Box(
+                                            Modifier
+                                                .clip(SolShapes.Pill)
+                                                .background(DawnTokens.GoldSoft)
+                                                .dawnPressable(
+                                                    onClick = { app.calls.settings.setBypassNumbers(cfg.bypassIncomingNumbers - num) },
+                                                    pressedScale = 0.94f,
+                                                )
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        ) {
+                                            Text("$num ×", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Amber)
+                                        }
+                                    }
                                 }
+                            }
+                            if (cfg.bypassIncomingNumbers.size > 6) {
+                                Text(
+                                    text = if (showAllBypass) "收起亲友名单 ▲" else "展开全部 ${cfg.bypassIncomingNumbers.size} 个号码 ▼",
+                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = DawnTokens.Amber,
+                                    modifier = Modifier.clickable { showAllBypass = !showAllBypass },
+                                )
                             }
                         }
                     }
 
                     // Optional Custom Realtime Voice Engine BYOK (OpenAI Realtime / Volcengine Seeduplex)
                     Text(
-                        text = if (customKeyOpen) "收起自定义实时语音引擎 ▲" else "自定义实时语音引擎（当前：${callState.voiceEngineLabel}）›",
+                        text = if (customKeyOpen) "收起自定义实时语音引擎 ▲" else "自定义实时语音引擎（当前：${effectiveCallState.voiceEngineLabel}）›",
                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                         color = DawnTokens.Blue,
                         modifier = Modifier.clickable { customKeyOpen = !customKeyOpen },

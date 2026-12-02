@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas
@@ -43,19 +40,65 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+/**
+ * Staged payload from a browsable deep link that MUST receive explicit user confirmation
+ * in [SolCanvasRoot] before modifying model endpoints, pairing a desktop bridge, or importing skills.
+ */
+sealed interface SolPendingDeepLinkConfirm {
+    val rawUri: String
+
+    data class DesktopBridgePair(
+        override val rawUri: String,
+        val machineName: String,
+        val lanUrl: String,
+        val relayUrl: String,
+        val roomId: String,
+    ) : SolPendingDeepLinkConfirm
+
+    data class ModelProviderImport(
+        override val rawUri: String,
+        val displayName: String,
+        val baseUrl: String,
+        val modelId: String,
+        val apiKey: String,
+        val protocol: String,
+    ) : SolPendingDeepLinkConfirm
+
+    data class SkillRecipeImport(
+        override val rawUri: String,
+        val title: String,
+        val subtitle: String,
+        val promptPreview: String,
+    ) : SolPendingDeepLinkConfirm
+}
+
+/**
+ * Versioned shared-URI batch event so Compose `LaunchedEffect(event?.id)` acknowledges it ONLY
+ * after file I/O finishes (preventing self-cancellation on immediate list reset).
+ */
+data class SharedUrisEvent(
+    val id: Long,
+    val uris: List<Uri>,
+)
+
 class SolCanvasActivity : ComponentActivity() {
     companion object {
         const val EXTRA_INITIAL_INTENT = "sol_next_initial_intent"
+        const val EXTRA_TASK_MODE = "sol_next_task_mode"
         const val EXTRA_VOICE_TRIGGER = "sol_next_voice_trigger"
         const val EXTRA_OPEN_VIRTUAL_PHONE = "sol_next_open_virtual_phone"
         const val EXTRA_OPEN_CALLS = "sol_next_open_calls"
         const val EXTRA_OPEN_STAR_PET = "sol_next_open_star_pet"
         const val EXTRA_OPEN_VOICE_LIVE = "sol_open_voice_live"
         const val EXTRA_SCREEN_RADAR = "sol_open_screen_radar"
+        const val EXTRA_INTERNAL_NONCE = "sol_internal_process_nonce"
         const val EXTRA_OPEN_DESKTOP_CLI = "sol_open_desktop_cli"
         const val EXTRA_OPEN_TAB = "sol_next_open_tab"
         const val EXTRA_NEW_CHAT = "sol_next_new_chat"
         const val EXTRA_NEURAL_SELF_TEST_WAV = "sol_next_neural_self_test_wav"
+
+        /** Per-process runtime secret nonce proving an Intent originated inside Sol Next's process. */
+        val INTERNAL_PROCESS_NONCE: String = java.util.UUID.randomUUID().toString()
 
         const val TAB_CHAT = "chat"
         const val TAB_TASKS = "tasks"
@@ -71,6 +114,11 @@ class SolCanvasActivity : ComponentActivity() {
     }
 
     private val incomingIntent = mutableStateOf<String?>(null)
+    private val incomingTaskMode = mutableStateOf(false)
+    private val nextSharedUrisEventId = java.util.concurrent.atomic.AtomicLong(1L)
+    private val incomingSharedUrisEvent = mutableStateOf<SharedUrisEvent?>(null)
+    private val pendingDeepLinkConfirm = mutableStateOf<SolPendingDeepLinkConfirm?>(null)
+    private val pendingScreenRadarConfirm = mutableStateOf(false)
     private val requestedTab = mutableStateOf<SolTab?>(null)
     private val openCallsTrigger = mutableStateOf(false)
     private val openStarPetTrigger = mutableStateOf(false)
@@ -166,60 +214,46 @@ class SolCanvasActivity : ComponentActivity() {
         }
     }
 
-    /** Requests POST_NOTIFICATIONS on Android 13+ before opening Wireless Debugging so the zero-switch pairing notification always appears. */
-    private val wirelessNotifyPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { _ ->
+    /**
+     * Requests `POST_NOTIFICATIONS` (Android 13+) and `ACCESS_LOCAL_NETWORK` (Android 17+)
+     * before opening Wireless Debugging so both the zero-switch pairing notification and
+     * local-network mDNS port discovery work immediately.
+     */
+    private val wirelessPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        markRuntimePermissionsRequested(results.keys)
         permissionRefreshTick.intValue += 1
         (application as? SolNextApp)?.wirelessAdb?.startAutoPairingAndOpenSettings(this)
     }
 
-    /** Native zero-SDK Android Google Account Picker (`com.google`) -> real cloud `/v1/auth/oauth` exchange. */
-    private val googleAccountPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val email = runCatching {
-                result.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)?.trim().orEmpty()
-            }.getOrDefault("")
-            if (email.isNotBlank()) {
-                val app = (application as? SolNextApp) ?: return@registerForActivityResult
-                app.appScope.launch(Dispatchers.IO) {
-                    val res = app.auth.signInWithGoogleAccountRemote(email)
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        runCatching {
-                            android.widget.Toast.makeText(app, res.message, android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }
+    /** Routes Google login directly through the real browser OAuth 2.0 flow with persisted anti-CSRF state. */
+    private fun launchGoogleOAuthInBrowser(onFallbackToManual: () -> Unit = {}) {
+        val app = (application as? SolNextApp) ?: run {
+            onFallbackToManual()
+            return
+        }
+        app.appScope.launch(Dispatchers.IO) {
+            val res = app.auth.startSocialOAuth(
+                this@SolCanvasActivity,
+                ai.sol.next.auth.SolAccountAuthManager.AuthProvider.GOOGLE,
+            )
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    android.widget.Toast.makeText(app, res.message, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                if (!res.ok) {
+                    onFallbackToManual()
                 }
             }
-        }
-    }
-
-    private fun launchGoogleAccountPicker(onFallbackToManual: () -> Unit = {}) {
-        val intent = runCatching {
-            android.accounts.AccountManager.newChooseAccountIntent(
-                null,
-                null,
-                arrayOf("com.google"),
-                null,
-                null,
-                null,
-                null,
-            )
-        }.getOrNull()
-        val resolvable = intent != null && runCatching { intent.resolveActivity(packageManager) != null }.getOrDefault(false)
-        if (resolvable) {
-            runCatching { googleAccountPickerLauncher.launch(intent!!) }
-                .onFailure { onFallbackToManual() }
-        } else {
-            onFallbackToManual()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableMaxRefreshRateAndGpuWindow()
+        runCatching { ai.sol.next.ui.theme.SolOpticsThemeEngine.hydrateEyeCareWarmth(this) }
+        runCatching { ai.sol.next.pet.SolDynamicIslandPrefs.hydrate(this) }
         consumeIntent(intent)
         val app = application as SolNextApp
 
@@ -279,6 +313,18 @@ class SolCanvasActivity : ComponentActivity() {
                             app = app,
                             incomingIntent = incomingIntent.value,
                             onConsumeIncoming = { incomingIntent.value = null },
+                            incomingTaskMode = incomingTaskMode.value,
+                            onConsumeIncomingTaskMode = { incomingTaskMode.value = false },
+                            incomingSharedUrisEvent = incomingSharedUrisEvent.value,
+                            onConsumeSharedUrisEvent = { consumedId ->
+                                if (incomingSharedUrisEvent.value?.id == consumedId) {
+                                    incomingSharedUrisEvent.value = null
+                                }
+                            },
+                            pendingDeepLinkConfirm = pendingDeepLinkConfirm.value,
+                            onConsumePendingDeepLink = { pendingDeepLinkConfirm.value = null },
+                            pendingScreenRadarConfirm = pendingScreenRadarConfirm.value,
+                            onConsumePendingScreenRadar = { pendingScreenRadarConfirm.value = false },
                             requestedTab = requestedTab.value,
                             onConsumeRequestedTab = { requestedTab.value = null },
                             openCallsInitially = openCallsTrigger.value,
@@ -293,7 +339,7 @@ class SolCanvasActivity : ComponentActivity() {
                             onStartWirelessPairing = { requestNotificationsAndStartWirelessPairing() },
                             onRequestVoice = { toggleVoice() },
                             onToggleDuplex = { toggleContinuousDuplex() },
-                            onRequestGoogleLogin = { fallback -> launchGoogleAccountPicker(fallback) },
+                            onRequestGoogleLogin = { fallback -> launchGoogleOAuthInBrowser(fallback) },
                             isThemeDark = isDark,
                             onStatusBarLightIconsChanged = { statusBarLightIcons = it },
                             onVoiceSheetEligibleChanged = { voiceSheetEligible = it },
@@ -471,10 +517,10 @@ class SolCanvasActivity : ComponentActivity() {
 
     private fun requestNotificationsAndStartWirelessPairing() {
         val app = (application as? SolNextApp) ?: return
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            runCatching { wirelessNotifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        val missing = SolPermissionBootstrap.missingWirelessAdbPermissions(this)
+        if (missing.isNotEmpty()) {
+            markRuntimePermissionsRequested(missing)
+            runCatching { wirelessPermissionsLauncher.launch(missing.toTypedArray()) }
                 .onFailure { app.wirelessAdb.startAutoPairingAndOpenSettings(this) }
         } else {
             app.wirelessAdb.startAutoPairingAndOpenSettings(this)
@@ -488,15 +534,21 @@ class SolCanvasActivity : ComponentActivity() {
         runCatching {
             val deepUri = intent.data
             if (deepUri != null && deepUri.scheme.equals("solbridge", ignoreCase = true)) {
-                val res = app.desktopBridge.pairFromUri(deepUri.toString())
-                openDesktopCliTrigger.value = true
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    runCatching {
-                        val msg = res.fold(
-                            onSuccess = { m -> "✓ 已安全配对电脑「${m.machineName}」" },
-                            onFailure = { e -> e.message ?: "电脑配对链接无效" },
-                        )
-                        android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show()
+                val raw = deepUri.toString()
+                val parsed = ai.sol.next.core.bridge.SolDesktopE2eeCrypto.parsePairingUri(raw)
+                if (parsed != null) {
+                    pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.DesktopBridgePair(
+                        rawUri = raw,
+                        machineName = parsed.machineName,
+                        lanUrl = parsed.lanUrl,
+                        relayUrl = parsed.relayUrl,
+                        roomId = parsed.roomId,
+                    )
+                } else {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        runCatching {
+                            android.widget.Toast.makeText(app, "电脑配对深链格式无效，已拦截", android.widget.Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
                 intent.data = null
@@ -505,25 +557,45 @@ class SolCanvasActivity : ComponentActivity() {
                 (deepUri.scheme.equals("ccswitch", ignoreCase = true) ||
                     (deepUri.scheme.equals("solnext", ignoreCase = true) && deepUri.host.equals("v1", ignoreCase = true)))
             ) {
-                val imported = ai.sol.next.core.net.SolProviderGateway.parseCcSwitchImport(deepUri.toString())
+                val raw = deepUri.toString()
+                val imported = ai.sol.next.core.net.SolProviderGateway.parseCcSwitchImport(raw)
                 if (imported != null) {
-                    app.settings.addCustomModelProfile(
+                    pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.ModelProviderImport(
+                        rawUri = raw,
                         displayName = imported.displayName,
                         baseUrl = imported.baseUrl,
                         modelId = imported.modelId.ifBlank { "deepseek-chat" },
                         apiKey = imported.apiKey,
-                        effort = "low",
-                        activateNow = true,
-                        authMode = "api_key",
                         protocol = imported.protocol,
                     )
+                } else {
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
                         runCatching {
-                            android.widget.Toast.makeText(
-                                app,
-                                "✓ 已导入并切换至「${imported.displayName}」",
-                                android.widget.Toast.LENGTH_LONG,
-                            ).show()
+                            android.widget.Toast.makeText(app, "模型导入深链格式无效，已拦截", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                intent.data = null
+                consumed = true
+            } else if (deepUri != null &&
+                deepUri.scheme.equals("sol", ignoreCase = true) &&
+                deepUri.host.equals("skill", ignoreCase = true)
+            ) {
+                val raw = deepUri.toString()
+                val title = deepUri.getQueryParameter("title")?.trim().orEmpty()
+                val prompt = deepUri.getQueryParameter("prompt")?.trim().orEmpty()
+                val subtitle = deepUri.getQueryParameter("subtitle")?.trim().orEmpty().ifBlank { "社区分享技能配方" }
+                if (title.isNotBlank() && prompt.isNotBlank()) {
+                    pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.SkillRecipeImport(
+                        rawUri = raw,
+                        title = title.take(40),
+                        subtitle = subtitle.take(80),
+                        promptPreview = prompt.take(260),
+                    )
+                } else {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        runCatching {
+                            android.widget.Toast.makeText(app, "技能配方深链缺少 title 或 prompt 参数", android.widget.Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -598,6 +670,12 @@ class SolCanvasActivity : ComponentActivity() {
                 intent.removeExtra(EXTRA_OPEN_DESKTOP_CLI)
                 consumed = true
             }
+            val openMiniAppId = intent.getStringExtra("sol_open_miniapp_id")?.trim().orEmpty()
+            if (openMiniAppId.isNotEmpty()) {
+                app.miniAppStore.requestOpenMiniApp(openMiniAppId)
+                intent.removeExtra("sol_open_miniapp_id")
+                consumed = true
+            }
             if (intent.getBooleanExtra(EXTRA_OPEN_VOICE_LIVE, false)) {
                 requestedTab.value = SolTab.VOICE_LIVE
                 if (SolPermissionBootstrap.isStartupGatePassed(this, app) && !app.liveVoice.state.value.active) {
@@ -607,16 +685,30 @@ class SolCanvasActivity : ComponentActivity() {
                 consumed = true
             }
             if (intent.getBooleanExtra(EXTRA_SCREEN_RADAR, false)) {
+                val nonce = intent.getStringExtra(EXTRA_INTERNAL_NONCE)?.trim().orEmpty()
+                val verifiedInternal = nonce.isNotEmpty() && nonce == INTERNAL_PROCESS_NONCE
                 if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
-                    requestedTab.value = SolTab.CHAT
-                    app.session.runScreenTranslateOrSummary(translate = false)
+                    if (verifiedInternal) {
+                        requestedTab.value = SolTab.CHAT
+                        app.session.runScreenTranslateOrSummary(translate = false)
+                    } else {
+                        // Security fix (Codex #2 P0 #1): exported Activity must NEVER silently capture
+                        // another app's screen and submit it to an LLM without explicit user confirmation.
+                        pendingScreenRadarConfirm.value = true
+                    }
                 }
                 intent.removeExtra(EXTRA_SCREEN_RADAR)
+                intent.removeExtra(EXTRA_INTERNAL_NONCE)
+                consumed = true
+            }
+            if (intent.getBooleanExtra(EXTRA_TASK_MODE, false)) {
+                incomingTaskMode.value = true
+                intent.removeExtra(EXTRA_TASK_MODE)
                 consumed = true
             }
             val tabExtra = intent.getStringExtra(EXTRA_OPEN_TAB)?.trim().orEmpty()
             if (tabExtra.isNotEmpty()) {
-                requestedTab.value = when (tabExtra) {
+                val mappedTab = when (tabExtra) {
                     TAB_TASKS -> SolTab.TASKS
                     TAB_CALL -> SolTab.CALL
                     TAB_SETTINGS -> SolTab.SETTINGS
@@ -625,17 +717,39 @@ class SolCanvasActivity : ComponentActivity() {
                     TAB_CONTROL -> SolTab.CONTROL
                     else -> SolTab.CHAT
                 }
+                requestedTab.value = mappedTab
+                if (mappedTab == SolTab.TASKS) {
+                    incomingTaskMode.value = true
+                }
                 intent.removeExtra(EXTRA_OPEN_TAB)
                 consumed = true
             }
-            val selfTestWav = intent.getStringExtra(EXTRA_NEURAL_SELF_TEST_WAV)?.trim().orEmpty()
-            if (selfTestWav.isNotEmpty()) {
-                app.appScope.launch(Dispatchers.IO) {
-                    val report = runCatching { app.liveVoice.runLocalNeuralSelfTest(selfTestWav) }
-                        .getOrElse { "self_test_error:${it.message}" }
-                    android.util.Log.i("SolNeuralSelfTest", report)
+            if (ai.sol.next.BuildConfig.DEBUG) {
+                val selfTestWav = intent.getStringExtra(EXTRA_NEURAL_SELF_TEST_WAV)?.trim().orEmpty()
+                if (selfTestWav.isNotEmpty()) {
+                    app.appScope.launch(Dispatchers.IO) {
+                        val ok = runCatching { app.liveVoice.runLocalNeuralSelfTest(selfTestWav).isNotBlank() }
+                            .getOrDefault(false)
+                        android.util.Log.d("SolNeuralSelfTest", "debug_self_test_completed ok=$ok")
+                    }
+                    intent.removeExtra(EXTRA_NEURAL_SELF_TEST_WAV)
+                    consumed = true
                 }
+            } else if (intent.hasExtra(EXTRA_NEURAL_SELF_TEST_WAV)) {
                 intent.removeExtra(EXTRA_NEURAL_SELF_TEST_WAV)
+                consumed = true
+            }
+            val sharedUris = extractSharedUris(intent)
+            if (sharedUris.isNotEmpty()) {
+                incomingSharedUrisEvent.value = SharedUrisEvent(
+                    id = nextSharedUrisEventId.getAndIncrement(),
+                    uris = sharedUris,
+                )
+                intent.removeExtra(Intent.EXTRA_STREAM)
+                runCatching { intent.clipData = null }
+                if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                    intent.action = Intent.ACTION_MAIN
+                }
                 consumed = true
             }
             val explicit = intent.getStringExtra(EXTRA_INITIAL_INTENT)?.trim().orEmpty()
@@ -645,11 +759,11 @@ class SolCanvasActivity : ComponentActivity() {
                 incomingIntent.value = text
                 intent.removeExtra(EXTRA_INITIAL_INTENT)
                 intent.removeExtra(Intent.EXTRA_TEXT)
-                if (intent.action == Intent.ACTION_SEND) {
+                if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
                     intent.action = Intent.ACTION_MAIN
                 }
                 consumed = true
-            } else if (intent.getBooleanExtra(EXTRA_VOICE_TRIGGER, false)) {
+            } else if (sharedUris.isEmpty() && intent.getBooleanExtra(EXTRA_VOICE_TRIGGER, false)) {
                 if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
                     toggleVoice()
                 } else {
@@ -662,6 +776,36 @@ class SolCanvasActivity : ComponentActivity() {
         if (consumed) {
             runCatching { setIntent(intent) }
         }
+    }
+
+    private fun extractSharedUris(intent: Intent): List<Uri> {
+        val action = intent.action ?: return emptyList()
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return emptyList()
+        val found = LinkedHashSet<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            val single = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                runCatching { intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull()
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()
+            }
+            if (single != null) found.add(single)
+        } else {
+            val list = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                runCatching { intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull()
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()
+            }
+            list?.forEach { if (it != null) found.add(it) }
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { found.add(it) }
+            }
+        }
+        return found.take(8).toList()
     }
 
     private fun toggleVoice() {

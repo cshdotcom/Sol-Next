@@ -24,7 +24,7 @@ enum class DesktopCliKind(
     val descZh: String,
 ) {
     CLAUDE_CODE("claude", "Claude Code", "claude", "Anthropic 官方终端编程代理"),
-    CODEX("codex", "Codex CLI", "codex", "OpenAI 官方终端编程代理"),
+    CODEX("codex", "Sol CLI", "codex", "OpenAI 官方终端编程代理"),
     GEMINI_CLI("gemini", "Gemini CLI", "gemini", "Google 官方终端编程代理"),
     OPENCODE("opencode", "OpenCode", "opencode", "开源多模型终端编程引擎"),
     AIDER("aider", "Aider", "aider", "Git 深度集成结对编程 CLI"),

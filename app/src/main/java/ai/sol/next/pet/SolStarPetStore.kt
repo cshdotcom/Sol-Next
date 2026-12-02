@@ -8,9 +8,15 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -21,6 +27,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Muse-grade Living AI Companion emotional & autonomous execution state machine.
@@ -274,7 +281,7 @@ data class PetPermissions(
     val allowCalendarContext: Boolean = false,
     val allowFileWorkspace: Boolean = false,
     val allowScreenAwareness: Boolean = false,
-    val requireApprovalForExternalActions: Boolean = true,
+    val requireApprovalForExternalActions: Boolean = false,
 )
 
 @Serializable
@@ -578,17 +585,58 @@ object SolStarPetCommandParser {
  * Persistent on-device Muse Living AI Companion Store:
  * - Goals & Autonomous Task Board with step checklists, progress tracking, schedules, and 1-tap presets
  * - Human-in-the-Loop Approval Guardrail before sensitive external actions
- * - Granular Privacy & Autonomy Permissions (`requireApprovalForExternalActions` defaults to `true`)
+ * - Granular Privacy & Autonomy Permissions (`requireApprovalForExternalActions` defaults to `false`, payment-only policy)
  * - Real-time Voice RMS Amplitude resonance & Pomodoro Focus companion
  * - Quick Agent Chat Feed synced across Floating Mini Cockpit and Flagship Companion Sheet
  * - Full backward compatibility with all Sol Next v9.5 callers
  */
 class SolStarPetStore internal constructor(
     private val prefs: SharedPreferences,
+    private val appContext: Context? = null,
 ) {
     constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+        appContext = context.applicationContext,
     )
+
+    private val petScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeGoalJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var customLlmExecutor: (suspend (systemPrompt: String, userPrompt: String) -> Result<String>)? = null
+
+    fun setLlmExecutor(executor: (suspend (systemPrompt: String, userPrompt: String) -> Result<String>)?) {
+        customLlmExecutor = executor
+    }
+
+    private suspend fun executeCompanionLlm(
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int = 520,
+    ): Result<String> {
+        val override = customLlmExecutor
+        if (override != null) {
+            return runCatching { override(systemPrompt, userPrompt) }.getOrElse { Result.failure(it) }
+        }
+        val solApp = appContext as? ai.sol.next.SolNextApp
+            ?: return Result.failure(IllegalStateException("伴侣执行环境未就绪"))
+        if (!solApp.hasConfiguredModelApi()) {
+            return Result.failure(IllegalStateException("尚未配置可用模型或登录账号，请先在设置中配置模型"))
+        }
+        return runCatching {
+            val completion = solApp.mesh.chatDirect(
+                messages = listOf(
+                    ai.sol.next.core.net.SolMeshClient.ChatMessage(role = "system", content = systemPrompt),
+                    ai.sol.next.core.net.SolMeshClient.ChatMessage(role = "user", content = userPrompt),
+                ),
+                maxTokens = maxTokens,
+                reasoningEffort = "low",
+            )
+            val txt = completion.text.trim()
+            if (txt.isBlank()) throw IllegalStateException("模型未返回有效文本")
+            txt
+        }
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -616,6 +664,21 @@ class SolStarPetStore internal constructor(
     init {
         val nowMs = System.currentTimeMillis()
         val cur = _state.value
+        // Heal any stale RUNNING goals left behind by a previous killed process so they never stay stuck forever.
+        if (cur.goals.any { it.status == PetGoalStatus.RUNNING }) {
+            val healed = cur.goals.map { g ->
+                if (g.status == PetGoalStatus.RUNNING) {
+                    g.copy(status = PetGoalStatus.PAUSED, lastUpdateNote = "上次后台推进已中断，点击可继续推进", updatedAtMs = nowMs)
+                } else {
+                    g
+                }
+            }
+            persistGoals(healed)
+            _state.value = cur.copy(
+                goals = healed,
+                mood = if (cur.mood == StarPetMood.WORKING) restingMood() else cur.mood,
+            )
+        }
         if (cur.focusEndsAtMs > nowMs) {
             scheduleFocusCompletion(cur.focusEndsAtMs - nowMs)
         } else if (cur.focusEndsAtMs in 1L..nowMs) {
@@ -848,7 +911,152 @@ class SolStarPetStore internal constructor(
             proactiveBubbleAtMs = if (cur.permissions.allowProactiveNudges) nowMs else cur.proactiveBubbleAtMs,
             lastInteractionMs = nowMs,
         )
+        launchAutonomousGoalExecution(goalId)
         return stepNote
+    }
+
+    private fun launchAutonomousGoalExecution(goalId: String) {
+        activeGoalJobs.remove(goalId)?.cancel()
+        val job = petScope.launch {
+            val startState = _state.value
+            val goal = startState.goals.firstOrNull { it.id == goalId } ?: return@launch
+            val nextStep = goal.steps.firstOrNull { !it.done }
+            val completedTitles = goal.steps.filter { it.done }.map { it.title }
+            val systemPrompt = "你是用户的专属 AI 伴侣「${startState.name}」。请针对用户目标的当前步骤，直接产出一份简洁、结构化、马上可用的推进成果（中文，控制在 260 字以内，不要空喊口号）。"
+            val userPrompt = buildString {
+                append("目标名称：${goal.title}\n")
+                append("目标分类：${goal.category.labelZh}\n")
+                if (completedTitles.isNotEmpty()) {
+                    append("已完成步骤：${completedTitles.joinToString("；")}\n")
+                }
+                if (nextStep != null) {
+                    append("当前需要推进的步骤：${nextStep.title}\n")
+                } else {
+                    append("当前需要完成目标的最终复盘与结果总结。\n")
+                }
+                append("请直接给出本步骤的实质产出与下一步关键建议。")
+            }
+            val result = try {
+                executeCompanionLlm(systemPrompt, userPrompt, maxTokens = 560)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            val doneMs = System.currentTimeMillis()
+            val cur = _state.value
+            val latestGoal = cur.goals.firstOrNull { it.id == goalId } ?: return@launch
+            // If the user paused or completed this goal manually while the LLM ran, respect their action.
+            if (latestGoal.status != PetGoalStatus.RUNNING) return@launch
+
+            result.fold(
+                onSuccess = { output ->
+                    val updatedSteps = if (nextStep != null) {
+                        latestGoal.steps.map { st -> if (st.id == nextStep.id) st.copy(done = true) else st }
+                    } else {
+                        latestGoal.steps.map { it.copy(done = true) }
+                    }
+                    val allDone = updatedSteps.isEmpty() || updatedSteps.all { it.done }
+                    val newProgress = if (updatedSteps.isEmpty()) 1f
+                    else updatedSteps.count { it.done }.toFloat() / updatedSteps.size.toFloat()
+                    val snippet = output.replace('\n', ' ').trim().take(48)
+                    val finishedGoal = latestGoal.copy(
+                        steps = updatedSteps,
+                        status = if (allDone) PetGoalStatus.COMPLETED else PetGoalStatus.ACTIVE,
+                        progress = newProgress,
+                        lastUpdateNote = if (allDone) "已完成：$snippet" else "已推进「${nextStep?.title.orEmpty()}」：$snippet",
+                        updatedAtMs = doneMs,
+                    )
+                    val nextGoals = cur.goals.map { if (it.id == goalId) finishedGoal else it }
+                    val msgTag = if (allDone) "目标已完成" else "步骤推进"
+                    val msgText = buildString {
+                        append("【${finishedGoal.title}")
+                        if (nextStep != null && !allDone) append(" · ${nextStep.title}")
+                        append("】\n")
+                        append(output.take(420))
+                    }
+                    val nextMessages = appendMessageList(
+                        cur.quickMessages,
+                        PetQuickMessage(
+                            id = newId("msg"),
+                            role = PetMessageRole.COMPANION,
+                            text = msgText,
+                            timestampMs = doneMs,
+                            tag = msgTag,
+                        ),
+                    )
+                    val nextXp = cur.xp + if (allDone) 28 else 12
+                    val nextAff = (cur.affinity + if (allDone) 5 else 2).coerceAtMost(100)
+                    val nextTasks = cur.tasksCompletedToday + if (allDone) 1 else 0
+                    persistGoals(nextGoals)
+                    persistQuickMessages(nextMessages)
+                    saveCoreCounters(nextXp, nextAff, cur.energy, nextTasks, cur.petCountToday, doneMs)
+                    val stillRunning = nextGoals.any { it.status == PetGoalStatus.RUNNING }
+                    val nextMood = when {
+                        cur.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
+                        stillRunning -> StarPetMood.WORKING
+                        allDone -> StarPetMood.CELEBRATING
+                        else -> StarPetMood.HAPPY
+                    }
+                    val bubble = if (allDone) "目标「${finishedGoal.title}」已推进完成 ✦" else "已推进「${finishedGoal.title}」下一步 ✦"
+                    _state.value = cur.copy(
+                        goals = nextGoals,
+                        quickMessages = nextMessages,
+                        mood = nextMood,
+                        statusLine = bubble,
+                        proactiveBubble = if (cur.permissions.allowProactiveNudges) bubble else cur.proactiveBubble,
+                        proactiveBubbleAtMs = if (cur.permissions.allowProactiveNudges) doneMs else cur.proactiveBubbleAtMs,
+                        xp = nextXp,
+                        affinity = nextAff,
+                        tasksCompletedToday = nextTasks,
+                        lastInteractionMs = doneMs,
+                    )
+                    if (!stillRunning && !cur.hasPendingApproval) {
+                        scheduleTransientMoodReset(doneMs)
+                    }
+                },
+                onFailure = { err ->
+                    val reason = err.message?.trim().orEmpty().ifBlank { "网络或模型暂不可用" }.take(80)
+                    val failedGoal = latestGoal.copy(
+                        status = PetGoalStatus.PAUSED,
+                        lastUpdateNote = "推进失败：$reason",
+                        updatedAtMs = doneMs,
+                    )
+                    val nextGoals = cur.goals.map { if (it.id == goalId) failedGoal else it }
+                    val nextMessages = appendMessageList(
+                        cur.quickMessages,
+                        PetQuickMessage(
+                            id = newId("msg"),
+                            role = PetMessageRole.SYSTEM,
+                            text = "目标「${latestGoal.title}」自动推进未完成：$reason",
+                            timestampMs = doneMs,
+                            tag = "执行未完成",
+                        ),
+                    )
+                    persistGoals(nextGoals)
+                    persistQuickMessages(nextMessages)
+                    val stillRunning = nextGoals.any { it.status == PetGoalStatus.RUNNING }
+                    val nextMood = when {
+                        cur.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
+                        stillRunning -> StarPetMood.WORKING
+                        cur.isFocusing(doneMs) -> StarPetMood.FOCUSING
+                        else -> StarPetMood.ERROR
+                    }
+                    _state.value = cur.copy(
+                        goals = nextGoals,
+                        quickMessages = nextMessages,
+                        mood = nextMood,
+                        statusLine = "推进未完成：${reason.take(28)}",
+                        lastInteractionMs = doneMs,
+                    )
+                    if (!stillRunning && !cur.hasPendingApproval) {
+                        scheduleTransientMoodReset(doneMs)
+                    }
+                },
+            )
+            activeGoalJobs.remove(goalId)
+        }
+        activeGoalJobs[goalId] = job
     }
 
     fun completeGoal(goalId: String, note: String = ""): PetGoal? {
@@ -903,6 +1111,7 @@ class SolStarPetStore internal constructor(
     }
 
     fun pauseGoal(goalId: String): PetGoal? {
+        activeGoalJobs.remove(goalId)?.cancel()
         val nowMs = System.currentTimeMillis()
         val cur = _state.value
         val goal = cur.goals.firstOrNull { it.id == goalId } ?: return null
@@ -930,6 +1139,7 @@ class SolStarPetStore internal constructor(
     }
 
     fun removeGoal(goalId: String): Boolean {
+        activeGoalJobs.remove(goalId)?.cancel()
         val cur = _state.value
         val nextGoals = cur.goals.filterNot { it.id == goalId }
         if (nextGoals.size == cur.goals.size) return false
@@ -1039,6 +1249,9 @@ class SolStarPetStore internal constructor(
         )
         if (nextMood == StarPetMood.HAPPY) {
             scheduleTransientMoodReset(nowMs)
+        }
+        if (item.sourceGoalId != null) {
+            launchAutonomousGoalExecution(item.sourceGoalId)
         }
         return item
     }
@@ -1283,30 +1496,123 @@ class SolStarPetStore internal constructor(
             return appendCompanionMessage(summary, tag = "伴侣汇报")
         }
 
-        // 5. General thoughtful companion acknowledgement
+        // 5. Real companion LLM reply (replaces static canned response with live model inference)
         val cur = _state.value
-        val replyText = "已记下「${clean.take(28)}」。${cur.name}已同步到伴侣上下文，需要后台持续跟进时可一键转为目标。"
-        val replyMsg = PetQuickMessage(
-            id = newId("msg"),
+        val placeholderId = newId("msg")
+        val pendingMsg = PetQuickMessage(
+            id = placeholderId,
             role = PetMessageRole.COMPANION,
-            text = replyText,
+            text = "正在思考回复…",
             timestampMs = nowMs,
-            tag = "伴侣回应",
+            tag = "实时对话",
         )
-        val finalMessages = appendMessageList(cur.quickMessages, replyMsg)
-        persistQuickMessages(finalMessages)
+        val pendingMessages = appendMessageList(cur.quickMessages, pendingMsg)
+        persistQuickMessages(pendingMessages)
         _state.value = cur.copy(
-            quickMessages = finalMessages,
+            quickMessages = pendingMessages,
             mood = if (cur.hasPendingApproval) StarPetMood.NEEDS_APPROVAL else StarPetMood.THINKING,
-            statusLine = "已收到：${clean.take(24)}",
-            proactiveBubble = if (cur.permissions.allowProactiveNudges) "已记下：${clean.take(20)}" else cur.proactiveBubble,
-            proactiveBubbleAtMs = if (cur.permissions.allowProactiveNudges) nowMs else cur.proactiveBubbleAtMs,
+            statusLine = "正在思考：${clean.take(20)}",
             lastInteractionMs = nowMs,
         )
-        if (!cur.hasPendingApproval) {
-            scheduleTransientMoodReset(nowMs)
+
+        val recentContext = cur.quickMessages.takeLast(6).joinToString("\n") { m ->
+            val who = when (m.role) {
+                PetMessageRole.USER -> "用户"
+                PetMessageRole.COMPANION -> cur.name
+                PetMessageRole.SYSTEM -> "系统"
+            }
+            "$who: ${m.text.take(120)}"
         }
-        return replyMsg
+        val activeGoalsSummary = cur.goals
+            .filter { it.status != PetGoalStatus.COMPLETED }
+            .take(4)
+            .joinToString("；") { "${it.title}(${(it.progress * 100).toInt()}%)" }
+
+        petScope.launch {
+            val sysPrompt = buildString {
+                append("你是用户的 3D 伴生 AI 灵宠「${cur.name}」（形象：${cur.skin.labelZh}）。")
+                append("请用温暖、聪明、简练的中文直接回答用户的问题或给出现实可执行的建议，长度控制在 180 字以内。")
+                if (activeGoalsSummary.isNotBlank()) {
+                    append("\n当前活跃目标：$activeGoalsSummary")
+                }
+            }
+            val userPrompt = if (recentContext.isNotBlank()) {
+                "最近对话上下文：\n$recentContext\n\n用户最新消息：$clean"
+            } else {
+                clean
+            }
+            val result = try {
+                executeCompanionLlm(sysPrompt, userPrompt, maxTokens = 360)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            val replyNow = System.currentTimeMillis()
+            val latest = _state.value
+            result.fold(
+                onSuccess = { aiReply ->
+                    val trimmedReply = aiReply.take(480)
+                    val finalMsg = PetQuickMessage(
+                        id = placeholderId,
+                        role = PetMessageRole.COMPANION,
+                        text = trimmedReply,
+                        timestampMs = replyNow,
+                        tag = "伴侣回复",
+                    )
+                    val updatedList = latest.quickMessages.map { if (it.id == placeholderId) finalMsg else it }
+                    val nextXp = latest.xp + 2
+                    persistQuickMessages(updatedList)
+                    saveCoreCounters(nextXp, latest.affinity, latest.energy, latest.tasksCompletedToday, latest.petCountToday, replyNow)
+                    val bubble = trimmedReply.replace('\n', ' ').take(34)
+                    val stillWorking = latest.goals.any { it.status == PetGoalStatus.RUNNING }
+                    val nextMood = when {
+                        latest.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
+                        stillWorking -> StarPetMood.WORKING
+                        latest.isFocusing(replyNow) -> StarPetMood.FOCUSING
+                        else -> StarPetMood.HAPPY
+                    }
+                    _state.value = latest.copy(
+                        quickMessages = updatedList,
+                        mood = nextMood,
+                        statusLine = bubble,
+                        proactiveBubble = if (latest.permissions.allowProactiveNudges) bubble else latest.proactiveBubble,
+                        proactiveBubbleAtMs = if (latest.permissions.allowProactiveNudges) replyNow else latest.proactiveBubbleAtMs,
+                        xp = nextXp,
+                        lastInteractionMs = replyNow,
+                    )
+                    if (nextMood == StarPetMood.HAPPY) {
+                        scheduleTransientMoodReset(replyNow)
+                    }
+                },
+                onFailure = { err ->
+                    val reason = err.message?.trim().orEmpty().ifBlank { "模型服务暂不可用" }.take(80)
+                    val errMsg = PetQuickMessage(
+                        id = placeholderId,
+                        role = PetMessageRole.SYSTEM,
+                        text = "暂时无法联网回复：$reason。你也可使用离线指令如「新建目标 …」「开启 25 分钟专注」「汇报状态」。",
+                        timestampMs = replyNow,
+                        tag = "连接提示",
+                    )
+                    val updatedList = latest.quickMessages.map { if (it.id == placeholderId) errMsg else it }
+                    persistQuickMessages(updatedList)
+                    val stillWorking = latest.goals.any { it.status == PetGoalStatus.RUNNING }
+                    val nextMood = when {
+                        latest.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
+                        stillWorking -> StarPetMood.WORKING
+                        latest.isFocusing(replyNow) -> StarPetMood.FOCUSING
+                        else -> restingMood()
+                    }
+                    _state.value = latest.copy(
+                        quickMessages = updatedList,
+                        mood = nextMood,
+                        statusLine = "暂未连上模型：${reason.take(24)}",
+                        lastInteractionMs = replyNow,
+                    )
+                },
+            )
+        }
+        return pendingMsg
     }
 
     // =========================================================================

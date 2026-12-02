@@ -1,9 +1,6 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
- * Licensed under the Sol Next Source-Available License v1.0 (see LICENSE).
- * PERMITTED: Reading, learning, and security/privacy auditing & analysis.
- * PROHIBITED WITHOUT WRITTEN CONSENT (chongyangzhang92@gmail.com): Copying, porting,
- * re-implementing, or generating derivative works (including via AI coding assistants).
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas.orbit
@@ -136,6 +133,7 @@ fun SolOrbitLiveVoiceScreen(
     onToggleSpeaker: () -> Unit,
     onTogglePauseResume: () -> Unit,
     onOpenVirtualScreenInChat: () -> Unit,
+    onOpenVirtualScreen: () -> Unit = onOpenVirtualScreenInChat,
     onReturnToChatKeepingVoice: () -> Unit,
     onOpenModelSettings: () -> Unit,
     onHangUp: () -> Unit,
@@ -169,9 +167,7 @@ fun SolOrbitLiveVoiceScreen(
     val isThinking = voiceState.phase == SolLiveVoiceEngine.VoicePhase.EXECUTING ||
         voiceState.phase == SolLiveVoiceEngine.VoicePhase.CONNECTING
     val isError = voiceState.phase == SolLiveVoiceEngine.VoicePhase.ERROR
-    val canCommitNow = voiceState.active &&
-        voiceState.canCommitRecording &&
-        voiceState.partialUserText.isNotBlank()
+    val canCommitNow = voiceState.canCommitManualVoice
 
     // Primary circular control action: interrupt AI when speaking, send when speech is buffered,
     // or start/pause duplex session cleanly via the host callback.
@@ -635,6 +631,60 @@ fun SolOrbitLiveVoiceScreen(
                             .padding(horizontal = 15.dp, vertical = 7.dp)
                             .testTag("orbit-live-commit-now"),
                     )
+                }
+            }
+
+            // Compact Virtual Screen Co-Driving Pill directly above the bottom dock
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(SolShapes.Pill)
+                        .background(if (virtualScreen.active) Color(0x2A38BDF8) else Color(0x16FFFFFF))
+                        .border(
+                            0.75.dp,
+                            if (virtualScreen.active) Color(0x667DD3FC) else Color(0x28FFFFFF),
+                            SolShapes.Pill,
+                        )
+                        .dawnPressable(
+                            onClick = onOpenVirtualScreen,
+                            label = if (virtualScreen.active) "虚拟屏共驾" else "开启虚拟屏",
+                            pressedScale = 0.94f,
+                        )
+                        .padding(horizontal = 15.dp, vertical = 7.dp)
+                        .semantics { contentDescription = "虚拟屏" }
+                        .testTag("orbit-live-vscreen-pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OrbitIcon(
+                        kind = OrbitIconKind.VIRTUAL_PHONE,
+                        tint = if (virtualScreen.active) Color(0xFF7DD3FC) else Color(0xFFE2E8F0),
+                        size = 15.dp,
+                    )
+                    Text(
+                        text = if (virtualScreen.active) "虚拟屏 · 共驾" else "虚拟屏",
+                        style = SolType.Micro.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = if (virtualScreen.active) Color(0xFFE0F2FE) else Color(0xFFE2E8F0),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    if (virtualScreen.active) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF34D399)),
+                        )
+                    }
                 }
             }
 
