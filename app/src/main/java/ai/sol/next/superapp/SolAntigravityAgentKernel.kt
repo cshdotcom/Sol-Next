@@ -68,17 +68,36 @@ class SolAntigravityAgentKernel(private val app: SolNextApp) {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    private val phoneAppTaskRegex = Regex(
+        """(淘宝|天猫|京东|拼多多|拼夕夕|(?<![a-z])pdd(?![a-z])|美团|饿了么|大众点评|盒马|叮咚|山姆|抖音|快手|微信|企业微信|小红书|(?<![a-z])xhs(?![a-z])|哔哩哔哩|(?<![a-z])b站|知乎|微博|支付宝|高德|百度地图|腾讯地图|滴滴|携程|去哪儿|飞猪|12306|闲鱼|得物|1688|唯品会|苏宁|网易云|qq音乐|酷狗|(?<![a-z])qq(?![a-z])|系统设置|手机设置|打开设置|去设置|进设置|相机|相册|图库|时钟|闹钟|计算器|备忘录|便签|短信|电话|通讯录|联系人|文件管理|应用商店|王者荣耀|和平精英|原神|问道|金铲铲|斗地主|崩坏|打开飞书|去飞书|在飞书|打开钉钉|去钉钉|在钉钉|打开企微|去企微|在企微|taobao|meituan|douyin|wechat|xiaohongshu|pinduoduo|alipay|bilibili|zhihu|weibo|dianping|ctrip|amap|settings)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val phoneUiOperationRegex = Regex(
+        """(打开.{0,12}(?:app|应用|软件|游戏)|在手机上|帮我操作|帮我点|点击|长按|滑动|翻屏|去.{1,10}(?:app|应用|里|上)(?:搜|查|看|买|点|发|逛|问))""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isPhoneAppOperationTask(task: String): Boolean {
+        if (phoneAppTaskRegex.containsMatchIn(task) || phoneUiOperationRegex.containsMatchIn(task)) return true
+        return ai.sol.next.core.graph.SolInstantIntentLauncher.plan(task) != null
+    }
+
     fun isAgenticWorkflowTask(task: String): Boolean {
-        val low = task.trim().lowercase()
-        return low.startsWith("/teamwork") ||
+        val clean = task.trim()
+        val low = clean.lowercase()
+        val explicitCommand = low.startsWith("/teamwork") ||
             low.startsWith("/boost") ||
             low.startsWith("/artifact") ||
             low.startsWith("/plan") ||
             low.startsWith("/gmail") ||
             low.startsWith("/connector") ||
             low.startsWith("连接器 ") ||
-            low.startsWith("请先给出清晰的分步行动计划") ||
-            detectDirectConnector(low) != null ||
+            low.startsWith("请先给出清晰的分步行动计划")
+        if (explicitCommand) return true
+        // Never hijack tasks that name a phone app or ask to operate apps on the phone —
+        // let `SolGroundedAgent` handle phone-app tasks directly!
+        if (isPhoneAppOperationTask(clean)) return false
+        return detectDirectConnector(low) != null ||
             Regex("""(多智能体|并行研究|深度调研|深度研究|全面对比|写一份?研报|生成报告|写成报告|生成文档|保存为文档|写入工件|deep\s+research|create\s+artifact|write\s+report|multi-agent)""", RegexOption.IGNORE_CASE).containsMatchIn(low)
     }
 
@@ -173,7 +192,7 @@ class SolAntigravityAgentKernel(private val app: SolNextApp) {
             (primary.apiKey.isNotBlank() || primary.allowKeylessLocal)
         ) {
             val label = when {
-                primary.isBuiltInCharity -> "¥5.00 公益额度"
+                primary.isBuiltInCharity -> "自有模型"
                 primary.allowKeylessLocal -> "本地模型 (${primary.model.ifBlank { "local" }})"
                 else -> primary.model.ifBlank { "当前模型" }
             }

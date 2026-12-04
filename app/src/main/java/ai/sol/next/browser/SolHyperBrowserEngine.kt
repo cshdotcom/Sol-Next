@@ -58,6 +58,7 @@ class SolHyperBrowserEngine(
         val webView: WebView,
         val mutex: Mutex = Mutex(),
         val destroyed: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var desktopUa: Boolean = false,
         @Volatile var currentUrl: String = "",
         @Volatile var currentTitle: String = "",
         @Volatile var lastUsedMs: Long = System.currentTimeMillis(),
@@ -70,6 +71,13 @@ class SolHyperBrowserEngine(
     private val fastHttp = SolFastHttpBrowserPort()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val maxTabs = 4
+
+    companion object {
+        const val DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        const val MOBILE_CHROME_UA =
+            "Mozilla/5.0 (Linux; Android 16; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+    }
 
     override suspend fun executeBatch(request: BrowserBatchRequest): BrowserBatchResult {
         val t0 = System.nanoTime()
@@ -345,6 +353,14 @@ class SolHyperBrowserEngine(
         val slot = tabsMutex.withLock {
             tabs[key]?.takeIf { !it.destroyed.get() }?.let { existing ->
                 existing.lastUsedMs = System.currentTimeMillis()
+                if (existing.desktopUa != desktopUa) {
+                    existing.desktopUa = desktopUa
+                    withContext(Dispatchers.Main) {
+                        if (!existing.destroyed.get()) {
+                            existing.webView.settings.userAgentString = if (desktopUa) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
+                        }
+                    }
+                }
                 return@withLock existing
             }
             // Evict oldest idle tab if pool reached maxTabs (prefer unlocked tabs to avoid stalling in-flight batches)
@@ -367,15 +383,13 @@ class SolHyperBrowserEngine(
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     loadsImagesAutomatically = false // 3x faster headless DOM execution, zero wasted image bandwidth!
                     blockNetworkImage = true
-                    if (desktopUa) {
-                        userAgentString = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    }
+                    userAgentString = if (desktopUa) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
                 }
                 runCatching {
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
                 }
-                val newSlot = TabSlot(tabId = key, webView = wv)
+                val newSlot = TabSlot(tabId = key, webView = wv, desktopUa = desktopUa)
                 wv.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val targetUrl = request?.url?.toString().orEmpty()

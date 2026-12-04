@@ -2148,6 +2148,24 @@ internal fun OrbitBottomComposer(
                                         false
                                     }
                                 }
+                                setOnFocusChangeListener { v, hasFocus ->
+                                    if (hasFocus && v is android.widget.EditText) {
+                                        SolImeFocusHelper.ensureDisplay0ImeReady(
+                                            app = v.context.applicationContext as? ai.sol.next.SolNextApp,
+                                            editText = v,
+                                            forceShowIme = true,
+                                        )
+                                    }
+                                }
+                                setOnClickListener { v ->
+                                    if (v is android.widget.EditText) {
+                                        SolImeFocusHelper.ensureDisplay0ImeReady(
+                                            app = v.context.applicationContext as? ai.sol.next.SolNextApp,
+                                            editText = v,
+                                            forceShowIme = true,
+                                        )
+                                    }
+                                }
                                 editTextRef = this
                             }
                         },

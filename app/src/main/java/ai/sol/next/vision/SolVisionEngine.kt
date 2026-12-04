@@ -60,6 +60,10 @@ data class OcrBox(
  *  4. Fast 720p JPEG Base64 encoder for multimodal vision fallback
  */
 object SolVisionEngine {
+    /** Synced from `SolSettingsStore.appLanguage` so switching UI language unlocks matching CJK/global OCR immediately. */
+    @Volatile
+    var activeAppLanguageCode: String = "auto"
+
     private const val MIN_FUZZY_MATCH_SCORE = 0.65f
     private const val DARK_MODE_CONTRAST = 1.45f
     private const val DARK_MODE_PIVOT = 118f
@@ -109,6 +113,15 @@ object SolVisionEngine {
     private val ocrCache = object : LinkedHashMap<String, List<OcrBox>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<OcrBox>>?): Boolean = size > 16
     }
+    private data class DisplayOcrCacheEntry(
+        val boxes: List<OcrBox>,
+        val width: Int,
+        val height: Int,
+        val gameCanvasMode: Boolean,
+        val highRecall: Boolean,
+        val timestampMs: Long,
+    )
+    private val lastOcrByDisplay = java.util.concurrent.ConcurrentHashMap<Int, DisplayOcrCacheEntry>()
     private val ocrHashStripBuf = ThreadLocal<IntArray>()
 
     private const val MAX_JPEG_PAYLOAD_BYTES = 140 * 1024
@@ -121,6 +134,8 @@ object SolVisionEngine {
         '买', '卖', '换', '刷', '升', '打', '逃', '防', '攻', '技', '药', '图',
         '帮', '友', '信', '邮', '设', '返', '退', '开', '停', '✓', '✔', '▶',
         '⏸', '⚙', '<', '>', '◀', '▷',
+        '帥', '帅', '將', '将', '仕', '士', '相', '象', '馬', '马', '傌',
+        '車', '车', '俥', '炮', '砲', '兵', '卒',
     )
 
     /**
@@ -146,6 +161,7 @@ object SolVisionEngine {
         synchronized(ocrCacheLock) {
             ocrCache.clear()
         }
+        lastOcrByDisplay.clear()
     }
 
     suspend fun analyzeBitmap(
@@ -300,6 +316,8 @@ object SolVisionEngine {
         source: Bitmap,
         maxSide: Int = 960,
         highRecall: Boolean = false,
+        gameCanvasMode: Boolean = false,
+        enableCjkExtraScripts: Boolean = false,
     ): Pair<List<OcrBox>, Long> = withContext(ai.sol.next.os.SolAdpfEngine.visionOcrDispatcher) {
         ai.sol.next.os.SolAdpfEngine.pulseCpuLoadUp()
         val t0Ns = System.nanoTime()
@@ -321,9 +339,13 @@ object SolVisionEngine {
         var enhancedLease: BitmapLease? = null
         var strokeLease: BitmapLease? = null
         try {
+            val localeLang = java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT)
+            val appLang = activeAppLanguageCode.trim().lowercase(java.util.Locale.ROOT)
+            val runJapaneseOcr = (highRecall && enableCjkExtraScripts) || localeLang == "ja" || appLang.startsWith("ja")
+            val runKoreanOcr = (highRecall && enableCjkExtraScripts) || localeLang == "ko" || appLang.startsWith("ko")
             val contentHash = computeExactPixelContentHash(ownedScaled)
             val cacheKey = if (contentHash.isNotEmpty()) {
-                "$contentHash:${ownedScaled.width}x${ownedScaled.height}:${if (highRecall) 1 else 0}"
+                "$contentHash:${ownedScaled.width}x${ownedScaled.height}:${if (highRecall) 1 else 0}:${if (gameCanvasMode) 1 else 0}:${if (runJapaneseOcr) 1 else 0}:${if (runKoreanOcr) 1 else 0}"
             } else {
                 ""
             }
@@ -336,7 +358,7 @@ object SolVisionEngine {
 
             val nativeMetrics = runCatching { SolNativeKernel.analyzeBitmapZeroCopy(ownedScaled) }.getOrNull()
 
-            val (luma, minCellLuma, maxCellLuma) = if (nativeMetrics != null) {
+            val (luma, _, _) = if (nativeMetrics != null) {
                 val rawLuma = nativeMetrics.meanLuma
                 val normLuma = when {
                     !rawLuma.isFinite() -> 0.5f
@@ -350,7 +372,6 @@ object SolVisionEngine {
                 computeFallbackLumaStats(ownedScaled)
             }
             val isDark = luma in 0.001f..0.42f
-            val isMixedPolarity = (maxCellLuma - minCellLuma) >= 0.24f
             val primaryLease = if (isDark) {
                 BitmapLease(enhanceDarkModeForOcr(ownedScaled), owned = true).also { enhancedLease = it }
             } else {
@@ -358,16 +379,17 @@ object SolVisionEngine {
             }
 
             var boxes = coroutineScope {
-                // Multi-OCR Parallel Ensemble across multi-core ADPF `visionOcrDispatcher`:
-                // ALWAYS run ML Kit Chinese v2 + Latin v2 (+ PaddleOCR ONNX if installed) concurrently!
-                // On `highRecall`, mixed-polarity frames (`maxCellLuma - minCellLuma >= 0.24`), or dark
-                // >=1080p HUDs, also launch Rust local-contrast + chroma-residual HUD enhancer in parallel!
+                // Fast Multi-OCR Ensemble across ADPF `visionOcrDispatcher`:
+                // Run Chinese v2 + Latin v2 (+ PaddleOCR ONNX if installed) concurrently.
+                // Bright-stroke pass runs ONLY on game canvases or dark high-recall HUDs (never on
+                // ordinary light/mixed-polarity screens!), and JP/KR passes run ONLY when device
+                // locale is ja/ko or explicitly requested via `enableCjkExtraScripts` (~60% faster!).
                 val primaryTask = async { runChineseOcrResult(primaryLease) }
                 val latinTask = async { runLatinOcrResult(primaryLease) }
-                val rawPassTask = if (isDark && (highRecall || isMixedPolarity || effectiveMaxSide >= 1080)) {
+                val rawPassTask = if (isDark && (gameCanvasMode || highRecall)) {
                     async { runChineseOcrResult(scaledLease) }
                 } else null
-                val strokeTask = if (highRecall || isMixedPolarity || (isDark && effectiveMaxSide >= 1080)) {
+                val strokeTask = if (gameCanvasMode || (isDark && highRecall)) {
                     val strokeBmp = runCatching { enhanceBrightStrokesForOcr(ownedScaled) }.getOrNull()
                     if (strokeBmp != null) {
                         val lease = BitmapLease(strokeBmp, owned = true).also { strokeLease = it }
@@ -377,8 +399,8 @@ object SolVisionEngine {
                 val paddleTask = if (SolPaddleOcrEngine.isReady()) {
                     async { SolPaddleOcrEngine.recognizeIfReady(ownedScaled) }
                 } else null
-                val jpTask = if (highRecall) async { runJapaneseOcrResult(primaryLease) } else null
-                val krTask = if (highRecall) async { runKoreanOcrResult(primaryLease) } else null
+                val jpTask = if (runJapaneseOcr) async { runJapaneseOcrResult(primaryLease) } else null
+                val krTask = if (runKoreanOcr) async { runKoreanOcrResult(primaryLease) } else null
 
                 val w = ownedScaled.width
                 val h = ownedScaled.height
@@ -442,6 +464,17 @@ object SolVisionEngine {
             if (rawScaled !== ownedScaled && rawScaled !== argb && !rawScaled.isRecycled) rawScaled.recycle()
             if (argb !== source && argb !== ownedScaled && !argb.isRecycled) argb.recycle()
         }
+    }
+
+    /**
+     * Single-pass fast ML Kit Chinese OCR on a pre-binarized clean contact-sheet bitmap
+     * (used by [SolUniversalVisualBridge] to read circular/styled visual tokens at >98% accuracy).
+     */
+    internal suspend fun recognizeChineseContactSheet(bitmap: Bitmap): List<OcrBox> = withContext(Dispatchers.Default) {
+        if (bitmap.isRecycled || bitmap.width < 16 || bitmap.height < 16) return@withContext emptyList()
+        val lease = BitmapLease(bitmap, owned = false)
+        val res = runChineseOcrResult(lease) ?: return@withContext emptyList()
+        extractNormalizedBoxes(res, bitmap.width, bitmap.height)
     }
 
     /**
@@ -1260,6 +1293,9 @@ object SolVisionEngine {
         val ocrBoxes: List<OcrBox>,
         val qrCodes: List<String>,
         val drawBmp: Bitmap?,
+        val universalBundle: SolUniversalVisualBridge.UniversalVisualBundle? = null,
+        val cortexOneLiner: String = "",
+        val deltaResult: SolUniversalVisualBridge.FrameDeltaResult = SolUniversalVisualBridge.FrameDeltaResult("", 100, false, null),
     )
 
     private fun isValidSingleCharGameIcon(text: String, box: OcrBox): Boolean {
@@ -1267,7 +1303,7 @@ object SolVisionEngine {
         val ch = text[0]
         val bw = (box.rightNorm - box.leftNorm).coerceAtLeast(1)
         val bh = (box.bottomNorm - box.topNorm).coerceAtLeast(1)
-        if (bw > 95 || bh > 95) return false
+        if (bw > 135 || bh > 135) return false
         val aspect = bw.toFloat() / bh.toFloat()
         if (aspect !in 0.35f..2.6f) return false
         return ch in SINGLE_CHAR_GAME_ICONS || ch.code in 0x4E00..0x9FFF
@@ -1319,6 +1355,7 @@ object SolVisionEngine {
         gameCanvasMode: Boolean = false,
         passwordRectsNorm: List<Rect> = emptyList(),
         encodeImage: Boolean = true,
+        displayId: Int = 0,
     ): GroundedVisualFrame = withContext(ai.sol.next.os.SolAdpfEngine.visionOcrDispatcher) {
         ai.sol.next.os.SolAdpfEngine.pulseCpuLoadUp()
         val t0 = SystemClock.elapsedRealtime()
@@ -1359,19 +1396,40 @@ object SolVisionEngine {
 
         val nativeElements = elements.filter { !it.fromOcr }
         val midViewportNative = nativeElements.count { it.label.isNotBlank() && it.bounds.centerY in 160..880 }
+        val interactiveNativeCount = nativeElements.count { it.isInteractive }
+        val labeledInteractiveNative = nativeElements.count { it.isInteractive && it.label.isNotBlank() }
         val unlabeledInteractive = nativeElements.count { it.isInteractive && it.label.isBlank() }
         val hasHybridContainer = nativeElements.any { el ->
             HYBRID_CONTAINER_CLASS_RE.containsMatchIn(el.className) ||
                 HYBRID_CONTAINER_CLASS_RE.containsMatchIn(el.resourceId)
         }
+        val midViewportTextChars = nativeElements
+            .filter { it.bounds.centerY in 160..880 }
+            .sumOf { it.label.trim().length }
+        // E-commerce / feed cards (Taobao DX/Weex, JD, PDD, XHS, Douyin) often expose large clickable
+        // card containers whose price (`¥...`) or subtitle is painted on Canvas/ImageView instead of A11y text.
+        val hasUnlabeledLargeCards = nativeElements.any { el ->
+            el.bounds.centerY in 160..880 &&
+                el.label.trim().length < 6 &&
+                (el.bounds.right - el.bounds.left) >= 240 &&
+                (el.bounds.bottom - el.bounds.top) >= 120
+        }
+        val a11yCoversViewportCleanly = !hasHybridContainer &&
+            !hasUnlabeledLargeCards &&
+            interactiveNativeCount >= 6 &&
+            labeledInteractiveNative >= 5 &&
+            midViewportNative >= 4 &&
+            midViewportTextChars >= 45 &&
+            unlabeledInteractive <= labeledInteractiveNative
         val sparseMidViewport = nativeElements.isEmpty() ||
             (nativeElements.size in 1..24 && midViewportNative < 2) ||
             (hasHybridContainer && midViewportNative < 4)
-        val needsOcr = !gameCanvasMode && includeOcrAugment && (
-            elements.count { it.isInteractive } < 6 ||
+        val needsOcr = !gameCanvasMode && includeOcrAugment && !a11yCoversViewportCleanly && (
+            interactiveNativeCount < 6 ||
                 sparseMidViewport ||
                 unlabeledInteractive >= 3 ||
-                hasHybridContainer
+                hasHybridContainer ||
+                hasUnlabeledLargeCards
         )
 
         val isLandscape = argb.width > argb.height
@@ -1392,18 +1450,74 @@ object SolVisionEngine {
             val runVisualAffordances = gameCanvasMode || needsOcr || sparseMidViewport
             val runPeriodicGrid = gameCanvasMode
             val runOcr = gameCanvasMode || needsOcr
+            val runUniversalSceneForTextModel = !encodeImage && (gameCanvasMode || sparseMidViewport)
+            val highRecallFlag = gameCanvasMode || sparseMidViewport
+
+            // Per-display <0.8ms 24×24 delta probe enables 0ms static-frame OCR reuse, ~22ms dirty-ROI
+            // incremental OCR splicing, AND instant `⚡ 帧间视觉变化热区` confirmation for pure text models!
+            val deltaResult = if (runOcr || runUniversalSceneForTextModel) {
+                runCatching { SolUniversalVisualBridge.probeFastDisplayDelta(argb, displayId) }
+                    .getOrDefault(SolUniversalVisualBridge.FrameDeltaResult("", 100, false, null))
+            } else {
+                SolUniversalVisualBridge.FrameDeltaResult("", 100, false, null)
+            }
 
             // Parallel Perception Pipelining: overlap dHash + affordance/grid detection + mutable copy
-            // with 1280p multi-pass OCR and QR scanning on `Dispatchers.Default` (saving 80–160ms/turn).
-            val (frameDHash, affordances, periodicGrid, ocrBoxes, qrs, preparedDrawBmp) = coroutineScope {
+            // with ROI-Delta Incremental OCR, optional QR scan, and pure-text Omni-Vision Graph v2.
+            val perception = coroutineScope {
                 val ocrJob: kotlinx.coroutines.Deferred<List<OcrBox>>? = if (runOcr) {
                     async(Dispatchers.Default) {
                         runCatching {
-                            analyzeOcrBoxes(
-                                argb,
-                                maxSide = 1280,
-                                highRecall = gameCanvasMode || sparseMidViewport || hasHybridContainer,
-                            ).first
+                            val nowMs = SystemClock.elapsedRealtime()
+                            val cached = lastOcrByDisplay[displayId]
+                            val cacheValid = cached != null &&
+                                cached.boxes.isNotEmpty() &&
+                                cached.width == argb.width &&
+                                cached.height == argb.height &&
+                                cached.gameCanvasMode == gameCanvasMode &&
+                                cached.highRecall == highRecallFlag &&
+                                (nowMs - cached.timestampMs) <= 15_000L
+
+                            when {
+                                // Tier 1: 0ms exact static-frame OCR reuse
+                                cacheValid && deltaResult.hasPrevious && deltaResult.changedPct == 0 -> {
+                                    cached!!.boxes
+                                }
+                                // Tier 2: ~22ms ROI-Delta Incremental OCR crop + spatial splice
+                                cacheValid && deltaResult.hasPrevious && deltaResult.changedPct in 1..34 && deltaResult.dirtyBoundsNorm != null -> {
+                                    val db = deltaResult.dirtyBoundsNorm
+                                    val l = db[0]; val t = db[1]; val r = db[2]; val b = db[3]
+                                    val roiBoxes = analyzeOcrInRegion(argb, l, t, r, b)
+                                    val kept = cached!!.boxes.filterNot { box ->
+                                        box.xNorm in l..r && box.yNorm in t..b
+                                    }
+                                    val spliced = fuseOcrBoxes(kept, roiBoxes)
+                                    if (spliced.isNotEmpty()) {
+                                        lastOcrByDisplay[displayId] = cached.copy(boxes = spliced, timestampMs = nowMs)
+                                    }
+                                    spliced
+                                }
+                                // Tier 3: Full-frame adaptive multi-pass OCR
+                                else -> {
+                                    val fresh = analyzeOcrBoxes(
+                                        argb,
+                                        maxSide = if (gameCanvasMode) 1280 else 960,
+                                        highRecall = highRecallFlag,
+                                        gameCanvasMode = gameCanvasMode,
+                                    ).first
+                                    if (fresh.isNotEmpty()) {
+                                        lastOcrByDisplay[displayId] = DisplayOcrCacheEntry(
+                                            boxes = fresh,
+                                            width = argb.width,
+                                            height = argb.height,
+                                            gameCanvasMode = gameCanvasMode,
+                                            highRecall = highRecallFlag,
+                                            timestampMs = nowMs,
+                                        )
+                                    }
+                                    fresh
+                                }
+                            }
                         }.getOrDefault(emptyList())
                     }
                 } else null
@@ -1440,9 +1554,46 @@ object SolVisionEngine {
                     NativeVisualBundle(dHash, aff, grid, drawCopy)
                 }
 
-                val nativeBundle = nativeVisualJob.await()
                 val ocrResult = ocrJob?.await().orEmpty()
+                // Sol Omni-Vision Graph v2: ONLY for pure text models (`!encodeImage`) on visual/canvas screens!
+                // Zero-cost (`0.00ms`) on native A11y apps and vision models.
+                val universalJob = if (runUniversalSceneForTextModel) {
+                    async(Dispatchers.Default) {
+                        runCatching {
+                            SolUniversalVisualBridge.analyzeVisualScene(
+                                bitmap = argb,
+                                existingOcrBoxes = ocrResult,
+                                includeDelta = false,
+                                displayId = displayId,
+                            )
+                        }.getOrNull()
+                    }
+                } else null
+
+                val nativeBundle = nativeVisualJob.await()
                 val qrResult = qrJob?.await().orEmpty()
+                val universalBundle = universalJob?.await()
+
+                // Selective On-Device Neural Cortex (`<= 240ms`) for non-lattice visual scenes (photos, feeds, video, 3D)
+                val cortexOneLiner = if (runUniversalSceneForTextModel && universalBundle?.report?.lattice == null) {
+                    runCatching {
+                        val rep = SolOnDeviceVisionCortex.analyzeFullCortex(
+                            source = argb,
+                            includeBarcodes = false,
+                            timeoutMs = 240L,
+                        )
+                        if (rep.isEmpty) "" else buildString {
+                            val tags = rep.sceneTags.take(4).joinToString("/") { it.labelZh.ifBlank { it.labelEn } }
+                            val objs = rep.objects.take(3).joinToString(" ") { "${it.category}@(${it.cx},${it.cy})" }
+                            val faces = if (rep.faces.isNotEmpty()) {
+                                "人物${rep.faces.size}位@" + rep.faces.take(2).joinToString("/") { "(${it.cx},${it.cy})" }
+                            } else ""
+                            val parts = listOf(tags, objs, faces).filter { it.isNotBlank() }
+                            if (parts.isNotEmpty()) append("🧠 端侧视觉语义: ").append(parts.joinToString(" | "))
+                        }.take(220)
+                    }.getOrDefault("")
+                } else ""
+
                 ParallelPerceptionBundle(
                     frameDHash = nativeBundle.frameDHash,
                     affordances = nativeBundle.affordances,
@@ -1450,14 +1601,32 @@ object SolVisionEngine {
                     ocrBoxes = ocrResult,
                     qrCodes = qrResult,
                     drawBmp = nativeBundle.drawBmp,
+                    universalBundle = universalBundle,
+                    cortexOneLiner = cortexOneLiner,
+                    deltaResult = deltaResult,
                 )
             }
+            val frameDHash = perception.frameDHash
+            val affordances = perception.affordances
+            val periodicGrid = perception.periodicGrid
+            val ocrBoxes = perception.ocrBoxes
+            val qrs = perception.qrCodes
+            val preparedDrawBmp = perception.drawBmp
+            val universalBundle = perception.universalBundle
+            val cortexOneLiner = perception.cortexOneLiner
 
             val allElements = elements.toMutableList()
             var nextId = (allElements.maxOfOrNull { it.id } ?: 0) + 1
             var synthesizedCount = 0
             val maxSynthesized = 48
             var ocrSummary = ""
+            // Suppress hallucinated `关闭(×)` / `图标按钮` affordances inside a detected 2D lattice/grid!
+            val detectedLattice = universalBundle?.report?.lattice
+            val filteredAffordances = if (detectedLattice != null) {
+                affordances.filterNot { aff -> detectedLattice.containsNorm(aff.xNorm, aff.yNorm, marginNorm = 8) }
+            } else {
+                affordances
+            }
 
             if (gameCanvasMode) {
                 // Keep single-char game icons (×, ✕, X, 战, 领, 关, +, -, 包, ...) AND full yNorm in 12..988 HUD bars!
@@ -1472,7 +1641,7 @@ object SolVisionEngine {
                     .distinctBy { "${it.text.trim().lowercase(Locale.ROOT)}_${it.xNorm / 20}_${it.yNorm / 20}" }
 
                 // Priority 1: tiny close (×) & back (<) visual affordances
-                val priorityAff = affordances.filter {
+                val priorityAff = filteredAffordances.filter {
                     it.yNorm in 12..988 &&
                         (it.kind == SolNativeKernel.VisualAffordanceBox.KIND_CLOSE_ICON ||
                             it.kind == SolNativeKernel.VisualAffordanceBox.KIND_BACK_ICON)
@@ -1530,7 +1699,7 @@ object SolVisionEngine {
                 }
 
                 // Priority 3: unlabeled HUD icon buttons not already covered by A11y/OCR (`IoU < 0.20`)
-                val iconAff = affordances.filter {
+                val iconAff = filteredAffordances.filter {
                     it.yNorm in 12..988 && it.kind == SolNativeKernel.VisualAffordanceBox.KIND_ICON_BTN
                 }
                 for (aff in iconAff) {
@@ -1556,7 +1725,11 @@ object SolVisionEngine {
 
                 val btnLines = hudOcrCandidates
                     .take(32)
-                    .map { "\"${it.text.trim()}\"@(${it.xNorm},${it.yNorm})" }
+                    .map { b ->
+                        val colorTag = SolUniversalVisualBridge.sampleOcrVisualColorTag(argb, b)
+                        val tagSuffix = if (colorTag.isNotEmpty()) "[$colorTag]" else ""
+                        "\"${b.text.trim()}\"$tagSuffix@(${b.xNorm},${b.yNorm})"
+                    }
                 val cardRankRegex = Regex("""^([2-9JQKA]|10|小王|大王|小|大)$""", RegexOption.IGNORE_CASE)
                 val cardLines = ocrBoxes
                     .filter { b ->
@@ -1573,7 +1746,19 @@ object SolVisionEngine {
                     .map { "\"${it.label}\"@(${it.bounds.centerX},${it.bounds.centerY})" }
 
                 ocrSummary = buildString {
+                    universalBundle?.formatPromptBlock(2_050)?.takeIf { it.isNotBlank() }?.let { uBlock ->
+                        append(uBlock)
+                    }
+                    if (!encodeImage && perception.deltaResult.summary.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(perception.deltaResult.summary)
+                    }
+                    if (cortexOneLiner.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(cortexOneLiner)
+                    }
                     if (btnLines.isNotEmpty()) {
+                        if (isNotEmpty()) append('\n')
                         append("按钮精确坐标(0..999): ").append(btnLines.joinToString(" | "))
                     }
                     if (cardLines.isNotEmpty()) {
@@ -1584,9 +1769,11 @@ object SolVisionEngine {
                         if (isNotEmpty()) append('\n')
                         append("图标按钮精确坐标(0..999): ").append(iconLines.joinToString(" | "))
                     }
-                    periodicGrid?.let { grid ->
-                        if (isNotEmpty()) append('\n')
-                        append(grid.formatSummary())
+                    if (universalBundle?.report?.lattice == null) {
+                        periodicGrid?.let { grid ->
+                            if (isNotEmpty()) append('\n')
+                            append(grid.formatSummary())
+                        }
                     }
                 }
             } else if (needsOcr) {
@@ -1642,7 +1829,7 @@ object SolVisionEngine {
                     }
                 }
                 // Synthesize uncovered visual affordances (`×`, `<`, unlabeled buttons) on Flutter/WebView/Mini-Programs
-                for (aff in affordances) {
+                for (aff in filteredAffordances) {
                     if (synthesizedCount >= maxSynthesized || allElements.size >= 96) break
                     if (aff.yNorm !in 12..988) continue
                     val ab = ai.sol.next.core.agent.UiBounds(aff.leftNorm, aff.topNorm, aff.rightNorm, aff.bottomNorm)
@@ -1667,11 +1854,29 @@ object SolVisionEngine {
                     .filter { it.fromOcr && (it.role == "close_icon" || it.role == "back_icon" || it.role == "icon_btn") }
                     .take(6)
                     .joinToString(" | ") { "[ICON] \"${it.label}\"@(${it.bounds.centerX},${it.bounds.centerY})" }
-                val baseOcrText = ocrBoxes.map { it.text }.distinct().joinToString("\n").take(1500)
-                ocrSummary = if (iconAffSummary.isNotBlank()) {
-                    if (baseOcrText.isNotBlank()) "$baseOcrText\n$iconAffSummary" else iconAffSummary
-                } else {
-                    baseOcrText
+                val baseOcrText = SolUniversalVisualBridge.formatCompactRowClusteredOcr(argb, ocrBoxes, maxRows = 22)
+                    .ifBlank { ocrBoxes.map { it.text }.distinct().joinToString("\n") }
+                    .take(1500)
+                ocrSummary = buildString {
+                    universalBundle?.formatPromptBlock(1_800)?.takeIf { it.isNotBlank() }?.let { uBlock ->
+                        append(uBlock)
+                    }
+                    if (!encodeImage && perception.deltaResult.summary.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(perception.deltaResult.summary)
+                    }
+                    if (cortexOneLiner.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(cortexOneLiner)
+                    }
+                    if (baseOcrText.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(baseOcrText)
+                    }
+                    if (iconAffSummary.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(iconAffSummary)
+                    }
                 }
             }
 

@@ -124,7 +124,7 @@ object SolUniversalRsiSkillAtlas {
             id = "rsi_game_canvas",
             titleZh = "小程序·网页·原生游戏接管",
             triggerRegex = Regex("""(游戏|小游戏|小程序|网页游戏|h5|玩一局|帮我玩|代玩|托管|过关|闯关|消消乐|合成|下棋|跳一跳|2048|跑酷|塔防|game|minigame)""", RegexOption.IGNORE_CASE),
-            directGoalPlan = "原地留在当前游戏画面（禁止 open_app/home），结合 0..1000 网格视觉与 OCR 使用 tap_xy/multi_tap_xy/long_press_xy/swipe_xy/drag_xy 连续推进至本局完成。",
+            directGoalPlan = "原地留在当前游戏画面（禁止 open_app/home），结合 0..1000 网格视觉与 OCR 使用 ui_click(x,y) / ui_gesture / ui_tap_sequence 连续推进至本局完成。",
             adaptiveFallback = "遇广告复活/氪金充值直接跳过或放弃复活；避开右上角小程序关闭胶囊(x>=835,y<=115)与浏览器地址栏；连续两帧静止时自动点继续/领取/下一关。",
             verifyCheck = "画面持续产生推进变化直至出现胜利/通关/结算界面或用户收回控制权。",
         ),
@@ -363,20 +363,39 @@ object SolUniversalRsiSkillAtlas {
         return UNIVERSAL_BEHAVIORS.filter { it.triggerRegex.containsMatchIn(clean) }.take(topK.coerceIn(1, 3))
     }
 
-    /** Formats a compact, adaptive, anti-overfitting RSI guidance block for Turn-0 & Takeover prompts. */
-    fun formatAdaptiveRsiBlock(intent: String, currentPkg: String = "", maxChars: Int = 620): String {
+    /**
+     * Formats a compact, minimal-step, adaptive, anti-overfitting RSI guidance block for Turn-0 & Takeover prompts,
+     * optionally incorporating concise CRSI-SIM cross-model self-improvement hints within [maxChars].
+     */
+    fun formatAdaptiveRsiBlock(
+        intent: String,
+        currentPkg: String = "",
+        maxChars: Int = 620,
+        simGuidance: String = "",
+    ): String {
         val appSkill = matchAppSkill(intent, currentPkg)
         val behaviors = matchUniversalBehaviors(intent, topK = 2)
-        if (appSkill == null && behaviors.isEmpty()) return ""
-        return buildString {
-            append("[⚡ RSI 泛化先验技能（一步到位 · 动态自适应 · 禁止过拟合）]\n")
-            if (appSkill != null) {
-                append("• 应用直达（${appSkill.appNameZh} · 风控等级=${appSkill.riskTier.labelZh}）：${appSkill.oneShotRoute}\n")
-                append("  自适应防偏：${appSkill.adaptiveGuard} | 验收：${appSkill.verifySignal}\n")
-            }
-            behaviors.forEach { b ->
-                append("• 行为范式（${b.titleZh}）：${b.directGoalPlan} 遇改版/弹窗：${b.adaptiveFallback}\n")
-            }
-        }.trim().take(maxChars)
+        val cleanSim = simGuidance.trim()
+        if (appSkill == null && behaviors.isEmpty() && cleanSim.isEmpty()) return ""
+        val core = if (appSkill != null || behaviors.isNotEmpty()) {
+            buildString {
+                append("[⚡ RSI 泛化先验技能（最短路径 · 动态自适应 · 禁止过拟合）]\n")
+                if (appSkill != null) {
+                    append("• 应用直达（${appSkill.appNameZh} · 风控等级=${appSkill.riskTier.labelZh}）：${appSkill.oneShotRoute}\n")
+                    append("  自适应防偏：${appSkill.adaptiveGuard} | 验收：${appSkill.verifySignal}\n")
+                }
+                behaviors.forEach { b ->
+                    append("• 行为范式（${b.titleZh}）：${b.directGoalPlan} 遇改版/弹窗：${b.adaptiveFallback}\n")
+                }
+            }.trim()
+        } else {
+            ""
+        }
+        if (cleanSim.isEmpty()) return core.take(maxChars)
+        if (core.isEmpty()) return cleanSim.take(maxChars)
+        val simBudget = (maxChars / 3).coerceIn(100, 240)
+        val trimmedSim = cleanSim.take(simBudget)
+        val coreBudget = (maxChars - trimmedSim.length - 1).coerceAtLeast(120)
+        return "${core.take(coreBudget)}\n$trimmedSim".trim().take(maxChars)
     }
 }

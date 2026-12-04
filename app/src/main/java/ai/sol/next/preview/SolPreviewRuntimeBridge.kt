@@ -693,8 +693,9 @@ class SolPreviewRuntimeBridge(
         }
 
         // B. Explicit Current-Screen Takeover (Display 0 Grounded + Game Canvas Closed-Loop with Auto-Handback!)
-        val explicitTakeover = Regex("""(接管当前|接管屏幕|接管这个|接管小游戏|接管游戏|接管小程序|帮我玩|代玩|玩这个|玩完|托管.*游戏|帮我过关|帮我闯关|操作当前|帮我处理这个界面|帮我处理这个页面)""").containsMatchIn(cleanTask)
-        if (explicitTakeover) {
+        // Only dispatch into Display-0 `SolScreenTakeoverEngine` when the user explicitly asks to operate the
+        // current visible foreground screen with NO target app named and NO virtual display active!
+        if (shouldDispatchDisplay0ScreenTakeover(cleanTask)) {
             val cleanedGoal = cleanTask.replace(Regex("""^接管(?:当前)?(?:屏幕|屏)?\s*[:：]?\s*"""), "").trim().ifBlank { cleanTask }
             if (app.screenTakeover.runTakeover(cleanedGoal, controller, t0, frontendRunId = runId)) {
                 return true
@@ -727,6 +728,32 @@ class SolPreviewRuntimeBridge(
             !it.builtIn && it.title.equals(clean, ignoreCase = true)
         }
         return matched?.promptTemplate?.trim()?.takeIf { it.isNotBlank() } ?: clean
+    }
+
+    private fun hasActiveVirtualDisplayForRouting(): Boolean =
+        app.dualDriver.hasShellVirtualDisplay() ||
+            app.dualDriver.hasHostedExternalAppOnVirtualDisplay() ||
+            (app.localVirtualScreen.hasLiveCapture() &&
+                app.localVirtualScreen.activeIndependentDisplayId() > android.view.Display.DEFAULT_DISPLAY)
+
+    private fun hasNamedTargetAppForRouting(task: String): Boolean {
+        val clean = task.trim()
+        if (clean.isEmpty()) return false
+        if (SolInstantIntentLauncher.plan(clean) != null) return true
+        return DISPLAY0_TARGET_APP_RE.containsMatchIn(clean)
+    }
+
+    private fun shouldDispatchDisplay0ScreenTakeover(task: String): Boolean {
+        val clean = task.trim()
+        if (clean.isEmpty()) return false
+        // Never hijack general app or background-VD tasks into Display-0 `SolScreenTakeoverEngine`
+        // when a virtual display is active or the prompt names a target app!
+        if (hasActiveVirtualDisplayForRouting() || hasNamedTargetAppForRouting(clean)) return false
+        val explicitCurrentScreen = EXPLICIT_CURRENT_SCREEN_RE.containsMatchIn(clean)
+        if (explicitCurrentScreen) return true
+        val visibleThirdPartyOnDisplay0 = ai.sol.next.os.SolOsAccessibilityService.instance
+            ?.isDefaultDisplayThirdPartyApp() == true
+        return visibleThirdPartyOnDisplay0 && VISIBLE_GAME_OR_SCREEN_TAKEOVER_RE.containsMatchIn(clean)
     }
 
     /** Fetches real live `/v1/models` catalog for 1-tap model selection on mobile. */
@@ -875,9 +902,10 @@ class SolPreviewRuntimeBridge(
         }
 
         // ── Natural-Language Trigger B: Direct Current-Screen Takeover (Display 0 Grounded + Game Canvas Closed-Loop) ──
-        val explicitTakeover = requestedMode == "takeover" ||
-            Regex("""(接管当前|接管屏幕|接管这个|接管小游戏|接管游戏|接管小程序|帮我玩|代玩|玩这个|玩完|托管.*游戏|帮我过关|帮我闯关|操作当前|帮我处理这个界面|帮我处理这个页面)""").containsMatchIn(task)
+        val explicitTakeover = requestedMode == "takeover" || shouldDispatchDisplay0ScreenTakeover(task)
         val quickCurrentScreenOp = requestedMode == "auto" &&
+            !hasActiveVirtualDisplayForRouting() &&
+            !hasNamedTargetAppForRouting(task) &&
             !hasMultiStepOrStrictConstraints(task) &&
             app.screenTakeover.isTakeoverRequest(task) &&
             ai.sol.next.os.SolOsAccessibilityService.instance != null &&
@@ -1037,7 +1065,7 @@ class SolPreviewRuntimeBridge(
                         )
                         controller.finish(
                             "need_user",
-                            LocalizedText.literal("已收到你对敏感操作「$task」的确认，但当前尚未配置可用的云端或本地模型 API（或公益体验额度），无法自动执行后续步骤。请在「模型与线路配置」配置线路后重试，或亲自完成该操作。"),
+                            LocalizedText.literal("已收到你对敏感操作「$task」的确认，但当前尚未配置可用的云端或本地模型，无法自动执行后续步骤。请在「模型与多路路由中心」配置线路后重试，或亲自完成该操作。"),
                         )
                     } else {
                         controller.updateStep(
@@ -1689,6 +1717,16 @@ class SolPreviewRuntimeBridge(
         private val NEED_USER_HINT_REGEX = Regex(
             """(请手动|人工|接管|人机验证|验证码|滑块|登录|支付|付款|确认|未配置|权限|captcha|verify|confirm|takeover|login)""",
             RegexOption.IGNORE_CASE,
+        )
+        private val DISPLAY0_TARGET_APP_RE = Regex(
+            """(淘宝|天猫|京东|拼多多|拼夕夕|(?<![a-z])pdd(?![a-z])|美团|饿了么|大众点评|盒马|抖音|快手|微信|企业微信|企微|钉钉|飞书|小红书|(?<![a-z])xhs(?![a-z])|哔哩哔哩|(?<![a-z])b站|知乎|微博|支付宝|高德|百度地图|滴滴|携程|去哪儿|飞猪|12306|闲鱼|得物|1688|网易云|qq音乐|(?<![a-z])qq(?![a-z])|系统设置|手机设置|打开设置|去设置|相机|相册|图库|日历|时钟|闹钟|计算器|备忘录|短信|电话|通讯录|王者荣耀|和平精英|原神|问道|金铲铲|斗地主|崩坏|羊了个羊|打开.{1,10}(?:app|应用|软件|游戏))""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val EXPLICIT_CURRENT_SCREEN_RE = Regex(
+            """(接管当前|接管屏幕|接管主屏|接管这个(?:界面|页面|屏幕)|操作当前|操作主屏|帮我处理这个(?:界面|页面))""",
+        )
+        private val VISIBLE_GAME_OR_SCREEN_TAKEOVER_RE = Regex(
+            """(接管这个|接管小游戏|接管游戏|接管小程序|帮我玩|代玩|玩这个|玩完|托管.*游戏|帮我过关|帮我闯关)""",
         )
     }
 }

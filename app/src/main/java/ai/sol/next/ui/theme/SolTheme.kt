@@ -718,17 +718,42 @@ fun SolKeyboardDismissArea(
         }
     }
 
-    fun isInsideNativeFocusedEditText(rootPoint: Offset, focused: View?): Boolean {
-        if (focused !is EditText || !focused.isAttachedToWindow) return false
+    fun isInsideAnyEditableView(rootPoint: Offset, focused: View?): Boolean {
+        if (focused is EditText && focused.isAttachedToWindow) {
+            val rootLoc = IntArray(2)
+            val viewLoc = IntArray(2)
+            hostView.getLocationInWindow(rootLoc)
+            focused.getLocationInWindow(viewLoc)
+            val left = (viewLoc[0] - rootLoc[0]).toFloat()
+            val top = (viewLoc[1] - rootLoc[1]).toFloat()
+            val right = left + focused.width.toFloat()
+            val bottom = top + focused.height.toFloat()
+            if (rootPoint.x in left..right && rootPoint.y in top..bottom) return true
+        }
+        // Also walk visible EditText children (e.g. Multi-Virtual-Screen native Doubao/iFlytek inputs)
+        // so tapping a second EditText while another is focused NEVER triggers clearFocusAndHideIme()!
+        val rootView = hostView.rootView as? android.view.ViewGroup ?: return false
         val rootLoc = IntArray(2)
-        val viewLoc = IntArray(2)
         hostView.getLocationInWindow(rootLoc)
-        focused.getLocationInWindow(viewLoc)
-        val left = (viewLoc[0] - rootLoc[0]).toFloat()
-        val top = (viewLoc[1] - rootLoc[1]).toFloat()
-        val right = left + focused.width.toFloat()
-        val bottom = top + focused.height.toFloat()
-        return rootPoint.x in left..right && rootPoint.y in top..bottom
+        val viewLoc = IntArray(2)
+        fun hitEditable(vg: android.view.ViewGroup): Boolean {
+            for (i in 0 until vg.childCount) {
+                val child = vg.getChildAt(i) ?: continue
+                if (child.visibility != View.VISIBLE) continue
+                if (child is EditText && child.isAttachedToWindow) {
+                    child.getLocationInWindow(viewLoc)
+                    val left = (viewLoc[0] - rootLoc[0]).toFloat()
+                    val top = (viewLoc[1] - rootLoc[1]).toFloat()
+                    val right = left + child.width.toFloat()
+                    val bottom = top + child.height.toFloat()
+                    if (rootPoint.x in left..right && rootPoint.y in top..bottom) return true
+                } else if (child is android.view.ViewGroup) {
+                    if (hitEditable(child)) return true
+                }
+            }
+            return false
+        }
+        return hitEditable(rootView)
     }
 
     Box(
@@ -741,7 +766,7 @@ fun SolKeyboardDismissArea(
                     val hasActiveInput = keeper.focused.isNotEmpty() || nativeFocused is EditText
                     if (!hasActiveInput) return@awaitEachGesture
                     val at = keeper.area?.takeIf { it.isAttached }?.localToRoot(down.position) ?: return@awaitEachGesture
-                    if (keeper.contains(at) || isInsideNativeFocusedEditText(at, nativeFocused)) return@awaitEachGesture
+                    if (keeper.contains(at) || isInsideAnyEditableView(at, nativeFocused)) return@awaitEachGesture
                     var draggedFar = false
                     var consumedByChild = down.isConsumed
                     while (true) {

@@ -1,0 +1,88 @@
+---
+name: sol-next-android-agent
+description: Control a real Android 10-17 phone in the background through Sol Next v0.3.1 across up to four isolated 1080p virtual screens while keeping the phone's main display free. Use when the user asks their desktop AI agent to check connected Android devices, verify a Sol Next APK checksum, start the background virtual display helper, dispatch cross-app or mobile-game automation tasks to an Android handset, inspect virtual screen status, or generate optional spoken voice briefings of completed phone tasks using Agensi voice tools (ElevenLabs, MiniMax, HeyGen).
+---
+
+# Sol Next — Background Android Agent Skill
+
+Control a physical Android 10–17 handset directly from your AI agent using **Sol Next v0.3.1** (`ai.sol.next`). Instead of taking over the phone's foreground screen or renting a cloud phone, Sol Next runs real Android apps and mobile games inside up to **four isolated 1080p hardware-accelerated background virtual screens** while the user keeps full control of their main screen.
+
+## When to Use This Skill
+
+- The user wants to run real Android app workflows (shopping comparisons, message lookups, travel or map checks, document tasks, multi-app routines) from their computer without interrupting their phone screen.
+- The user wants to co-drive or automate a mobile game in an enlarged picture-in-picture virtual screen (with landscape/portrait rotation and multi-touch support).
+- The user wants to check ADB device readiness, verify an official Sol Next v0.3.1 APK digest, launch the background virtual display helper, or inspect 1:1 virtual display alignment.
+- The user wants a spoken status briefing or voice recap of completed phone tasks using Agensi's integrated voice models (such as ElevenLabs, MiniMax, or HeyGen).
+
+## Prerequisites
+
+1. **Android 10–17 handset** with USB Debugging (or Wireless Debugging) enabled and authorized over `adb`.
+2. **Sol Next v0.3.1 (`ai.sol.next`)** installed on the phone from the official release:
+   - GitHub Releases: `https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1`
+   - Homepage: `https://chongyangzhang92-hub.github.io/Sol-Next/`
+3. **Local `adb` binary** available in `PATH` and **Python 3.9+** (standard library only; zero external packages required).
+
+## Standard Operating Workflow
+
+Always follow this four-step sequence cleanly and transparently:
+
+### Step 1: Check Device & Sol Next Readiness
+Run the bundled zero-dependency controller script to inspect connected Android devices, confirm `ai.sol.next` is installed, and verify virtual display status:
+
+```bash
+sh scripts/sol_next_ctl.sh status
+```
+
+If multiple devices are connected, pass `--serial <device_id>`.
+
+- If `adb` is missing, instruct the user to install Android Platform Tools and authorize USB or Wireless Debugging.
+- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.1` APK from GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
+
+### Step 2: Ensure Background Virtual Display Is Ready
+If the user asks for background execution (so their main screen stays completely free) and `virtual_displays` is empty in `status`, verify whether the phone's virtual display helper is active:
+
+```bash
+sh scripts/sol_next_ctl.sh verify-vdisplay
+```
+
+If no Sol virtual display is active yet and the user approves starting the local helper script on their phone, run:
+
+```bash
+sh scripts/sol_next_ctl.sh start-helper
+```
+
+### Step 3: Dispatch a Natural-Language Phone Task
+Translate the user's goal into a clear, self-contained, single-sentence natural-language instruction (including the target app or game name and the desired stopping point), then dispatch it to Sol Next:
+
+```bash
+sh scripts/sol_next_ctl.sh run --intent "Open Maps, check current transit time to the airport, and summarize the fastest route."
+```
+
+You can also open a specific Sol Next view without running a task:
+
+```bash
+sh scripts/sol_next_ctl.sh launch --tab chat
+```
+
+Supported tabs: `chat`, `personal_twin`, `brain_cockpit`, `control`.
+
+### Step 4: Optional Voice Briefing (Agensi Voice Models)
+If the user asks for a spoken summary or hands-free narration after dispatching or reviewing a phone task, follow `references/voice-narration-workflows.md`:
+- Keep the spoken script concise (2–4 natural sentences, matching the user's language — Sol Next supports 36 languages including RTL).
+- Confirm with the user before invoking any paid per-call Agensi voice tool (ElevenLabs, MiniMax, HeyGen) so the user explicitly approves any per-call cost.
+
+## Hard Safety Guardrails (Never Override)
+
+Always enforce every rule in `references/safety-and-guardrails.md`:
+
+1. **Payments & Financial Actions**: Never attempt to bypass Sol Next's on-device payment-only slide-to-confirm guard. Real payments, transfers, checkouts, and bank authorizations MUST remain confirmed physically by the user on the handset.
+2. **Game Top-Ups Blocked**: Never instruct Sol Next to purchase in-game currency or bypass the built-in recharge lock.
+3. **CAPTCHAs & Human Verification**: Never attempt to automate or bypass CAPTCHAs, slider verifications, or anti-bot checks; always pause and let the user complete them on the phone.
+4. **No Credential Harvesting**: Never ask for, read, log, or transmit the user's passwords, OTP codes, session cookies, API keys, or local `.env` secrets.
+5. **Explicit User Consent**: Always state the exact task intent before dispatching sensitive actions (sending messages to real contacts, posting publicly, modifying system settings, or placing phone calls).
+
+## Reference Files
+
+- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.1` SHA-256 digests, and native `sol-mcp` integration reference.
+- `references/safety-and-guardrails.md` — Payment-only confirmation rules, CAPTCHA handoff policy, and privacy boundaries.
+- `references/voice-narration-workflows.md` — Best practices for pairing Sol Next background phone runs with Agensi voice tools (ElevenLabs, MiniMax, HeyGen).

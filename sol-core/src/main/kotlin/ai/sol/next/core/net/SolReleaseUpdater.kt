@@ -191,6 +191,23 @@ object SolReleaseUpdater {
         var lastErr = "检查更新失败"
         var lastHttpCode = 0
         var bestResult: UpdateInfo? = null
+        val collectedMirrorsByRelease = linkedMapOf<String, LinkedHashSet<String>>()
+        fun recordMirrors(info: UpdateInfo) {
+            if (info.arm64DownloadUrl.isBlank()) return
+            val rk = "${info.latestVersion}#${info.latestVersionCode}"
+            val set = collectedMirrorsByRelease.getOrPut(rk) { linkedSetOf() }
+            info.downloadMirrors.forEach { if (it.isNotBlank()) set += it }
+            set += info.arm64DownloadUrl
+        }
+        fun mergeCollectedMirrors(info: UpdateInfo): UpdateInfo {
+            val rk = "${info.latestVersion}#${info.latestVersionCode}"
+            val merged = collectedMirrorsByRelease[rk]?.toList().orEmpty()
+            return if (merged.size > info.downloadMirrors.size) {
+                info.copy(downloadMirrors = merged)
+            } else {
+                info
+            }
+        }
         for ((url, mirrorPrefix, channelName) in candidates) {
             val res = runCatching {
                 val rb = Request.Builder()
@@ -280,15 +297,22 @@ object SolReleaseUpdater {
                     // Do NOT let an assetless or ABI-incompatible release shadow working fallback mirrors!
                     lastErr = "发布 ${res.latestTag.ifBlank { res.latestVersion }} 未包含适配当前架构的 APK 更新包"
                 } else {
+                    recordMirrors(res)
                     if (bestResult == null || compareReleases(res, bestResult) > 0) {
                         bestResult = res
                     }
-                    if (res.isNewer && hasDownloadableAsset) return@withContext res
+                    // If GitHub Release already advertises a newer monotonic versionCode + asset, return fast
+                    // (except when legacyOtaJsonUrl is configured, which we also probe below if versionCode is missing!).
+                    if (res.isNewer && hasDownloadableAsset && res.latestVersionCode > 0 && legacyOtaJsonUrl.isBlank()) {
+                        return@withContext mergeCollectedMirrors(res)
+                    }
                 }
             }
         }
 
-        // Resilient Fallback #3: Structured VPS OTA JSON (never blocked by GitHub API 403 rate limits or assetless releases!)
+        // Resilient Fallback #3: Structured VPS OTA JSON (never blocked by GitHub API 403 rate limits,
+        // stale CDN caches, or assetless releases — ALWAYS probed when configured so the highest versionCode
+        // wins AND its direct VPS APK mirror is merged into downloadMirrors!)
         val cleanLegacyUrl = legacyOtaJsonUrl.trim()
         if (cleanLegacyUrl.startsWith("https://", ignoreCase = true) || cleanLegacyUrl.startsWith("http://127.0.0.1") || cleanLegacyUrl.startsWith("http://localhost")) {
             val legacyRes = checkStructuredOtaJson(
@@ -298,11 +322,40 @@ object SolReleaseUpdater {
                 vpsMirrorPrefix = cleanPrefix,
                 currentVersionCode = currentVersionCode,
             )
-            if (legacyRes != null &&
-                (!legacyRes.isNewer || legacyRes.arm64DownloadUrl.isNotBlank()) &&
-                (bestResult == null || compareReleases(legacyRes, bestResult) > 0)
-            ) {
-                bestResult = legacyRes
+            if (legacyRes != null && (!legacyRes.isNewer || legacyRes.arm64DownloadUrl.isNotBlank())) {
+                recordMirrors(legacyRes)
+                if (bestResult == null || compareReleases(legacyRes, bestResult) > 0) {
+                    bestResult = legacyRes
+                }
+            }
+        }
+
+        // Resilient Fallback #4 (Public Edition Zero-Single-Point-of-Failure Mirror):
+        // If BOTH VPS and GitHub API failed or missed a newer release, pull static `docs/ota/latest.json`
+        // directly from GitHub Raw + CDN accelerators (never hits GitHub API rate limits!).
+        val isOfficialApi = apiBaseUrl.trimEnd('/').equals("https://api.github.com", ignoreCase = true)
+        if (inferredPublic && isOfficialApi && (bestResult == null || !bestResult.isNewer || bestResult.arm64DownloadUrl.isBlank())) {
+            val rawLatestUrl = "https://raw.githubusercontent.com/$repo/main/docs/ota/latest.json"
+            val staticMirrors = listOf(
+                "https://cdn.gh-proxy.org/$rawLatestUrl",
+                "https://ghfast.top/$rawLatestUrl",
+                rawLatestUrl,
+            )
+            for (staticUrl in staticMirrors) {
+                val staticRes = checkStructuredOtaJson(
+                    url = staticUrl,
+                    currentVersion = currentVersion,
+                    supportedAbis = effectiveSupportedAbis,
+                    vpsMirrorPrefix = cleanPrefix,
+                    currentVersionCode = currentVersionCode,
+                )
+                if (staticRes != null && (!staticRes.isNewer || staticRes.arm64DownloadUrl.isNotBlank())) {
+                    recordMirrors(staticRes)
+                    if (bestResult == null || compareReleases(staticRes, bestResult) > 0) {
+                        bestResult = staticRes.copy(sourceChannel = "公开镜像兜底通道")
+                    }
+                    if (staticRes.isNewer && staticRes.arm64DownloadUrl.isNotBlank()) break
+                }
             }
         }
 
@@ -313,7 +366,7 @@ object SolReleaseUpdater {
                 "私有发布仓库授权校验失败（$lastErr）：请检查绑定的 GitHub Token 是否过期或已授予 repo 读取权限"
             else -> lastErr
         }
-        bestResult ?: UpdateInfo(false, currentVersion, error = friendlyErr)
+        bestResult?.let(::mergeCollectedMirrors) ?: UpdateInfo(false, currentVersion, error = friendlyErr)
     }
 
     internal fun selectMatchingApkAsset(
@@ -599,7 +652,11 @@ object SolReleaseUpdater {
             val cmp = a.latestVersionCode.compareTo(b.latestVersionCode)
             if (cmp != 0) return cmp
         }
-        return compareVersions(a.latestVersion, b.latestVersion)
+        val verCmp = compareVersions(a.latestVersion, b.latestVersion)
+        if (verCmp != 0) return verCmp
+        if (a.isNewer != b.isNewer) return if (a.isNewer) 1 else -1
+        if (a.latestVersionCode != b.latestVersionCode) return a.latestVersionCode.compareTo(b.latestVersionCode)
+        return 0
     }
 
     internal fun extractVersionCode(obj: JsonObject, releaseBody: String = ""): Int {

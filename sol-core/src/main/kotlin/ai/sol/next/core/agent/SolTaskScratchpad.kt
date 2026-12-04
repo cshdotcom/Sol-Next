@@ -261,10 +261,18 @@ object SolPreDoneTruthVerifier {
         "[（(]?\\s*(?:不要|请勿|切勿|无需|不用|暂不|先不|千万别|别|不可|不得|仅查看不|只看不)\\s*[^，,。；;\\n）)]*[）)]?",
     )
     private val READONLY_LOOKUP_RE = Regex(
-        "(?:查看|查询|看看|统计|翻阅|核对|整理)(?:一下|全部|所有|我的|已)?(?:收藏|关注|下载记录|订单|预约|分享记录|消息|聊天记录|通知)",
+        "(?:查看|查询|看看|看一看|看下|看|查|翻看|翻阅|浏览|读|统计|核对|整理|总结|分析)(?:一下|看|全部|所有|我的|已|这条|这个|该)?(?:收藏|关注|下载记录|订单|预约|分享记录|消息|聊天记录|通知|热评|最新评论|评论区?|留言)|(?:热评|最新评论|评论区)",
     )
 
     private val MESSAGE_SEND_RE = Regex("(发消息|发微信|发短信|发个|发一条|回复|发给|告诉.{1,10}说|评论)")
+    private val ICON_TOGGLE_SOCIAL_RE = Regex("(点赞|点个赞|收藏|关注|加入购物车|加购)")
+    private val ICON_TAP_TIMELINE_RE = Regex(
+        "(赞|心|收藏|关注|加购|购物车|like|fav|star|follow|cart|#\\d+|\\d+,\\s*\\d+)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val EXPLICIT_NON_NUMERIC_FINDING_RE = Regex(
+        "(免费|暂无|未找到|无结果|已下架|无库存|缺货|售罄|已售罄|不收费|没有找到|未查到|无数据|暂未公布|未上架)",
+    )
     private val ALARM_NOUN_RE = Regex("(闹钟|倒计时|计时器)")
     private val ALARM_VERB_RE = Regex("(设|定|建|调|开|加)")
     private val TOGGLE_VERB_RE = Regex("(开启|打开|关闭|关掉|切换|调高|调低|调到|设为|静音|取消静音|开启免打扰|关闭免打扰|开启飞行模式|关闭飞行模式)", RegexOption.IGNORE_CASE)
@@ -379,9 +387,17 @@ object SolPreDoneTruthVerifier {
                     }
                 }
                 OutcomeType.CART_OR_SOCIAL_MUTATION -> {
+                    val activeGoal = READONLY_LOOKUP_RE.replace(NEGATED_CLAUSE_RE.replace(goal, " "), " ")
+                    val isIconToggleSocial = ICON_TOGGLE_SOCIAL_RE.containsMatchIn(activeGoal)
+                    val hasTimelineToggleTap = stepTimeline.any { s ->
+                        (s.contains("ui_click(") || s.contains("ui_action_chain(") || s.contains("ui_tap_sequence(")) &&
+                            (s.contains("✓") || s.contains("Δ")) &&
+                            (ICON_TAP_TIMELINE_RE.containsMatchIn(s) || lastDiff?.changed == true)
+                    }
                     val hasMutProof = taskRun.hasVerifiedEffect() ||
-                        Regex("(已加入购物车|加购成功|已收藏|已赞|已点赞|已关注|互相关注|已预约|保存成功|已保存|发布成功|提交成功)")
-                            .containsMatchIn(combinedObserved)
+                        Regex("(已加入购物车|加购成功|已收藏|已赞|已点赞|已关注|互相关注|已预约|保存成功|已保存|发布成功|提交成功|\\[SEL\\])")
+                            .containsMatchIn(combinedObserved) ||
+                        (isIconToggleSocial && ((everExecutedAction && lastDiff?.changed == true) || hasTimelineToggleTap))
                     if (!hasMutProof) {
                         missingReasons += "未在实时屏幕或执行记录中看到操作生效回执（如「已加入购物车/已收藏/已保存/已关注」）"
                     }
@@ -405,6 +421,8 @@ object SolPreDoneTruthVerifier {
                     val trimmedSummary = summary.trim()
                     val hasDigits = Regex("\\d").containsMatchIn(trimmedSummary) ||
                         notes.values.any { Regex("\\d").containsMatchIn(it) }
+                    val hasExplicitNonNumeric = EXPLICIT_NON_NUMERIC_FINDING_RE.containsMatchIn(trimmedSummary) ||
+                        notes.values.any { EXPLICIT_NON_NUMERIC_FINDING_RE.containsMatchIn(it) }
                     val isQualitativeWeatherQuery = !wantsNumbers && WEATHER_QUERY_RE.containsMatchIn(activeGoal)
                     val hasQualitativeWeatherAnswer = QUALITATIVE_WEATHER_RE.containsMatchIn(trimmedSummary) ||
                         notes.values.any { QUALITATIVE_WEATHER_RE.containsMatchIn(it) }
@@ -413,7 +431,7 @@ object SolPreDoneTruthVerifier {
                         WEATHER_SCREEN_EVIDENCE_RE.containsMatchIn("$snapText ${liveSnap?.pkg.orEmpty()}") ||
                         notes.values.any { QUALITATIVE_WEATHER_RE.containsMatchIn(it) }
                     val hasConcreteInfo = when {
-                        wantsNumbers -> (trimmedSummary.length >= 2 || notes.isNotEmpty()) && hasDigits
+                        wantsNumbers -> (trimmedSummary.length >= 2 || notes.isNotEmpty()) && (hasDigits || hasExplicitNonNumeric)
                         isQualitativeWeatherQuery -> trimmedSummary.length >= 2 &&
                             ((hasQualitativeWeatherAnswer && screenSupportsWeather) || hasDigits)
                         else -> trimmedSummary.length >= 10 || (trimmedSummary.length >= 4 && notes.isNotEmpty())

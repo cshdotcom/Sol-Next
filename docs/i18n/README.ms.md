@@ -59,7 +59,7 @@ Sol Next membaca skrin dan mengendalikan aplikasi sebenar. Sehingga empat telefo
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, langsung</h3>
-      <p><sub>· Laman Warm Sakura Sol Next dan ikon rubah merah jambu<br/>· Flash Mini-App Studio menjana dan menjalankan apl kendiri<br/>· Sehingga 4 skrin maya 1080p serentak<br/>· Pemilih 36 bahasa boleh cari dengan cerminan RTL<br/>· Penyambung WeChat / Feishu / Telegram / WhatsApp<br/>· Pintu masuk UNICEF di Laman dan pusat kuota kebajikan ¥5.00</sub></p>
+      <p><sub>· Laman Warm Sakura Sol Next dan ikon rubah merah jambu<br/>· Flash Mini-App Studio menjana dan menjalankan apl kendiri<br/>· Sehingga 4 skrin maya 1080p serentak<br/>· Pemilih 36 bahasa boleh cari dengan cerminan RTL<br/>· Penyambung WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Banyak ejen telefon kelihatan mengagumkan dalam demo lalu runtuh dalam satu hari
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Kiri: pintu masuk UNICEF di Laman · Tengah: pemilih 36 bahasa dengan cerminan RTL · Kanan: kuota permulaan ¥5.00 dan geran pengkomputeran percuma.</sub></p>
+<p align="center"><sub>Kiri: pintu masuk UNICEF di Laman · Tengah: pemilih 36 bahasa dengan cerminan RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next dibuat untuk orang biasa di mana-mana, bukan untuk satu wilayah atau ek
 - Tema Warm Sakura cerah dan gelap yang diuji untuk bacaan panjang, dengan rubah merah jambu sebagai tanda produk.
 - 36 bahasa dalam apl dengan pertukaran boleh cari, cerminan RTL automatik dan 32 kod negara.
 - Pintu masuk jagaan kanak-kanak UNICEF di Laman, tanpa penjejakan.
-- Kredit percubaan kebajikan ¥5.00 boleh dipilih dan dikira berasingan daripada kunci API sendiri.
 - Geran ini khusus untuk kanak-kanak kurang berkemampuan di bawah umur 16 tahun, guru dan pelajar di seluruh dunia. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

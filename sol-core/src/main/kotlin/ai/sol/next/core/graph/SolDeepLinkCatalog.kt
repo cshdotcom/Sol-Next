@@ -124,12 +124,15 @@ object SolDeepLinkCatalog {
             // ==========================================
             low.contains("支付宝") || low == "alipay" -> {
                 val (appId, label) = when {
+                    query.contains("积分") || query.contains("会员") || query.contains("签到") -> "20000160" to "支付宝会员·领积分"
                     query.contains("扫") -> "10000007" to "支付宝扫一扫"
                     query.contains("乘车") || query.contains("公交") || query.contains("地铁") -> "200011235" to "支付宝乘车码"
-                    query.contains("付款") || query.contains("收款") || query.contains("付") -> "20000056" to "支付宝付款码"
+                    query.contains("付款") || query.contains("收款") || query.contains("收付款") || query.contains("付钱") -> "20000056" to "支付宝付款码"
                     query.contains("转账") -> "20000116" to "支付宝转账"
                     query.contains("账单") -> "20000003" to "支付宝账单"
                     query.contains("蚂蚁森林") || query.contains("森林") -> "60000002" to "蚂蚁森林"
+                    query.contains("蚂蚁庄园") || query.contains("庄园") -> "66666674" to "蚂蚁庄园"
+                    query.contains("芭芭农场") || query.contains("农场") -> "68687599" to "芭芭农场"
                     query.contains("余额宝") -> "20000032" to "支付宝余额宝"
                     query.contains("滴滴") -> "20000754" to "支付宝滴滴出行"
                     query.contains("快递") -> "20000778" to "我的快递"

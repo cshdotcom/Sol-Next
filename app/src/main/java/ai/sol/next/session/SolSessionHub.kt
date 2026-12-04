@@ -155,20 +155,24 @@ class SolSessionHub(private val app: SolNextApp) {
         }
     }
 
-    private fun buildSavedMemoryPromptSection(query: String): String {
+    private fun buildSavedMemoryPromptSection(query: String, includeTitansMemory: Boolean = true): String {
         val userFacts = runCatching { app.personalTwin.factStrings() }.getOrDefault(emptyList())
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
             .take(12)
-        val titansFacts = runCatching { app.titansMemory.memories.value }
-            .getOrDefault(emptyList())
-            .filter { m ->
-                val text = "${m.topic} ${m.content}".lowercase()
-                query.length < 2 || query.lowercase().split(Regex("[\\s,，。？！]+")).any { tok -> tok.length >= 2 && text.contains(tok) }
-            }
-            .take(4)
-            .map { m -> "${m.topic.ifBlank { m.category }}：${m.content.take(90)}" }
+        val titansFacts = if (includeTitansMemory) {
+            runCatching { app.titansMemory.memories.value }
+                .getOrDefault(emptyList())
+                .filter { m ->
+                    val text = "${m.topic} ${m.content}".lowercase()
+                    query.length < 2 || query.lowercase().split(Regex("[\\s,，。？！]+")).any { tok -> tok.length >= 2 && text.contains(tok) }
+                }
+                .take(4)
+                .map { m -> "${m.topic.ifBlank { m.category }}：${m.content.take(90)}" }
+        } else {
+            emptyList()
+        }
         val merged = (userFacts + titansFacts).distinct().take(14)
         val mdMemory = runCatching { app.flagshipBridge.port.memoryStore.buildPromptContext(1200) }.getOrDefault("")
         val vaultDigest = runCatching { app.markdownMemory.buildCompactPromptDigest() }.getOrDefault("")
@@ -204,6 +208,7 @@ class SolSessionHub(private val app: SolNextApp) {
     }
 
     @Volatile private var chatJob: Job? = null
+    @Volatile private var lastWirelessAdbReconnectFailMs: Long = 0L
 
     private val _liveTurn = MutableStateFlow<LiveTurn?>(null)
     val liveTurn: StateFlow<LiveTurn?> = _liveTurn.asStateFlow()
@@ -293,19 +298,71 @@ class SolSessionHub(private val app: SolNextApp) {
             return true
         }
         return Regex(
-            """(?:打开|启动|切到|切换到|回到|进入|在)(?:手机)?(?:淘宝|天猫|京东|拼多多|美团|饿了么|微信|支付宝|抖音|快手|小红书|哔哩哔哩|B站|b站|高德|百度|地图|微博|知乎|闲鱼|携程|飞猪|滴滴|网易云|QQ音乐|浏览器|Chrome|飞书|钉钉|企业微信|Telegram|WhatsApp|YouTube|设置|相册|相机|短信|电话|日历|时钟|微信读书|豆瓣|得物|盒马|山姆|瑞幸|星巴克|12306)""",
+            """(?:打开|启动|切到|切换到|回到|进入|在|開く|開いて|열어|abrir|ouvrir|öffnen|\b(?:open|launch|start|switch\s+to|go\s+to|in|on)\b)\s*(?:手机|my\s+|the\s+)?(?:淘宝|天猫|京东|拼多多|美团|饿了么|微信|支付宝|抖音|快手|小红书|哔哩哔哩|B站|b站|高德|百度|地图|微博|知乎|闲鱼|携程|飞猪|滴滴|网易云|QQ音乐|浏览器|Chrome|飞书|钉钉|企业微信|Telegram|WhatsApp|YouTube|Gmail|Spotify|Instagram|Twitter|X|Discord|Reddit|TikTok|Amazon|Uber|Google\s+Maps|Maps|Netflix|Slack|Notion|Teams|Outlook|Booking|WeChat|Alipay|Meituan|Taobao|Douyin|Bilibili|Play\s+Store|Settings|设置|相册|Photos|Gallery|相机|Camera|短信|Messages|电话|Phone|日历|Calendar|时钟|Clock|Notes|微信读书|豆瓣|得物|盒马|山姆|瑞幸|星巴克|12306)""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(clean)
     }
 
     private fun isClearActiveAppFollowUpAction(clean: String): Boolean {
-        if (clean.length !in 2..28 || clean.contains('\n')) return false
+        if (clean.length !in 2..64 || clean.contains('\n')) return false
         if (clean.endsWith('?') || clean.endsWith('？') || clean.endsWith('吗') || clean.endsWith('呢')) return false
-        if (Regex("""(?:为什么|是什么|怎么写|怎么做|原理|区别|介绍|解释|算法|代码|翻译|意思)""").containsMatchIn(clean)) return false
+        if (Regex("""(?:为什么|是什么|怎么写|怎么做|原理|区别|介绍|解释|算法|代码|翻译|意思|\b(?:why\s+is|what\s+is|how\s+to\s+write|explain|algorithm|translate)\b)""", RegexOption.IGNORE_CASE).containsMatchIn(clean)) return false
         if (Regex("""^(?:帮我|请)?(?:返回|后退|退回|上一页|下滑|上滑|往下滑|往上滑|向下滑|向上滑|刷新)(?:一下|一页|上一页|页面)?$""").matches(clean)) {
             return true
         }
-        return Regex("""^(?:帮我|请)?(?:搜索|搜一下|搜一搜|搜|查找|找一下|点击|点一下|点开|进入|切到|切换|打开|返回|后退|下滑|上滑|往下滑|往上滑|刷新|下单|加入购物车|领券|查看|筛选|排序).+""").matches(clean)
+        if (Regex("""^(?:please\s+)?(?:go\s+back|back|scroll\s+(?:down|up)|swipe\s+(?:down|up|left|right)|refresh|reload)(?:\s+(?:a\s+bit|one\s+page|please))?$""", RegexOption.IGNORE_CASE).matches(clean)) {
+            return true
+        }
+        if (Regex("""^(?:帮我|请)?(?:搜索|搜一下|搜一搜|搜|查找|找一下|点击|点一下|点开|进入|切到|切换|打开|返回|后退|下滑|上滑|往下滑|往上滑|刷新|下单|加入购物车|领券|查看|筛选|排序).+""").matches(clean)) {
+            return true
+        }
+        return Regex(
+            """^(?:please\s+|can\s+you\s+)?(?:search(?:\s+for)?|find|click|tap|press|open|switch\s+to|go\s+to|scroll|swipe|type|enter|reply|send|add\s+to\s+cart|filter|sort|check|play|watch|like|follow|subscribe)\s+.+""",
+            RegexOption.IGNORE_CASE,
+        ).matches(clean)
+    }
+
+    /**
+     * Detects unmistakable phone-app or OS-control imperatives sent in default Chat Mode (`对话`)
+     * across Chinese, English, Japanese, Korean, Spanish, French, and German so users NEVER receive
+     * a hallucinated text-only promise that executes nothing.
+     * Strictly excludes conceptual questions ("怎么打开...", "how do I open...", "what is...").
+     */
+    private fun isClearPhoneAppTaskCommand(clean: String): Boolean {
+        if (clean.length !in 3..180 || clean.contains('\n')) return false
+        if (clean.endsWith('?') || clean.endsWith('？') || clean.endsWith('吗') || clean.endsWith('呢')) return false
+        if (Regex(
+                """(?:如何|怎么|怎样|为什么|为啥|是什么|啥叫|原理|区别|介绍|解释|教程|攻略|能不能|可以吗|有没有办法|帮我写|写一段|代码|翻译|\b(?:how\s+to|how\s+do\s+i|what\s+is|what\s+are|why\s+is|why\s+do|explain|tutorial|difference\s+between|write\s+(?:a|me\s+a)\s+(?:code|script|poem|essay)|translate\s+this)\b)""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(clean)
+        ) {
+            return false
+        }
+        val explicitAppLaunch = Regex(
+            """^(?:请|帮我|给我|帮忙|麻烦|去|上)?(?:打开|启动|切到|切换到|进入|点开|运行|去|上)\s*(?:手机)?(?:抖音|快手|小红书|微信|支付宝|淘宝|天猫|京东|拼多多|美团|饿了么|哔哩哔哩|B站|b站|高德地图|高德|百度地图|微博|知乎|闲鱼|携程|飞猪|滴滴|网易云音乐|网易云|QQ音乐|QQ|飞书|钉钉|企业微信|Telegram|WhatsApp|YouTube|Chrome|Gmail|Spotify|Instagram|Twitter|Discord|Reddit|TikTok|Amazon|Uber|Maps|Netflix|Slack|Notion|Booking|浏览器|系统设置|设置|相册|相机|短信|电话|日历|时钟|微信读书|豆瓣|得物|盒马|山姆|瑞幸|星巴克|12306)""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(clean)
+        if (explicitAppLaunch) return true
+        val explicitGlobalAppLaunch = Regex(
+            """^(?:please\s+|help\s+me\s+)?(?:open|launch|start|switch\s+to|go\s+to|check|play|watch|use|search\s+in|search\s+on|send\s+(?:a\s+)?(?:message|email)\s+(?:on|in|via)|abrir|ouvrir|öffnen)\s+(?:my\s+|the\s+)?(?:youtube|gmail|chrome|browser|whatsapp|telegram|spotify|instagram|twitter|x|discord|reddit|tiktok|amazon|uber|google\s+maps|maps|netflix|slack|notion|teams|outlook|booking|wechat|alipay|meituan|taobao|douyin|bilibili|xiaohongshu|settings|gallery|photos|camera|messages|phone|calendar|clock|notes|contacts|calculator|play\s+store)""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(clean)
+        if (explicitGlobalAppLaunch) return true
+        val explicitJpKrAppLaunch = Regex(
+            """(?:YouTube|Gmail|Chrome|WhatsApp|LINE|Spotify|Instagram|Twitter|X|WeChat|設定|カメラ|カレンダー|アラーム|유튜브|지메일|크롬|카카오톡|네이버|설정|카메라|알람).*(?:開いて|開く|検索|送って|確認|設定|열어|검색|보내|확인|설정)""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(clean)
+        if (explicitJpKrAppLaunch) return true
+        val explicitOsToggle = Regex(
+            """^(?:请|帮我|给我|帮忙)?(?:打开|开启|关闭|关掉|调大|调小|调高|调低|查看|查一下|看看)(?:一下)?(?:手机)?(?:当前|现在|目前|剩余|可用)?(?:蓝牙|Wi-?Fi|无线网|热点|亮度|音量|声音|手电筒|静音|飞行模式|勿扰模式|电量|剩余电量|存储空间|可用存储|内存)""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(clean)
+        if (explicitOsToggle) return true
+        val explicitGlobalOsToggle = Regex(
+            """^(?:please\s+|help\s+me\s+)?(?:turn\s+on|turn\s+off|enable|disable|toggle|set|increase|decrease|raise|lower|mute|unmute|check|show)\s+(?:my\s+|the\s+)?(?:bluetooth|wi-?fi|hotspot|brightness|volume|sound|flashlight|torch|silent\s+mode|airplane\s+mode|do\s+not\s+disturb|dark\s+mode|battery|storage|ram|memory|alarm|timer)""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(clean)
+        return explicitGlobalOsToggle
     }
 
     private val _virtualPhonePipExpanded = MutableStateFlow(false)
@@ -430,6 +487,8 @@ class SolSessionHub(private val app: SolNextApp) {
     private val editResendSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val _paused = MutableStateFlow(false)
     val paused: StateFlow<Boolean> = _paused.asStateFlow()
+    private val _humanTakeover = MutableStateFlow(false)
+    val humanTakeover: StateFlow<Boolean> = _humanTakeover.asStateFlow()
 
     private fun isActiveTaskRunning(): Boolean = synchronized(sessionLock) {
         activeRunToken != null &&
@@ -442,12 +501,69 @@ class SolSessionHub(private val app: SolNextApp) {
         _liveTurn.update { cur ->
             if (cur != null && cur.active) cur.copy(statusHint = "⏸ 已暂停，等待继续…") else cur
         }
+        // Immediately restore native system animations on pause (do not wait for in-flight LLM calls!).
+        val suspendHook = synchronized(zeroAnimLeaseLock) { suspendZeroAnimLeaseHook }
+        if (suspendHook != null) {
+            app.appScope.launch(Dispatchers.IO) { runCatching { suspendHook.invoke() } }
+        }
     }
 
     fun resumeExecution() {
+        _humanTakeover.value = false
         _paused.value = false
         _liveTurn.update { cur ->
             if (cur != null && cur.active) cur.copy(statusHint = "▶ 已恢复执行…") else cur
+        }
+        // Immediately re-enable zero-animation turbo on resume for silky-fast execution!
+        val resumeHook = synchronized(zeroAnimLeaseLock) { resumeZeroAnimLeaseHook }
+        if (resumeHook != null) {
+            app.appScope.launch(Dispatchers.IO) { runCatching { resumeHook.invoke() } }
+        }
+    }
+
+    /**
+     * Seamless AI -> Human handoff: pauses the active AI loop cleanly without killing the task,
+     * immediately restores native system animations so manual touch feels 120Hz silky smooth,
+     * and marks Human Takeover active.
+     */
+    fun beginHumanTakeover(reason: String = "") {
+        _humanTakeover.value = true
+        _paused.value = true
+        val hint = reason.trim().ifBlank { "✋ 人工接管中（Sol 已暂停，操作完点「交回 AI」无缝续跑）" }
+        _liveTurn.update { cur ->
+            if (cur != null && cur.active) cur.copy(statusHint = hint) else cur
+        }
+        val suspendHook = synchronized(zeroAnimLeaseLock) { suspendZeroAnimLeaseHook }
+        if (suspendHook != null) {
+            app.appScope.launch(Dispatchers.IO) { runCatching { suspendHook.invoke() } }
+        }
+    }
+
+    /**
+     * Seamless Human -> AI handoff: injects a high-priority post-takeover context steer so
+     * [SolGroundedAgent] immediately re-observes the latest screen state (never repeating steps the
+     * human already completed!), smoothly re-engages zero-animation turbo, and resumes the live task.
+     */
+    fun handBackFromHumanTakeover(note: String = "") {
+        val cleanNote = note.trim()
+        val directive = buildString {
+            append("[✋ 人类接管完成·无缝交回AI] 用户已亲自操作并更新了当前页面")
+            if (cleanNote.isNotBlank()) append("，并补充指示：「$cleanNote」")
+            append("。请立刻基于最新实时画面重新感知，切勿重复用户已完成操作，直接从当前状态继续完成原目标！")
+        }
+        activeSteerBus?.enqueue(directive)
+        _humanTakeover.value = false
+        _paused.value = false
+        _liveTurn.update { cur ->
+            if (cur != null && cur.active) {
+                cur.copy(statusHint = if (cleanNote.isNotBlank()) "▶ 已按新指令交回 AI 续跑…" else "▶ 已交回 AI，正在同步最新画面续跑…")
+            } else {
+                cur
+            }
+        }
+        val resumeHook = synchronized(zeroAnimLeaseLock) { resumeZeroAnimLeaseHook }
+        if (resumeHook != null) {
+            app.appScope.launch(Dispatchers.IO) { runCatching { resumeHook.invoke() } }
         }
     }
 
@@ -730,7 +846,13 @@ class SolSessionHub(private val app: SolNextApp) {
                 _virtualPhoneFrames.value = null
                 return
             }
-            frameForwardJob = app.appScope.launch {
+            // Zero-hop inline frame relay: MutableStateFlow is thread-safe, so Dispatchers.Unconfined +
+            // UNDISPATCHED forwards each VirtualDisplay frame immediately without an extra dispatcher hop!
+            _virtualPhoneFrames.value = source.value
+            frameForwardJob = app.appScope.launch(
+                context = Dispatchers.Unconfined,
+                start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED,
+            ) {
                 source.collect { bmp ->
                     _virtualPhoneFrames.value = bmp
                 }
@@ -1222,6 +1344,41 @@ class SolSessionHub(private val app: SolNextApp) {
         }
 
         val activeThreadId = app.conversations.activeThread().id
+        // True Simultaneous Multi-Task Execution: if the user submits an independent task for another app
+        // (or says "同时/顺便/另外/后台再...") while Task #1 is running, spawn Task #2 on an independent
+        // full-capability Virtual Screen instead of hijacking or interrupting Task #1!
+        val activeTurnForConcurrent = synchronized(sessionLock) {
+            _liveTurn.value?.takeIf {
+                it.active && !it.conversational && it.threadId == activeThreadId && activeJob?.isActive == true
+            }
+        }
+        if (activeTurnForConcurrent != null &&
+            ai.sol.next.core.graph.SolMultiTaskSplitter.shouldRunConcurrentlyWithActiveTask(
+                newInput = clean,
+                activeIntent = activeTurnForConcurrent.intentText,
+                activeAppPkg = _virtualDisplayTopApp.value,
+            )
+        ) {
+            val splitNew = ai.sol.next.core.graph.SolMultiTaskSplitter.splitParallelTasks(clean).ifEmpty { listOf(clean) }
+            app.appScope.launch(Dispatchers.IO) {
+                app.vscreenPool.launchParallelTasks(splitNew)
+            }
+            var notedTurn: LiveTurn? = null
+            synchronized(sessionLock) {
+                val cur = _liveTurn.value
+                if (cur != null && cur.id == activeTurnForConcurrent.id && cur.active) {
+                    val label = if (splitNew.size > 1) "${splitNew.size} 个并行任务" else "「${clean.take(36)}」"
+                    val updated = cur.copy(
+                        logs = cur.logs + "⚡ 已在独立虚拟屏同步启动$label（主任务继续运行，点顶部多屏实时查看）",
+                    )
+                    _liveTurn.value = updated
+                    notedTurn = updated
+                }
+            }
+            notedTurn?.let(::persistTurn)
+            return
+        }
+
         var steeredTurn: LiveTurn? = null
         var steerDirectiveSeq = 0
         var steerDirectiveText = ""
@@ -1436,8 +1593,10 @@ class SolSessionHub(private val app: SolNextApp) {
                     appendLine("【原报告正文】")
                     append(cleanBody.take(12_000))
                 }
+                val activeLang = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
+                val langDir = ai.sol.next.i18n.SolI18n.llmLanguageDirective(activeLang)
                 app.mesh.quickChat(
-                    systemPrompt = "你是专业的报告编辑与知识整理专家。请严格忠于原报告中的真实事实、数字与结论（绝不编造新数据），按用户要求高质量改写为清晰易读的 Markdown 报告，直接输出改写后的正文即可。",
+                    systemPrompt = "You are an expert report editor and knowledge synthesizer. Stay 100% faithful to the real facts, numbers, and conclusions in the source report without fabricating data, and rewrite it into clean Markdown per the user's instruction.\n$langDir",
                     userText = prompt,
                     history = emptyList(),
                 ).trim()
@@ -1705,7 +1864,8 @@ class SolSessionHub(private val app: SolNextApp) {
             val visibleExternalVd = _virtualDisplayActive.value &&
                 _virtualDisplayTopApp.value.trim().let { it.isNotBlank() && !it.startsWith(app.packageName, ignoreCase = true) }
             if (app.flagshipBridge.isExplicitV030SuperCapability(clean) ||
-                (visibleExternalVd && isClearActiveAppFollowUpAction(clean))
+                (visibleExternalVd && isClearActiveAppFollowUpAction(clean)) ||
+                (!taskBusy && isClearPhoneAppTaskCommand(clean))
             ) {
                 submitIntent(
                     text = clean,
@@ -1854,11 +2014,35 @@ class SolSessionHub(private val app: SolNextApp) {
                         onToken?.invoke(chunk)
                     },
                 )
-                val reply = workbenchRes.reply.ifBlank { current.streamedReply.trim() }.ifBlank { "嗯，我在听。" }
+                val rawReply = workbenchRes.reply.ifBlank { current.streamedReply.trim() }.ifBlank { "嗯，我在听。" }
+                val autoBuilderTip = if (
+                    !voiceMode && !speakReply &&
+                    workbenchRes.usedStrongestAutoFallback &&
+                    workbenchRes.toolCallsExecuted > 0 &&
+                    workbenchRes.builderModelLabel.isNotBlank()
+                ) {
+                    "\n\n_⚡ 未单独配置做软件模型，已自动启用你模型列表中的最强模型「${workbenchRes.builderModelLabel}」（最高推理深度）。可随时前往「设置 → 做软件专用模型」自定义。_"
+                } else {
+                    ""
+                }
+                val reply = rawReply + autoBuilderTip
+                val generatedAttachments = workbenchRes.generatedMedia.map { m ->
+                    SolConversationStore.PersistedMediaAttachment(
+                        kind = m.kind,
+                        fileId = m.fileId,
+                        filePath = m.localUrl,
+                        title = m.title,
+                        modelUsed = workbenchRes.builderModelLabel,
+                        locationGuide = m.displayLocation,
+                        savedToGallery = true,
+                        prompt = displayIntent.take(120),
+                    )
+                }
                 val searchTag = if (webHits.isNotEmpty()) " · 联网检索(${webHits.size})" else ""
                 val agentTag = activeAgent?.let { " · ${it.name}" }.orEmpty()
                 val done = current.copy(
                     streamedReply = reply,
+                    mediaAttachments = current.mediaAttachments + generatedAttachments,
                     logs = if (workbenchRes.toolLogs.isNotEmpty()) workbenchRes.toolLogs else current.logs,
                     active = false,
                     totalMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L),
@@ -1947,6 +2131,157 @@ class SolSessionHub(private val app: SolNextApp) {
         }
     }
 
+    /**
+     * Executes a natural compound multi-task request (e.g. `"同时打开淘宝搜5090、京东搜5090、再去支付宝领积分"`)
+     * simultaneously across up to 4 independent full-capability `SolGroundedAgent` virtual screens,
+     * streaming live progress into [LiveTurn] and saving the consolidated multi-screen report.
+     */
+    private fun launchCompoundParallelMultiScreenTurn(
+        displayIntent: String,
+        subtasks: List<String>,
+        speakReply: Boolean,
+        onTurnAssigned: ((String) -> Unit)?,
+        onFinished: (reply: String, error: String?) -> Unit,
+        reuseTurnId: String?,
+        existingInputAttachments: List<SolConversationStore.PersistedMediaAttachment>,
+    ) {
+        _paused.value = false
+        val thread = app.conversations.activeThread()
+        val turnId = reuseTurnId?.takeIf { it.isNotBlank() } ?: "t_${SystemClock.elapsedRealtimeNanos()}"
+        val runToken = UUID.randomUUID().toString()
+        val turnStartMs = SystemClock.elapsedRealtime()
+        val initialLogs = listOf(
+            "⚡ 智能拆解为 ${subtasks.size} 个独立子任务，启动 ${subtasks.size} 块满血虚拟屏同步并行执行：",
+        ) + subtasks.mapIndexed { idx, s -> "  • 屏幕 #${idx + 1}：$s" }
+
+        val initialTurn = LiveTurn(
+            id = turnId,
+            threadId = thread.id,
+            intentText = displayIntent,
+            routeInfo = "四屏满血并发引擎 (${subtasks.size} 屏同步)",
+            logs = initialLogs,
+            mediaAttachments = existingInputAttachments,
+            statusHint = "⚡ ${subtasks.size} 块满血独立虚拟屏同步执行中…",
+            active = true,
+        )
+
+        val prevChatJob: Job?
+        val prevActiveJob: Job?
+        synchronized(sessionLock) {
+            _pendingSnapshot.value = null
+            prevChatJob = chatJob
+            chatJob = null
+            activeChatRunToken?.let { markRunTokenFlag(supersededRunTokens, it) }
+            activeChatRunToken = null
+            activeRunToken?.let { markRunTokenFlag(supersededRunTokens, it) }
+            prevActiveJob = activeJob
+            activeJob = null
+            activeTurnId = turnId
+            activeRunToken = runToken
+            activeSteerBus = LiveSteerBus(rootGoal = displayIntent)
+            _liveTurn.value = initialTurn
+        }
+        app.voiceSpeaker.stop()
+        respondConfirmation(false)
+        prevChatJob?.cancel()
+        prevActiveJob?.cancel()
+        onTurnAssigned?.invoke(turnId)
+
+        fun mutate(fn: (LiveTurn) -> LiveTurn) {
+            if (activeRunToken != runToken) return
+            _liveTurn.update { cur -> if (cur?.id == turnId) fn(cur) else cur }
+        }
+
+        val job = app.appScope.launch(Dispatchers.IO) {
+            var finished = false
+            try {
+                _liveTurn.value?.takeIf { it.id == turnId && activeRunToken == runToken }?.let(::persistTurn)
+                val finalSlots = app.vscreenPool.runParallelBatch(
+                    subtasks = subtasks,
+                    onStarted = { started ->
+                        if (started.isNotEmpty()) {
+                            mutate { cur ->
+                                cur.copy(
+                                    statusHint = "⚡ ${started.size} 块虚拟屏正在同步执行，点击顶部多屏预览可实时接管",
+                                    logs = cur.logs + "🖥️ 已分配 ${started.size} 块独立虚拟屏并发运行",
+                                )
+                            }
+                        }
+                    },
+                )
+                if (activeRunToken != runToken) return@launch
+                val elapsed = (SystemClock.elapsedRealtime() - turnStartMs).coerceAtLeast(1L)
+                val reply = if (finalSlots.isEmpty()) {
+                    "当前 4 块虚拟屏全部处于忙碌或人工接管状态，请先关闭或释放空闲虚拟屏后再试。"
+                } else {
+                    val doneCount = finalSlots.count { it.status == "done" }
+                    buildString {
+                        appendLine("⚡ **${finalSlots.size} 屏满血同步执行完成**（成功 $doneCount/${finalSlots.size} · 总耗时 ${"%.1f".format(elapsed / 1000.0)}s）")
+                        appendLine()
+                        finalSlots.forEachIndexed { idx, slot ->
+                            val badge = when (slot.status) {
+                                "done" -> "✅"
+                                "cancelled" -> "⏹"
+                                else -> "⚠️"
+                            }
+                            val appPart = if (slot.title.isNotBlank()) " · ${slot.title}" else ""
+                            appendLine("$badge **屏 #${idx + 1}$appPart**：${slot.task}")
+                            appendLine("  ${slot.resultSummary.ifBlank { slot.lastStep }}")
+                        }
+                    }.trim()
+                }
+                val finalLogs = finalSlots.mapIndexed { idx, slot ->
+                    val mark = if (slot.status == "done") "✓" else "•"
+                    "$mark 屏 #${idx + 1}[${slot.title.ifBlank { "独立屏" }}]：${slot.resultSummary.ifBlank { slot.lastStep }.take(80)}"
+                }
+                mutate { cur ->
+                    cur.copy(
+                        streamedReply = reply,
+                        logs = cur.logs + finalLogs,
+                        totalMs = elapsed,
+                        statusHint = "✓ 多屏并行任务已完成",
+                        active = false,
+                    )
+                }
+                _liveTurn.value?.takeIf { it.id == turnId }?.let(::persistTurn)
+                if (speakReply && reply.isNotBlank()) {
+                    app.voiceSpeaker.speak(reply.take(240))
+                }
+                finished = true
+                onFinished(reply, null)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val err = t.message ?: "多屏同步执行异常"
+                mutate { cur ->
+                    cur.copy(
+                        errorMsg = err,
+                        statusHint = "⚠️ 多屏并行执行中断",
+                        active = false,
+                    )
+                }
+                _liveTurn.value?.takeIf { it.id == turnId }?.let(::persistTurn)
+                finished = true
+                onFinished("", err)
+            } finally {
+                if (!finished) {
+                    onFinished("", null)
+                }
+                synchronized(sessionLock) {
+                    if (activeRunToken == runToken) {
+                        activeRunToken = null
+                        activeJob = null
+                    }
+                }
+            }
+        }
+        synchronized(sessionLock) {
+            if (activeRunToken == runToken) {
+                activeJob = job
+            }
+        }
+    }
+
     fun submitIntent(
         text: String,
         laneAlias: String = SolMeshClient.DEFAULT_MODEL,
@@ -1972,6 +2307,33 @@ class SolSessionHub(private val app: SolNextApp) {
         if (clean.isEmpty() && snap == null) {
             notifyConvCallback("", null)
             return
+        }
+        // True Simultaneous Multi-Tasking: when Task #1 is actively running and user sends an independent
+        // Task #2 (another app or "同时/顺便/另外..."), launch Task #2 concurrently on a full-capability
+        // Virtual Screen while keeping Task #1 running uninterrupted!
+        if (isActiveTaskRunning() && snap == null && originalTask == null) {
+            val activeIntentNow = _liveTurn.value?.intentText.orEmpty()
+            if (ai.sol.next.core.graph.SolMultiTaskSplitter.shouldRunConcurrentlyWithActiveTask(
+                    newInput = clean,
+                    activeIntent = activeIntentNow,
+                    activeAppPkg = _virtualDisplayTopApp.value,
+                )
+            ) {
+                val splitNew = ai.sol.next.core.graph.SolMultiTaskSplitter.splitParallelTasks(clean).ifEmpty { listOf(clean) }
+                app.appScope.launch(Dispatchers.IO) {
+                    app.vscreenPool.launchParallelTasks(splitNew)
+                }
+                val notice = if (splitNew.size > 1) {
+                    "⚡ 已在 ${splitNew.size} 块独立虚拟屏同步启动新任务，主任务继续运行。"
+                } else {
+                    "⚡ 已在独立虚拟屏同步启动「${clean.take(36)}」，主任务继续运行。"
+                }
+                _liveTurn.update { cur ->
+                    if (cur != null && cur.active) cur.copy(logs = cur.logs + notice) else cur
+                }
+                notifyConvCallback(notice, null)
+                return
+            }
         }
         // Guard early intercepts from clobbering an active running turn when cancelRunning=false!
         if (!cancelRunning && isActiveTaskRunning() && snap == null) {
@@ -2028,6 +2390,19 @@ class SolSessionHub(private val app: SolNextApp) {
                     reuseTurnId = reuseTurnId,
                 )
             ) {
+                return
+            }
+            val parallelSubtasks = ai.sol.next.core.graph.SolMultiTaskSplitter.splitParallelTasks(clean)
+            if (parallelSubtasks.size >= 2) {
+                launchCompoundParallelMultiScreenTurn(
+                    displayIntent = clean,
+                    subtasks = parallelSubtasks,
+                    speakReply = resolvedSpeakReply,
+                    onTurnAssigned = onTurnAssigned,
+                    onFinished = ::notifyConvCallback,
+                    reuseTurnId = reuseTurnId,
+                    existingInputAttachments = existingInputAttachments.orEmpty(),
+                )
                 return
             }
         }
@@ -2221,8 +2596,10 @@ class SolSessionHub(private val app: SolNextApp) {
             val turnStartMs = SystemClock.elapsedRealtime()
             var lastEventMs = turnStartMs
             var reachedTerminal = false
+            var outcomeEmitted = false
             var hasDeviceTurn = false
             val zeroAnimOpMutex = Mutex()
+            val zeroAnimOwnerToken = "session_turn_$turnId"
             var zeroAnimLease = false
             var registeredSuspendHook: (suspend () -> Unit)? = null
             var registeredResumeHook: (suspend () -> Unit)? = null
@@ -2267,10 +2644,16 @@ class SolSessionHub(private val app: SolNextApp) {
                         append("请在任务执行与总结汇报中遵循该智能体职责与语气：\n")
                         append(ag.systemInstruction.take(360))
                     }
-                    val memSection = buildSavedMemoryPromptSection(displayIntent).trim()
+                    // Deduplicate TitansMemory: SolGroundedAgent already injects titansMemory once per run!
+                    val memSection = buildSavedMemoryPromptSection(displayIntent, includeTitansMemory = false).trim()
                     if (memSection.isNotBlank()) {
                         if (isNotEmpty()) append("\n\n")
                         append(memSection)
+                    }
+                    val plazaPluginsBlock = runCatching { app.universalPlugins.formatEnabledPlazaPluginsForAgent() }.getOrDefault("")
+                    if (plazaPluginsBlock.isNotBlank()) {
+                        if (isNotEmpty()) append("\n\n")
+                        append(plazaPluginsBlock)
                     }
                     if (activeAppHint.isNotBlank() && originalTask == null && snap == null) {
                         if (isNotEmpty()) append("\n\n")
@@ -2285,34 +2668,39 @@ class SolSessionHub(private val app: SolNextApp) {
                 val isLocalOnlyTask = readOnlySystemTask ||
                     (snap == null && app.flagshipBridge.isLocalMemoryOrFlashcardCommand(displayIntent))
                 // Background Virtual Display is Sol Next's primary execution path:
-                // If wireless debugging was previously paired and helper is offline, auto-reconnect silently FIRST
-                // so the scoped zero-animation lease sees the live connected helper!
-                // Note: VirtualDisplay itself is created lazily by SolDualDisplayDriver only when an actual
-                // UI/app action runs, so zero-UI System API / Flashcard / Memory queries finish in <20ms!
+                // Fast 1.2s auto-reconnect with 60s failure cooldown so an offline paired ADB never stalls every task start!
                 if (!isLocalOnlyTask && app.settings.backgroundVirtualDisplay.value && !app.bgHelper.connected.value) {
-                    if (app.wirelessAdb.state.value.paired) {
-                        mutate { it.copy(statusHint = "无线调试自动重连后台虚拟屏…") }
-                        withTimeoutOrNull(4_500L) {
-                            app.wirelessAdb.connectAndLaunchHelper(silent = true)
-                        }
-                    } else if (app.isHarmonyEdition) {
-                        withTimeoutOrNull(1_500L) {
-                            app.wirelessAdb.connectHarmonyNoPairing(silent = true)
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val adbCooldownActive = lastWirelessAdbReconnectFailMs > 0L &&
+                        (nowElapsed - lastWirelessAdbReconnectFailMs) < 60_000L
+                    if (!adbCooldownActive) {
+                        if (app.wirelessAdb.state.value.paired) {
+                            mutate { it.copy(statusHint = "无线调试自动重连后台虚拟屏…") }
+                            withTimeoutOrNull(1_200L) {
+                                app.wirelessAdb.connectAndLaunchHelper(silent = true)
+                            }
+                            lastWirelessAdbReconnectFailMs = if (app.bgHelper.connected.value) 0L else SystemClock.elapsedRealtime()
+                        } else if (app.isHarmonyEdition) {
+                            withTimeoutOrNull(1_200L) {
+                                app.wirelessAdb.connectHarmonyNoPairing(silent = true)
+                            }
+                            lastWirelessAdbReconnectFailMs = if (app.bgHelper.connected.value) 0L else SystemClock.elapsedRealtime()
                         }
                     }
                 }
                 if (!isLocalOnlyTask) {
                     // Silent Task-Only Zero-Animation Lease acquired AFTER wireless ADB reconnect,
-                    // released while paused / waiting on confirmation / waiting on human interaction, and restored in `finally`!
+                    // immediately restored when paused / human-taken-over / waiting on confirmation,
+                    // smoothly re-acquired on resume, and coalesced across rapid back-to-back runs!
                     zeroAnimOpMutex.withLock {
-                        zeroAnimLease = app.dualDriver.acquireTaskZeroAnimationLease()
+                        zeroAnimLease = app.dualDriver.acquireTaskZeroAnimationLease(zeroAnimOwnerToken)
                     }
                     val suspendFn: suspend () -> Unit = {
                         zeroAnimOpMutex.withLock {
                             if (zeroAnimLease) {
                                 zeroAnimLease = false
                                 withContext(NonCancellable) {
-                                    runCatching { app.dualDriver.releaseTaskZeroAnimationLease(true) }
+                                    runCatching { app.dualDriver.releaseTaskZeroAnimationLease(zeroAnimOwnerToken, immediate = true) }
                                 }
                             }
                         }
@@ -2321,7 +2709,7 @@ class SolSessionHub(private val app: SolNextApp) {
                         zeroAnimOpMutex.withLock {
                             if (!zeroAnimLease && activeRunToken == runToken) {
                                 zeroAnimLease = runCatching {
-                                    app.dualDriver.acquireTaskZeroAnimationLease()
+                                    app.dualDriver.acquireTaskZeroAnimationLease(zeroAnimOwnerToken)
                                 }.getOrDefault(false)
                             }
                         }
@@ -2418,6 +2806,7 @@ class SolSessionHub(private val app: SolNextApp) {
                     )
                     if (handledByV030) {
                         reachedTerminal = true
+                        val v030ElapsedMs = (SystemClock.elapsedRealtime() - turnStartMs).coerceAtLeast(1L)
                         val v030Failed = v030Status == "failed" || v030Status == "denied" || v030Status == "cancelled"
                         val croppedB64 = app.screenTakeover.consumeLastCroppedPreviewBase64()
                         val finalText = v030Reply.ifBlank {
@@ -2440,6 +2829,7 @@ class SolSessionHub(private val app: SolNextApp) {
                         mutate {
                             it.copy(
                                 active = false,
+                                totalMs = v030ElapsedMs,
                                 streamedReply = finalText,
                                 attachedPreviewBase64 = croppedB64 ?: it.attachedPreviewBase64,
                                 mediaAttachments = v030Media.ifEmpty { it.mediaAttachments },
@@ -2450,6 +2840,21 @@ class SolSessionHub(private val app: SolNextApp) {
                         if (activeRunToken == runToken) {
                             _liveTurn.value?.takeIf { it.id == turnId }?.let(::persistTurn)
                         }
+                        // P0 Deadlock Fix: ALWAYS emit TurnOutcome immediately so awaiting callers
+                        // (e.g. SolPreviewRuntimeBridge.executeOnAndroidDevice) wake cleanly!
+                        outcomeEmitted = true
+                        _turnOutcomes.tryEmit(
+                            TurnOutcome(
+                                turnId = turnId,
+                                intent = displayIntent,
+                                reply = finalText,
+                                verified = !v030Failed && v030Status == "done",
+                                error = if (v030Failed) finalText else null,
+                                conversational = conversationalCallback != null,
+                                needsApiKeyConfig = finalText == SolMeshClient.MISSING_API_KEY_MESSAGE,
+                                mediaAttachments = v030Media,
+                            ),
+                        )
                         if (v030Status == "done" && finalText.isNotBlank()) {
                             app.omniCompetitor.rememberLastReply(finalText)
                         }
@@ -2808,13 +3213,20 @@ class SolSessionHub(private val app: SolNextApp) {
                     delay(retryDelayMs)
                     if (activeRunToken != runToken) break
                     if (!isLocalOnlyTask && app.settings.backgroundVirtualDisplay.value && !app.bgHelper.connected.value) {
-                        if (app.wirelessAdb.state.value.paired) {
-                            withTimeoutOrNull(4_000L) {
-                                app.wirelessAdb.connectAndLaunchHelper(silent = true)
-                            }
-                        } else if (app.isHarmonyEdition) {
-                            withTimeoutOrNull(1_500L) {
-                                app.wirelessAdb.connectHarmonyNoPairing(silent = true)
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        val adbCooldownActive = lastWirelessAdbReconnectFailMs > 0L &&
+                            (nowElapsed - lastWirelessAdbReconnectFailMs) < 60_000L
+                        if (!adbCooldownActive) {
+                            if (app.wirelessAdb.state.value.paired) {
+                                withTimeoutOrNull(1_200L) {
+                                    app.wirelessAdb.connectAndLaunchHelper(silent = true)
+                                }
+                                lastWirelessAdbReconnectFailMs = if (app.bgHelper.connected.value) 0L else SystemClock.elapsedRealtime()
+                            } else if (app.isHarmonyEdition) {
+                                withTimeoutOrNull(1_200L) {
+                                    app.wirelessAdb.connectHarmonyNoPairing(silent = true)
+                                }
+                                lastWirelessAdbReconnectFailMs = if (app.bgHelper.connected.value) 0L else SystemClock.elapsedRealtime()
                             }
                         }
                     }
@@ -2868,7 +3280,13 @@ class SolSessionHub(private val app: SolNextApp) {
                     zeroAnimOpMutex.withLock {
                         if (zeroAnimLease) {
                             zeroAnimLease = false
-                            runCatching { app.dualDriver.releaseTaskZeroAnimationLease(true) }
+                            val immediateStop = isRunTokenIntentionalStop(runToken)
+                            runCatching {
+                                app.dualDriver.releaseTaskZeroAnimationLease(
+                                    ownerToken = zeroAnimOwnerToken,
+                                    immediate = immediateStop,
+                                )
+                            }
                         }
                     }
                 }
@@ -2896,18 +3314,21 @@ class SolSessionHub(private val app: SolNextApp) {
                     else -> null
                 }
                 // Always emit TurnOutcome (even on intentional stop!) so waiters like SolPreviewRuntimeBridge never deadlock!
-                _turnOutcomes.tryEmit(
-                    TurnOutcome(
-                        turnId = turnId,
-                        intent = finTurn?.intentText ?: displayIntent,
-                        reply = finReply,
-                        verified = stillOwner && !wasIntentionalStop && finErr == null && finTurn?.statusHint?.startsWith("已完成") == true,
-                        error = finErr,
-                        conversational = conversationalCallback != null,
-                        needsApiKeyConfig = finErr == SolMeshClient.MISSING_API_KEY_MESSAGE,
-                        mediaAttachments = finTurn?.mediaAttachments.orEmpty(),
-                    ),
-                )
+                if (!outcomeEmitted) {
+                    outcomeEmitted = true
+                    _turnOutcomes.tryEmit(
+                        TurnOutcome(
+                            turnId = turnId,
+                            intent = finTurn?.intentText ?: displayIntent,
+                            reply = finReply,
+                            verified = stillOwner && !wasIntentionalStop && finErr == null && finTurn?.statusHint?.startsWith("已完成") == true,
+                            error = finErr,
+                            conversational = conversationalCallback != null,
+                            needsApiKeyConfig = finErr == SolMeshClient.MISSING_API_KEY_MESSAGE,
+                            mediaAttachments = finTurn?.mediaAttachments.orEmpty(),
+                        ),
+                    )
+                }
                 // Always invoke conversationalCallback in finally (including V030->GroundedAgent fallback & cancellation)!
                 notifyConvCallback(finReply, finErr)
                 // Launch next queued delegated task (if any) once this turn finishes cleanly!
@@ -3940,7 +4361,8 @@ class SolSessionHub(private val app: SolNextApp) {
             targetAppLabel: String = "",
             usedVision: Boolean = false,
         ): Pair<String, ai.sol.next.core.ui.SolGenerativeUiSpec> {
-            val cleaned = rawResponse.trim()
+            val cleaned = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(rawResponse)
+                .trim()
                 .removePrefix("```json")
                 .removePrefix("```")
                 .removeSuffix("```")
@@ -3949,10 +4371,7 @@ class SolSessionHub(private val app: SolNextApp) {
             var summary = ""
             val items = mutableListOf<ai.sol.next.core.ui.SolGenerativeUiSpec.GenCheckItem>()
 
-            val jsonCandidate = cleaned.indexOf('{').takeIf { it >= 0 }?.let { start ->
-                val end = cleaned.lastIndexOf('}')
-                if (end > start) cleaned.substring(start, end + 1) else null
-            }
+            val jsonCandidate = ai.sol.next.core.net.SolUniversalModelAdapter.extractFirstJsonObject(cleaned)
             if (jsonCandidate != null) {
                 runCatching {
                     val parser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
@@ -4045,14 +4464,15 @@ class SolSessionHub(private val app: SolNextApp) {
         }
 
         private const val TEXT_CHAT_SYSTEM_PROMPT =
-            "你是 Sol Next，用户手机上的全能 AI 助手。请给出清晰、准确、结构化的回答，可恰当使用 Markdown 标题、要点列表与代码块提升可读性。" +
-                "如果用户想让你直接操控手机应用，温和提示可切换底部「任务」模式交由后台虚拟屏自动执行。"
+            "You are Sol Next, a full-capability mobile AI assistant. Provide clear, accurate, well-structured answers (Markdown headings, bullet points, and code blocks when helpful). " +
+                "Always reply fluently in the user's active language with 100% full reasoning, coding, analysis, and search capability. " +
+                "Note: Pure Chat mode has no live UI-control tools; never pretend to control apps on a virtual screen here — if the user wants phone automation, briefly suggest switching to Task mode."
 
         private const val CHAT_SYSTEM_PROMPT =
-            "你是 Sol Next，用户手机上的贴心 AI 语音伙伴。用自然、口语化、简洁的语言直接回答（通常 1~3 句话），" +
-                "不要使用 Markdown、列表、代码块或表情符号，因为回答会被直接朗读出来。" +
-                "如果消息中附带了【内置实时联网搜索结果】，直接口语化播报其中的最新结果。" +
-                "如果用户想让你操作手机（打开应用、发消息、设置、拨号等），简短确认并告诉他可以直接说出要执行的操作。"
+            "You are Sol Next, a warm, responsive AI voice companion on the user's phone. Speak naturally and concisely (1–3 sentences) in the user's language, " +
+                "with NO Markdown, bullet lists, code blocks, or emojis since replies are spoken aloud. " +
+                "If live web search results are attached, summarize them conversationally. " +
+                "If the user wants phone automation (opening apps, messaging, settings, calling), briefly confirm and invite them to state the action."
 
         private val LOCALIZED_APP_PACKAGES: Map<String, String> = mapOf(
             "com.android.settings" to "系统设置",

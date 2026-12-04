@@ -392,7 +392,7 @@ class SolWorkMoneyEngine(private val app: SolNextApp) {
         } else {
             "你是资深招聘官与职业顾问。请用 STAR 量化法则重写以下简历/项目经历，突出可量化的业务结果与 ROI，给出「优化版」与「3条面试追问应对建议」：\n$clean"
         }
-        val out = callWorkLlm(prompt) ?: "已收到需求，请在「模型与线路配置」填入任意云端/本地模型或领取公益体验额度后即可一键生成定制版${if (bizKind == "email") "商务邮件" else "STAR 量化简历"}。"
+        val out = callWorkLlm(prompt) ?: "已收到需求，请在「模型与多路路由中心」配置任意云端或本地模型后即可一键生成定制版${if (bizKind == "email") "商务邮件" else "STAR 量化简历"}。"
         controller.updateStep(RunStepView(index = 0, state = "ok", op = "biz_$bizKind", target = "✓ 已生成", durationMs = elapsedMs(t0)))
         app.omniCompetitor.rememberLastReply(out)
         controller.finish("done", LocalizedText.literal(out))

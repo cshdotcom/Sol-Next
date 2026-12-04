@@ -93,6 +93,7 @@ class SolMeshClient(
     private val streamReadTimeoutMs: Long = 35_000L,
     private val primaryRouteSnapshotProvider: (() -> PrimaryRouteSnapshot)? = null,
     private val onCharityUsageRecorded: ((inputTokens: Long, outputTokens: Long) -> Unit)? = null,
+    private val hybridRouteChainProvider: ((modelAlias: String, effort: String) -> List<PrimaryRouteSnapshot>)? = null,
 ) {
     data class PrimaryRouteSnapshot(
         val baseUrl: String,
@@ -254,6 +255,48 @@ class SolMeshClient(
         private const val DISCOVERY_PORT = 18791
         private const val DISCOVERY_MAGIC = "SOL_HOST_DISCOVER_V1"
 
+        /**
+         * Computes the per-chunk **socket idle read timeout** for streaming SSE calls (distinct from total
+         * generation time, which is unbounded while tokens are flowing!). Prevents dead/half-open mobile
+         * TCP/TLS/VPN sockets from freezing silently for 65–140s on routine fast steps while giving deep
+         * reasoning models generous pre-first-token silence budgets!
+         */
+        internal fun computeSmartStreamIdleReadTimeoutMs(
+            configuredStreamReadTimeoutMs: Long,
+            recommendedTimeoutMs: Long,
+            effectiveLevel: String = "",
+            modelName: String = "",
+        ): Long {
+            if (configuredStreamReadTimeoutMs < DEFAULT_STREAM_READ_TIMEOUT_MS) {
+                return configuredStreamReadTimeoutMs.coerceAtLeast(250L)
+            }
+            if (configuredStreamReadTimeoutMs > DEFAULT_STREAM_READ_TIMEOUT_MS) {
+                return maxOf(configuredStreamReadTimeoutMs, recommendedTimeoutMs).coerceIn(1_000L, 180_000L)
+            }
+            val lowModel = modelName.trim().lowercase()
+            val isReasoningHeavyModel = lowModel.contains("reasoner") ||
+                lowModel.contains("-r1") ||
+                lowModel.contains("thinking") ||
+                lowModel.startsWith("o1") ||
+                lowModel.startsWith("o3") ||
+                lowModel.startsWith("o4") ||
+                lowModel.startsWith("qwq") ||
+                lowModel.startsWith("qvq") ||
+                lowModel.contains("gemini-2.5-pro")
+            val level = effectiveLevel.trim().lowercase()
+            val idleCap = when {
+                level in setOf("none", "off", "0", "disabled", "minimal", "low", "fast") ->
+                    if (isReasoningHeavyModel) 42_000L else 22_000L
+                level in setOf("medium", "med", "balanced") ->
+                    if (isReasoningHeavyModel) 55_000L else 32_000L
+                level in setOf("high", "deep") ->
+                    if (isReasoningHeavyModel) 75_000L else 55_000L
+                level in setOf("max", "xhigh", "ultra") -> 95_000L
+                else -> minOf(recommendedTimeoutMs, if (isReasoningHeavyModel) 55_000L else 32_000L)
+            }
+            return minOf(idleCap, recommendedTimeoutMs.coerceAtLeast(15_000L)).coerceIn(1_000L, 180_000L)
+        }
+
         fun isPrivateHost(host: String): Boolean {
             val h = host.lowercase()
             if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.endsWith(".local")) return true
@@ -273,12 +316,16 @@ class SolMeshClient(
         url.trim().toHttpUrlOrNull()
             ?: throw HttpFailure(400, "无效的接口地址：${sanitizeErrorText(url.take(120), secrets)}")
 
-    private fun computeEffectiveStreamReadTimeoutMs(recommendedTimeoutMs: Long): Long =
-        if (streamReadTimeoutMs < DEFAULT_STREAM_READ_TIMEOUT_MS) {
-            streamReadTimeoutMs.coerceAtLeast(250L)
-        } else {
-            maxOf(streamReadTimeoutMs, recommendedTimeoutMs).coerceIn(1_000L, 180_000L)
-        }
+    private fun computeEffectiveStreamReadTimeoutMs(
+        recommendedTimeoutMs: Long,
+        effectiveLevel: String = "",
+        modelName: String = "",
+    ): Long = computeSmartStreamIdleReadTimeoutMs(
+        configuredStreamReadTimeoutMs = streamReadTimeoutMs,
+        recommendedTimeoutMs = recommendedTimeoutMs,
+        effectiveLevel = effectiveLevel,
+        modelName = modelName,
+    )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -286,7 +333,7 @@ class SolMeshClient(
     private val lanClient: OkHttpClient = SolSharedHttp.newBuilder()
         .proxy(Proxy.NO_PROXY)
         .protocols(listOf(Protocol.HTTP_1_1))
-        .connectTimeout(280, TimeUnit.MILLISECONDS)
+        .connectTimeout(3_000, TimeUnit.MILLISECONDS)
         .readTimeout(4_000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
@@ -380,6 +427,7 @@ class SolMeshClient(
         val id: String,
         val name: String,
         val argumentsJson: String,
+        val extraContent: JsonObject? = null,
     )
 
     data class ChatMessage(
@@ -405,6 +453,7 @@ class SolMeshClient(
         val reasoningContent: String? = null,
         val promptTokens: Long = 0L,
         val completionTokens: Long = 0L,
+        val finishReason: String? = null,
     )
 
     data class RouterTelemetry(
@@ -508,14 +557,18 @@ class SolMeshClient(
     @Volatile
     var visionDistiller: (suspend (imageBase64: String, mime: String, userQuestion: String) -> String?)? = null
 
-    private val toolCallIdSeq = java.util.concurrent.atomic.AtomicLong(1L)
-
-    private fun nextSyntheticToolCallId(prefix: String, idx: Int): String =
-        "${prefix}_${toolCallIdSeq.getAndIncrement()}_$idx"
+    private fun nextSyntheticToolCallId(prefix: String = "sol", idx: Int = 0): String =
+        ai.sol.next.core.v2.SolAnyModelMasterEngine.nextSyntheticToolCallId()
 
     internal suspend fun distillImagesForTextModel(messages: List<ChatMessage>): List<ChatMessage> {
         val distiller = visionDistiller ?: return messages.map { it.copy(imageBase64Png = null) }
         if (messages.none { !it.imageBase64Png.isNullOrBlank() }) return messages
+        val lastUndistilledImageIdx = messages.indexOfLast {
+            !it.imageBase64Png.isNullOrBlank() && !it.content.contains("[🧠 跨模态视觉解析")
+        }
+        if (lastUndistilledImageIdx < 0) {
+            return messages.map { if (it.imageBase64Png != null) it.copy(imageBase64Png = null) else it }
+        }
         val rootUserGoal = messages.firstOrNull { it.role == "user" && it.content.isNotBlank() }
             ?.content
             ?.lineSequence()
@@ -540,12 +593,16 @@ class SolMeshClient(
             .ifBlank { "分析当前手机实时画面、游戏/视频/短视频控件坐标、字幕与互动按钮状态" }
             .take(700)
 
-        return messages.map { m ->
+        return messages.mapIndexed { idx, m ->
             val img = m.imageBase64Png
             if (img.isNullOrBlank()) {
                 m
-            } else if (m.content.contains("[🧠 跨模态视觉解析")) {
-                m.copy(imageBase64Png = null)
+            } else if (idx != lastUndistilledImageIdx || m.content.contains("[🧠 跨模态视觉解析")) {
+                // Only distill the MOST RECENT image to avoid serial 2-3x re-distillation stalls!
+                m.copy(
+                    imageBase64Png = null,
+                    content = m.content.ifBlank { "（历史截图已省略，请参考最新画面视觉解析。）" },
+                )
             } else {
                 val question = buildString {
                     if (rootUserGoal.isNotBlank() && rootUserGoal !in m.content) {
@@ -618,10 +675,13 @@ class SolMeshClient(
         @Volatile var supportsVendorThinking: Boolean = true,
         @Volatile var supportsAnthropicThinking: Boolean = true,
         @Volatile var supportsMaxCompletionTokens: Boolean = true,
+        @Volatile var supportsTools: Boolean = true,
         @Volatile var supportsToolChoice: Boolean = true,
+        @Volatile var supportsTemperature: Boolean = true,
+        @Volatile var maxTokensCap: Int = 0,
         @Volatile var supportsStreaming: Boolean = true,
         @Volatile var useMaxCompletionTokens: Boolean = false,
-        /** DeepSeek-style `reasoning_content` passback on assistant turns (official DeepSeek hosts only). */
+        /** DeepSeek/Kimi-K2.5/GLM-4.5+ `reasoning_content` passback on assistant turns after last real user msg. */
         @Volatile var supportsReasoningPassback: Boolean = false,
         /** OpenAI Responses API (`/v1/responses`) support; cached false on 404/405/501 so fallback pays 0 extra RTTs. */
         @Volatile var supportsResponsesApi: Boolean = true,
@@ -630,13 +690,35 @@ class SolMeshClient(
     )
 
     private val endpointCaps = java.util.concurrent.ConcurrentHashMap<String, EndpointCapabilities>()
+    /** Bounded cache of Gemini 3 `extra_content` / `thought_signature` by toolCallId so Turn 2+ calls preserve signatures. */
+    private val toolCallExtraContentCache = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
+    /** Bounded cache of Anthropic extended thinking `(thinkingText, signature)` by toolCallId for Turn 2+ tool loops. */
+    private val anthropicThinkingSignatureCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+
+    private fun cacheToolExtraContent(toolCallId: String, extra: JsonObject) {
+        if (toolCallId.isBlank() || extra.isEmpty()) return
+        if (toolCallExtraContentCache.size >= 128) toolCallExtraContentCache.clear()
+        toolCallExtraContentCache[toolCallId] = extra
+    }
+
+    private fun cacheAnthropicThinkingSignature(toolCallId: String, thinkingText: String, signature: String) {
+        if (toolCallId.isBlank() || signature.isBlank()) return
+        if (anthropicThinkingSignatureCache.size >= 128) anthropicThinkingSignatureCache.clear()
+        anthropicThinkingSignatureCache[toolCallId] = thinkingText to signature
+    }
 
     private fun normalizeBaseUrl(raw: String): String {
         var u = raw.trim().trimEnd('/')
-        for (suffix in listOf("/chat/completions", "/messages")) {
+        for (suffix in listOf("/chat/completions", "/messages", "/responses")) {
             if (u.endsWith(suffix, ignoreCase = true)) {
                 u = u.dropLast(suffix.length).trimEnd('/')
             }
+        }
+        val lower = u.lowercase()
+        if (lower.contains(".volces.com/api/plan") && lower.endsWith("/api/plan")) {
+            u = "$u/v3"
+        } else if (lower.contains(".volces.com/api/coding") && lower.endsWith("/api/coding")) {
+            u = "$u/v1"
         }
         return u
     }
@@ -688,73 +770,71 @@ class SolMeshClient(
         return SolProviderGateway.resolveWireProtocol(baseUrl, explicit, model) == SolProviderGateway.PROTO_OPENAI_RESPONSES
     }
 
-    private fun isKnownTextOnlyModel(model: String): Boolean {
-        // Strip vendor prefixes used by OpenRouter / SiliconFlow / relays ("deepseek-ai/DeepSeek-V3", "moonshotai/kimi-k2").
-        val m = model.lowercase().substringAfterLast('/').substringBefore(':')
-        if (m.contains("vl") || m.contains("vision") || m.contains("omni") || m.contains("4o") ||
-            m.contains("4.1") || m.contains("gpt-5") || m.contains("gemini") || m.contains("claude") ||
-            m.contains("deepseek-flash") || m.contains("grok-2-vision") || m.contains("grok-3") ||
-            m.contains("grok-4") || m.contains("4v") || m.contains("4.5v") || m.contains("4.6v") ||
-            m.contains("doubao-seed") || m.contains("o4-mini")
-        ) {
-            return false
-        }
-        return m == "deepseek-chat" ||
-            m == "deepseek-reasoner" ||
-            m.startsWith("deepseek-v3") ||
-            m.startsWith("deepseek-r1") ||
-            m == "o1-mini" ||
-            m == "o3-mini" ||
-            m.startsWith("qwen-turbo") ||
-            m.startsWith("qwen-plus") ||
-            m.startsWith("qwen-max") ||
-            m.startsWith("qwen-long") ||
-            m.startsWith("qwq") ||
-            m.startsWith("qwen3-") ||
-            m.startsWith("qwen2.5-") ||
-            m.startsWith("llama-3.1") ||
-            m.startsWith("llama-3.3") ||
-            m.startsWith("mistral-") ||
-            m.startsWith("codestral") ||
-            m.startsWith("glm-4-flash") ||
-            m.startsWith("glm-4-air") ||
-            m.startsWith("glm-4-plus") ||
-            m.startsWith("glm-4.5") ||
-            m.startsWith("glm-4.6") ||
-            m.startsWith("glm-z1") ||
-            m.startsWith("moonshot-v1") ||
-            m.startsWith("kimi-k2") ||
-            m.startsWith("ernie-") ||
-            m.startsWith("abab") ||
-            m.startsWith("minimax-m1") ||
-            m.startsWith("minimax-text") ||
-            m.startsWith("baichuan") ||
-            m.startsWith("yi-")
+    /** True when [baseUrl] or active protocol targets Google's native Gemini API (`streamGenerateContent`). */
+    internal fun isGeminiNativeEndpoint(baseUrl: String, explicitProtocolOverride: String? = null): Boolean {
+        val explicit = explicitProtocolForBase(baseUrl, explicitProtocolOverride)
+        return SolProviderGateway.resolveWireProtocol(baseUrl, explicit) == SolProviderGateway.PROTO_GEMINI
     }
 
-    private fun defaultCapsFor(model: String): EndpointCapabilities {
-        val m = model.lowercase()
-        val isOpenAiReasoning = m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("gpt-5")
+    private fun isKnownTextOnlyModel(model: String, baseUrl: String = ""): Boolean =
+        ai.sol.next.core.v2.SolAnyModelMasterEngine.isKnownTextOnlyModel(model, baseUrl)
+
+    private fun defaultCapsFor(model: String, baseUrl: String = ""): EndpointCapabilities {
+        val bare = ai.sol.next.core.v2.SolAnyModelMasterEngine.normalizeBareModelId(model)
+        val isOpenAiReasoning = ai.sol.next.core.v2.SolAnyModelMasterEngine.isOpenAiReasoningModel(bare) ||
+            bare.contains("codex")
+        val supportsPassback = bare.startsWith("deepseek") ||
+            bare.startsWith("kimi-k2.5") ||
+            bare.startsWith("kimi-k2-thinking") ||
+            bare.startsWith("glm-4.5") ||
+            bare.startsWith("glm-4.6") ||
+            bare.startsWith("glm-4.7") ||
+            bare.startsWith("glm-5")
         return EndpointCapabilities(
-            supportsVision = !isKnownTextOnlyModel(model),
-            supportsReasoningEffort = supportsReasoningEffortParam(model),
+            supportsVision = !isKnownTextOnlyModel(model, baseUrl),
+            supportsReasoningEffort = supportsReasoningEffortParam(model, baseUrl),
+            supportsTools = true,
             supportsToolChoice = true,
+            supportsTemperature = !isOpenAiReasoning,
+            maxTokensCap = ai.sol.next.core.v2.SolAnyModelMasterEngine.anthropicMaxTokensCapFor(model),
             supportsStreaming = true,
             useMaxCompletionTokens = isOpenAiReasoning,
-            // DeepSeek thinking/tool turns (official API or relays) expect `reasoning_content` passback; any gateway
-            // that rejects the unknown field with HTTP 400 is learned once via the self-heal path in streamChat.
-            supportsReasoningPassback = m.startsWith("deepseek"),
+            supportsReasoningPassback = supportsPassback,
         )
     }
 
     private fun capsFor(baseUrl: String, model: String): EndpointCapabilities =
-        endpointCaps.computeIfAbsent("$baseUrl|$model") { defaultCapsFor(model) }
+        endpointCaps.computeIfAbsent("$baseUrl|$model") { defaultCapsFor(model, baseUrl) }
 
-    /** Returns whether the active primary route for [modelAlias] supports inline multimodal images. */
-    fun isVisionSupported(modelAlias: String = DEFAULT_MODEL): Boolean {
-        val primary = buildChatCandidates(modelAlias, null).firstOrNull() ?: return true
-        return capsFor(primary.baseUrl, primary.model).supportsVision
+    /** Returns the active primary node baseUrl, or `""` if not configured. */
+    fun activePrimaryBaseUrl(): String =
+        buildChatCandidates(DEFAULT_MODEL, null).firstOrNull()?.baseUrl
+            ?: readPrimaryRouteSnapshot().baseUrl
+
+    /**
+     * Authoritative native vision check delegating to the unified capability detector
+     * (NEVER OR-ing `visionDistiller != null`!).
+     */
+    fun isNativeVisionSupported(
+        model: String = DEFAULT_MODEL,
+        baseUrl: String = activePrimaryBaseUrl(),
+    ): Boolean {
+        val cleanModel = model.trim().ifEmpty { DEFAULT_MODEL }
+        val primary = buildChatCandidates(cleanModel, null).firstOrNull()
+        val effectiveBase = baseUrl.trim().ifBlank { primary?.baseUrl.orEmpty() }
+        val sameAsPrimary = primary != null &&
+            (effectiveBase.isBlank() || normalizeBaseUrl(effectiveBase).equals(normalizeBaseUrl(primary.baseUrl), ignoreCase = true))
+        val effectiveModel = if (sameAsPrimary) primary!!.model else cleanModel
+        return if (effectiveBase.isNotBlank()) {
+            capsFor(effectiveBase, effectiveModel).supportsVision
+        } else {
+            !isKnownTextOnlyModel(effectiveModel, effectiveBase)
+        }
     }
+
+    /** Returns whether the active primary route for [modelAlias] natively supports inline multimodal images. */
+    fun isVisionSupported(modelAlias: String = DEFAULT_MODEL): Boolean =
+        isNativeVisionSupported(model = modelAlias)
 
     /**
      * True when at least one chat endpoint is usable right now (bundled key, Sol-RouteX token or BYOK key).
@@ -784,7 +864,7 @@ class SolMeshClient(
         return if (readTimeoutMs != null) {
             val builder = base.newBuilder()
                 .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
-            if (priv && streaming) {
+            if (priv) {
                 // Local Ollama / vLLM / LM Studio servers on LAN may take >280ms to accept TCP when cold or busy.
                 builder.connectTimeout(5_000L, TimeUnit.MILLISECONDS)
             }
@@ -894,26 +974,33 @@ class SolMeshClient(
     }
 
     private fun supportsReasoningEffortParam(model: String, baseUrl: String = ""): Boolean {
-        val m = model.lowercase()
-        if (m == DEFAULT_MODEL || m.contains("deepseek-flash")) return true
-        val isOfficialOpenAi = baseUrl.isBlank() ||
-            baseUrl.contains("api.openai.com", ignoreCase = true) ||
-            baseUrl.contains("azure.com", ignoreCase = true)
-        return isOfficialOpenAi && (
-            m.startsWith("o1") ||
-                m.startsWith("o3") ||
-                m.startsWith("o4") ||
-                m.startsWith("gpt-5")
-            )
+        val bare = ai.sol.next.core.v2.SolAnyModelMasterEngine.normalizeBareModelId(model)
+        if (bare == DEFAULT_MODEL || bare.contains("deepseek-flash")) return true
+        if (baseUrl.contains("openrouter.ai", ignoreCase = true)) return true
+        return ai.sol.next.core.v2.SolAnyModelMasterEngine.isOpenAiReasoningModel(bare) ||
+            bare.contains("codex") ||
+            bare.startsWith("gemini-2.5") ||
+            bare.startsWith("gemini-3") ||
+            bare.startsWith("grok-3-mini") ||
+            bare.startsWith("grok-4")
     }
 
-    private fun buildChatCandidates(modelAlias: String, reasoningEffort: String?): List<ChatRouteCandidate> {
+    private fun buildChatCandidates(
+        modelAlias: String,
+        reasoningEffort: String?,
+        routeOverride: PrimaryRouteSnapshot? = null,
+    ): List<ChatRouteCandidate> {
         val out = mutableListOf<ChatRouteCandidate>()
         val cleanAlias = modelAlias.trim().ifEmpty { DEFAULT_MODEL }
         val configuredEffort = defaultReasoningEffortProvider?.invoke()?.trim().orEmpty().ifEmpty { defaultReasoningEffort }
         val effort = (reasoningEffort ?: configuredEffort).trim().ifEmpty { "low" }
         // Atomic single read of primary route snapshot so URL + key + model + protocol NEVER tear across a switch!
-        val snapshot = readPrimaryRouteSnapshot()
+        val hybridChain = if (routeOverride == null) {
+            runCatching { hybridRouteChainProvider?.invoke(cleanAlias, effort).orEmpty() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val snapshot = routeOverride ?: hybridChain.firstOrNull() ?: readPrimaryRouteSnapshot()
         val resolvedBase = snapshot.baseUrl
         val resolvedKey = snapshot.apiKey
         val resolvedModel = snapshot.model
@@ -947,6 +1034,31 @@ class SolMeshClient(
                 protocol = snapshot.protocol,
                 isBuiltInCharity = snapshot.isBuiltInCharity,
             )
+        }
+
+        // User-configured Hybrid Subscription + API failover / co-routing chain (never leaks to built-in cloud!).
+        if (hybridChain.size > 1 && cleanAlias != GB10_FALLBACK_MODEL) {
+            hybridChain.drop(1).forEachIndexed { idx, backupSnap ->
+                val bBase = normalizeBaseUrl(backupSnap.baseUrl)
+                val bKey = backupSnap.apiKey.trim()
+                val bModel = backupSnap.model.trim().ifBlank { resolvedModel }
+                if (bBase.isNotBlank() && (bKey.isNotBlank() || backupSnap.allowKeylessLocal) &&
+                    out.none { it.baseUrl == bBase && it.model == bModel && it.bearerToken == bKey }
+                ) {
+                    val bCaps = capsFor(bBase, bModel)
+                    out += ChatRouteCandidate(
+                        label = "hybrid-backup-${idx + 1}",
+                        baseUrl = bBase,
+                        bearerToken = bKey,
+                        model = bModel,
+                        reasoningEffort = if (bCaps.supportsReasoningEffort && supportsReasoningEffortParam(bModel, bBase)) effort else null,
+                        defaultLane = "hybrid_backup_${idx + 1}",
+                        desiredThinkingIntensity = effort,
+                        protocol = backupSnap.protocol,
+                        isBuiltInCharity = false,
+                    )
+                }
+            }
         }
 
         // Only add Sol-RouteX backup when user is NOT running an explicit custom BYOK / local / cloud-suppressed route
@@ -1009,10 +1121,58 @@ class SolMeshClient(
         return out
     }
 
+    /**
+     * Builds a concise Prompt-Guided JSON Tool Protocol instruction block for models whose endpoint
+     * does not support native OpenAI `tools[]` function calling (`caps.supportsTools == false`, e.g.
+     * `deepseek-r1:8b`, `gemma`, `o1-mini`, older vLLM/Ollama builds).
+     */
+    private fun buildPromptGuidedToolProtocolBlock(toolsJson: JsonArray): String {
+        val sb = StringBuilder()
+        sb.append("[Tool Calling Protocol]\n")
+        sb.append("When you need to invoke a tool, emit ONLY one or more XML blocks in this exact JSON format:\n")
+        sb.append("<tool_call>{\"name\":\"TOOL_NAME\",\"arguments\":{...}}</tool_call>\n")
+        sb.append("Available tools:\n")
+        for (el in toolsJson) {
+            val obj = el as? JsonObject ?: continue
+            val fn = (obj["function"] as? JsonObject) ?: obj
+            val name = (fn["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (name.isEmpty()) continue
+            val desc = (fn["description"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().take(90)
+            val paramsObj = ((fn["parameters"] as? JsonObject)?.get("properties") as? JsonObject)
+                ?: ((fn["input_schema"] as? JsonObject)?.get("properties") as? JsonObject)
+            val paramNames = paramsObj?.keys?.take(8)?.joinToString(", ").orEmpty()
+            sb.append("- ").append(name)
+            if (paramNames.isNotEmpty()) sb.append("(").append(paramNames).append(")")
+            if (desc.isNotEmpty()) sb.append(": ").append(desc)
+            sb.append('\n')
+        }
+        return sb.toString().trim()
+    }
+
+    private fun injectPromptGuidedToolsIntoMessages(
+        messages: List<ChatMessage>,
+        toolsJson: JsonArray,
+    ): List<ChatMessage> {
+        val block = buildPromptGuidedToolProtocolBlock(toolsJson)
+        if (block.isBlank()) return messages
+        val out = messages.toMutableList()
+        val sysIdx = out.indexOfFirst { it.role.equals("system", ignoreCase = true) }
+        if (sysIdx >= 0) {
+            val prev = out[sysIdx]
+            if (!prev.content.contains("[Tool Calling Protocol]")) {
+                out[sysIdx] = prev.copy(content = "${prev.content}\n\n$block".trim())
+            }
+        } else {
+            out.add(0, ChatMessage(role = "system", content = block))
+        }
+        return out
+    }
+
     internal fun serializeMessagesJson(
         messages: List<ChatMessage>,
         reasoningPassback: Boolean = false,
         allowImages: Boolean = true,
+        toolsFallbackMode: Boolean = false,
     ): JsonArray {
         // Merge consecutive `user` messages cleanly so strict Anthropic/Gemini/OpenRouter OpenAI-compat gateways
         // never reject back-to-back user turns while always preserving combined text + latest screenshot!
@@ -1025,15 +1185,37 @@ class SolMeshClient(
                 raw.content
             }
             val cleaned = if (safeContent !== raw.content) raw.copy(content = safeContent) else raw
-            val m = if (!allowImages && cleaned.imageBase64Png != null) {
-                // Text-only model: drop the screenshot (zero wasted image tokens) but never send an empty user turn
-                // (strict OpenAI/Claude/Gemini gateways reject blank content with HTTP 400).
-                cleaned.copy(
-                    imageBase64Png = null,
-                    content = cleaned.content.ifBlank { "（当前模型不支持图像输入，已省略截图，请依据上方屏幕文本/元素树判断。）" },
+            val adapted = if (toolsFallbackMode && cleaned.role == "tool") {
+                // Convert `role="tool"` observations into concise `user` messages when native tools are unsupported.
+                ChatMessage(
+                    role = "user",
+                    content = "[Tool Result] ${cleaned.content.ifBlank { "ok" }}",
                 )
+            } else if (toolsFallbackMode && cleaned.role == "assistant" && cleaned.toolCalls.isNotEmpty()) {
+                val renderedCalls = cleaned.toolCalls.joinToString("\n") { tc ->
+                    val argsObj = runCatching {
+                        json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" })
+                    }.getOrElse { buildJsonObject {} }
+                    val callJson = buildJsonObject {
+                        put("name", tc.name)
+                        put("arguments", argsObj)
+                    }.toString()
+                    "<tool_call>$callJson</tool_call>"
+                }
+                val combined = listOf(cleaned.content.trim(), renderedCalls).filter { it.isNotEmpty() }.joinToString("\n")
+                cleaned.copy(content = combined, toolCalls = emptyList())
             } else {
                 cleaned
+            }
+            val m = if (!allowImages && adapted.imageBase64Png != null) {
+                // Text-only model: drop the screenshot (zero wasted image tokens) but never send an empty user turn
+                // (strict OpenAI/Claude/Gemini gateways reject blank content with HTTP 400).
+                adapted.copy(
+                    imageBase64Png = null,
+                    content = adapted.content.ifBlank { "（当前模型不支持图像输入，已省略截图，请依据上方屏幕文本/元素树判断。）" },
+                )
+            } else {
+                adapted
             }
             val prev = normalized.lastOrNull()
             if (m.role == "user" && prev != null && prev.role == "user") {
@@ -1049,12 +1231,19 @@ class SolMeshClient(
                 normalized += m
             }
         }
+        // Only attach `reasoning_content` to assistant turns AFTER the last real user message!
+        val lastRealUserIdx = normalized.indexOfLast { it.role == "user" }
         return buildJsonArray {
-            for (m in normalized) {
+            normalized.forEachIndexed { idx, m ->
                 add(buildJsonObject {
                     put("role", m.role)
-                    if (m.role == "assistant" && reasoningPassback && m.reasoningContent != null) {
-                        put("reasoning_content", m.reasoningContent)
+                    val inActiveReasoningTurn = m.role == "assistant" && reasoningPassback && idx > lastRealUserIdx
+                    if (inActiveReasoningTurn) {
+                        if (m.reasoningContent != null) {
+                            put("reasoning_content", m.reasoningContent)
+                        } else if (m.toolCalls.isNotEmpty()) {
+                            put("reasoning_content", "")
+                        }
                     }
                     if (m.role == "tool" && !m.toolCallId.isNullOrBlank()) {
                         put("tool_call_id", m.toolCallId)
@@ -1065,8 +1254,6 @@ class SolMeshClient(
                         } else {
                             put("content", kotlinx.serialization.json.JsonNull)
                         }
-                        // Only pass `reasoning_content` to endpoints that expect it (DeepSeek/thinking passback);
-                        // strict OpenAI/Claude/Gemini/BYOK gateways reject unknown assistant fields with HTTP 400!
                         put("tool_calls", buildJsonArray {
                             for (tc in m.toolCalls) {
                                 add(buildJsonObject {
@@ -1076,6 +1263,10 @@ class SolMeshClient(
                                         put("name", tc.name)
                                         put("arguments", tc.argumentsJson.ifBlank { "{}" })
                                     })
+                                    val extra = tc.extraContent ?: toolCallExtraContentCache[tc.id]
+                                    if (extra != null) {
+                                        put("extra_content", extra)
+                                    }
                                 })
                             }
                         })
@@ -1157,21 +1348,17 @@ class SolMeshClient(
                     val isPrimaryTarget = primaryBase.isNotEmpty() && url.startsWith(primaryBase)
                     val targetProto = if (isPrimaryTarget) snap.protocol else SolProviderGateway.PROTO_AUTO
                     val isAnthropic = isAnthropicNativeEndpoint(url, targetProto)
+                    val isGemini = isGeminiNativeEndpoint(url, targetProto)
                     val isResponses = isResponsesApiEndpoint(url, snap.model, targetProto)
                     val isPriv = runCatching { isPrivateHost(URL(url).host) }.getOrDefault(false)
                     val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url, if (isPrimaryTarget) snap.isBuiltInCharity else false)
-                    // Anthropic `/messages` and OpenAI `/responses` execute exclusively over OkHttp (not QUIC):
-                    // warm OkHttp directly so Claude/GPT-5 BYOK Turn 1 always hits a hot TLS 1.3 + HTTP/2 socket!
-                    if (!isPriv && !usePinnedDirect && !isAnthropic && !isResponses && quicTransport?.isAvailable == true) {
+                    // Anthropic `/messages`, Gemini native, and OpenAI `/responses` execute exclusively over OkHttp (not QUIC):
+                    // warm OkHttp directly so Claude/Gemini/GPT-5 BYOK Turn 1 always hits a hot TLS 1.3 + HTTP/2 socket!
+                    if (!isPriv && !usePinnedDirect && !isAnthropic && !isGemini && !isResponses && quicTransport?.isAvailable == true) {
                         val hdrs = buildMap {
                             put("User-Agent", USER_AGENT)
                             if (bearer.isNotBlank()) {
-                                if (isAnthropic) {
-                                    put("x-api-key", bearer)
-                                    put("anthropic-version", ANTHROPIC_API_VERSION)
-                                } else {
-                                    put("Authorization", "Bearer $bearer")
-                                }
+                                put("Authorization", "Bearer $bearer")
                             }
                         }
                         val warmed = runCatching { quicTransport.warmEndpoint(url, hdrs) }.getOrNull()
@@ -1187,11 +1374,17 @@ class SolMeshClient(
                             .head()
                             .header("User-Agent", USER_AGENT)
                         if (safeBearer.isNotBlank()) {
-                            if (isAnthropic) {
-                                reqBuilder.header("x-api-key", safeBearer)
-                                reqBuilder.header("anthropic-version", ANTHROPIC_API_VERSION)
-                            } else {
-                                reqBuilder.header("Authorization", "Bearer $safeBearer")
+                            when {
+                                isAnthropic -> {
+                                    reqBuilder.header("x-api-key", safeBearer)
+                                    reqBuilder.header("anthropic-version", ANTHROPIC_API_VERSION)
+                                }
+                                isGemini -> {
+                                    reqBuilder.header("x-goog-api-key", safeBearer)
+                                }
+                                else -> {
+                                    reqBuilder.header("Authorization", "Bearer $safeBearer")
+                                }
                             }
                         }
                         val s0 = System.nanoTime()
@@ -1245,7 +1438,7 @@ class SolMeshClient(
         reasoningEffort: String? = null,
     ): Long = withContext(Dispatchers.IO) {
         val cand = buildChatCandidates(modelAlias, reasoningEffort).firstOrNull() ?: return@withContext -1L
-        if (isAnthropicNativeEndpoint(cand.baseUrl, cand.protocol)) return@withContext -1L
+        if (isAnthropicNativeEndpoint(cand.baseUrl, cand.protocol) || isGeminiNativeEndpoint(cand.baseUrl, cand.protocol)) return@withContext -1L
         val caps = capsFor(cand.baseUrl, cand.model)
         // Byte-for-byte prefix alignment with TriSystemOrchestrator (single immutable system prompt + coreToolDefinitions)
         // and reasoning_effort="none" so KV warmup finishes in ~250ms with 100% server-side prefix match!
@@ -1381,7 +1574,17 @@ class SolMeshClient(
                     .url(httpUrl)
                     .post(pingBody.toRequestBody(JSON_MEDIA))
                     .header("User-Agent", USER_AGENT)
-                    .apply { if (safeKey.isNotBlank()) header("x-api-key", safeKey) }
+                    .apply {
+                        if (safeKey.isNotBlank()) {
+                            header("x-api-key", safeKey)
+                            // Anthropic relays (Sub2API / New API / One API) may require Authorization: Bearer alongside x-api-key.
+                            if (!base.contains("api.anthropic.com", ignoreCase = true) &&
+                                !safeKey.startsWith("sk-ant-api", ignoreCase = true)
+                            ) {
+                                header("Authorization", "Bearer $safeKey")
+                            }
+                        }
+                    }
                     .header("anthropic-version", ANTHROPIC_API_VERSION)
                     .build()
                 executeCancellable(clientFor("$base/messages", 15_000L), req) { resp ->
@@ -1391,8 +1594,53 @@ class SolMeshClient(
                         resp.body?.close()
                         true to "✓ 连接成功 · $model (Anthropic) · $proto · ${ms}ms"
                     } else {
-                        val err = sanitizeErrorText(resp.body?.string()?.take(180).orEmpty(), listOf(key))
+                        val err = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(key))
                         false to "连接失败 HTTP ${resp.code}：${err.ifBlank { "请检查 Anthropic API Key 或模型名" }}"
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                false to "网络异常：${sanitizeErrorText(t.message?.take(120) ?: t.javaClass.simpleName, listOf(key))}"
+            }
+        }
+        if (isGeminiNativeEndpoint(base, snap.protocol)) {
+            val cleanModel = model.trim().removePrefix("models/")
+            val geminiUrl = "${base.trimEnd('/')}/models/$cleanModel:generateContent"
+            val pingBody = buildJsonObject {
+                put(
+                    "contents",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put("parts", buildJsonArray { add(buildJsonObject { put("text", "ping") }) })
+                            },
+                        )
+                    },
+                )
+                put("generationConfig", buildJsonObject { put("maxOutputTokens", 8) })
+            }.toString()
+            val t0 = System.nanoTime()
+            return@withContext try {
+                val httpUrl = geminiUrl.toHttpUrlOrNull()
+                    ?: return@withContext false to "配置异常：Base URL 格式无效"
+                val safeKey = sanitizeHeaderValue(key)
+                val req = Request.Builder()
+                    .url(httpUrl)
+                    .post(pingBody.toRequestBody(JSON_MEDIA))
+                    .header("User-Agent", USER_AGENT)
+                    .apply { if (safeKey.isNotBlank()) header("x-goog-api-key", safeKey) }
+                    .build()
+                executeCancellable(clientFor(geminiUrl, 15_000L), req) { resp ->
+                    val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    val proto = resp.protocol.toString()
+                    if (resp.isSuccessful) {
+                        resp.body?.close()
+                        true to "✓ 连接成功 · $model (Gemini) · $proto · ${ms}ms"
+                    } else {
+                        val err = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(key))
+                        false to "连接失败 HTTP ${resp.code}：${err.ifBlank { "请检查 Gemini API Key 或模型名" }}"
                     }
                 }
             } catch (ce: CancellationException) {
@@ -1557,7 +1805,7 @@ class SolMeshClient(
             reasoningEffort = reasoningEffort,
             onToken = onToken,
         )
-        return res.text.trim()
+        return SolUniversalModelAdapter.stripThinkingTags(res.text).trim()
     }
 
     /** Convenience direct completion wrapper used by Swarm, Deep Research, Tree Search, Prompt Evolution & Mini-App Studio. */
@@ -1613,8 +1861,9 @@ class SolMeshClient(
         onToken: ((String) -> Unit)? = null,
         onStreamBatchStep: ((stepIndex: Int, stepJson: String) -> Unit)? = null,
         maxTokens: Int? = null,
+        routeOverride: PrimaryRouteSnapshot? = null,
     ): StreamCompletion = withContext(Dispatchers.IO) {
-        val candidates = circuitScorer.prioritize(buildChatCandidates(modelAlias, reasoningEffort)) {
+        val candidates = circuitScorer.prioritize(buildChatCandidates(modelAlias, reasoningEffort, routeOverride)) {
             "${it.baseUrl}|${it.model}"
         }
         if (candidates.isEmpty()) {
@@ -1734,91 +1983,223 @@ class SolMeshClient(
                     val isHttp400 = (httpErr != null && (httpErr.statusCode == 400 || httpErr.statusCode == 422)) ||
                         safeMsg.contains("HTTP 400") || safeMsg.contains("HTTP 422")
                     if (isHttp400 && !emittedAnyToCaller.get() && !isContextLengthOverflow(t)) {
-                        // Universal Any-Cloud-Model Self-Healing + Capability Learning for ALL BYOK providers
-                        // (OpenAI/GPT-5/o3, Anthropic/Claude, Gemini, DeepSeek, Qwen, Grok, GLM, Kimi, OpenRouter, Proxies):
-                        // Learns unsupported flags ONCE into `endpointCaps` so Turn 2..N pay ZERO repeat 400 round-trips!
+                        // Universal 4-Pass HTTP 400 Capability Self-Healer for ALL BYOK & local providers:
+                        // Learns offending parameters ONCE into `endpointCaps` so Turn 2..N pay ZERO repeat 400s,
+                        // and breaks immediately if a pass changes zero capability bits.
                         val caps = capsFor(cand.baseUrl, cand.model)
-                        val lowerErr = safeMsg.lowercase()
-                        val isReasoningContentErr = lowerErr.contains("reasoning_content")
-                        val wireThinkingForCand = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
-                            baseUrl = cand.baseUrl,
-                            model = cand.model,
-                            userThinkingIntensity = cand.desiredThinkingIntensity,
-                            protocol = if (caps.supportsResponsesApi && isResponsesApiEndpoint(cand.baseUrl, cand.model, cand.protocol)) "openai_responses" else "openai",
-                            turnIndex = messages.count { it.role == "assistant" },
-                        )
-                        val sentReasoningEffort = caps.supportsReasoningEffort && (
-                            !cand.reasoningEffort.isNullOrBlank() ||
-                                !wireThinkingForCand.openAiReasoningEffort.isNullOrBlank() ||
-                                !wireThinkingForCand.responsesReasoningEffort.isNullOrBlank()
+                        var curCand = cand
+                        var curMsgs = messages
+                        var curToolChoice = toolChoice
+                        var lastHealErr: Throwable = t
+                        var anyPassHealed = false
+                        var healPass = 0
+
+                        while (healPass < 4 && !emittedAnyToCaller.get()) {
+                            val healMsg = sanitizeErrorText(lastHealErr.message.orEmpty(), listOf(cand.bearerToken))
+                            val healHttp = generateSequence(lastHealErr) { it.cause }.filterIsInstance<HttpFailure>().firstOrNull()
+                            val stillHttp400 = (healHttp != null && (healHttp.statusCode == 400 || healHttp.statusCode == 422)) ||
+                                healMsg.contains("HTTP 400") || healMsg.contains("HTTP 422")
+                            if (!stillHttp400 || isContextLengthOverflow(lastHealErr)) break
+
+                            val lowerErr = healMsg.lowercase()
+                            val isReasoningContentErr = lowerErr.contains("reasoning_content")
+                            val wireThinkingForCand = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+                                baseUrl = curCand.baseUrl,
+                                model = curCand.model,
+                                userThinkingIntensity = curCand.desiredThinkingIntensity,
+                                protocol = when {
+                                    isAnthropicNativeEndpoint(curCand.baseUrl, curCand.protocol) -> "anthropic"
+                                    isGeminiNativeEndpoint(curCand.baseUrl, curCand.protocol) -> "gemini"
+                                    caps.supportsResponsesApi && isResponsesApiEndpoint(curCand.baseUrl, curCand.model, curCand.protocol) -> "openai_responses"
+                                    else -> "openai"
+                                },
+                                turnIndex = curMsgs.count { it.role == "assistant" },
                             )
-                        val rejectImages = messages.any { it.imageBase64Png != null } &&
-                            !isReasoningContentErr &&
-                            (lowerErr.contains("image_url") ||
-                                lowerErr.contains("image") ||
-                                lowerErr.contains("vision") ||
-                                lowerErr.contains("multimodal") ||
-                                lowerErr.contains("expected a string") ||
-                                lowerErr.contains("must be a string") ||
-                                lowerErr.contains("content must be"))
-                        val mentionsReasoningParam = lowerErr.contains("reasoning_effort") ||
-                            lowerErr.contains("reasoning.effort") ||
-                            (lowerErr.contains("reasoning") && !isReasoningContentErr) ||
-                            lowerErr.contains("effort")
-                        val rejectReasoning = sentReasoningEffort &&
-                            (mentionsReasoningParam ||
-                                ((lowerErr.contains("unrecognized") ||
-                                    lowerErr.contains("unknown parameter") ||
-                                    lowerErr.contains("extra_forbidden")) &&
-                                    (lowerErr.contains("reasoning") || lowerErr.contains("effort") || lowerErr.contains("thinking"))))
-                        val rejectVendorThink = caps.supportsVendorThinking &&
-                            (lowerErr.contains("enable_thinking") ||
-                                lowerErr.contains("thinking") ||
-                                (lowerErr.contains("think") && (lowerErr.contains("unrecognized") || lowerErr.contains("unknown") || lowerErr.contains("extra_forbidden") || lowerErr.contains("invalid"))))
-                        val rejectAnthropicThink = caps.supportsAnthropicThinking &&
-                            (lowerErr.contains("thinking") || lowerErr.contains("budget_tokens"))
-                        val rejectMaxCompletion = caps.supportsMaxCompletionTokens &&
-                            lowerErr.contains("max_completion_tokens")
-                        val rejectToolChoice = !toolChoice.isNullOrBlank() &&
-                            (lowerErr.contains("tool_choice") ||
-                                (lowerErr.contains("tools") && (lowerErr.contains("not supported") || lowerErr.contains("invalid") || lowerErr.contains("unknown"))))
-                        val rejectStream = caps.supportsStreaming && lowerErr.contains("stream")
-                        val rejectPassback = caps.supportsReasoningPassback && isReasoningContentErr
-                        val rejectCacheControl = caps.supportsAnthropicPromptCache && lowerErr.contains("cache_control")
+                            var changed = false
 
-                        if (rejectImages) caps.supportsVision = false
-                        if (rejectReasoning) caps.supportsReasoningEffort = false
-                        if (rejectVendorThink) caps.supportsVendorThinking = false
-                        if (rejectAnthropicThink) caps.supportsAnthropicThinking = false
-                        if (rejectMaxCompletion) caps.supportsMaxCompletionTokens = false
-                        if (rejectToolChoice) caps.supportsToolChoice = false
-                        if (rejectStream) caps.supportsStreaming = false
-                        if (rejectPassback) caps.supportsReasoningPassback = false
-                        if (rejectCacheControl) caps.supportsAnthropicPromptCache = false
+                            // 1. max_tokens vs max_completion_tokens (FIXED inverted bug!):
+                            //    If error says "use 'max_completion_tokens'" or "'max_tokens' is not supported",
+                            //    ENABLE useMaxCompletionTokens instead of disabling supportsMaxCompletionTokens!
+                            val needsMaxCompletionTokens =
+                                lowerErr.contains("use 'max_completion_tokens'") ||
+                                    lowerErr.contains("use \"max_completion_tokens\"") ||
+                                    lowerErr.contains("use `max_completion_tokens`") ||
+                                    (lowerErr.contains("max_tokens") && lowerErr.contains("max_completion_tokens") &&
+                                        (lowerErr.contains("not supported") || lowerErr.contains("unsupported") || lowerErr.contains("instead") || lowerErr.contains("use "))) ||
+                                    (lowerErr.contains("'max_tokens' is not supported") || lowerErr.contains("\"max_tokens\" is not supported"))
+                            if (needsMaxCompletionTokens && !caps.useMaxCompletionTokens) {
+                                caps.useMaxCompletionTokens = true
+                                caps.supportsMaxCompletionTokens = true
+                                changed = true
+                            }
+                            val rejectsMaxCompletionTokens = !needsMaxCompletionTokens &&
+                                caps.supportsMaxCompletionTokens &&
+                                lowerErr.contains("max_completion_tokens") &&
+                                (lowerErr.contains("unrecognized") || lowerErr.contains("unknown") ||
+                                    lowerErr.contains("extra_forbidden") || lowerErr.contains("not supported") ||
+                                    lowerErr.contains("unsupported") || lowerErr.contains("invalid") ||
+                                    lowerErr.contains("unexpected"))
+                            if (rejectsMaxCompletionTokens) {
+                                caps.supportsMaxCompletionTokens = false
+                                caps.useMaxCompletionTokens = false
+                                changed = true
+                            }
 
-                        val retryCand = if (rejectReasoning) cand.copy(reasoningEffort = null) else cand
-                        val retryMsgs = when {
-                            rejectImages && visionDistiller != null -> distillImagesForTextModel(messages)
-                            rejectImages -> messages.map { it.copy(imageBase64Png = null) }
-                            else -> messages
-                        }
-                        val canRetryRelaxed = rejectToolChoice ||
-                            rejectReasoning ||
-                            rejectImages ||
-                            rejectVendorThink ||
-                            rejectAnthropicThink ||
-                            rejectMaxCompletion ||
-                            rejectStream ||
-                            rejectPassback ||
-                            rejectCacheControl
-                        if (canRetryRelaxed) {
+                            // 2. maxTokensCap auto-learning from provider output-token limit errors
+                            val mentionsTokenLimit = (lowerErr.contains("max_tokens") ||
+                                lowerErr.contains("max_completion_tokens") ||
+                                lowerErr.contains("max_output_tokens") ||
+                                lowerErr.contains("maxoutputtokens")) && !needsMaxCompletionTokens
+                            if (mentionsTokenLimit) {
+                                val capMatch = Regex(
+                                    """(?:<=|at most|maximum(?:\s+(?:allowed|is|of))?|limit(?:\s+is)?|range\s*\[\s*\d+\s*,\s*|exceeds?\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:limit\s+of\s+)?|>\s*)\s*(\d{3,6})""",
+                                ).find(lowerErr)
+                                val parsedCap = capMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                if (parsedCap != null && parsedCap in 256..65_536 && (caps.maxTokensCap == 0 || parsedCap < caps.maxTokensCap)) {
+                                    caps.maxTokensCap = parsedCap
+                                    changed = true
+                                }
+                            }
+
+                            // 3. Temperature rejection
+                            if (caps.supportsTemperature &&
+                                lowerErr.contains("temperature") &&
+                                (lowerErr.contains("not supported") || lowerErr.contains("unsupported") ||
+                                    lowerErr.contains("only the default") || lowerErr.contains("does not support") ||
+                                    lowerErr.contains("invalid") || lowerErr.contains("unrecognized") ||
+                                    lowerErr.contains("unknown") || lowerErr.contains("cannot be set"))
+                            ) {
+                                caps.supportsTemperature = false
+                                changed = true
+                            }
+
+                            // 4. Image / vision rejection
+                            val rejectImages = caps.supportsVision &&
+                                curMsgs.any { !it.imageBase64Png.isNullOrBlank() } &&
+                                !isReasoningContentErr &&
+                                (lowerErr.contains("image_url") ||
+                                    lowerErr.contains("image") ||
+                                    lowerErr.contains("vision") ||
+                                    lowerErr.contains("multimodal") ||
+                                    lowerErr.contains("expected a string") ||
+                                    lowerErr.contains("must be a string") ||
+                                    lowerErr.contains("content must be"))
+                            if (rejectImages) {
+                                caps.supportsVision = false
+                                curMsgs = if (visionDistiller != null) {
+                                    distillImagesForTextModel(curMsgs)
+                                } else {
+                                    curMsgs.map { it.copy(imageBase64Png = null) }
+                                }
+                                changed = true
+                            }
+
+                            // 5. Reasoning effort parameter rejection
+                            val sentReasoningEffort = caps.supportsReasoningEffort && (
+                                !curCand.reasoningEffort.isNullOrBlank() ||
+                                    !wireThinkingForCand.openAiReasoningEffort.isNullOrBlank() ||
+                                    !wireThinkingForCand.responsesReasoningEffort.isNullOrBlank()
+                                )
+                            val mentionsReasoningParam = lowerErr.contains("reasoning_effort") ||
+                                lowerErr.contains("reasoning.effort") ||
+                                (lowerErr.contains("reasoning") && !isReasoningContentErr) ||
+                                lowerErr.contains("effort")
+                            val rejectReasoning = sentReasoningEffort &&
+                                (mentionsReasoningParam ||
+                                    ((lowerErr.contains("unrecognized") ||
+                                        lowerErr.contains("unknown parameter") ||
+                                        lowerErr.contains("extra_forbidden")) &&
+                                        (lowerErr.contains("reasoning") || lowerErr.contains("effort") || lowerErr.contains("thinking"))))
+                            if (rejectReasoning) {
+                                caps.supportsReasoningEffort = false
+                                curCand = curCand.copy(reasoningEffort = null)
+                                changed = true
+                            }
+
+                            // 6. Vendor thinking fields (`enable_thinking`, `thinking`, `think`, Gemini `thinkingConfig`)
+                            val rejectVendorThink = caps.supportsVendorThinking &&
+                                (lowerErr.contains("enable_thinking") ||
+                                    lowerErr.contains("thinkingconfig") ||
+                                    lowerErr.contains("thinking_config") ||
+                                    lowerErr.contains("thinkingbudget") ||
+                                    lowerErr.contains("thinkinglevel") ||
+                                    (lowerErr.contains("thinking") && !isAnthropicNativeEndpoint(curCand.baseUrl, curCand.protocol)) ||
+                                    (lowerErr.contains("think") && (lowerErr.contains("unrecognized") || lowerErr.contains("unknown") || lowerErr.contains("extra_forbidden") || lowerErr.contains("invalid"))))
+                            if (rejectVendorThink) {
+                                caps.supportsVendorThinking = false
+                                changed = true
+                            }
+
+                            // 7. Anthropic extended thinking rejection
+                            val rejectAnthropicThink = caps.supportsAnthropicThinking &&
+                                isAnthropicNativeEndpoint(curCand.baseUrl, curCand.protocol) &&
+                                (lowerErr.contains("thinking") || lowerErr.contains("budget_tokens"))
+                            if (rejectAnthropicThink) {
+                                caps.supportsAnthropicThinking = false
+                                changed = true
+                            }
+
+                            // 8. `tool_choice` vs native `tools[]` unsupported (Prompt-Guided Tool Protocol fallback!)
+                            val rejectToolChoice = !curToolChoice.isNullOrBlank() &&
+                                caps.supportsToolChoice &&
+                                lowerErr.contains("tool_choice")
+                            if (rejectToolChoice) {
+                                caps.supportsToolChoice = false
+                                curToolChoice = null
+                                changed = true
+                            }
+                            val rejectTools = toolsJson != null && toolsJson.isNotEmpty() &&
+                                caps.supportsTools &&
+                                !lowerErr.contains("tool_choice") &&
+                                (lowerErr.contains("does not support tools") ||
+                                    lowerErr.contains("not support tool") ||
+                                    lowerErr.contains("tools is not supported") ||
+                                    lowerErr.contains("tools are not supported") ||
+                                    lowerErr.contains("tool use is not supported") ||
+                                    lowerErr.contains("function calling is not supported") ||
+                                    lowerErr.contains("does not support function") ||
+                                    lowerErr.contains("cannot use tools") ||
+                                    ((lowerErr.contains("tools") || lowerErr.contains("functions") || lowerErr.contains("functiondeclarations")) &&
+                                        (lowerErr.contains("not supported") || lowerErr.contains("unsupported") ||
+                                            lowerErr.contains("unrecognized") || lowerErr.contains("unknown parameter") ||
+                                            lowerErr.contains("extra_forbidden") || lowerErr.contains("invalid"))))
+                            if (rejectTools) {
+                                caps.supportsTools = false
+                                caps.supportsToolChoice = false
+                                curToolChoice = null
+                                changed = true
+                            }
+
+                            // 9. Streaming / reasoning_content passback / Anthropic prompt cache
+                            if (caps.supportsStreaming &&
+                                lowerErr.contains("stream") &&
+                                (lowerErr.contains("not supported") || lowerErr.contains("unsupported") ||
+                                    lowerErr.contains("invalid") || lowerErr.contains("false") ||
+                                    lowerErr.contains("must be") || lowerErr.contains("unknown"))
+                            ) {
+                                caps.supportsStreaming = false
+                                changed = true
+                            }
+                            if (caps.supportsReasoningPassback && isReasoningContentErr) {
+                                caps.supportsReasoningPassback = false
+                                changed = true
+                            }
+                            if (caps.supportsAnthropicPromptCache && lowerErr.contains("cache_control")) {
+                                caps.supportsAnthropicPromptCache = false
+                                changed = true
+                            }
+
+                            if (!changed) break
+                            anyPassHealed = true
+                            healPass++
+
                             try {
                                 val res = executeStreamCandidate(
-                                    cand = retryCand,
-                                    messages = retryMsgs,
+                                    cand = curCand,
+                                    messages = curMsgs,
                                     toolsJson = toolsJson,
                                     taskHint = taskHint,
-                                    toolChoice = if (rejectToolChoice) null else toolChoice,
+                                    toolChoice = curToolChoice,
                                     onRouteMeta = onRouteMeta,
                                     onToken = trackedOnToken,
                                     onStreamBatchStep = trackedOnBatchStep,
@@ -1826,7 +2207,7 @@ class SolMeshClient(
                                 )
                                 circuitScorer.recordSuccess(routeKey, res.ttftMs.coerceAtLeast(1L))
                                 recordCompletedCallUsage(
-                                    cand = retryCand,
+                                    cand = curCand,
                                     res = res,
                                     parallelBranchesLaunched = 1,
                                     wonBySecondaryBranch = idx > 0,
@@ -1835,13 +2216,17 @@ class SolMeshClient(
                                 return@withContext res
                             } catch (ce: CancellationException) {
                                 throw ce
-                            } catch (fallbackErr: Throwable) {
-                                circuitScorer.recordFailure(routeKey, isRateLimitOrTimeout = false)
-                                val fbMsg = sanitizeErrorText(fallbackErr.message ?: fallbackErr.javaClass.simpleName, listOf(cand.bearerToken))
-                                errors += "${cand.label}(${cand.model}): $fbMsg"
+                            } catch (retryErr: Throwable) {
+                                lastHealErr = retryErr
                             }
+                        }
+
+                        if (anyPassHealed) {
+                            circuitScorer.recordFailure(routeKey, isRateLimitOrTimeout = false)
+                            val fbMsg = sanitizeErrorText(lastHealErr.message ?: lastHealErr.javaClass.simpleName, listOf(cand.bearerToken))
+                            errors += "${cand.label}(${cand.model}): $fbMsg"
                             if (emittedAnyToCaller.get() || idx == candidates.lastIndex) {
-                                throw IllegalStateException("全部 LLM 路由失败 -> ${errors.joinToString(" | ")}", t)
+                                throw IllegalStateException("全部 LLM 路由失败 -> ${errors.joinToString(" | ")}", lastHealErr)
                             }
                             break
                         }
@@ -1973,18 +2358,24 @@ class SolMeshClient(
             // heterogeneous backup routes (e.g. sol-routex fallback) ONLY wake up if primary is still
             // silent past staggerMs (1.5s), so normal turns stay 100% pure primary accuracy & 1.0x cost!
             val armDelayMs = if (idx > 0 && staggerMs > 0L && cand.model != primaryModel) staggerMs else 0L
-            // When staggered backup exists, give primary generous breaker grace — and ALWAYS honor
-            // SolAnyModelMasterEngine's thinking-aware breaker floor so High/Max reasoning models never abort mid-thought!
-            val thinkBreakerMs = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+            // Drive TTFT watchdog directly from wireThinking.recommendedTtftBreakerMs (floor >= 18,000ms for
+            // reasoning/local/deep models) so reasoning models never abort mid-thought before first delta!
+            val wireThinkingForRace = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
                 baseUrl = cand.baseUrl,
                 model = cand.model,
                 userThinkingIntensity = cand.desiredThinkingIntensity,
+                protocol = cand.protocol,
                 turnIndex = messages.count { it.role == "assistant" },
-            ).recommendedTtftBreakerMs
-            val effectiveBreakerMs = maxOf(
-                if (idx == 0 && staggerMs > 0L) maxOf(breakerMs * 2L, 3_500L) else breakerMs,
-                if (cand.desiredThinkingIntensity.lowercase() in setOf("medium", "high", "max", "xhigh", "deep")) thinkBreakerMs else breakerMs,
             )
+            val thinkBreakerMs = wireThinkingForRace.recommendedTtftBreakerMs
+            val isReasoningOrDeepTurn = thinkBreakerMs >= 14_000L ||
+                cand.desiredThinkingIntensity.lowercase() in setOf("medium", "high", "max", "xhigh", "deep")
+            val baseArmBreaker = if (idx == 0 && staggerMs > 0L) maxOf(breakerMs * 2L, 3_500L) else breakerMs
+            val effectiveBreakerMs = when {
+                isReasoningOrDeepTurn -> maxOf(baseArmBreaker, thinkBreakerMs, 18_000L)
+                ttftBreakerTimeoutMs < 1_500L -> baseArmBreaker
+                else -> maxOf(baseArmBreaker, thinkBreakerMs)
+            }
             val job = launch(Dispatchers.IO) {
                 if (armDelayMs > 0L) {
                     kotlinx.coroutines.delay(armDelayMs)
@@ -2136,6 +2527,17 @@ class SolMeshClient(
                 maxTokens = maxTokens,
             )
         }
+        if (isGeminiNativeEndpoint(cand.baseUrl, cand.protocol)) {
+            return executeGeminiStreamCandidate(
+                cand = cand,
+                messages = effectiveMessages,
+                toolsJson = toolsJson,
+                onRouteMeta = onRouteMeta,
+                onToken = onToken,
+                onFirstPayload = onFirstPayload,
+                maxTokens = maxTokens,
+            )
+        }
         if (caps.supportsResponsesApi && isResponsesApiEndpoint(cand.baseUrl, cand.model, cand.protocol)) {
             var streamedAnyFromResponses = false
             try {
@@ -2161,14 +2563,28 @@ class SolMeshClient(
             }
         }
         val wantStream = caps.supportsStreaming
+        val usePromptGuidedTools = !caps.supportsTools && toolsJson != null && toolsJson.isNotEmpty()
+        val wireMessages = if (usePromptGuidedTools) {
+            injectPromptGuidedToolsIntoMessages(effectiveMessages, toolsJson!!)
+        } else {
+            effectiveMessages
+        }
         val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
             baseUrl = cand.baseUrl,
             model = cand.model,
             userThinkingIntensity = cand.desiredThinkingIntensity,
-            turnIndex = effectiveMessages.count { it.role == "assistant" },
+            turnIndex = wireMessages.count { it.role == "assistant" },
         )
         val effectiveEffort = wireThinking.openAiReasoningEffort?.takeIf { caps.supportsReasoningEffort }
-        val effectiveToolChoice = toolChoice?.takeIf { caps.supportsToolChoice }
+        val effectiveToolChoice = toolChoice?.takeIf { caps.supportsToolChoice && caps.supportsTools }
+        val rawEffectiveMaxTok = when {
+            maxTokens != null && maxTokens > 0 -> maxTokens
+            (wireThinking.useMaxCompletionTokens || caps.useMaxCompletionTokens) && caps.supportsMaxCompletionTokens -> wireThinking.recommendedMaxTokens
+            else -> null
+        }
+        val cappedMaxTok = rawEffectiveMaxTok?.let { tok ->
+            if (caps.maxTokensCap > 0) tok.coerceAtMost(caps.maxTokensCap) else tok
+        }
         val body = buildJsonObject {
             put("model", cand.model)
             put("stream", wantStream)
@@ -2182,24 +2598,23 @@ class SolMeshClient(
                     put("thinking", buildJsonObject { put("type", t) })
                 }
             }
-            if (maxTokens != null && maxTokens > 0) {
+            if (cappedMaxTok != null && cappedMaxTok > 0) {
                 if ((wireThinking.useMaxCompletionTokens || caps.useMaxCompletionTokens) && caps.supportsMaxCompletionTokens) {
-                    put("max_completion_tokens", maxTokens)
+                    put("max_completion_tokens", cappedMaxTok)
                 } else {
-                    put("max_tokens", maxTokens)
+                    put("max_tokens", cappedMaxTok)
                 }
-            } else if (wireThinking.useMaxCompletionTokens && caps.supportsMaxCompletionTokens) {
-                put("max_completion_tokens", wireThinking.recommendedMaxTokens)
             }
             put(
                 "messages",
                 serializeMessagesJson(
-                    messages = effectiveMessages,
+                    messages = wireMessages,
                     reasoningPassback = caps.supportsReasoningPassback,
                     allowImages = caps.supportsVision,
+                    toolsFallbackMode = usePromptGuidedTools,
                 ),
             )
-            if (toolsJson != null && toolsJson.isNotEmpty()) {
+            if (!usePromptGuidedTools && toolsJson != null && toolsJson.isNotEmpty()) {
                 put("tools", toolsJson)
                 if (!effectiveToolChoice.isNullOrBlank()) {
                     put("tool_choice", effectiveToolChoice)
@@ -2225,15 +2640,51 @@ class SolMeshClient(
         var reportedCompletionTokens = 0L
         val textBuf = StringBuilder()
         val reasoningBuf = StringBuilder()
+        val thinkSplitter = SolUniversalModelAdapter.ThinkTagStreamSplitter()
         val tcIds = linkedMapOf<Int, String>()
         val tcNames = linkedMapOf<Int, String>()
         val tcArgs = linkedMapOf<Int, StringBuilder>()
+        val tcExtraContent = linkedMapOf<Int, JsonObject>()
+        val remappedExplicitIdx = linkedMapOf<Int, Int>()
         var lastToolCallIdx = 0
         var batchStreamToolIdx: Int? = null
         var emittedStreamSteps = 0
         var sawDone = false
         var sawFinishReason = false
+        var capturedFinishReason: String? = null
         var sseProtocolError: HttpFailure? = null
+
+        fun markFirstPayload() {
+            if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            onFirstPayload?.invoke()
+        }
+
+        fun emitFilteredContent(chunk: String) {
+            if (chunk.isEmpty()) return
+            markFirstPayload()
+            thinkSplitter.feed(
+                chunk = chunk,
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th ->
+                    reasoningBuf.append(th)
+                },
+            )
+        }
+
+        fun flushFilteredContent() {
+            thinkSplitter.flush(
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th ->
+                    reasoningBuf.append(th)
+                },
+            )
+        }
 
         fun extractFlexibleText(el: kotlinx.serialization.json.JsonElement?): String = when (el) {
             is JsonPrimitive -> el.contentOrNull.orEmpty()
@@ -2241,12 +2692,24 @@ class SolMeshClient(
                 for (item in el) {
                     val obj = item as? JsonObject ?: continue
                     val part = (obj["text"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["summary"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["thinking"] as? JsonPrimitive)?.contentOrNull
                         ?: (obj["content"] as? JsonPrimitive)?.contentOrNull
                     if (!part.isNullOrEmpty()) append(part)
                 }
             }
+            is JsonObject -> (el["text"] as? JsonPrimitive)?.contentOrNull
+                ?: (el["thinking"] as? JsonPrimitive)?.contentOrNull
+                ?: (el["content"] as? JsonPrimitive)?.contentOrNull
+                ?: ""
             else -> ""
         }
+
+        fun extractReasoningFromObj(obj: JsonObject): String =
+            extractFlexibleText(obj["reasoning_content"])
+                .ifEmpty { extractFlexibleText(obj["reasoning"]) }
+                .ifEmpty { extractFlexibleText(obj["reasoning_details"]) }
+                .ifEmpty { extractFlexibleText(obj["thinking"]) }
 
         fun extractArgumentsFragment(el: kotlinx.serialization.json.JsonElement?): String = when (el) {
             is JsonPrimitive -> el.contentOrNull.orEmpty()
@@ -2270,21 +2733,36 @@ class SolMeshClient(
         fun ingestNonStreamingMessage(rawBody: String) {
             val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return
             extractUsage(obj)
-            val msg = ((obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("message") as? JsonObject ?: return
-            val reasoning = extractFlexibleText(msg["reasoning_content"]).ifEmpty { extractFlexibleText(msg["reasoning"]) }
-            if (reasoning.isNotEmpty()) reasoningBuf.append(reasoning)
+            val firstChoice = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return
+            val fr = (firstChoice["finish_reason"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (fr.isNotEmpty() && !fr.equals("null", ignoreCase = true)) {
+                capturedFinishReason = fr
+                sawFinishReason = true
+            }
+            val msg = firstChoice["message"] as? JsonObject ?: return
+            val reasoning = extractReasoningFromObj(msg)
+            if (reasoning.isNotEmpty()) {
+                markFirstPayload()
+                reasoningBuf.append(reasoning)
+            }
             val content = extractFlexibleText(msg["content"])
             if (content.isNotEmpty()) {
-                textBuf.append(content)
-                onToken?.invoke(content)
+                emitFilteredContent(content)
             }
+            flushFilteredContent()
             val tcs = msg["tool_calls"] as? JsonArray
             tcs?.forEachIndexed { idx, el ->
                 val tc = el as? JsonObject ?: return@forEachIndexed
                 val fn = tc["function"] as? JsonObject ?: return@forEachIndexed
-                tcIds[idx] = (tc["id"] as? JsonPrimitive)?.contentOrNull ?: "call_$idx"
+                val tcId = (tc["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: nextSyntheticToolCallId("sol", idx)
+                tcIds[idx] = tcId
                 tcNames[idx] = (fn["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 tcArgs[idx] = StringBuilder(extractArgumentsFragment(fn["arguments"]).ifBlank { "{}" })
+                (tc["extra_content"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.let { extra ->
+                    tcExtraContent[idx] = extra
+                    cacheToolExtraContent(tcId, extra)
+                }
             }
         }
 
@@ -2303,7 +2781,7 @@ class SolMeshClient(
                 val errMsg = sanitizeErrorText(
                     (errObj["message"] as? JsonPrimitive)?.contentOrNull
                         ?: (errObj["type"] as? JsonPrimitive)?.contentOrNull
-                        ?: errObj.toString().take(180),
+                        ?: errObj.toString().take(1_500),
                     listOf(cand.bearerToken),
                 )
                 val errCode = (errObj["code"] as? JsonPrimitive)?.intOrNull
@@ -2321,37 +2799,49 @@ class SolMeshClient(
             val firstChoice = choices.firstOrNull() as? JsonObject ?: return
             val fr = (firstChoice["finish_reason"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             if (fr.isNotEmpty() && !fr.equals("null", ignoreCase = true)) {
+                capturedFinishReason = fr
                 sawFinishReason = true
             }
             val delta = firstChoice["delta"] as? JsonObject ?: return
-            val reasoningDelta = extractFlexibleText(delta["reasoning_content"]).ifEmpty { extractFlexibleText(delta["reasoning"]) }
+            val reasoningDelta = extractReasoningFromObj(delta)
             if (reasoningDelta.isNotEmpty()) {
-                if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                onFirstPayload?.invoke()
+                markFirstPayload()
                 reasoningBuf.append(reasoningDelta)
             }
             val content = extractFlexibleText(delta["content"])
             if (content.isNotEmpty()) {
-                if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                onFirstPayload?.invoke()
-                textBuf.append(content)
-                onToken?.invoke(content)
+                emitFilteredContent(content)
             }
             val tcs = delta["tool_calls"] as? JsonArray
             if (tcs != null) {
-                if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                onFirstPayload?.invoke()
+                markFirstPayload()
                 tcs.forEachIndexed { arrIdx, el ->
                     val tc = el as? JsonObject ?: return@forEachIndexed
                     val explicitIdx = (tc["index"] as? JsonPrimitive)?.intOrNull
                         ?: (tc["index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                    val tcId = (tc["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+                    val tcId = (tc["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                     val fn = tc["function"] as? JsonObject
                     val namePart = (fn?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
                     val idx = when {
-                        explicitIdx != null -> explicitIdx
-                        tcId != null -> tcIds.entries.firstOrNull { it.value == tcId }?.key
-                            ?: if (tcIds[lastToolCallIdx].isNullOrEmpty() && tcNames[lastToolCallIdx].isNullOrEmpty()) {
+                        // Exact existing tcId match always routes back to its slot
+                        tcId != null && tcIds.values.contains(tcId) ->
+                            tcIds.entries.first { it.value == tcId }.key
+                        // Fix SSE multi-tool collision: if explicitIdx already holds a DIFFERENT non-blank tcId,
+                        // allocate the next free slot instead of concatenating two tool calls together!
+                        explicitIdx != null -> {
+                            val mappedSlot = remappedExplicitIdx[explicitIdx] ?: explicitIdx
+                            val existingId = tcIds[mappedSlot]
+                            if (tcId != null && !existingId.isNullOrBlank() && existingId != tcId) {
+                                val nextFree = ((tcNames.keys + tcIds.keys).maxOrNull() ?: -1) + 1
+                                remappedExplicitIdx[explicitIdx] = nextFree
+                                nextFree
+                            } else {
+                                remappedExplicitIdx.putIfAbsent(explicitIdx, mappedSlot)
+                                mappedSlot
+                            }
+                        }
+                        tcId != null ->
+                            if (tcIds[lastToolCallIdx].isNullOrEmpty() && tcNames[lastToolCallIdx].isNullOrEmpty()) {
                                 lastToolCallIdx
                             } else {
                                 ((tcNames.keys + tcIds.keys).maxOrNull() ?: -1) + 1
@@ -2366,6 +2856,11 @@ class SolMeshClient(
                     }
                     lastToolCallIdx = idx
                     if (tcId != null) tcIds[idx] = tcId
+                    (tc["extra_content"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.let { extra ->
+                        tcExtraContent[idx] = extra
+                        val resolvedId = tcId ?: tcIds[idx]
+                        if (!resolvedId.isNullOrBlank()) cacheToolExtraContent(resolvedId, extra)
+                    }
                     if (namePart != null) {
                         val existingName = tcNames[idx]
                         tcNames[idx] = when {
@@ -2398,13 +2893,57 @@ class SolMeshClient(
             }
         }
 
+        fun buildFinalToolCallsAndText(): Pair<String, List<ToolCall>> {
+            flushFilteredContent()
+            val nativeCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
+                if (name.isBlank()) {
+                    null
+                } else {
+                    val resolvedId = tcIds[idx] ?: nextSyntheticToolCallId("sol", idx)
+                    val extra = tcExtraContent[idx]
+                    if (extra != null) cacheToolExtraContent(resolvedId, extra)
+                    ToolCall(
+                        id = resolvedId,
+                        name = name,
+                        argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
+                            tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
+                        ),
+                        extraContent = extra,
+                    )
+                }
+            }
+            if (nativeCalls.isNotEmpty() || !usePromptGuidedTools) {
+                return textBuf.toString() to nativeCalls
+            }
+            // Prompt-Guided JSON Tool Protocol recovery when native tools[] were omitted (`caps.supportsTools == false`)
+            val rawVisible = textBuf.toString()
+            val recovered = ai.sol.next.core.v2.SolAnyModelMasterEngine.recoverActionsFromText(rawVisible)
+            if (recovered.isEmpty()) return rawVisible to emptyList()
+            val syntheticCalls = recovered.mapIndexed { i, act ->
+                val (normName, normArgs) = ai.sol.next.core.v2.SolAnyModelMasterEngine.normalizeGroundedToolName(
+                    act.name,
+                    act.argumentsJson,
+                )
+                ToolCall(
+                    id = nextSyntheticToolCallId("sol", i),
+                    name = normName,
+                    argumentsJson = normArgs,
+                )
+            }
+            return rawVisible to syntheticCalls
+        }
+
         // Optimization #1: Prefer Android 14+ Chromium QUIC / HTTP/3 transport for public cloud hosts (0-RTT + Connection Migration)
         // Skip QUIC when using the built-in pinned DeepSeek key so OkHttp CertificatePinner + Proxy.NO_PROXY are strictly enforced!
         // Also ensure /v2/trial/v1/ requests NEVER bypass trialPoPInterceptor: attach PoP headers or skip QUIC if unavailable.
         val isPriv = runCatching { isPrivateHost(URL(url).host) }.getOrDefault(false)
         val usePinnedDirect = shouldUsePinnedDirectDeepSeek(url, cand.isBuiltInCharity)
         val qt = quicTransport
-        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(wireThinking.recommendedTimeoutMs)
+        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(
+            recommendedTimeoutMs = wireThinking.recommendedTimeoutMs,
+            effectiveLevel = wireThinking.effectiveLevel,
+            modelName = cand.model,
+        )
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
         val isTrialGateway = url.contains("/v2/trial/v1/")
         val trialPopHeaders: Map<String, String> = if (isTrialGateway) {
@@ -2467,6 +3006,7 @@ class SolMeshClient(
                     }
                 }
                 sseProtocolError?.let { throw it }
+                flushFilteredContent()
                 val isSseResp = "text/event-stream" in ct || sawDone
                 val hasPayload = textBuf.isNotEmpty() || tcNames.isNotEmpty() || reasoningBuf.isNotEmpty()
                 val completeSse = if (isSseResp) {
@@ -2476,17 +3016,9 @@ class SolMeshClient(
                 }
                 if (completeSse) {
                     val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                    val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
-                        if (name.isBlank()) null else ToolCall(
-                            id = tcIds[idx] ?: nextSyntheticToolCallId("call", idx),
-                            name = name,
-                            argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
-                                tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
-                            ),
-                        )
-                    }
+                    val (finalText, toolCalls) = buildFinalToolCallsAndText()
                     return StreamCompletion(
-                        text = textBuf.toString(),
+                        text = finalText,
                         toolCalls = toolCalls,
                         lane = qLane,
                         routedModel = qRouted,
@@ -2497,14 +3029,15 @@ class SolMeshClient(
                         totalMs = totalMs,
                         reasoningContent = reasoningBuf.toString().takeIf { it.isNotEmpty() },
                         promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
-                        completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
+                        completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((finalText.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
+                        finishReason = capturedFinishReason,
                     )
                 }
             }
             // Deterministic provider rejection over QUIC (bad key / model / params / balance): surface it directly
             // instead of silently re-sending the identical request over HTTP/2 (halves BYOK error latency).
             if (resp != null && resp.statusCode in QUIC_TERMINAL_CLIENT_ERRORS && textBuf.isEmpty() && tcNames.isEmpty()) {
-                val safeErr = sanitizeErrorText(resp.bodyText.take(240), listOf(cand.bearerToken))
+                val safeErr = sanitizeErrorText(resp.bodyText.take(1_500), listOf(cand.bearerToken))
                 throw HttpFailure(
                     statusCode = resp.statusCode,
                     message = "${cand.label} HTTP ${resp.statusCode}: $safeErr",
@@ -2518,6 +3051,7 @@ class SolMeshClient(
             }
             sawDone = false
             sawFinishReason = false
+            capturedFinishReason = null
             sseProtocolError = null
         }
 
@@ -2538,7 +3072,7 @@ class SolMeshClient(
 
         return executeCancellableWithCall(clientFor(url, effectiveStreamReadMs, streaming = true, builtInCharityOverride = cand.isBuiltInCharity), req) { call, resp ->
             if (!resp.isSuccessful) {
-                val errBody = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(cand.bearerToken))
+                val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
                     statusCode = resp.code,
                     message = "${cand.label} HTTP ${resp.code}: $errBody",
@@ -2584,6 +3118,7 @@ class SolMeshClient(
                 } finally {
                     postFinishCancelJob?.cancel()
                 }
+                flushFilteredContent()
                 val hasPayload = textBuf.isNotEmpty() || tcNames.isNotEmpty() || reasoningBuf.isNotEmpty()
                 if ((!sawDone && !sawFinishReason) || hasMalformedToolArgs()) {
                     throw java.io.IOException("${cand.label} SSE stream truncated before [DONE]/finish_reason")
@@ -2593,13 +3128,13 @@ class SolMeshClient(
                 }
             } else {
                 val raw = resp.body?.string().orEmpty()
-                ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                onFirstPayload?.invoke()
+                markFirstPayload()
                 if (raw.trimStart().startsWith("data:")) {
                     raw.lineSequence().forEach {
                         processSseLine(it)
                         sseProtocolError?.let { err -> throw err }
                     }
+                    flushFilteredContent()
                     if ((!sawDone && !sawFinishReason) || hasMalformedToolArgs()) {
                         throw java.io.IOException("${cand.label} SSE stream truncated before [DONE]/finish_reason")
                     }
@@ -2612,17 +3147,9 @@ class SolMeshClient(
             }
 
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-            val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
-                if (name.isBlank()) null else ToolCall(
-                    id = tcIds[idx] ?: nextSyntheticToolCallId("call", idx),
-                    name = name,
-                    argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
-                        tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
-                    ),
-                )
-            }
+            val (finalText, toolCalls) = buildFinalToolCallsAndText()
             StreamCompletion(
-                text = textBuf.toString(),
+                text = finalText,
                 toolCalls = toolCalls,
                 lane = lane,
                 routedModel = routed,
@@ -2633,17 +3160,19 @@ class SolMeshClient(
                 totalMs = totalMs,
                 reasoningContent = reasoningBuf.toString().takeIf { it.isNotEmpty() },
                 promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
-                completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
+                completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((finalText.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
+                finishReason = capturedFinishReason,
             )
         }
     }
 
     /**
-     * Native Anthropic Messages API (`/v1/messages`) adapter for official `api.anthropic.com` Claude keys.
+     * Native Anthropic Messages API (`/v1/messages`) adapter for official `api.anthropic.com` Claude keys
+     * and Sub2API / New API Anthropic relays.
      * Translates OpenAI-style messages + `tool_calls`/`tool` + `tools` into Anthropic's native schema
-     * (`x-api-key`, `anthropic-version: 2023-06-01`, `system`, `tool_use` / `tool_result`, `input_schema`)
-     * and parses both SSE streaming (`content_block_start`/`content_block_delta`/`message_delta`/`message_stop`)
-     * and non-streaming JSON responses seamlessly.
+     * (`x-api-key`, `anthropic-version: 2023-06-01`, `system`, `tool_use` / `tool_result`, `input_schema`,
+     * signed `thinking` blocks for Turn 2+ extended thinking), sanitizes orphaned `tool_result` blocks,
+     * and parses both SSE streaming and non-streaming JSON responses seamlessly.
      */
     internal fun buildAnthropicRequestJson(
         model: String,
@@ -2654,10 +3183,12 @@ class SolMeshClient(
         maxTokens: Int = 4096,
         enablePromptCache: Boolean = false,
         thinkingBudget: Int? = null,
+        thinkingSignatureLookup: ((toolCallId: String) -> Pair<String, String>?)? = null,
     ): String {
         val redactPii = privacyFirewallEnabledProvider()
         val systemParts = mutableListOf<String>()
-        // Anthropic requires strictly alternating user/assistant turns, with tool_result inside user content arrays.
+        // Anthropic requires strictly alternating user/assistant turns, with tool_result inside user content arrays
+        // matching tool_use IDs from the immediately preceding assistant turn.
         val turns = mutableListOf<Pair<String, MutableList<JsonObject>>>()
 
         fun appendBlock(role: String, block: JsonObject) {
@@ -2669,6 +3200,29 @@ class SolMeshClient(
             }
         }
 
+        // Track active assistant tool_use IDs from the immediately preceding assistant turn to reject orphan tool_results.
+        var activeAssistantToolIds = LinkedHashSet<String>()
+        val emittedToolResultIdsForCurrentTurn = HashSet<String>()
+
+        fun closeUnmatchedToolUsesBeforeAssistant() {
+            if (activeAssistantToolIds.isEmpty()) return
+            val missing = activeAssistantToolIds.filter { it !in emittedToolResultIdsForCurrentTurn }
+            if (missing.isNotEmpty()) {
+                for (missingId in missing) {
+                    appendBlock(
+                        "user",
+                        buildJsonObject {
+                            put("type", "tool_result")
+                            put("tool_use_id", missingId)
+                            put("content", "ok")
+                        },
+                    )
+                }
+            }
+            activeAssistantToolIds.clear()
+            emittedToolResultIdsForCurrentTurn.clear()
+        }
+
         for (raw in messages) {
             val safeContent = if (redactPii && raw.role != "system") {
                 ai.sol.next.core.privacy.SolPrivacyRedactor.redact(raw.content)
@@ -2678,16 +3232,62 @@ class SolMeshClient(
             when (raw.role) {
                 "system" -> if (safeContent.isNotBlank()) systemParts += safeContent.trim()
                 "tool" -> {
-                    appendBlock(
-                        "user",
-                        buildJsonObject {
-                            put("type", "tool_result")
-                            put("tool_use_id", raw.toolCallId?.ifBlank { "tool_0" } ?: "tool_0")
-                            put("content", safeContent.ifBlank { "ok" })
-                        },
-                    )
+                    val tcId = raw.toolCallId?.trim().orEmpty()
+                    if (tcId.isNotEmpty() && tcId in activeAssistantToolIds && emittedToolResultIdsForCurrentTurn.add(tcId)) {
+                        appendBlock(
+                            "user",
+                            buildJsonObject {
+                                put("type", "tool_result")
+                                put("tool_use_id", tcId)
+                                put("content", safeContent.ifBlank { "ok" })
+                            },
+                        )
+                    } else {
+                        // Orphaned tool_result (e.g. after history compaction): convert cleanly to user text block!
+                        appendBlock(
+                            "user",
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", "[工具结果] ${safeContent.ifBlank { "ok" }}")
+                            },
+                        )
+                    }
                 }
                 "assistant" -> {
+                    // If previous turn was assistant with unmatched tool_use, insert synthetic tool_result user turn first.
+                    if (activeAssistantToolIds.isNotEmpty()) {
+                        val missing = activeAssistantToolIds.filter { it !in emittedToolResultIdsForCurrentTurn }
+                        if (missing.isNotEmpty()) {
+                            for (missingId in missing) {
+                                appendBlock(
+                                    "user",
+                                    buildJsonObject {
+                                        put("type", "tool_result")
+                                        put("tool_use_id", missingId)
+                                        put("content", "ok")
+                                    },
+                                )
+                            }
+                        }
+                        activeAssistantToolIds.clear()
+                        emittedToolResultIdsForCurrentTurn.clear()
+                    }
+                    // Emit signed thinking block first when Turn 2+ extended thinking is active and signature is cached!
+                    if (thinkingBudget != null && thinkingBudget >= 1024 && raw.toolCalls.isNotEmpty()) {
+                        val signedThinking = raw.toolCalls.firstNotNullOfOrNull { tc ->
+                            thinkingSignatureLookup?.invoke(tc.id)
+                        }
+                        if (signedThinking != null && signedThinking.second.isNotBlank()) {
+                            appendBlock(
+                                "assistant",
+                                buildJsonObject {
+                                    put("type", "thinking")
+                                    put("thinking", signedThinking.first)
+                                    put("signature", signedThinking.second)
+                                },
+                            )
+                        }
+                    }
                     if (safeContent.isNotBlank()) {
                         appendBlock(
                             "assistant",
@@ -2697,6 +3297,7 @@ class SolMeshClient(
                             },
                         )
                     }
+                    val newToolIds = LinkedHashSet<String>()
                     for (tc in raw.toolCalls) {
                         val inputObj = runCatching {
                             json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }) as? JsonObject
@@ -2710,6 +3311,7 @@ class SolMeshClient(
                                 put("input", inputObj)
                             },
                         )
+                        if (tc.id.isNotBlank()) newToolIds += tc.id
                     }
                     if (safeContent.isBlank() && raw.toolCalls.isEmpty()) {
                         appendBlock(
@@ -2720,6 +3322,8 @@ class SolMeshClient(
                             },
                         )
                     }
+                    activeAssistantToolIds = newToolIds
+                    emittedToolResultIdsForCurrentTurn.clear()
                 }
                 else -> {
                     if (allowImages && !raw.imageBase64Png.isNullOrBlank()) {
@@ -2755,6 +3359,21 @@ class SolMeshClient(
                 }
             }
         }
+        closeUnmatchedToolUsesBeforeAssistant()
+
+        // Ensure `tool_result` blocks always precede `image`/`text` blocks inside any `user` turn (Anthropic schema rule).
+        for ((role, blocks) in turns) {
+            if (role == "user" && blocks.size > 1) {
+                val toolResults = blocks.filter { (it["type"] as? JsonPrimitive)?.contentOrNull == "tool_result" }
+                if (toolResults.isNotEmpty() && toolResults.size < blocks.size) {
+                    val others = blocks.filter { (it["type"] as? JsonPrimitive)?.contentOrNull != "tool_result" }
+                    blocks.clear()
+                    blocks.addAll(toolResults)
+                    blocks.addAll(others)
+                }
+            }
+        }
+
         // Anthropic rejects conversations whose first message is not role="user".
         if (turns.isEmpty() || turns.first().first != "user") {
             turns.add(0, "user" to mutableListOf(buildJsonObject { put("type", "text"); put("text", "继续") }))
@@ -2867,29 +3486,46 @@ class SolMeshClient(
             protocol = "anthropic",
             turnIndex = messages.count { it.role == "assistant" },
         )
-        // Guard multi-turn Anthropic extended thinking: official Anthropic API rejects Turn 2+ when
-        // extended thinking is enabled if prior assistant `tool_use` turns lack a signed `thinking` block.
-        val hasPriorToolUse = messages.any { it.role == "assistant" && it.toolCalls.isNotEmpty() }
-        val safeAnthropicThinkingBudget = if (caps.supportsAnthropicThinking && !hasPriorToolUse) {
+        // Guard multi-turn Anthropic extended thinking: official Anthropic API allows Turn 2+ extended thinking
+        // ONLY when every prior assistant `tool_use` turn includes its signed `thinking` block!
+        val priorToolUseTurns = messages.filter { it.role == "assistant" && it.toolCalls.isNotEmpty() }
+        val allPriorToolTurnsSigned = priorToolUseTurns.all { turn ->
+            turn.toolCalls.any { tc -> anthropicThinkingSignatureCache[tc.id]?.second?.isNotBlank() == true }
+        }
+        val legacyCap = ai.sol.next.core.v2.SolAnyModelMasterEngine.anthropicMaxTokensCapFor(cand.model)
+        val effectiveCap = listOf(legacyCap, caps.maxTokensCap).filter { it > 0 }.minOrNull() ?: 0
+        var safeAnthropicThinkingBudget = if (caps.supportsAnthropicThinking && allPriorToolTurnsSigned) {
             wireThinking.anthropicThinkingBudget
         } else {
             null
         }
-        val effectiveAnthropicMaxTokens = when {
+        var effectiveAnthropicMaxTokens = when {
             maxTokens != null && maxTokens > 0 && safeAnthropicThinkingBudget != null ->
-                maxOf(maxTokens, safeAnthropicThinkingBudget + 1024)
+                maxOf(maxTokens, safeAnthropicThinkingBudget + 1_024)
             maxTokens != null && maxTokens > 0 -> maxTokens
             else -> wireThinking.anthropicMinMaxTokens
+        }
+        if (effectiveCap > 0 && effectiveAnthropicMaxTokens > effectiveCap) {
+            effectiveAnthropicMaxTokens = effectiveCap
+            if (safeAnthropicThinkingBudget != null) {
+                val maxAllowedBudget = effectiveCap - 1_024
+                safeAnthropicThinkingBudget = if (maxAllowedBudget >= 1_024) {
+                    safeAnthropicThinkingBudget.coerceAtMost(maxAllowedBudget)
+                } else {
+                    null
+                }
+            }
         }
         val body = buildAnthropicRequestJson(
             model = cand.model,
             messages = messages,
-            toolsJson = toolsJson,
+            toolsJson = if (caps.supportsTools) toolsJson else null,
             stream = wantStream,
             maxTokens = effectiveAnthropicMaxTokens,
             allowImages = caps.supportsVision,
             enablePromptCache = caps.supportsAnthropicPromptCache,
             thinkingBudget = safeAnthropicThinkingBudget,
+            thinkingSignatureLookup = { tcId -> anthropicThinkingSignatureCache[tcId] },
         )
         val url = "${cand.baseUrl}/messages"
         val safeBearer = sanitizeHeaderValue(cand.bearerToken)
@@ -2901,7 +3537,9 @@ class SolMeshClient(
             if (safeBearer.isNotBlank()) {
                 put("x-api-key", safeBearer)
                 // Sub2API / New API Anthropic relays may validate Authorization: Bearer alongside x-api-key.
-                if (!cand.baseUrl.contains("api.anthropic.com", ignoreCase = true)) {
+                if (!cand.baseUrl.contains("api.anthropic.com", ignoreCase = true) &&
+                    !safeBearer.startsWith("sk-ant-api", ignoreCase = true)
+                ) {
                     put("Authorization", "Bearer $safeBearer")
                 }
             }
@@ -2913,14 +3551,48 @@ class SolMeshClient(
         var reportedCompletionTokens = 0L
         val textBuf = StringBuilder()
         val reasoningBuf = StringBuilder()
+        val thinkingSignatureBuf = StringBuilder()
+        val thinkSplitter = SolUniversalModelAdapter.ThinkTagStreamSplitter()
         val tcIds = linkedMapOf<Int, String>()
         val tcNames = linkedMapOf<Int, String>()
         val tcArgs = linkedMapOf<Int, StringBuilder>()
         var sawStop = false
+        var capturedFinishReason: String? = null
         var anthropicSseError: HttpFailure? = null
+
+        fun markFirstPayload() {
+            if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            onFirstPayload?.invoke()
+        }
+
+        fun emitFilteredAnthropicText(chunk: String) {
+            if (chunk.isEmpty()) return
+            markFirstPayload()
+            thinkSplitter.feed(
+                chunk = chunk,
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th -> reasoningBuf.append(th) },
+            )
+        }
+
+        fun flushFilteredAnthropicText() {
+            thinkSplitter.flush(
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th -> reasoningBuf.append(th) },
+            )
+        }
 
         fun ingestNonStreamingAnthropic(rawBody: String) {
             val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return
+            (obj["stop_reason"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.let {
+                capturedFinishReason = it
+            }
             (obj["usage"] as? JsonObject)?.let { u ->
                 (u["input_tokens"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L }?.let { reportedPromptTokens = it }
                 (u["output_tokens"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0L }?.let { reportedCompletionTokens = it }
@@ -2931,19 +3603,19 @@ class SolMeshClient(
                 when ((blk["type"] as? JsonPrimitive)?.contentOrNull) {
                     "text" -> {
                         val txt = (blk["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        if (txt.isNotEmpty()) {
-                            textBuf.append(txt)
-                            onToken?.invoke(txt)
-                        }
+                        if (txt.isNotEmpty()) emitFilteredAnthropicText(txt)
                     }
                     "thinking" -> {
                         val th = (blk["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                         if (th.isNotEmpty()) reasoningBuf.append(th)
+                        val sig = (blk["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        if (sig.isNotEmpty()) thinkingSignatureBuf.append(sig)
                     }
                     "tool_use" -> {
                         val name = (blk["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                         if (name.isNotBlank()) {
-                            tcIds[idx] = (blk["id"] as? JsonPrimitive)?.contentOrNull ?: "toolu_$idx"
+                            tcIds[idx] = (blk["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                ?: nextSyntheticToolCallId("sol", idx)
                             tcNames[idx] = name
                             val inputJson = (blk["input"] as? JsonObject)?.toString() ?: "{}"
                             tcArgs[idx] = StringBuilder(inputJson)
@@ -2951,6 +3623,7 @@ class SolMeshClient(
                     }
                 }
             }
+            flushFilteredAnthropicText()
         }
 
         fun processAnthropicSseLine(line: String) {
@@ -2987,13 +3660,19 @@ class SolMeshClient(
                 "content_block_start" -> {
                     val idx = (obj["index"] as? JsonPrimitive)?.intOrNull ?: tcNames.size
                     val blk = obj["content_block"] as? JsonObject ?: return
-                    if ((blk["type"] as? JsonPrimitive)?.contentOrNull == "tool_use") {
-                        if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                        onFirstPayload?.invoke()
-                        tcIds[idx] = (blk["id"] as? JsonPrimitive)?.contentOrNull ?: "toolu_$idx"
-                        tcNames[idx] = (blk["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val initialInput = (blk["input"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.toString().orEmpty()
-                        tcArgs[idx] = StringBuilder(initialInput)
+                    when ((blk["type"] as? JsonPrimitive)?.contentOrNull) {
+                        "tool_use" -> {
+                            markFirstPayload()
+                            tcIds[idx] = (blk["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                ?: nextSyntheticToolCallId("sol", idx)
+                            tcNames[idx] = (blk["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                            val initialInput = (blk["input"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.toString().orEmpty()
+                            tcArgs[idx] = StringBuilder(initialInput)
+                        }
+                        "thinking" -> {
+                            val sig = (blk["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                            if (sig.isNotEmpty()) thinkingSignatureBuf.append(sig)
+                        }
                     }
                 }
                 "content_block_delta" -> {
@@ -3002,26 +3681,23 @@ class SolMeshClient(
                     when ((delta["type"] as? JsonPrimitive)?.contentOrNull) {
                         "text_delta" -> {
                             val chunk = (delta["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                            if (chunk.isNotEmpty()) {
-                                if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                                onFirstPayload?.invoke()
-                                textBuf.append(chunk)
-                                onToken?.invoke(chunk)
-                            }
+                            if (chunk.isNotEmpty()) emitFilteredAnthropicText(chunk)
                         }
                         "thinking_delta" -> {
                             val chunk = (delta["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             if (chunk.isNotEmpty()) {
-                                if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                                onFirstPayload?.invoke()
+                                markFirstPayload()
                                 reasoningBuf.append(chunk)
                             }
+                        }
+                        "signature_delta" -> {
+                            val sig = (delta["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                            if (sig.isNotEmpty()) thinkingSignatureBuf.append(sig)
                         }
                         "input_json_delta" -> {
                             val frag = (delta["partial_json"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             if (frag.isNotEmpty()) {
-                                if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                                onFirstPayload?.invoke()
+                                markFirstPayload()
                                 tcArgs.getOrPut(idx) { StringBuilder() }.append(frag)
                             }
                         }
@@ -3033,6 +3709,7 @@ class SolMeshClient(
                     val delta = obj["delta"] as? JsonObject
                     val stopReason = (delta?.get("stop_reason") as? JsonPrimitive)?.contentOrNull.orEmpty()
                     if (stopReason.isNotBlank() && !stopReason.equals("null", ignoreCase = true)) {
+                        capturedFinishReason = stopReason
                         sawStop = true
                     }
                 }
@@ -3052,10 +3729,14 @@ class SolMeshClient(
             throw HttpFailure(400, "${cand.label} Anthropic 请求配置无效：${sanitizeErrorText(err.message.orEmpty(), listOf(cand.bearerToken))}")
         }
 
-        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(wireThinking.recommendedTimeoutMs)
+        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(
+            recommendedTimeoutMs = wireThinking.recommendedTimeoutMs,
+            effectiveLevel = wireThinking.effectiveLevel,
+            modelName = cand.model,
+        )
         return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
             if (!resp.isSuccessful) {
-                val errBody = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(cand.bearerToken))
+                val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
                     statusCode = resp.code,
                     message = "${cand.label} HTTP ${resp.code}: $errBody",
@@ -3073,10 +3754,10 @@ class SolMeshClient(
                     processAnthropicSseLine(line)
                     anthropicSseError?.let { throw it }
                     if (sawStop && (textBuf.isNotEmpty() || tcNames.isNotEmpty())) {
-                        // Drain remaining message_stop line naturally until EOF or break cleanly on message_stop
                         if (line.contains("message_stop")) break
                     }
                 }
+                flushFilteredAnthropicText()
                 val malformedTool = tcNames.keys.any { idx ->
                     val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
                     if (rawArgs.isEmpty()) return@any false
@@ -3091,8 +3772,7 @@ class SolMeshClient(
                 }
             } else {
                 val raw = resp.body?.string().orEmpty()
-                ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                onFirstPayload?.invoke()
+                markFirstPayload()
                 ingestNonStreamingAnthropic(raw)
                 if (textBuf.isEmpty() && tcNames.isEmpty() && reasoningBuf.isEmpty()) {
                     throw java.io.IOException("${cand.label} Anthropic response ended with empty payload")
@@ -3102,12 +3782,18 @@ class SolMeshClient(
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
                 if (name.isBlank()) null else ToolCall(
-                    id = tcIds[idx] ?: nextSyntheticToolCallId("toolu", idx),
+                    id = tcIds[idx] ?: nextSyntheticToolCallId("sol", idx),
                     name = name,
                     argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
                         tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
                     ),
                 )
+            }
+            // Cache signed thinking block keyed by toolCallId so Turn 2+ extended thinking works cleanly!
+            val capturedSig = thinkingSignatureBuf.toString()
+            val capturedThought = reasoningBuf.toString()
+            if (capturedSig.isNotBlank() && capturedThought.isNotEmpty() && toolCalls.isNotEmpty()) {
+                toolCalls.forEach { tc -> cacheAnthropicThinkingSignature(tc.id, capturedThought, capturedSig) }
             }
             StreamCompletion(
                 text = textBuf.toString(),
@@ -3119,9 +3805,507 @@ class SolMeshClient(
                 cacheHit = false,
                 ttftMs = if (ttftMs < 0) totalMs else ttftMs,
                 totalMs = totalMs,
-                reasoningContent = reasoningBuf.toString().takeIf { it.isNotEmpty() },
+                reasoningContent = capturedThought.takeIf { it.isNotEmpty() },
                 promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
                 completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
+                finishReason = capturedFinishReason,
+            )
+        }
+    }
+
+    /**
+     * Recursively sanitizes OpenAI JSON Schema objects for Google Gemini's OpenAPI 3.0 `functionDeclarations`
+     * (removes unsupported `$schema`, `$id`, `additionalProperties`, `title`, and `default` keys).
+     */
+    private fun sanitizeSchemaForGemini(el: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
+        when (el) {
+            is JsonObject -> buildJsonObject {
+                for ((k, v) in el) {
+                    if (k in setOf("additionalProperties", "\$schema", "\$id", "title", "default")) continue
+                    put(k, sanitizeSchemaForGemini(v))
+                }
+            }
+            is JsonArray -> buildJsonArray {
+                for (item in el) add(sanitizeSchemaForGemini(item))
+            }
+            else -> el
+        }
+
+    /**
+     * Builds a native Google Gemini `generateContent` / `streamGenerateContent` request body
+     * (`systemInstruction`, `contents`, `inlineData`, `functionCall` + `thoughtSignature`,
+     * `functionResponse`, `tools.functionDeclarations`, and `generationConfig.thinkingConfig`).
+     */
+    internal fun buildGeminiRequestJson(
+        model: String,
+        messages: List<ChatMessage>,
+        toolsJson: JsonArray?,
+        allowImages: Boolean,
+        maxTokens: Int? = null,
+        thinkingLevel: String = "low",
+        allowThinkingConfig: Boolean = true,
+    ): String {
+        val redactPii = privacyFirewallEnabledProvider()
+        val systemParts = mutableListOf<String>()
+        val toolCallNameById = HashMap<String, String>()
+        val turns = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+
+        fun appendPart(role: String, part: JsonObject) {
+            val last = turns.lastOrNull()
+            if (last != null && last.first == role) {
+                last.second += part
+            } else {
+                turns += role to mutableListOf(part)
+            }
+        }
+
+        for (raw in messages) {
+            val safeContent = if (redactPii && raw.role != "system") {
+                ai.sol.next.core.privacy.SolPrivacyRedactor.redact(raw.content)
+            } else {
+                raw.content
+            }
+            when (raw.role.lowercase()) {
+                "system", "developer" -> if (safeContent.isNotBlank()) systemParts += safeContent.trim()
+                "assistant", "model" -> {
+                    if (safeContent.isNotBlank()) {
+                        appendPart("model", buildJsonObject { put("text", safeContent) })
+                    }
+                    for (tc in raw.toolCalls) {
+                        if (tc.id.isNotBlank() && tc.name.isNotBlank()) {
+                            toolCallNameById[tc.id] = tc.name
+                        }
+                        val argsObj = runCatching {
+                            json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }) as? JsonObject
+                        }.getOrNull() ?: buildJsonObject {}
+                        val extra = tc.extraContent ?: toolCallExtraContentCache[tc.id]
+                        val thoughtSig = (extra?.get("thoughtSignature") as? JsonPrimitive)?.contentOrNull
+                            ?: (extra?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
+                            ?: ((extra?.get("google") as? JsonObject)?.get("thought_signature") as? JsonPrimitive)?.contentOrNull
+                        appendPart(
+                            "model",
+                            buildJsonObject {
+                                put(
+                                    "functionCall",
+                                    buildJsonObject {
+                                        put("name", tc.name)
+                                        put("args", argsObj)
+                                    },
+                                )
+                                if (!thoughtSig.isNullOrBlank()) {
+                                    put("thoughtSignature", thoughtSig)
+                                }
+                            },
+                        )
+                    }
+                    if (safeContent.isBlank() && raw.toolCalls.isEmpty()) {
+                        appendPart("model", buildJsonObject { put("text", " ") })
+                    }
+                }
+                "tool" -> {
+                    val fnName = toolCallNameById[raw.toolCallId.orEmpty()] ?: "tool_result"
+                    val parsedResp = runCatching { json.parseToJsonElement(safeContent) as? JsonObject }.getOrNull()
+                        ?: buildJsonObject { put("result", safeContent.ifBlank { "ok" }) }
+                    appendPart(
+                        "user",
+                        buildJsonObject {
+                            put(
+                                "functionResponse",
+                                buildJsonObject {
+                                    put("name", fnName)
+                                    put("response", parsedResp)
+                                },
+                            )
+                        },
+                    )
+                }
+                else -> {
+                    val textBody = safeContent.ifBlank {
+                        if (allowImages && !raw.imageBase64Png.isNullOrBlank()) {
+                            "查看当前屏幕截图并继续下一步。"
+                        } else {
+                            "（当前模型不支持图像输入，已省略截图，请依据上方屏幕文本/元素树判断。）"
+                        }
+                    }
+                    appendPart("user", buildJsonObject { put("text", textBody) })
+                    if (allowImages && !raw.imageBase64Png.isNullOrBlank()) {
+                        appendPart(
+                            "user",
+                            buildJsonObject {
+                                put(
+                                    "inlineData",
+                                    buildJsonObject {
+                                        put("mimeType", raw.imageMime.ifBlank { "image/jpeg" })
+                                        put("data", raw.imageBase64Png)
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (turns.isEmpty() || turns.first().first != "user") {
+            turns.add(0, "user" to mutableListOf(buildJsonObject { put("text", "继续") }))
+        }
+
+        val fnDecls = buildJsonArray {
+            toolsJson?.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val fn = (obj["function"] as? JsonObject) ?: obj
+                val name = (fn["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (name.isEmpty()) return@forEach
+                val desc = (fn["description"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val rawParams = (fn["parameters"] as? JsonObject) ?: (fn["input_schema"] as? JsonObject)
+                add(
+                    buildJsonObject {
+                        put("name", name)
+                        if (desc.isNotBlank()) put("description", desc)
+                        if (rawParams != null) {
+                            put("parameters", sanitizeSchemaForGemini(rawParams))
+                        }
+                    },
+                )
+            }
+        }
+
+        val bare = ai.sol.next.core.v2.SolAnyModelMasterEngine.normalizeBareModelId(model)
+        val isGemini25 = bare.startsWith("gemini-2.5")
+        val isGemini3 = bare.startsWith("gemini-3")
+        val isGemini25Pro = bare.startsWith("gemini-2.5-pro")
+
+        return buildJsonObject {
+            if (systemParts.isNotEmpty()) {
+                put(
+                    "systemInstruction",
+                    buildJsonObject {
+                        put("parts", buildJsonArray { add(buildJsonObject { put("text", systemParts.joinToString("\n\n")) }) })
+                    },
+                )
+            }
+            put(
+                "contents",
+                buildJsonArray {
+                    for ((role, parts) in turns) {
+                        add(
+                            buildJsonObject {
+                                put("role", role)
+                                put("parts", buildJsonArray { parts.forEach { add(it) } })
+                            },
+                        )
+                    }
+                },
+            )
+            if (fnDecls.isNotEmpty()) {
+                put("tools", buildJsonArray { add(buildJsonObject { put("functionDeclarations", fnDecls) }) })
+            }
+            val hasGenConfig = (maxTokens != null && maxTokens > 0) || (allowThinkingConfig && (isGemini25 || isGemini3))
+            if (hasGenConfig) {
+                put(
+                    "generationConfig",
+                    buildJsonObject {
+                        if (maxTokens != null && maxTokens > 0) {
+                            put("maxOutputTokens", maxTokens)
+                        }
+                        if (allowThinkingConfig && isGemini25) {
+                            val budget = when (thinkingLevel.lowercase()) {
+                                "none", "off", "0" -> if (isGemini25Pro) 1_024 else 0
+                                "low" -> 1_024
+                                "medium" -> 4_096
+                                "high" -> 8_192
+                                "max" -> 16_384
+                                else -> 1_024
+                            }
+                            put(
+                                "thinkingConfig",
+                                buildJsonObject {
+                                    put("thinkingBudget", budget)
+                                    if (budget > 0) put("includeThoughts", true)
+                                },
+                            )
+                        } else if (allowThinkingConfig && isGemini3) {
+                            val level = when (thinkingLevel.lowercase()) {
+                                "none", "off", "0" -> "minimal"
+                                "low" -> "low"
+                                "medium" -> "medium"
+                                "high", "max" -> "high"
+                                else -> "low"
+                            }
+                            put(
+                                "thinkingConfig",
+                                buildJsonObject {
+                                    put("thinkingLevel", level)
+                                    if (level != "minimal") put("includeThoughts", true)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }.toString()
+    }
+
+    /**
+     * Native Google Gemini API (`POST {base}/models/{model}:streamGenerateContent?alt=sse`) adapter.
+     * Supports `x-goog-api-key`, `systemInstruction`, `contents`, `functionDeclarations`,
+     * `functionCall`/`functionResponse`, `inlineData` images, `generationConfig.thinkingConfig`,
+     * and `thoughtSignature` preservation across Turn 2+ tool loops!
+     */
+    private suspend fun executeGeminiStreamCandidate(
+        cand: ChatRouteCandidate,
+        messages: List<ChatMessage>,
+        toolsJson: JsonArray?,
+        onRouteMeta: ((lane: String, model: String, routeUs: Long, hedged: Boolean, cacheHit: Boolean) -> Unit)?,
+        onToken: ((String) -> Unit)?,
+        onFirstPayload: (() -> Unit)?,
+        maxTokens: Int? = null,
+    ): StreamCompletion {
+        val caps = capsFor(cand.baseUrl, cand.model)
+        val wantStream = caps.supportsStreaming
+        val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+            baseUrl = cand.baseUrl,
+            model = cand.model,
+            userThinkingIntensity = cand.desiredThinkingIntensity,
+            protocol = "gemini",
+            turnIndex = messages.count { it.role == "assistant" },
+        )
+        val cappedMax = maxTokens?.takeIf { it > 0 }?.let { tok ->
+            if (caps.maxTokensCap > 0) tok.coerceAtMost(caps.maxTokensCap) else tok
+        }
+        val body = buildGeminiRequestJson(
+            model = cand.model,
+            messages = messages,
+            toolsJson = if (caps.supportsTools) toolsJson else null,
+            allowImages = caps.supportsVision,
+            maxTokens = cappedMax,
+            thinkingLevel = wireThinking.effectiveLevel,
+            allowThinkingConfig = caps.supportsVendorThinking && caps.supportsReasoningEffort,
+        )
+        val cleanModel = cand.model.trim().removePrefix("models/")
+        val cleanBase = cand.baseUrl.trimEnd('/')
+        val url = if (wantStream) {
+            "$cleanBase/models/$cleanModel:streamGenerateContent?alt=sse"
+        } else {
+            "$cleanBase/models/$cleanModel:generateContent"
+        }
+        val safeKey = sanitizeHeaderValue(cand.bearerToken)
+        val reqHeaders = buildMap {
+            put("User-Agent", USER_AGENT)
+            put("Accept", if (wantStream) "text/event-stream, application/json" else "application/json")
+            put("Content-Type", "application/json; charset=utf-8")
+            if (safeKey.isNotBlank()) put("x-goog-api-key", safeKey)
+        }
+
+        val t0 = System.nanoTime()
+        var ttftMs = -1L
+        val estimatedPromptTokens = SolTokenCostLedger.estimatePromptTokens(body.toByteArray(Charsets.UTF_8).size)
+        var reportedPromptTokens = 0L
+        var reportedCompletionTokens = 0L
+        val textBuf = StringBuilder()
+        val reasoningBuf = StringBuilder()
+        val thinkSplitter = SolUniversalModelAdapter.ThinkTagStreamSplitter()
+        val toolCallsOut = mutableListOf<ToolCall>()
+        var lastThoughtSignature: String? = null
+        var sawFinishReason = false
+        var capturedFinishReason: String? = null
+        var geminiSseError: HttpFailure? = null
+
+        fun markFirstPayload() {
+            if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            onFirstPayload?.invoke()
+        }
+
+        fun emitFilteredGeminiText(chunk: String) {
+            if (chunk.isEmpty()) return
+            markFirstPayload()
+            thinkSplitter.feed(
+                chunk = chunk,
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th -> reasoningBuf.append(th) },
+            )
+        }
+
+        fun flushFilteredGeminiText() {
+            thinkSplitter.flush(
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th -> reasoningBuf.append(th) },
+            )
+        }
+
+        fun ingestGeminiChunk(obj: JsonObject) {
+            val errObj = obj["error"] as? JsonObject
+            if (errObj != null) {
+                val errMsg = sanitizeErrorText(
+                    (errObj["message"] as? JsonPrimitive)?.contentOrNull ?: errObj.toString().take(1_500),
+                    listOf(cand.bearerToken),
+                )
+                val code = (errObj["code"] as? JsonPrimitive)?.intOrNull ?: 502
+                geminiSseError = HttpFailure(code, "${cand.label} Gemini SSE HTTP $code: $errMsg")
+                return
+            }
+            (obj["usageMetadata"] as? JsonObject)?.let { u ->
+                (u["promptTokenCount"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L }?.let { reportedPromptTokens = it }
+                val candTok = (u["candidatesTokenCount"] as? JsonPrimitive)?.longOrNull
+                val thoughtTok = (u["thoughtsTokenCount"] as? JsonPrimitive)?.longOrNull ?: 0L
+                if (candTok != null && candTok >= 0L) {
+                    reportedCompletionTokens = candTok + thoughtTok
+                }
+            }
+            val candidates = obj["candidates"] as? JsonArray ?: return
+            val firstCand = candidates.firstOrNull() as? JsonObject ?: return
+            val fr = (firstCand["finishReason"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (fr.isNotEmpty() && !fr.equals("null", ignoreCase = true)) {
+                capturedFinishReason = fr
+                sawFinishReason = true
+            }
+            val content = firstCand["content"] as? JsonObject ?: return
+            val parts = content["parts"] as? JsonArray ?: return
+            for (el in parts) {
+                val part = el as? JsonObject ?: continue
+                val isThought = (part["thought"] as? JsonPrimitive)?.booleanOrNull == true
+                val sig = (part["thoughtSignature"] as? JsonPrimitive)?.contentOrNull
+                    ?: (part["thought_signature"] as? JsonPrimitive)?.contentOrNull
+                if (!sig.isNullOrBlank()) {
+                    lastThoughtSignature = sig
+                }
+                val textPart = (part["text"] as? JsonPrimitive)?.contentOrNull
+                if (!textPart.isNullOrEmpty()) {
+                    if (isThought) {
+                        markFirstPayload()
+                        reasoningBuf.append(textPart)
+                    } else {
+                        emitFilteredGeminiText(textPart)
+                    }
+                }
+                val fnCall = part["functionCall"] as? JsonObject
+                if (fnCall != null) {
+                    markFirstPayload()
+                    val fnName = (fnCall["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (fnName.isNotBlank()) {
+                        val fnId = (fnCall["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: nextSyntheticToolCallId("sol", toolCallsOut.size)
+                        val argsStr = when (val a = fnCall["args"]) {
+                            is JsonObject -> a.toString()
+                            is JsonPrimitive -> SolUniversalModelAdapter.repairToolArgsJson(a.contentOrNull.orEmpty())
+                            else -> "{}"
+                        }
+                        val effectiveSig = sig ?: lastThoughtSignature
+                        val extraObj = if (!effectiveSig.isNullOrBlank()) {
+                            buildJsonObject {
+                                put("thoughtSignature", effectiveSig)
+                                put("google", buildJsonObject { put("thought_signature", effectiveSig) })
+                            }.also { cacheToolExtraContent(fnId, it) }
+                        } else {
+                            null
+                        }
+                        toolCallsOut += ToolCall(
+                            id = fnId,
+                            name = fnName,
+                            argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(argsStr),
+                            extraContent = extraObj,
+                        )
+                    }
+                }
+            }
+        }
+
+        fun processGeminiSseLine(line: String) {
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("data:")) return
+            val data = trimmed.removePrefix("data:").trim()
+            if (data.isEmpty() || data == "[DONE]") {
+                sawFinishReason = true
+                return
+            }
+            val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
+            ingestGeminiChunk(obj)
+        }
+
+        val req = runCatching {
+            val httpUrl = parseEndpointUrlOrThrow(url, listOf(cand.bearerToken))
+            val reqBuilder = Request.Builder()
+                .url(httpUrl)
+                .post(body.toRequestBody(JSON_MEDIA))
+            reqHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+            reqBuilder.build()
+        }.getOrElse { err ->
+            if (err is HttpFailure) throw err
+            throw HttpFailure(400, "${cand.label} Gemini 请求配置无效：${sanitizeErrorText(err.message.orEmpty(), listOf(cand.bearerToken))}")
+        }
+
+        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(
+            recommendedTimeoutMs = wireThinking.recommendedTimeoutMs,
+            effectiveLevel = wireThinking.effectiveLevel,
+            modelName = cand.model,
+        )
+        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
+                throw HttpFailure(
+                    statusCode = resp.code,
+                    message = "${cand.label} HTTP ${resp.code}: $errBody",
+                    retryAfterMs = parseRetryAfterMs(resp.header("Retry-After")),
+                )
+            }
+            _transportTelemetry.value = _transportTelemetry.value.copy(lastProtocol = resp.protocol.toString())
+            onRouteMeta?.invoke("gemini_native", cand.model, 0L, false, false)
+
+            val ct = resp.header("Content-Type").orEmpty().lowercase()
+            if ("text/event-stream" in ct) {
+                val reader = BufferedReader(InputStreamReader(resp.body!!.byteStream(), Charsets.UTF_8))
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    processGeminiSseLine(line)
+                    geminiSseError?.let { throw it }
+                }
+                flushFilteredGeminiText()
+                if (textBuf.isEmpty() && toolCallsOut.isEmpty() && reasoningBuf.isEmpty()) {
+                    throw java.io.IOException("${cand.label} Gemini SSE stream ended with empty payload")
+                }
+            } else {
+                val raw = resp.body?.string().orEmpty()
+                markFirstPayload()
+                if (raw.trimStart().startsWith("data:")) {
+                    raw.lineSequence().forEach {
+                        processGeminiSseLine(it)
+                        geminiSseError?.let { err -> throw err }
+                    }
+                } else {
+                    val parsed = runCatching { json.parseToJsonElement(raw) }.getOrNull()
+                    when (parsed) {
+                        is JsonObject -> ingestGeminiChunk(parsed)
+                        is JsonArray -> parsed.forEach { item -> (item as? JsonObject)?.let(::ingestGeminiChunk) }
+                        else -> Unit
+                    }
+                    geminiSseError?.let { throw it }
+                }
+                flushFilteredGeminiText()
+                if (textBuf.isEmpty() && toolCallsOut.isEmpty() && reasoningBuf.isEmpty()) {
+                    throw java.io.IOException("${cand.label} Gemini response ended with empty payload")
+                }
+            }
+
+            val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            StreamCompletion(
+                text = textBuf.toString(),
+                toolCalls = toolCallsOut,
+                lane = "gemini_native",
+                routedModel = cand.model,
+                routeUs = 0L,
+                hedged = false,
+                cacheHit = false,
+                ttftMs = if (ttftMs < 0) totalMs else ttftMs,
+                totalMs = totalMs,
+                reasoningContent = reasoningBuf.toString().takeIf { it.isNotEmpty() },
+                promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
+                completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + toolCallsOut.sumOf { it.argumentsJson.length }) / 3L).coerceAtLeast(1L),
+                finishReason = capturedFinishReason,
             )
         }
     }
@@ -3158,7 +4342,7 @@ class SolMeshClient(
                 if (role == "system" || role == "developer") continue
                 when (role) {
                     "tool" -> {
-                        val callId = m.toolCallId.orEmpty().ifBlank { "call_0" }
+                        val callId = m.toolCallId.orEmpty().ifBlank { "sol000000" }
                         add(
                             buildJsonObject {
                                 put("type", "function_call_output")
@@ -3223,7 +4407,7 @@ class SolMeshClient(
             }
         }
 
-        val responsesTools = if (toolsJson != null && toolsJson.isNotEmpty()) {
+        val responsesTools = if (caps.supportsTools && toolsJson != null && toolsJson.isNotEmpty()) {
             buildJsonArray {
                 for (el in toolsJson) {
                     val obj = el as? JsonObject ?: continue
@@ -3249,11 +4433,14 @@ class SolMeshClient(
             protocol = "openai_responses",
             turnIndex = messages.count { it.role == "assistant" },
         )
+        val cappedOutTok = maxTokens?.takeIf { it > 0 }?.let { tok ->
+            if (caps.maxTokensCap > 0) tok.coerceAtMost(caps.maxTokensCap) else tok
+        }
         val body = buildJsonObject {
             put("model", cand.model)
             put("stream", wantStream)
-            if (maxTokens != null && maxTokens > 0) {
-                put("max_output_tokens", maxTokens)
+            if (cappedOutTok != null && cappedOutTok > 0) {
+                put("max_output_tokens", cappedOutTok)
             }
             if (caps.supportsReasoningEffort && !wireThinking.responsesReasoningEffort.isNullOrBlank()) {
                 put("reasoning", buildJsonObject { put("effort", wireThinking.responsesReasoningEffort) })
@@ -3282,13 +4469,49 @@ class SolMeshClient(
         var reportedPromptTokens = 0L
         var reportedCompletionTokens = 0L
         val textBuf = StringBuilder()
+        val reasoningBuf = StringBuilder()
+        val thinkSplitter = SolUniversalModelAdapter.ThinkTagStreamSplitter()
         val tcIds = linkedMapOf<Int, String>()
         val tcNames = linkedMapOf<Int, String>()
         val tcArgs = linkedMapOf<Int, StringBuilder>()
         var sawCompleted = false
+        var capturedFinishReason: String? = null
         var responsesSseError: HttpFailure? = null
 
+        fun markFirstPayload() {
+            if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            onFirstPayload?.invoke()
+        }
+
+        fun emitFilteredResponsesText(chunk: String) {
+            if (chunk.isEmpty()) return
+            markFirstPayload()
+            thinkSplitter.feed(
+                chunk = chunk,
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th -> reasoningBuf.append(th) },
+            )
+        }
+
+        fun flushFilteredResponsesText() {
+            thinkSplitter.flush(
+                onVisible = { vis ->
+                    textBuf.append(vis)
+                    onToken?.invoke(vis)
+                },
+                onThinking = { th -> reasoningBuf.append(th) },
+            )
+        }
+
         fun ingestResponsesObject(obj: JsonObject) {
+            val statusStr = ((obj["incomplete_details"] as? JsonObject)?.get("reason") as? JsonPrimitive)?.contentOrNull
+                ?: (obj["status"] as? JsonPrimitive)?.contentOrNull
+            if (!statusStr.isNullOrBlank() && !statusStr.equals("null", ignoreCase = true)) {
+                capturedFinishReason = statusStr
+            }
             (obj["usage"] as? JsonObject)?.let { u ->
                 (u["input_tokens"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L }?.let { reportedPromptTokens = it }
                 (u["output_tokens"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0L }?.let { reportedCompletionTokens = it }
@@ -3296,8 +4519,8 @@ class SolMeshClient(
             if (textBuf.isEmpty()) {
                 val directText = (obj["output_text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 if (directText.isNotEmpty()) {
-                    textBuf.append(directText)
-                    onToken?.invoke(directText)
+                    emitFilteredResponsesText(directText)
+                    flushFilteredResponsesText()
                 }
             }
             val outputArr = obj["output"] as? JsonArray ?: return
@@ -3310,11 +4533,9 @@ class SolMeshClient(
                             for (p in parts) {
                                 val pObj = p as? JsonObject ?: continue
                                 val txt = (pObj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                if (txt.isNotEmpty()) {
-                                    textBuf.append(txt)
-                                    onToken?.invoke(txt)
-                                }
+                                if (txt.isNotEmpty()) emitFilteredResponsesText(txt)
                             }
+                            flushFilteredResponsesText()
                         }
                     }
                     "function_call" -> {
@@ -3322,9 +4543,9 @@ class SolMeshClient(
                         val fullArgs = (item["arguments"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                         if (name.isNotBlank()) {
                             if (!tcNames.containsKey(idx)) {
-                                tcIds[idx] = (item["call_id"] as? JsonPrimitive)?.contentOrNull
-                                    ?: (item["id"] as? JsonPrimitive)?.contentOrNull
-                                    ?: "call_$idx"
+                                tcIds[idx] = (item["call_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                    ?: (item["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                    ?: nextSyntheticToolCallId("sol", idx)
                                 tcNames[idx] = name
                                 tcArgs[idx] = StringBuilder(fullArgs.ifBlank { "{}" })
                             } else if (fullArgs.isNotBlank() && tcArgs[idx]?.toString()?.trim().isNullOrEmpty()) {
@@ -3347,27 +4568,22 @@ class SolMeshClient(
             val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
             when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
                 "response.reasoning_summary_text.delta", "response.reasoning.delta" -> {
-                    if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                    onFirstPayload?.invoke()
+                    markFirstPayload()
+                    val rDelta = (obj["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (rDelta.isNotEmpty()) reasoningBuf.append(rDelta)
                 }
                 "response.output_text.delta" -> {
                     val delta = (obj["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (delta.isNotEmpty()) {
-                        if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                        onFirstPayload?.invoke()
-                        textBuf.append(delta)
-                        onToken?.invoke(delta)
-                    }
+                    if (delta.isNotEmpty()) emitFilteredResponsesText(delta)
                 }
                 "response.output_item.added" -> {
                     val idx = (obj["output_index"] as? JsonPrimitive)?.intOrNull ?: tcNames.size
                     val item = obj["item"] as? JsonObject ?: return
                     if ((item["type"] as? JsonPrimitive)?.contentOrNull == "function_call") {
-                        if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                        onFirstPayload?.invoke()
-                        tcIds[idx] = (item["call_id"] as? JsonPrimitive)?.contentOrNull
-                            ?: (item["id"] as? JsonPrimitive)?.contentOrNull
-                            ?: "call_$idx"
+                        markFirstPayload()
+                        tcIds[idx] = (item["call_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: (item["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: nextSyntheticToolCallId("sol", idx)
                         tcNames[idx] = (item["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                         tcArgs[idx] = StringBuilder((item["arguments"] as? JsonPrimitive)?.contentOrNull.orEmpty())
                     }
@@ -3376,8 +4592,7 @@ class SolMeshClient(
                     val idx = (obj["output_index"] as? JsonPrimitive)?.intOrNull ?: 0
                     val frag = (obj["delta"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     if (frag.isNotEmpty()) {
-                        if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                        onFirstPayload?.invoke()
+                        markFirstPayload()
                         tcArgs.getOrPut(idx) { StringBuilder() }.append(frag)
                     }
                 }
@@ -3389,8 +4604,7 @@ class SolMeshClient(
                         tcNames[idx] = nameOpt
                     }
                     if (fullArgs.isNotEmpty()) {
-                        if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                        onFirstPayload?.invoke()
+                        markFirstPayload()
                         tcArgs[idx] = StringBuilder(fullArgs)
                     }
                 }
@@ -3405,14 +4619,14 @@ class SolMeshClient(
                         if (!callId.isNullOrBlank()) tcIds[idx] = callId
                         if (name.isNotBlank()) tcNames[idx] = name
                         if (fullArgs.isNotEmpty()) {
-                            if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                            onFirstPayload?.invoke()
+                            markFirstPayload()
                             tcArgs[idx] = StringBuilder(fullArgs)
                         }
                     }
                 }
-                "response.completed", "response.done" -> {
+                "response.completed", "response.done", "response.incomplete" -> {
                     sawCompleted = true
+                    flushFilteredResponsesText()
                     val respObj = obj["response"] as? JsonObject ?: obj
                     ingestResponsesObject(respObj)
                 }
@@ -3439,10 +4653,14 @@ class SolMeshClient(
             throw HttpFailure(400, "${cand.label} Responses 请求配置无效：${sanitizeErrorText(err.message.orEmpty(), listOf(cand.bearerToken))}")
         }
 
-        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(wireThinking.recommendedTimeoutMs)
+        val effectiveStreamReadMs = computeEffectiveStreamReadTimeoutMs(
+            recommendedTimeoutMs = wireThinking.recommendedTimeoutMs,
+            effectiveLevel = wireThinking.effectiveLevel,
+            modelName = cand.model,
+        )
         return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
             if (!resp.isSuccessful) {
-                val errBody = sanitizeErrorText(resp.body?.string()?.take(240).orEmpty(), listOf(cand.bearerToken))
+                val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
                     statusCode = resp.code,
                     message = "${cand.label} HTTP ${resp.code}: $errBody",
@@ -3463,6 +4681,7 @@ class SolMeshClient(
                     // (Sub2API / New API / Codex gateways) never stall until the 35s read timeout!
                     if (sawCompleted) break
                 }
+                flushFilteredResponsesText()
                 val malformedTool = tcNames.keys.any { idx ->
                     val rawArgs = tcArgs[idx]?.toString()?.trim().orEmpty()
                     if (rawArgs.isEmpty()) return@any false
@@ -3472,15 +4691,15 @@ class SolMeshClient(
                 if (!sawCompleted || malformedTool) {
                     throw java.io.IOException("${cand.label} Responses SSE stream truncated before response.completed")
                 }
-                if (textBuf.isEmpty() && tcNames.isEmpty()) {
+                if (textBuf.isEmpty() && tcNames.isEmpty() && reasoningBuf.isEmpty()) {
                     throw java.io.IOException("${cand.label} Responses SSE stream ended empty")
                 }
             } else {
                 val raw = resp.body?.string().orEmpty()
-                ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                onFirstPayload?.invoke()
+                markFirstPayload()
                 runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()?.let(::ingestResponsesObject)
-                if (textBuf.isEmpty() && tcNames.isEmpty()) {
+                flushFilteredResponsesText()
+                if (textBuf.isEmpty() && tcNames.isEmpty() && reasoningBuf.isEmpty()) {
                     throw java.io.IOException("${cand.label} Responses payload ended empty")
                 }
             }
@@ -3488,7 +4707,7 @@ class SolMeshClient(
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             val toolCalls = tcNames.entries.sortedBy { it.key }.mapNotNull { (idx, name) ->
                 if (name.isBlank()) null else ToolCall(
-                    id = tcIds[idx] ?: nextSyntheticToolCallId("call", idx),
+                    id = tcIds[idx] ?: nextSyntheticToolCallId("sol", idx),
                     name = name,
                     argumentsJson = SolUniversalModelAdapter.repairToolArgsJson(
                         tcArgs[idx]?.toString()?.ifBlank { "{}" } ?: "{}",
@@ -3505,9 +4724,10 @@ class SolMeshClient(
                 cacheHit = false,
                 ttftMs = if (ttftMs < 0) totalMs else ttftMs,
                 totalMs = totalMs,
-                reasoningContent = null,
+                reasoningContent = reasoningBuf.toString().takeIf { it.isNotEmpty() },
                 promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
                 completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
+                finishReason = capturedFinishReason,
             )
         }
     }

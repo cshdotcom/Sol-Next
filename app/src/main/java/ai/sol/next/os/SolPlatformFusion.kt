@@ -44,9 +44,348 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
+ * **Sol Flagship SoC Hardware Adaptation & Acceleration Profile (`SolSocProfileEngine`)**
+ *
+ * Deep hardware-topology & thermal-envelope tuning across all 4 flagship Android mobile SoC families:
+ *  - **Qualcomm Snapdragon** (8 Elite / 8 Gen 5 / 8 Gen 4 / 8 Gen 3 / 8 Gen 2 / 8s / 7+):
+ *    Oryon 2+6 All-Big-Core & Kryo clusters, Adreno 830/750 GPU, Hexagon NPU, Armv9 XNNPACK/KleidiAI FP16.
+ *  - **MediaTek Dimensity (联发科 / 天玑)** (9500 / 9400+ / 9400 / 9300+ / 9300 / 8400 / 8300 / 8200):
+ *    All-Big-Core (全大核 Cortex-X930/X925/X4 + A725/A720), Immortalis-G925 GPU, MediaTek APU NPU.
+ *  - **Samsung Exynos (三星猎户座)** (2600 / 2500 / 2400 / 1580 / 1480 / 2200):
+ *    Deca-Core (10核) & Big.LITTLE prime-cluster isolation, AMD Xclipse RDNA GPU, Exynos NPU.
+ *  - **Generic / Tensor / Kirin** safe balanced baseline.
+ */
+object SolSocProfileEngine {
+    enum class Vendor(val labelZh: String) {
+        QUALCOMM_SNAPDRAGON("高通骁龙"),
+        MEDIATEK_DIMENSITY("联发科天玑"),
+        SAMSUNG_EXYNOS("三星猎户座"),
+        GENERIC("通用ARM64"),
+    }
+
+    enum class Tier(val labelZh: String) {
+        ULTRA_FLAGSHIP("旗舰全大核"),
+        FLAGSHIP("旗舰"),
+        PERFORMANCE("次旗舰"),
+        BALANCED("均衡"),
+    }
+
+    data class SocProfile(
+        val vendor: Vendor,
+        val tier: Tier,
+        val displayName: String,
+        val isAllBigCore: Boolean,
+        val isDecaCore: Boolean,
+        val turboThreads: Int,
+        val visionThreads: Int,
+        val swarmThreads: Int,
+        val onnxIntraThreads: Int,
+        val preferXnnpack: Boolean,
+        val allowNnapiBelowApi35: Boolean,
+        val preferGpuLoadUpHint: Boolean,
+        val adpfBurstMarginNs: Long,
+        val fallbackModerateThermal: Float,
+        val fallbackSevereThermal: Float,
+    )
+
+    /** Pure JVM-testable SoC classifier supporting Snapdragon, Dimensity/MediaTek, and Exynos families. */
+    fun classify(
+        socManufacturer: String,
+        socModel: String,
+        hardware: String,
+        board: String,
+        cpuCores: Int,
+    ): SocProfile {
+        val mfr = socManufacturer.trim().lowercase()
+        val model = socModel.trim().lowercase()
+        val hw = hardware.trim().lowercase()
+        val brd = board.trim().lowercase()
+        val combined = "$mfr $model $hw $brd"
+        val cores = cpuCores.coerceAtLeast(2)
+
+        // 1. Qualcomm Snapdragon (高通骁龙)
+        val isQualcomm = mfr.contains("qti") || mfr.contains("qualcomm") ||
+            Regex("""\b(?:sm\d{4}|sdm\d{3,4}|qcom|lahaina|taro|kalama|pineapple|sun|canoe|pakala|crow|cliffs)\b""").containsMatchIn(combined)
+        if (isQualcomm) {
+            val isElite = Regex("""\b(?:sm8750|sm8850|sm8950|sun|canoe|pakala|8\s*elite|8\s*gen\s*[45])\b""").containsMatchIn(combined)
+            val isFlagship8 = isElite || Regex("""\b(?:sm8650|sm8550|sm8475|sm8450|pineapple|kalama|taro|8\s*gen\s*[23])\b""").containsMatchIn(combined)
+            val isSubFlagship = Regex("""\b(?:sm8635|sm8735|sm7675|sm7550|cliffs|crow|8s\s*gen|7\+\s*gen)\b""").containsMatchIn(combined)
+            return when {
+                isElite -> SocProfile(
+                    vendor = Vendor.QUALCOMM_SNAPDRAGON,
+                    tier = Tier.ULTRA_FLAGSHIP,
+                    displayName = "高通骁龙 8 Elite",
+                    isAllBigCore = true,
+                    isDecaCore = false,
+                    turboThreads = cores.coerceIn(5, 6),
+                    visionThreads = 4,
+                    swarmThreads = 4,
+                    onnxIntraThreads = 4,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = true,
+                    adpfBurstMarginNs = 2_200_000L,
+                    fallbackModerateThermal = 0.80f,
+                    fallbackSevereThermal = 0.90f,
+                )
+                isFlagship8 -> SocProfile(
+                    vendor = Vendor.QUALCOMM_SNAPDRAGON,
+                    tier = Tier.FLAGSHIP,
+                    displayName = "高通骁龙 8 系旗舰",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(4, 6),
+                    visionThreads = 4,
+                    swarmThreads = 4,
+                    onnxIntraThreads = 4,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = true,
+                    adpfBurstMarginNs = 2_400_000L,
+                    fallbackModerateThermal = 0.78f,
+                    fallbackSevereThermal = 0.88f,
+                )
+                isSubFlagship -> SocProfile(
+                    vendor = Vendor.QUALCOMM_SNAPDRAGON,
+                    tier = Tier.PERFORMANCE,
+                    displayName = "高通骁龙次旗舰",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(4, 5),
+                    visionThreads = 3,
+                    swarmThreads = 3,
+                    onnxIntraThreads = 4,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = true,
+                    adpfBurstMarginNs = 2_300_000L,
+                    fallbackModerateThermal = 0.77f,
+                    fallbackSevereThermal = 0.87f,
+                )
+                else -> SocProfile(
+                    vendor = Vendor.QUALCOMM_SNAPDRAGON,
+                    tier = Tier.BALANCED,
+                    displayName = "高通骁龙",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(3, 5),
+                    visionThreads = 3,
+                    swarmThreads = 3,
+                    onnxIntraThreads = 3,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = false,
+                    adpfBurstMarginNs = 2_000_000L,
+                    fallbackModerateThermal = 0.76f,
+                    fallbackSevereThermal = 0.86f,
+                )
+            }
+        }
+
+        // 2. MediaTek Dimensity / Helio (联发科 / 天玑)
+        val isMediaTek = mfr.contains("mediatek") || mfr.contains("mtk") ||
+            Regex("""\b(?:mt6\d{3}[a-z]?|dimensity|天玑|helio)\b""").containsMatchIn(combined)
+        if (isMediaTek) {
+            val isAllBigDimensity = Regex("""\b(?:mt6993|mt6991|mt6989|mt6899|dimensity\s*(?:9500|9400|9300|8400))\b""").containsMatchIn(combined)
+            val isFlagshipDimensity = isAllBigDimensity || Regex("""\b(?:mt6985|mt6983|mt6897|dimensity\s*(?:9200|9000|8300|8350))\b""").containsMatchIn(combined)
+            val isPerfDimensity = Regex("""\b(?:mt6896|mt6895|mt6893|mt6886|dimensity\s*(?:8200|8100|8050|7300|7200))\b""").containsMatchIn(combined)
+            return when {
+                isAllBigDimensity -> SocProfile(
+                    vendor = Vendor.MEDIATEK_DIMENSITY,
+                    tier = Tier.ULTRA_FLAGSHIP,
+                    displayName = "天玑全大核旗舰",
+                    isAllBigCore = true,
+                    isDecaCore = false,
+                    turboThreads = cores.coerceIn(6, 7),
+                    visionThreads = 5,
+                    swarmThreads = 4,
+                    onnxIntraThreads = 4,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = true,
+                    adpfBurstMarginNs = 1_800_000L,
+                    fallbackModerateThermal = 0.76f,
+                    fallbackSevereThermal = 0.87f,
+                )
+                isFlagshipDimensity -> SocProfile(
+                    vendor = Vendor.MEDIATEK_DIMENSITY,
+                    tier = Tier.FLAGSHIP,
+                    displayName = "联发科天玑旗舰",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(4, 6),
+                    visionThreads = 4,
+                    swarmThreads = 4,
+                    onnxIntraThreads = 4,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = true,
+                    adpfBurstMarginNs = 2_000_000L,
+                    fallbackModerateThermal = 0.76f,
+                    fallbackSevereThermal = 0.86f,
+                )
+                isPerfDimensity -> SocProfile(
+                    vendor = Vendor.MEDIATEK_DIMENSITY,
+                    tier = Tier.PERFORMANCE,
+                    displayName = "联发科天玑性能芯",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(4, 5),
+                    visionThreads = 3,
+                    swarmThreads = 3,
+                    onnxIntraThreads = 3,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = false,
+                    adpfBurstMarginNs = 2_000_000L,
+                    fallbackModerateThermal = 0.75f,
+                    fallbackSevereThermal = 0.85f,
+                )
+                else -> SocProfile(
+                    vendor = Vendor.MEDIATEK_DIMENSITY,
+                    tier = Tier.BALANCED,
+                    displayName = "联发科处理器",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(3, 4),
+                    visionThreads = 3,
+                    swarmThreads = 3,
+                    onnxIntraThreads = 3,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = false,
+                    preferGpuLoadUpHint = false,
+                    adpfBurstMarginNs = 1_800_000L,
+                    fallbackModerateThermal = 0.74f,
+                    fallbackSevereThermal = 0.85f,
+                )
+            }
+        }
+
+        // 3. Samsung Exynos (三星猎户座)
+        val isExynos = mfr.contains("samsung") || mfr.contains("exynos") || mfr.contains("s.lsi") ||
+            Regex("""\b(?:s5e\d{4}|exynos\s*\d{3,4}|erd\d{4}|universal\d{4})\b""").containsMatchIn(combined)
+        if (isExynos) {
+            val isDecaFlagship = cores >= 10 || Regex("""\b(?:s5e9965|s5e9955|s5e9945|erd9965|erd9955|erd9945|exynos\s*(?:2600|2500|2400))\b""").containsMatchIn(combined)
+            val isFlagshipExynos = isDecaFlagship || Regex("""\b(?:s5e9925|exynos\s*(?:2200|2100|1580))\b""").containsMatchIn(combined)
+            return when {
+                isDecaFlagship -> SocProfile(
+                    vendor = Vendor.SAMSUNG_EXYNOS,
+                    tier = Tier.ULTRA_FLAGSHIP,
+                    displayName = "三星猎户座旗舰",
+                    isAllBigCore = false,
+                    isDecaCore = true,
+                    // Isolate latency-critical work strictly onto Prime + High-Perf A720/A725 clusters (never spill onto A520 little cores!)
+                    turboThreads = 6,
+                    visionThreads = 4,
+                    swarmThreads = 4,
+                    onnxIntraThreads = 4,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = true,
+                    adpfBurstMarginNs = 2_000_000L,
+                    fallbackModerateThermal = 0.75f,
+                    fallbackSevereThermal = 0.86f,
+                )
+                isFlagshipExynos -> SocProfile(
+                    vendor = Vendor.SAMSUNG_EXYNOS,
+                    tier = Tier.FLAGSHIP,
+                    displayName = "三星猎户座 Exynos",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(4, 5),
+                    visionThreads = 3,
+                    swarmThreads = 3,
+                    onnxIntraThreads = 4,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = true,
+                    preferGpuLoadUpHint = true,
+                    adpfBurstMarginNs = 2_000_000L,
+                    fallbackModerateThermal = 0.74f,
+                    fallbackSevereThermal = 0.85f,
+                )
+                else -> SocProfile(
+                    vendor = Vendor.SAMSUNG_EXYNOS,
+                    tier = Tier.BALANCED,
+                    displayName = "三星猎户座",
+                    isAllBigCore = false,
+                    isDecaCore = false,
+                    turboThreads = (cores - 2).coerceIn(3, 4),
+                    visionThreads = 3,
+                    swarmThreads = 3,
+                    onnxIntraThreads = 3,
+                    preferXnnpack = true,
+                    allowNnapiBelowApi35 = false,
+                    preferGpuLoadUpHint = false,
+                    adpfBurstMarginNs = 1_800_000L,
+                    fallbackModerateThermal = 0.74f,
+                    fallbackSevereThermal = 0.85f,
+                )
+            }
+        }
+
+        return SocProfile(
+            vendor = Vendor.GENERIC,
+            tier = if (cores >= 8) Tier.PERFORMANCE else Tier.BALANCED,
+            displayName = "ARM64 多核",
+            isAllBigCore = false,
+            isDecaCore = false,
+            turboThreads = (cores - 1).coerceIn(4, 6),
+            visionThreads = (cores / 2).coerceIn(3, 4),
+            swarmThreads = (cores / 2).coerceIn(3, 4),
+            onnxIntraThreads = cores.coerceIn(2, 4),
+            preferXnnpack = true,
+            allowNnapiBelowApi35 = true,
+            preferGpuLoadUpHint = false,
+            adpfBurstMarginNs = 2_200_000L,
+            fallbackModerateThermal = 0.78f,
+            fallbackSevereThermal = 0.88f,
+        )
+    }
+
+    val current: SocProfile by lazy {
+        val mfr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER.orEmpty() else ""
+        val model = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.orEmpty() else ""
+        classify(
+            socManufacturer = mfr,
+            socModel = model,
+            hardware = Build.HARDWARE.orEmpty(),
+            board = Build.BOARD.orEmpty(),
+            cpuCores = Runtime.getRuntime().availableProcessors(),
+        )
+    }
+
+    /**
+     * Configures an Android ONNX Runtime [ai.onnxruntime.OrtSession.SessionOptions] with SoC-optimal
+     * thread isolation, zero-spin idle power policy, XNNPACK (Armv9 KleidiAI FP16/NEON SIMD), and
+     * NNAPI hardware NPU delegation on API 30-34 (where Hexagon HTP / MediaTek APU / Exynos NPU shine).
+     */
+    fun configureOrtSessionOptions(opts: ai.onnxruntime.OrtSession.SessionOptions) {
+        val p = current
+        opts.setIntraOpNumThreads(p.onnxIntraThreads)
+        opts.setInterOpNumThreads(1)
+        opts.setOptimizationLevel(ai.onnxruntime.OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        opts.setMemoryPatternOptimization(true)
+        opts.setCPUArenaAllocator(true)
+        runCatching { opts.addConfigEntry("session.intra_op.allow_spinning", "0") }
+        runCatching { opts.addConfigEntry("session.inter_op.allow_spinning", "0") }
+        if (p.preferXnnpack) {
+            runCatching {
+                opts.addXnnpack(mapOf("intra_op_num_threads" to p.onnxIntraThreads.toString()))
+            }
+        }
+        // On Android 11-14 (API 30-34), NNAPI bridges to Hexagon HTP / MediaTek APU / Exynos NPU;
+        // on Android 15/16+ (API >= 35), NNAPI is deprecated and XNNPACK/KleidiAI is faster and safer.
+        if (p.allowNnapiBelowApi35 && Build.VERSION.SDK_INT in Build.VERSION_CODES.R until Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            runCatching { opts.addNnapi() }
+        }
+    }
+}
+
+/**
  * Official Android 12–17 ADPF (`PerformanceHintManager.Session` + `WorkDuration` + `CPU_LOAD_UP`
  * hint + dynamic display-Hz budget + Prime-Core `URGENT_DISPLAY` worker pool + predictive
- * `ThermalHeadroomForecast`) dedicated to accelerating Sol Next's REAL hot paths:
+ * `ThermalHeadroomForecast`) dedicated to accelerating Sol Next's REAL hot paths across
+ * Qualcomm Snapdragon, MediaTek Dimensity, and Samsung Exynos flagship SoCs:
  *  - Rust v3.30 zero-copy screenshot analysis, Set-of-Mark grid overlay & UI-tree pruning
  *  - 896p WebP encoding & on-demand ML Kit OCR / SolQrEngine vision fallback
  *  - Active Micro-DSL / SSE execution bursts (with zero idle battery overhead once task finishes)
@@ -154,9 +493,10 @@ object SolAdpfEngine {
      * NEVER starves A11y/Screen Capture or Network Streaming!
      */
     val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
-    val turboCoreCount: Int = (cpuCores - 1).coerceIn(4, 8)
-    val visionCoreCount: Int = (cpuCores / 2).coerceIn(3, 6)
-    val swarmCoreCount: Int = (cpuCores / 2).coerceIn(3, 6)
+    val socProfile: SolSocProfileEngine.SocProfile get() = SolSocProfileEngine.current
+    val turboCoreCount: Int = SolSocProfileEngine.current.turboThreads.coerceIn(3, 8)
+    val visionCoreCount: Int = SolSocProfileEngine.current.visionThreads.coerceIn(3, 6)
+    val swarmCoreCount: Int = SolSocProfileEngine.current.swarmThreads.coerceIn(3, 6)
 
     private fun createAdpfPool(threads: Int, prefix: String, urgent: Boolean = true): CoroutineDispatcher =
         Executors.newFixedThreadPool(threads) { runnable ->
@@ -361,17 +701,19 @@ object SolAdpfEngine {
      */
     @Suppress("UNCHECKED_CAST")
     internal fun readThermalHeadroomThresholds(pm: PowerManager?): Pair<Float, Float> {
+        val socMod = SolSocProfileEngine.current.fallbackModerateThermal
+        val socSev = SolSocProfileEngine.current.fallbackSevereThermal
         if (pm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            return 0.78f to 0.88f
+            return socMod to socSev
         }
         val map = runCatching { getThermalHeadroomThresholdsMethod?.invoke(pm) as? Map<Int, Float> }.getOrNull()
-            ?: return 0.78f to 0.88f
+            ?: return socMod to socSev
         val mod = map[PowerManager.THERMAL_STATUS_MODERATE]
             ?.takeIf { it.isFinite() && it in 0.5f..1.2f }
-            ?: 0.78f
+            ?: socMod
         val sev = map[PowerManager.THERMAL_STATUS_SEVERE]
             ?.takeIf { it.isFinite() && it in (mod + 0.05f)..1.5f }
-            ?: 0.88f
+            ?: socSev
         return mod to sev
     }
 
@@ -504,7 +846,10 @@ object SolAdpfEngine {
     private fun pulseLoadForActiveOwnersLocked(tier: ThermalTier, includeGpu: Boolean = false) {
         val session = activeHintSession ?: return
         burstCount.incrementAndGet()
-        val wantsGpu = includeGpu || activeOwners.values.any { it == BoostProfile.GAME_60HZ_REFLEX }
+        val soc = SolSocProfileEngine.current
+        val wantsGpu = includeGpu ||
+            activeOwners.values.any { it == BoostProfile.GAME_60HZ_REFLEX } ||
+            (soc.preferGpuLoadUpHint && tier == ThermalTier.COOL)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             val preferEff = tier == ThermalTier.WARM_EFFICIENCY
             runCatching { session.setPreferPowerEfficiency(preferEff) }
@@ -518,9 +863,9 @@ object SolAdpfEngine {
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && tier == ThermalTier.COOL) {
-            // Reporting a burst slightly above the real display frame budget nudges Android's EAS
-            // kernel scheduler to migrate registered TIDs onto the Prime/Big performance cluster immediately.
-            reportWorkDurationCompat(session, targetWorkDurationNs + 2_500_000L)
+            // Reporting a SoC-calibrated burst slightly above the real display frame budget nudges
+            // Snapdragon/Dimensity/Exynos EAS kernel schedulers onto the Prime/Big performance cluster immediately.
+            reportWorkDurationCompat(session, targetWorkDurationNs + soc.adpfBurstMarginNs)
         }
     }
 
@@ -558,10 +903,11 @@ object SolAdpfEngine {
         }
         val active = activeHintSession != null
         val bursts = burstCount.get()
+        val socName = SolSocProfileEngine.current.displayName
         val tag = if (supported) {
-            "ADPF 大核直驱 ${targetHz}Hz · 热余量 ${headroomPct}%"
+            "$socName · ADPF ${targetHz}Hz · 热余量 ${headroomPct}%"
         } else {
-            "${targetHz}Hz · 热余量 ${headroomPct}%"
+            "$socName · ${targetHz}Hz · 热余量 ${headroomPct}%"
         }
         return State(supported, targetHz, headroomPct, active, bursts, tag)
     }

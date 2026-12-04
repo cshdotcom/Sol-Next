@@ -27,6 +27,7 @@ class SolLearnedAppPlaybookStore(private val storageFile: File? = null) {
         val packageName: String,
         val appName: String = "",
         val tips: List<String> = emptyList(),
+        val pitfalls: List<String> = emptyList(),
         val successCount: Int = 0,
         val updatedAtMs: Long = 0L,
     )
@@ -68,6 +69,7 @@ class SolLearnedAppPlaybookStore(private val storageFile: File? = null) {
                 packageName = pkg,
                 appName = appName.trim().ifBlank { existing?.appName.orEmpty() },
                 tips = mergedTips,
+                pitfalls = existing?.pitfalls.orEmpty(),
                 successCount = (existing?.successCount ?: 0) + 1,
                 updatedAtMs = nowMs,
             )
@@ -80,15 +82,52 @@ class SolLearnedAppPlaybookStore(private val storageFile: File? = null) {
         }
     }
 
+    /** Persists a real failure/pitfall avoidance rule discovered via Reflexion so Sol NEVER repeats it across sessions. */
+    fun recordPitfall(
+        packageName: String,
+        pitfall: String,
+        appName: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val pkg = packageName.trim().lowercase()
+        val cleanPitfall = pitfall.trim().replace(Regex("""\s+"""), " ").take(96)
+        if (pkg.isEmpty() || cleanPitfall.length < 4) return
+        synchronized(lock) {
+            val existing = entries[pkg]
+            val mergedPitfalls = buildList {
+                add(cleanPitfall)
+                existing?.pitfalls?.forEach { old ->
+                    if (!old.equals(cleanPitfall, ignoreCase = true) && size < MAX_PITFALLS_PER_APP) {
+                        add(old)
+                    }
+                }
+            }
+            entries[pkg] = LearnedAppEntry(
+                packageName = pkg,
+                appName = appName.trim().ifBlank { existing?.appName.orEmpty() },
+                tips = existing?.tips.orEmpty(),
+                pitfalls = mergedPitfalls,
+                successCount = existing?.successCount ?: 0,
+                updatedAtMs = nowMs,
+            )
+            while (entries.size > MAX_APPS) {
+                val oldestKey = entries.values.minByOrNull { it.updatedAtMs }?.packageName ?: break
+                entries.remove(oldestKey)
+            }
+            persistToDiskLocked()
+        }
+    }
+
     fun formatLearnedTipsFor(packageName: String): String {
         val pkg = packageName.trim().lowercase()
         if (pkg.isEmpty()) return ""
         val entry = synchronized(lock) { entries[pkg] } ?: return ""
-        if (entry.tips.isEmpty()) return ""
+        if (entry.tips.isEmpty() && entry.pitfalls.isEmpty()) return ""
         val label = entry.appName.ifBlank { pkg }
         return buildString {
             append("[🧠 本机实战记忆 · $label（已成功 ${entry.successCount} 次）]\n")
-            entry.tips.take(4).forEach { append("- ").append(it).append('\n') }
+            entry.tips.take(4).forEach { append("- ✓ ").append(it).append('\n') }
+            entry.pitfalls.take(3).forEach { append("- ⚠ 避坑：").append(it).append('\n') }
         }.trim()
     }
 
@@ -122,7 +161,8 @@ class SolLearnedAppPlaybookStore(private val storageFile: File? = null) {
     }
 
     companion object {
-        private const val MAX_APPS = 120
-        private const val MAX_TIPS_PER_APP = 5
+        private const val MAX_APPS = 160
+        private const val MAX_TIPS_PER_APP = 6
+        private const val MAX_PITFALLS_PER_APP = 4
     }
 }

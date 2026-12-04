@@ -52,6 +52,7 @@ class SolUniversalPluginHost(
         val disabledBuiltinIds: Set<String> = emptySet(),
         val enabledBuiltinIds: Set<String> = emptySet(),
         val customPlugins: List<PluginRecord> = emptyList(),
+        val plazaManifests: List<ai.sol.next.core.plugins.SolPluginPlazaSpec.SolPluginManifest> = emptyList(),
     )
 
     private val lock = Any()
@@ -149,6 +150,83 @@ class SolUniversalPluginHost(
         )
         mutate { cur -> cur.copy(customPlugins = listOf(rec) + cur.customPlugins) }
         true to "✓ 插件「$cleanName」已安装并启用"
+    }
+
+    /**
+     * Installs an Open-Source Plugin Plaza manifest directly into Sol Next:
+     * - Persists the manifest locally in `plazaManifests`
+     * - Automatically registers & syncs its `mcpEndpointUrl` into `SolMcpA2aStore` if declared
+     * - Immediately activates its `systemPromptRule`, `slashCommands`, and `quickActions` inside the agent!
+     */
+    suspend fun installPlazaPlugin(
+        manifest: ai.sol.next.core.plugins.SolPluginPlazaSpec.SolPluginManifest,
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val err = ai.sol.next.core.plugins.SolPluginPlazaSpec.validateManifest(manifest)
+        if (err != null) return@withContext false to err
+        if (manifest.mcpEndpointUrl.isNotBlank()) {
+            runCatching {
+                mcpA2a.addAndSyncMcpServer(
+                    name = manifest.name,
+                    endpointUrl = manifest.mcpEndpointUrl,
+                    bearerToken = "",
+                )
+            }
+        }
+        val rec = PluginRecord(
+            id = manifest.id,
+            name = manifest.name,
+            description = manifest.tagline.ifBlank { manifest.description },
+            kind = manifest.kind.ifBlank { "skill_pack" },
+            version = manifest.version.ifBlank { "1.0.0" },
+            enabled = true,
+            removable = true,
+            sourceUrl = manifest.repoUrl.ifBlank { manifest.mcpEndpointUrl },
+            tools = manifest.slashCommands,
+        )
+        mutate { cur ->
+            val nextManifests = listOf(manifest) + cur.plazaManifests.filterNot { it.id == manifest.id }
+            val nextCustom = listOf(rec) + cur.customPlugins.filterNot { it.id == manifest.id }
+            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
+        }
+        runCatching { ai.sol.next.core.plugins.SolPluginPlazaSpec.recordInstall(manifest.id) }
+        true to "✓ 已安装并集成插件「${manifest.name}」"
+    }
+
+    fun uninstallPlazaPlugin(id: String): Boolean {
+        var removed = false
+        mutate { cur ->
+            val nextManifests = cur.plazaManifests.filterNot { it.id == id }
+            val nextCustom = cur.customPlugins.filterNot { it.id == id }
+            removed = nextManifests.size < cur.plazaManifests.size || nextCustom.size < cur.customPlugins.size
+            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
+        }
+        return removed
+    }
+
+    fun installedPlazaPlugins(): List<ai.sol.next.core.plugins.SolPluginPlazaSpec.SolPluginManifest> =
+        _persisted.value.plazaManifests
+
+    fun isPlazaPluginInstalled(id: String): Boolean =
+        _persisted.value.plazaManifests.any { it.id == id }
+
+    /**
+     * Formats all enabled open-source Plaza plugins into a compact prompt extension block so every
+     * installed plugin genuinely enhances Sol's chat & autonomous task agent immediately!
+     */
+    fun formatEnabledPlazaPluginsForAgent(): String {
+        val st = _persisted.value
+        if (st.plazaManifests.isEmpty()) return ""
+        val disabledIds = st.customPlugins.filterNot { it.enabled }.map { it.id }.toSet()
+        val active = st.plazaManifests.filterNot { it.id in disabledIds }
+        if (active.isEmpty()) return ""
+        return buildString {
+            appendLine("[已安装开源插件集成能力 (${active.size})]")
+            active.take(12).forEach { p ->
+                val cmds = if (p.slashCommands.isNotEmpty()) " 指令:${p.slashCommands.joinToString("/")}" else ""
+                val rule = p.systemPromptRule.trim().ifBlank { p.tagline }.take(220)
+                appendLine("- ${p.name} (${p.id})$cmds：$rule")
+            }
+        }.trim()
     }
 
     fun removePlugin(id: String): Boolean {

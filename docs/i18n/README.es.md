@@ -69,7 +69,7 @@ Las sesiones se quedan en tu teléfono, no pagas alquiler de un móvil remoto y 
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, en vivo</h3>
-      <p><sub>· Inicio Warm Sakura de Sol Next y el icono del zorro rosa<br/>· Flash Mini-App Studio que genera y ejecuta una app independiente<br/>· Hasta 4 pantallas virtuales 1080p simultáneas<br/>· Selector de 36 idiomas con búsqueda y espejo RTL<br/>· Conectores WeChat / Feishu / Telegram / WhatsApp<br/>· Entrada de UNICEF en Inicio y centro de cuota solidaria de ¥5.00</sub></p>
+      <p><sub>· Inicio Warm Sakura de Sol Next y el icono del zorro rosa<br/>· Flash Mini-App Studio que genera y ejecuta una app independiente<br/>· Hasta 4 pantallas virtuales 1080p simultáneas<br/>· Selector de 36 idiomas con búsqueda y espejo RTL<br/>· Conectores WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -106,7 +106,7 @@ Las sesiones se quedan en tu teléfono, no pagas alquiler de un móvil remoto y 
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Izquierda: entrada de UNICEF en Inicio · Centro: selector de 36 idiomas con espejo RTL · Derecha: cuota inicial de ¥5.00 y becas de cómputo gratuitas.</sub></p>
+<p align="center"><sub>Izquierda: entrada de UNICEF en Inicio · Centro: selector de 36 idiomas con espejo RTL</sub></p>
 
 <br/>
 
@@ -137,7 +137,6 @@ Sol Next está hecho para la gente común de todo el mundo, no para una región 
 - Temas Warm Sakura claro y oscuro, verificados para lectura prolongada, con el zorro rosa como marca del producto.
 - 36 idiomas en la app con cambio por búsqueda, espejo RTL automático y 32 prefijos telefónicos de país.
 - Entrada integrada de UNICEF para el cuidado infantil en Inicio, sin ningún rastreo.
-- Puedes elegir un saldo solidario de ¥5.00 con contabilidad independiente de tu clave API.
 - Las becas de cómputo se reservan a menores de 16 años en situación desfavorecida, docentes y estudiantes de todo el mundo. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

@@ -63,6 +63,7 @@ class SolOsAccessibilityService : AccessibilityService() {
     private val groundedSnapshotSeq = AtomicLong(0L)
     private val lastPairingScanUptimeMs = AtomicLong(0L)
     private val pairingScanInFlight = AtomicBoolean(false)
+    private val imeRefreshInFlight = AtomicBoolean(false)
     private val lastDefaultDisplayTypingUptimeMs = AtomicLong(0L)
     private val lastAnyDisplay0TypingUptimeMs = AtomicLong(0L)
     @Volatile private var installedImePackages: Set<String> = emptySet()
@@ -77,6 +78,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         val windowId: Int = -1,
         val structuralHash: String = "",
         val initialChecked: Boolean? = null,
+        val activity: String = "",
     )
 
     data class GroundedHandleClickAttempt(
@@ -119,23 +121,36 @@ class SolOsAccessibilityService : AccessibilityService() {
         val prev = lastImeRefreshUptimeMs.get()
         if (!force && (now - prev) < 30_000L) return
         if (!lastImeRefreshUptimeMs.compareAndSet(prev, now)) return
-        val found = HashSet<String>(16)
-        runCatching {
-            val imm = getSystemService(InputMethodManager::class.java)
-            imm?.inputMethodList?.forEach { info ->
-                info.packageName?.trim()?.takeIf { it.isNotEmpty() }?.let { found += it.lowercase() }
-            }
-            imm?.enabledInputMethodList?.forEach { info ->
-                info.packageName?.trim()?.takeIf { it.isNotEmpty() }?.let { found += it.lowercase() }
+        if (!imeRefreshInFlight.compareAndSet(false, true)) return
+        val doRefresh: () -> Unit = {
+            try {
+                val found = HashSet<String>(16)
+                runCatching {
+                    val imm = getSystemService(InputMethodManager::class.java)
+                    imm?.inputMethodList?.forEach { info ->
+                        info.packageName?.trim()?.takeIf { it.isNotEmpty() }?.let { found += it.lowercase() }
+                    }
+                    imm?.enabledInputMethodList?.forEach { info ->
+                        info.packageName?.trim()?.takeIf { it.isNotEmpty() }?.let { found += it.lowercase() }
+                    }
+                }
+                runCatching {
+                    val def = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
+                    val defPkg = def.substringBefore('/').trim()
+                    if (defPkg.isNotEmpty()) found += defPkg.lowercase()
+                }
+                if (found.isNotEmpty()) {
+                    installedImePackages = found
+                }
+            } finally {
+                imeRefreshInFlight.set(false)
             }
         }
-        runCatching {
-            val def = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
-            val defPkg = def.substringBefore('/').trim()
-            if (defPkg.isNotEmpty()) found += defPkg.lowercase()
-        }
-        if (found.isNotEmpty()) {
-            installedImePackages = found
+        val appScope = (application as? SolNextApp)?.appScope
+        if (appScope != null) {
+            appScope.launch(Dispatchers.IO) { doRefresh() }
+        } else {
+            doRefresh()
         }
     }
 
@@ -222,7 +237,15 @@ class SolOsAccessibilityService : AccessibilityService() {
         val isSystemUi = pkg == "com.android.systemui"
         if (pkg != null && !isSystemUi && !isOwnBgOverlayEvent) {
             if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                val prevPkg = foregroundPkgByDisplay[eventDispId]
                 foregroundPkgByDisplay[eventDispId] = pkg
+                if (prevPkg != null && prevPkg != pkg) {
+                    foregroundActivityByDisplay.remove(eventDispId)
+                    foregroundWindowClassByDisplay.remove(eventDispId)
+                    if (eventDispId == Display.DEFAULT_DISPLAY) {
+                        _foregroundActivity.value = ""
+                    }
+                }
                 if (eventDispId == Display.DEFAULT_DISPLAY) {
                     _foregroundPkg.value = pkg
                 }
@@ -235,10 +258,13 @@ class SolOsAccessibilityService : AccessibilityService() {
             pkg != null && !isSystemUi && !isOwnBgOverlayEvent
         ) {
             val cls = event.className?.toString()?.trim().orEmpty()
-            if (cls.isNotEmpty() && !cls.startsWith("android.widget.") && !cls.startsWith("android.view.")) {
-                foregroundActivityByDisplay[eventDispId] = cls
-                if (eventDispId == Display.DEFAULT_DISPLAY) {
-                    _foregroundActivity.value = cls
+            if (cls.isNotEmpty()) {
+                foregroundWindowClassByDisplay[eventDispId] = cls
+                if (isRealActivityWindowClass(pkg, cls)) {
+                    foregroundActivityByDisplay[eventDispId] = cls
+                    if (eventDispId == Display.DEFAULT_DISPLAY) {
+                        _foregroundActivity.value = cls
+                    }
                 }
             }
             refreshInstalledImePackages(force = false)
@@ -248,23 +274,24 @@ class SolOsAccessibilityService : AccessibilityService() {
             evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
+            val gkdPkg = pkg ?: foregroundPackageForDisplay(eventDispId).takeIf { it.isNotBlank() }
             _uiEvents.tryEmit(
                 UiTreeEvent(
                     displayId = eventDispId,
-                    pkg = pkg.orEmpty(),
+                    pkg = gkdPkg.orEmpty(),
                     eventType = evType,
                     timestampMs = SystemClock.uptimeMillis(),
                 ),
             )
             // Built-in GKD High-Speed Ad-Skip Engine (off-Main-Thread, zero IME interference!)
-            if (pkg != null && !hasActiveAgent &&
-                (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
-            ) {
+            if (gkdPkg != null && !hasActiveAgent && eventDispId == Display.DEFAULT_DISPLAY) {
                 app?.gkdAdSkip?.onWindowEvent(
                     svc = this,
-                    pkg = pkg,
+                    pkg = gkdPkg,
                     activityClass = foregroundActivityForDisplay(eventDispId),
-                    isWindowStateChanged = evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                    windowClass = foregroundWindowClassForDisplay(eventDispId),
+                    isWindowStateChanged = evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                        evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED,
                 )
             }
         }
@@ -305,14 +332,100 @@ class SolOsAccessibilityService : AccessibilityService() {
                 }
             }
         }
-        // Yield 100% Accessibility Binder & SQLite bandwidth to active agent execution!
-        if (app?.session?.liveTurn?.value?.active != true) {
+        // Yield 100% Accessibility Binder & SQLite bandwidth to active agent execution and live IME typing!
+        val recentlyTyped = (SystemClock.uptimeMillis() - lastAnyDisplay0TypingUptimeMs.get()) < 1_500L
+        if (app?.session?.liveTurn?.value?.active != true && !recentlyTyped) {
             runCatching {
                 app?.personalPerception?.onAccessibilityEvent(event) {
                     rootOnDisplay(Display.DEFAULT_DISPLAY) ?: rootInActiveWindow
                 }
             }
         }
+    }
+
+    /**
+     * Determines whether an accessibility window `className` represents a real Android Activity
+     * (preserving real Activity tracking when Dialogs / PopupWindows / FrameLayouts appear on top!).
+     */
+    private fun isRealActivityWindowClass(pkg: String, cls: String): Boolean {
+        if (cls.isBlank()) return false
+        if (cls.startsWith("android.widget.") ||
+            cls.startsWith("android.view.") ||
+            cls.startsWith("android.app.Dialog") ||
+            cls.startsWith("android.app.AlertDialog") ||
+            cls.startsWith("androidx.appcompat.app.AlertDialog") ||
+            cls.startsWith("com.google.android.material.bottomsheet.") ||
+            cls.endsWith("PopupWindow") ||
+            cls.endsWith("PopupDecorView") ||
+            cls.endsWith(".Toast")
+        ) {
+            return false
+        }
+        val cacheKey = "$pkg/$cls"
+        activityClassVerifyCache[cacheKey]?.let { return it }
+        val resolved = runCatching {
+            val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
+            packageManager.getActivityInfo(android.content.ComponentName(pkg, fullCls), 0)
+            true
+        }.getOrDefault(false)
+        val isReal = if (resolved) {
+            true
+        } else {
+            val low = cls.lowercase()
+            !low.endsWith("dialog") &&
+                !low.endsWith("popup") &&
+                !low.endsWith("toast") &&
+                !low.endsWith("layout") &&
+                !low.endsWith("view") &&
+                !low.contains("dialog\$") &&
+                cls.contains('.')
+        }
+        if (activityClassVerifyCache.size < 512) {
+            activityClassVerifyCache[cacheKey] = isReal
+        }
+        return isReal
+    }
+
+    /**
+     * Collects ALL visible window roots on [displayId] matching [targetPkg], sorted topmost/focused/active first.
+     * Essential for GKD rules targeting Dialog / PopupWindow / splash overlay layers above the main Activity window!
+     */
+    fun collectRootsForPackageOnDisplay(displayId: Int, targetPkg: String): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>(3)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val byDisplay = runCatching { windowsOnAllDisplays.get(displayId) }.getOrNull().orEmpty()
+            try {
+                val sorted = byDisplay.sortedWith(
+                    compareByDescending<AccessibilityWindowInfo> { it.isFocused }
+                        .thenByDescending { it.isActive }
+                        .thenByDescending { it.layer },
+                )
+                for (w in sorted) {
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        w.type != AccessibilityWindowInfo.TYPE_SYSTEM
+                    ) continue
+                    val r = runCatching { w.root }.getOrNull() ?: continue
+                    val rPkg = r.packageName?.toString().orEmpty()
+                    if (rPkg == targetPkg) {
+                        out += r
+                    } else {
+                        safeRecycleNode(r)
+                    }
+                }
+            } finally {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    byDisplay.forEach(::safeRecycleWindow)
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            val r = rootOnDisplay(displayId) ?: rootInActiveWindow
+            if (r != null) {
+                val rPkg = r.packageName?.toString().orEmpty()
+                if (rPkg == targetPkg) out += r else safeRecycleNode(r)
+            }
+        }
+        return out
     }
 
     private fun isSettingsOrWirelessPackage(pkg: String): Boolean {
@@ -1134,10 +1247,13 @@ class SolOsAccessibilityService : AccessibilityService() {
         heightPx: Int,
         pkg: String,
         structuralHash: String = "",
+        activity: String = "",
     ) {
         val current = groundedHandlesByDisplay[displayId]?.toMutableMap() ?: HashMap()
         val nowMs = SystemClock.uptimeMillis()
-        val effectiveHash = structuralHash.ifBlank { readActivityAndHierarchyHash(displayId).third }
+        val (_, liveAct, liveHash) = readActivityAndHierarchyHash(displayId)
+        val effectiveHash = structuralHash.ifBlank { liveHash }
+        val effectiveAct = activity.ifBlank { liveAct }
         for (el in elements) {
             if (!el.fromOcr || current.containsKey(el.id)) continue
             val l = ((el.bounds.left / 999f) * (widthPx - 1)).roundToInt()
@@ -1151,6 +1267,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                 pkg = pkg,
                 capturedAtMs = nowMs,
                 structuralHash = effectiveHash,
+                activity = effectiveAct,
             )
         }
         groundedHandlesByDisplay[displayId] = current
@@ -1355,16 +1472,27 @@ class SolOsAccessibilityService : AccessibilityService() {
             // Native handle vanished or page already changed -> signal STALE (empty Rect) to prevent blind misclicks!
             return Triple(null, Rect(), handle)
         }
-        // OCR / Visual handle: verify foreground package, freshness (<= 20s), AND structural hierarchy hash
-        // so in-app page navigation or newly popped modal dialogs NEVER blind-tap stale OCR coordinates!
+        // OCR / Visual handle validation:
+        // For OCR-augmented `#id` handles (`element.fromOcr`), validate foreground `pkg` + `activity`
+        // + freshness (`<= 15_000ms`) instead of exact `structuralHash` equality — live video tickers,
+        // progress bars, carousels, and countdowns mutate `structuralHash` every second while the LLM thinks!
         val curTopPkg = topRoot?.packageName?.toString().orEmpty()
+            .ifBlank { foregroundPackageForDisplay(displayId) }
         if (handle.pkg.isNotBlank() && curTopPkg.isNotBlank() && !curTopPkg.equals(handle.pkg, ignoreCase = true)) {
             return Triple(null, Rect(), handle)
         }
-        if (SystemClock.uptimeMillis() - handle.capturedAtMs > 20_000L) {
+        val maxAgeMs = if (handle.element.fromOcr) 15_000L else 20_000L
+        if (SystemClock.uptimeMillis() - handle.capturedAtMs > maxAgeMs) {
             return Triple(null, Rect(), handle)
         }
-        if (handle.structuralHash.isNotBlank()) {
+        if (handle.element.fromOcr) {
+            if (handle.activity.isNotBlank()) {
+                val liveAct = foregroundActivityForDisplay(displayId)
+                if (liveAct.isNotBlank() && !liveAct.equals(handle.activity, ignoreCase = true)) {
+                    return Triple(null, Rect(), handle)
+                }
+            }
+        } else if (handle.structuralHash.isNotBlank()) {
             val liveHash = readActivityAndHierarchyHash(displayId, bypassCache = true).third
             if (liveHash.isNotBlank() && liveHash != handle.structuralHash) {
                 return Triple(null, Rect(), handle)
@@ -3431,6 +3559,8 @@ class SolOsAccessibilityService : AccessibilityService() {
         private val registeredVirtualDisplaySizes = ConcurrentHashMap<Int, Pair<Int, Int>>()
         private val foregroundPkgByDisplay = ConcurrentHashMap<Int, String>()
         private val foregroundActivityByDisplay = ConcurrentHashMap<Int, String>()
+        private val foregroundWindowClassByDisplay = ConcurrentHashMap<Int, String>()
+        private val activityClassVerifyCache = ConcurrentHashMap<String, Boolean>()
         private val imeStateByDisplay = ConcurrentHashMap<Int, Pair<Boolean, Int>>()
         private val lastDisplay0UserInteractionUptimeMs = AtomicLong(0L)
 
@@ -3450,6 +3580,11 @@ class SolOsAccessibilityService : AccessibilityService() {
         fun foregroundActivityForDisplay(displayId: Int): String =
             foregroundActivityByDisplay[displayId]?.takeIf { it.isNotBlank() }
                 ?: if (displayId == Display.DEFAULT_DISPLAY) _foregroundActivity.value else ""
+
+        /** Returns the latest raw window class (including Dialog/Popup overlays) on [displayId]. */
+        fun foregroundWindowClassForDisplay(displayId: Int): String =
+            foregroundWindowClassByDisplay[displayId]?.takeIf { it.isNotBlank() }
+                ?: foregroundActivityForDisplay(displayId)
 
         /** Uptime timestamp of the last observed user click/scroll/touch interaction on Display 0. */
         fun lastDisplay0UserInteractionAtMs(): Long = lastDisplay0UserInteractionUptimeMs.get()
@@ -3917,8 +4052,12 @@ class SolOsAccessibilityService : AccessibilityService() {
             "腾讯视频" to "com.tencent.qqlive",
             "优酷" to "com.youku.phone",
             "优酷视频" to "com.youku.phone",
-            "芒果tv" to "com.mgtv.tv",
-            "芒果" to "com.mgtv.tv",
+            "芒果tv" to "com.hunantv.imgo.activity",
+            "芒果" to "com.hunantv.imgo.activity",
+            "红果免费短剧" to "com.phoenix.read",
+            "红果短剧" to "com.phoenix.read",
+            "返利" to "com.fanli.android.fans",
+            "返利网" to "com.fanli.android.fans",
             "西瓜视频" to "com.ss.android.article.video",
             "斗鱼" to "air.tv.douyu.android",
             "虎牙" to "com.duowan.kiwi",
@@ -3969,8 +4108,29 @@ class SolOsAccessibilityService : AccessibilityService() {
             "支付宝" to "com.eg.android.AlipayGphone",
             "alipay" to "com.eg.android.AlipayGphone",
             "云闪付" to "com.unionpay",
-            "招商银行" to "com.cmbchina.ccd.pluto.cmbActivity",
-            "招行" to "com.cmbchina.ccd.pluto.cmbActivity",
+            "招商银行" to "cmb.pb",
+            "招行" to "cmb.pb",
+            "掌上生活" to "com.cmbchina.ccd.pluto.cmbActivity",
+            "同花顺" to "com.hexin.plat.android",
+            "翼支付" to "com.chinatelecom.bestpayclient",
+            "中国电信" to "com.ct.client",
+            "交管12123" to "com.tmri.app.main",
+            "米家" to "com.xiaomi.smarthome",
+            "小米汽车" to "com.mi.car.mobile",
+            "极氪" to "com.zeekrlife.mobile",
+            "mercedes me" to "com.daimler.ris.mercedesme.cn.android",
+            "deepseek" to "com.deepseek.chat",
+            "kimi" to "com.moonshot.kimichat",
+            "豆包" to "com.larus.nova",
+            "chatgpt" to "com.openai.chatgpt",
+            "grok" to "ai.x.grok",
+            "gemini" to "com.google.android.apps.bard",
+            "问道手游" to "com.gbits.atm",
+            "问道" to "com.gbits.atm",
+            "墨迹天气" to "com.icoolme.android.weather",
+            "todesk" to "youqu.android.todesk",
+            "outlook" to "com.microsoft.office.outlook",
+            "github" to "com.github.android",
             "工商银行" to "com.icbc",
             "中国工商银行" to "com.icbc",
             "建设银行" to "com.chinamworld.main",

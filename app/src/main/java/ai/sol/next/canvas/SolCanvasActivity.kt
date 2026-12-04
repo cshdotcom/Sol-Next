@@ -94,6 +94,7 @@ class SolCanvasActivity : ComponentActivity() {
         const val EXTRA_INTERNAL_NONCE = "sol_internal_process_nonce"
         const val EXTRA_OPEN_DESKTOP_CLI = "sol_open_desktop_cli"
         const val EXTRA_OPEN_TAB = "sol_next_open_tab"
+        const val EXTRA_OPEN_OTA_POPUP = "sol_next_open_ota_popup"
         const val EXTRA_NEW_CHAT = "sol_next_new_chat"
         const val EXTRA_NEURAL_SELF_TEST_WAV = "sol_next_neural_self_test_wav"
 
@@ -268,16 +269,23 @@ class SolCanvasActivity : ComponentActivity() {
             }
             val reduceMotion = remember { solAnimationsOff(this@SolCanvasActivity) }
             var statusBarLightIcons by remember { mutableStateOf(false) }
-            val keepScreenOnSetting by app.settings.keepScreenOnDuringTask.collectAsState()
-            val liveTurn by app.session.liveTurn.collectAsState()
-            val keepAwakeNow = keepScreenOnSetting && (liveTurn?.active == true && liveTurn?.conversational != true)
 
-            LaunchedEffect(keepAwakeNow) {
-                if (keepAwakeNow) {
-                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
+            // Zero-recomposition FLAG_KEEP_SCREEN_ON observer: collects active task flag off composition!
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.flow.combine(
+                    app.settings.keepScreenOnDuringTask,
+                    app.session.liveTurn
+                        .map { it?.active == true && it.conversational != true }
+                        .distinctUntilChanged(),
+                ) { settingOn, taskActive -> settingOn && taskActive }
+                    .distinctUntilChanged()
+                    .collect { keepAwakeNow ->
+                        if (keepAwakeNow) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
             }
 
             LaunchedEffect(Unit) {
@@ -376,6 +384,7 @@ class SolCanvasActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        enableMaxRefreshRateAndGpuWindow()
         val app = (application as? SolNextApp) ?: return
         bindCaptureHook(app)
         permissionRefreshTick.intValue += 1
@@ -533,7 +542,21 @@ class SolCanvasActivity : ComponentActivity() {
         var consumed = false
         runCatching {
             val deepUri = intent.data
-            if (deepUri != null && deepUri.scheme.equals("solbridge", ignoreCase = true)) {
+            if (deepUri != null &&
+                deepUri.scheme.equals("solnext", ignoreCase = true) &&
+                deepUri.host.equals("friend", ignoreCase = true)
+            ) {
+                val via = if (intent.action == android.nfc.NfcAdapter.ACTION_NDEF_DISCOVERED) "nfc" else "link"
+                val added = app.socialPlaza.handleIncomingFriendUri(deepUri.toString(), via = via)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching {
+                        val msg = if (added != null) "🎉 碰一碰交友成功：${added.displayName} (${added.handle})" else "好友名片链接格式无效"
+                        android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+                intent.data = null
+                consumed = true
+            } else if (deepUri != null && deepUri.scheme.equals("solbridge", ignoreCase = true)) {
                 val raw = deepUri.toString()
                 val parsed = ai.sol.next.core.bridge.SolDesktopE2eeCrypto.parsePairingUri(raw)
                 if (parsed != null) {
@@ -601,6 +624,46 @@ class SolCanvasActivity : ComponentActivity() {
                 }
                 intent.data = null
                 consumed = true
+            } else if (deepUri != null &&
+                (deepUri.scheme.equals("solnext", ignoreCase = true) || deepUri.scheme.equals("sol", ignoreCase = true)) &&
+                (deepUri.host.equals("run", ignoreCase = true) || deepUri.host.equals("car", ignoreCase = true))
+            ) {
+                val host = deepUri.host.orEmpty().lowercase()
+                val q = (deepUri.getQueryParameter("q")
+                    ?: deepUri.getQueryParameter("prompt")
+                    ?: deepUri.getQueryParameter("command")
+                    ?: deepUri.getQueryParameter("text")).orEmpty().trim()
+                val token = deepUri.getQueryParameter("token").orEmpty().trim()
+                val speak = deepUri.getQueryParameter("speak")?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
+                val mode = if (host == "car") "car" else deepUri.getQueryParameter("mode").orEmpty().ifBlank { "auto" }
+                val allowed = app.externalApi.isEnabled() && app.externalApi.verifyToken(token, isLoopback = true)
+                if (host == "car" && q.isBlank()) {
+                    app.appScope.launch(Dispatchers.IO) {
+                        val msg = ai.sol.next.auto.SolCarAutoConnectEngine.autoConnectBestCarLink(
+                            this@SolCanvasActivity,
+                            app,
+                            reason = "深链一键连接车机",
+                        )
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                } else if (q.isNotBlank() && allowed) {
+                    app.externalApi.dispatchExternalCommand(
+                        req = ai.sol.next.bridge.SolExternalApiBridge.ExternalRunRequest(
+                            query = q,
+                            mode = mode,
+                            sync = false,
+                            speak = speak,
+                        ),
+                        source = "Deep Link",
+                    )
+                } else if (q.isNotBlank()) {
+                    // When external API is disabled, pre-fill or run in foreground chat visibly for safety
+                    incomingIntent.value = q
+                }
+                intent.data = null
+                consumed = true
             } else if (deepUri != null && deepUri.scheme.equals("solnext", ignoreCase = true) && deepUri.host.equals("auth", ignoreCase = true)) {
                 val seg = deepUri.pathSegments.firstOrNull()?.lowercase().orEmpty()
                 if (seg == "model-openrouter") {
@@ -624,6 +687,32 @@ class SolCanvasActivity : ComponentActivity() {
                                 runCatching {
                                     android.widget.Toast.makeText(app, exchanged.message, android.widget.Toast.LENGTH_LONG).show()
                                 }
+                            }
+                        }
+                    }
+                } else if (seg == "mcp-oauth") {
+                    val code = deepUri.getQueryParameter("code").orEmpty()
+                    val state = deepUri.getQueryParameter("state").orEmpty()
+                    val err = deepUri.getQueryParameter("error").orEmpty()
+                    app.appScope.launch(Dispatchers.IO) {
+                        val exchanged = ai.sol.next.core.plugins.SolRemoteMcpOAuthClient.exchangeAuthorizationCode(
+                            code = code,
+                            state = state,
+                            error = err,
+                        )
+                        val finalMsg = if (exchanged.ok && exchanged.accessToken.isNotBlank()) {
+                            val (_, syncMsg) = app.mcpA2aStore.addAndSyncMcpServer(
+                                name = exchanged.serviceName,
+                                endpointUrl = exchanged.endpointUrl,
+                                bearerToken = exchanged.accessToken,
+                            )
+                            syncMsg
+                        } else {
+                            exchanged.message
+                        }
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching {
+                                android.widget.Toast.makeText(app, finalMsg, android.widget.Toast.LENGTH_LONG).show()
                             }
                         }
                     }
@@ -704,6 +793,11 @@ class SolCanvasActivity : ComponentActivity() {
             if (intent.getBooleanExtra(EXTRA_TASK_MODE, false)) {
                 incomingTaskMode.value = true
                 intent.removeExtra(EXTRA_TASK_MODE)
+                consumed = true
+            }
+            if (intent.getBooleanExtra(EXTRA_OPEN_OTA_POPUP, false)) {
+                (application as? SolNextApp)?.otaManager?.reopenUpdatePopup()
+                intent.removeExtra(EXTRA_OPEN_OTA_POPUP)
                 consumed = true
             }
             val tabExtra = intent.getStringExtra(EXTRA_OPEN_TAB)?.trim().orEmpty()
@@ -848,9 +942,17 @@ class SolCanvasActivity : ComponentActivity() {
         app.liveVoice.toggleContinuousDuplex()
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableMaxRefreshRateAndGpuWindow()
+    }
+
     private fun enableMaxRefreshRateAndGpuWindow() {
         runCatching {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                runCatching { window.frameRateBoostOnTouchEnabled = true }
+            }
             val disp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                 display
             } else {

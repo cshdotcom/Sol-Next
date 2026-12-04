@@ -14,7 +14,7 @@
 - Text-only cloud chatbots describe steps. Sol carries them out on the device.
 - Single-screen macros can lose a target on moving or custom-drawn screens. Sol has four independent background screens and visual recovery.
 - Paid cloud phones rent remote devices and host their app sessions. Sol keeps app sessions and device control local, with zero cloud-phone rent.
-- Closed single-vendor assistants depend on the supplied model. Sol accepts any compatible standard API with BYOK, a private inference server or the separately metered ¥5.00 公益体验额度. A chosen remote model receives its request context. The 54+ on-device tools use zero tokens.
+- Closed single-vendor assistants depend on the supplied model. Sol accepts any compatible standard API with BYOK or a private inference server. A chosen remote model receives its request context. The 54+ on-device tools use zero tokens.
 
 ## Global Access & Compute Grants
 

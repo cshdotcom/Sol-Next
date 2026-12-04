@@ -95,6 +95,14 @@ class SolNextApp : Application() {
         ai.sol.next.superapp.SolUniversalPluginHost(this, mcpA2aStore, mobileSandbox)
     }
 
+    val socialPlaza: ai.sol.next.social.SolSocialAndPlazaStore by lazy {
+        ai.sol.next.social.SolSocialAndPlazaStore(this)
+    }
+
+    val privacyTools: ai.sol.next.privacy.SolAppPrivacyAndToolsController by lazy {
+        ai.sol.next.privacy.SolAppPrivacyAndToolsController(this)
+    }
+
     val interactiveBrowser: ai.sol.next.superapp.SolInteractiveBrowserController by lazy {
         ai.sol.next.superapp.SolInteractiveBrowserController()
     }
@@ -204,9 +212,10 @@ class SolNextApp : Application() {
     }
 
     /** Shared app-scoped on-device SenseVoice/Cloud ASR instance (avoids duplicate ~239 MB ONNX Runtime sessions). */
-    val sharedLocalNeuralAsr: ai.sol.next.voice.SolLocalNeuralAsr by lazy {
+    private val sharedLocalNeuralAsrLazy = lazy {
         ai.sol.next.voice.SolLocalNeuralAsr(this)
     }
+    val sharedLocalNeuralAsr: ai.sol.next.voice.SolLocalNeuralAsr by sharedLocalNeuralAsrLazy
 
     /** Universal Text-Model Multimodal Bridge: enables ANY pure text LLM to see images & watch videos! */
     val omniBridge: ai.sol.next.superapp.SolTextModelOmniBridge by lazy {
@@ -253,10 +262,8 @@ class SolNextApp : Application() {
     /** Computes metered RMB spend against the built-in ¥5.00 public-welfare quota from the dedicated charity counter ONLY. */
     fun computeBuiltInCharitySpentYuan(): Double = settings.computeCharitySpentYuan()
 
-    /** True when the Rust-vault-sealed built-in DeepSeek key is present and within the ¥5.00 public-welfare quota. */
-    fun hasBuiltInCharityQuotaAvailable(): Boolean =
-        SolModelCredentials.hasDeepseekKey() &&
-            (BUILTIN_CHARITY_GRANT_YUAN - computeBuiltInCharitySpentYuan()) > 0.005
+    /** Built-in free trial quota is disabled globally; users configure their own API key or local model. */
+    fun hasBuiltInCharityQuotaAvailable(): Boolean = false
 
     private fun resolveBuiltInDeepSeekWireModel(customModel: String): String {
         val clean = customModel.trim()
@@ -288,47 +295,19 @@ class SolNextApp : Application() {
             !trialSt.shadowReviewPending &&
             gatewayRemaining > 0.005
 
-        // 1) Explicitly selected ¥5.00 Public-Welfare Starter Quota (or legacy built-in DeepSeek selection):
-        //    Authoritative — NEVER silently fall through to a stale CC-Switch profile!
+        // 1) Legacy built-in free quota selections are retired globally; do not route to any built-in key.
         if (activeId == SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
             activeId == SolSettingsStore.BUILTIN_DEEPSEEK_FLASH ||
             activeId == SolSettingsStore.BUILTIN_DEEPSEEK_PRO
         ) {
-            if (gatewayUsable) {
-                return SolMeshClient.PrimaryRouteSnapshot(
-                    baseUrl = "${trialSt!!.gatewayUrl.trimEnd('/')}/v2/trial/v1",
-                    apiKey = trialSt.sessionToken,
-                    model = "deepseek-chat",
-                    protocol = "openai",
-                    allowKeylessLocal = false,
-                    isBuiltInCharity = false,
-                    suppressCloudFallback = true,
-                )
-            }
-            if (hasBuiltInCharityQuotaAvailable()) {
-                return SolMeshClient.PrimaryRouteSnapshot(
-                    baseUrl = BuildConfig.SOL_DEEPSEEK_URL,
-                    apiKey = SolModelCredentials.deepseekApiKey(),
-                    model = resolveBuiltInDeepSeekWireModel(""),
-                    protocol = "openai",
-                    allowKeylessLocal = false,
-                    isBuiltInCharity = true,
-                    suppressCloudFallback = true,
-                )
-            }
-            val allowPrivateRouter = activeId != SolSettingsStore.BUILTIN_CHARITY_QUOTA &&
-                !SolModelCredentials.hasDeepseekKey() &&
-                accountAuth.isSignedIn &&
-                BuildConfig.SOL_ROUTER_URL.isNotBlank() &&
-                (SolModelCredentials.hasRouterToken() || BuildConfig.SOL_ROUTER_TOKEN.isNotBlank())
             return SolMeshClient.PrimaryRouteSnapshot(
-                baseUrl = BuildConfig.SOL_DEEPSEEK_URL,
+                baseUrl = "",
                 apiKey = "",
-                model = resolveBuiltInDeepSeekWireModel(""),
+                model = "",
                 protocol = "openai",
                 allowKeylessLocal = false,
                 isBuiltInCharity = false,
-                suppressCloudFallback = !allowPrivateRouter,
+                suppressCloudFallback = true,
             )
         }
 
@@ -416,6 +395,51 @@ class SolNextApp : Application() {
         )
     }
 
+    /**
+     * Builds the user's ordered Hybrid Subscription + API Co-Routing chain (`订阅 + API 混合掺用`)
+     * for each LLM call based on `settings.hybridSubApiMode`:
+     * - `sub_primary_api_fallback`: Subscription route first, auto-failover to BYOK API route on 429/quota/timeout.
+     * - `smart_split`: Deep/standard chat uses Subscription first (API backup); fast/minimal automation steps use API first (Subscription backup).
+     * - `api_primary_sub_fallback`: BYOK API route first, auto-failover to Subscription route.
+     */
+    fun resolveHybridRouteChain(effort: String = "low"): List<SolMeshClient.PrimaryRouteSnapshot> {
+        val mode = settings.hybridSubApiMode.value
+        if (mode == SolSettingsStore.HYBRID_OFF) return emptyList()
+        val profiles = settings.customModelProfiles.value
+        fun profileToSnap(id: String): SolMeshClient.PrimaryRouteSnapshot? {
+            if (id.isBlank()) return null
+            val p = profiles.firstOrNull { it.id == id } ?: return null
+            val cleanUrl = p.baseUrl.trim()
+            if (cleanUrl.isBlank() || ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(cleanUrl)) return null
+            val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+            if (p.apiKey.isBlank() && !isLocal) return null
+            return SolMeshClient.PrimaryRouteSnapshot(
+                baseUrl = cleanUrl,
+                apiKey = if (isLocal && p.apiKey.isBlank()) "" else p.apiKey.trim(),
+                model = p.modelId.trim().ifBlank { if (isLocal) "local-model" else SolSettingsStore.defaultModelForBaseUrl(cleanUrl) },
+                protocol = p.protocol,
+                allowKeylessLocal = isLocal,
+                isBuiltInCharity = false,
+                suppressCloudFallback = true,
+            )
+        }
+        val subSnap = profileToSnap(settings.hybridSubProfileId.value)
+        val apiSnap = profileToSnap(settings.hybridApiProfileId.value)
+        if (subSnap == null && apiSnap == null) return emptyList()
+        val isFastStep = effort.trim().lowercase() in setOf("none", "off", "minimal")
+        val ordered = when (mode) {
+            SolSettingsStore.HYBRID_SUB_PRIMARY_API_FALLBACK -> listOfNotNull(subSnap, apiSnap)
+            SolSettingsStore.HYBRID_API_PRIMARY_SUB_FALLBACK -> listOfNotNull(apiSnap, subSnap)
+            SolSettingsStore.HYBRID_SMART_SPLIT -> if (isFastStep) {
+                listOfNotNull(apiSnap, subSnap)
+            } else {
+                listOfNotNull(subSnap, apiSnap)
+            }
+            else -> emptyList()
+        }
+        return ordered.distinctBy { "${it.baseUrl}|${it.model}|${it.apiKey.take(12)}" }
+    }
+
     /** Alias matching workspace access semantics in [ai.sol.next.os.SolPermissionBootstrap.hasWorkspaceAccess]. */
     fun hasUsableModelOrCharitySelected(): Boolean =
         ai.sol.next.os.SolPermissionBootstrap.hasWorkspaceAccess(this)
@@ -482,6 +506,7 @@ class SolNextApp : Application() {
                 settings.recordCharityUsage(inp, out)
                 trialGateway.syncBuiltInCharityQuota(settings.computeCharitySpentYuan(), BUILTIN_CHARITY_GRANT_YUAN)
             },
+            hybridRouteChainProvider = { _, effort -> resolveHybridRouteChain(effort) },
         ).also { client ->
             // Universal Text-Model Multimodal Empowerment: transparently distills images/screenshots/video
             // filmstrips into spatial+OCR+scene+game+Douyin dossiers whenever the active model is pure text-only!
@@ -496,7 +521,8 @@ class SolNextApp : Application() {
     }
     val mesh: SolMeshClient by meshLazy
 
-    val calls: SolCallRuntime by lazy { SolCallRuntime(this) }
+    private val callsLazy = lazy { SolCallRuntime(this) }
+    val calls: SolCallRuntime by callsLazy
 
     val notificationReader: ai.sol.next.personal.SolNotificationVoiceReader by lazy {
         ai.sol.next.personal.SolNotificationVoiceReader(this)
@@ -704,7 +730,10 @@ class SolNextApp : Application() {
 
     /** v9.5.0 Progressive-disclosure Antigravity operational skill book (+ /learn persistence). */
     val skillBook: ai.sol.next.core.hyper.SolSkillBookEngine by lazy {
-        ai.sol.next.core.hyper.SolSkillBookEngine(File(File(filesDir, "skills"), "custom_skills_v1.json"))
+        ai.sol.next.core.hyper.SolSkillBookEngine(
+            backingFile = File(File(filesDir, "skills"), "custom_skills_v1.json"),
+            rsiCompiler = rsi,
+        )
     }
 
     /** v9.5.0 Ultra-low-token compactor, LRU Q&A cache & zero-token local utilities. */
@@ -745,6 +774,11 @@ class SolNextApp : Application() {
     /** v9.5.0 Native End-to-End Encrypted Desktop CLI Remote Coding Bridge (LAN direct & zero-knowledge E2EE relay). */
     val desktopBridge: ai.sol.next.bridge.SolDesktopBridgeManager by lazy {
         ai.sol.next.bridge.SolDesktopBridgeManager(this)
+    }
+
+    /** Universal Phone + PC External Software Invocation Bridge (HTTP REST, OpenAI-Compatible, Webhook, Broadcast, Deep Link). */
+    val externalApi: ai.sol.next.bridge.SolExternalApiBridge by lazy {
+        ai.sol.next.bridge.SolExternalApiBridge(this)
     }
 
     /** v9.5.0 Native GitHub Integration (Repos / Issues / PRs / Actions / 1-tap Desktop CLI handoff). */
@@ -817,15 +851,29 @@ class SolNextApp : Application() {
     }
 
     val groundedAgent: ai.sol.next.core.agent.SolGroundedAgent by lazy {
+        createGroundedAgentForOs(rawOs = dualDriver)
+    }
+
+    /**
+     * Instantiates a 100% full-capability [SolGroundedAgent] bound to any [OsDriverPort] (including
+     * each of the 4 independent Multi-Virtual-Screen slots!), guaranteeing every Virtual Screen has
+     * identical task-completion power, tools, playbooks, visual grounding, and memory to the main screen!
+     */
+    fun createGroundedAgentForOs(
+        rawOs: ai.sol.next.core.graph.OsDriverPort,
+        onAskUserOverride: (suspend (question: String, options: List<String>, allowFreeText: Boolean, needManualAction: Boolean) -> String?)? = null,
+    ): ai.sol.next.core.agent.SolGroundedAgent =
         ai.sol.next.core.agent.SolGroundedAgent(
             mesh = mesh,
             rsi = rsi,
-            rawOs = dualDriver,
+            rawOs = rawOs,
             telemetry = SolDualMindTelemetry.global,
             deepseekEffortProvider = {
-                // 0.3.0 default: fast lowest thinking effort unless user explicitly chose Medium/Deep/Max
+                // Honor explicit "none"/"off" thinking effort; default to fast "low" unless user chose Medium/High/Max
                 val e = settings.deepseekEffort.value.trim().lowercase()
                 when (e) {
+                    "none", "off", "0", "disabled" -> "none"
+                    "minimal" -> "minimal"
                     "high", "max" -> e
                     "medium" -> "medium"
                     else -> "low"
@@ -886,7 +934,7 @@ class SolNextApp : Application() {
             },
             preferredLanguageProvider = { settings.appLanguage.value },
             negativeStore = negativeStore,
-            onAskUser = { question, options, allowFreeText, needManualAction ->
+            onAskUser = onAskUserOverride ?: { question, options, allowFreeText, needManualAction ->
                 session.requestUserInteraction(
                     question = question,
                     options = options,
@@ -1079,7 +1127,6 @@ class SolNextApp : Application() {
                 }
             },
         )
-    }
 
     val orchestrator: TriSystemOrchestrator by lazy {
         ai.sol.next.core.brain.SolNeuralRegistry.port = fsdHydraNetPort
@@ -1168,9 +1215,14 @@ class SolNextApp : Application() {
     private val sessionLazy = lazy { SolSessionHub(this) }
     val session: SolSessionHub by sessionLazy
 
-    val liveVoice: ai.sol.next.voice.SolLiveVoiceEngine by lazy { ai.sol.next.voice.SolLiveVoiceEngine(this) }
+    private val liveVoiceLazy = lazy { ai.sol.next.voice.SolLiveVoiceEngine(this) }
+    val liveVoice: ai.sol.next.voice.SolLiveVoiceEngine by liveVoiceLazy
 
-    val otaManager: ai.sol.next.os.SolOtaManager by lazy { ai.sol.next.os.SolOtaManager(this) }
+    val otaManager: ai.sol.next.os.SolOtaManager by lazy {
+        ai.sol.next.os.SolOtaManager(this).apply {
+            silentShellExecutor = { cmd -> dualDriver.runInternalSelfOtaShellCommand(cmd) }
+        }
+    }
 
     private val _routerStats = MutableStateFlow(SolMeshClient.RouterTelemetry(false))
     val routerStats: StateFlow<SolMeshClient.RouterTelemetry> = _routerStats.asStateFlow()
@@ -1184,6 +1236,7 @@ class SolNextApp : Application() {
     override fun onCreate() {
         super.onCreate()
         SolCrashGuard.install(this)
+        ai.sol.next.vision.SolVisionEngine.activeAppLanguageCode = settings.appLanguage.value
         ai.sol.next.core.hyper.SolSwarmCoreEngine.swarmDispatcher = ai.sol.next.os.SolAdpfEngine.swarmDispatcher
         ai.sol.next.vision.SolPaddleOcrEngine.attachContext(this)
         ai.sol.next.interaction.SolTaskInteractionHub.init(this)
@@ -1279,7 +1332,6 @@ class SolNextApp : Application() {
             runCatching {
                 val initIoTask = async(Dispatchers.IO) {
                     runCatching { SolModelCredentials.load(this@SolNextApp) }
-                    runCatching { trialGateway.syncBuiltInCharityQuota(this@SolNextApp) }
                     runCatching { usbStartScript.start() }
                     runCatching { wirelessAdb.startNetworkResilienceMonitor() }
                     runCatching {
@@ -1288,6 +1340,7 @@ class SolNextApp : Application() {
                             quicEngine.resetCircuitBreaker()
                             mesh.evictIdleConnections()
                             wirelessAdb.onNetworkChanged()
+                            gkdAdSkip.onNetworkChanged()
                             session.onWakeupPrewarm(source = "network_switch", warmKv = false)
                         }
                     }
@@ -1322,6 +1375,9 @@ class SolNextApp : Application() {
                 wirelessAutoTask.await()
                 perceptionTask.await()
                 runCatching { otaManager.startAutonomousChecks() }
+                runCatching { gkdAdSkip.startAutoUpdateChecks() }
+                runCatching { externalApi.restoreIfEnabled() }
+                runCatching { ai.sol.next.auto.SolCarAutoConnectEngine.startMonitoring(this@SolNextApp) }
             }
         }
     }
@@ -1375,12 +1431,32 @@ class SolNextApp : Application() {
 
         val shouldTrimPool = vscreenPoolLazy.isInitialized() && !poolSnap?.slots.isNullOrEmpty() && !hasVisibleOrFocusedPoolWall
         val shouldCheckDualDriver = !pipExpanded && dualDriverLazy.isInitialized()
-        if (!shouldTrimPool && !shouldCheckDualDriver) return
+        val hasActiveVoiceOrCall = (liveVoiceLazy.isInitialized() && liveVoice.state.value.active) ||
+            (callsLazy.isInitialized() && (calls.state.value.activeCallId != null || calls.state.value.aiActive))
+        val shouldTrimNativeOnnx = !hasActiveVoiceOrCall &&
+            (sharedLocalNeuralAsrLazy.isInitialized() && sharedLocalNeuralAsr.isOnDeviceProLoaded ||
+                ai.sol.next.vision.SolPaddleOcrEngine.isReady(this))
+        if (!shouldTrimPool && !shouldCheckDualDriver && !shouldTrimNativeOnnx) return
         if (!trimVirtualDisplaysInFlight.compareAndSet(false, true)) return
 
-        // Offload VirtualDisplay / pool teardown (blocking Binder IPC) off the Main thread to prevent onTrimMemory ANRs!
+        // Offload VirtualDisplay / pool / ONNX teardown (blocking Binder IPC / native free) off the Main thread!
         appScope.launch(Dispatchers.IO) {
             try {
+                if (shouldTrimNativeOnnx) {
+                    val liveVoiceBusy = (liveVoiceLazy.isInitialized() && liveVoice.state.value.active) ||
+                        (callsLazy.isInitialized() && (calls.state.value.activeCallId != null || calls.state.value.aiActive))
+                    val liveTaskBusy = (sessionLazy.isInitialized() && session.liveTurn.value?.active == true) ||
+                        ai.sol.next.bg.SolBgTaskService.activeTokenCount() > 0 ||
+                        (parallelTasksLazy.isInitialized() && parallelTasks.activeRunningCount > 0)
+                    if (!liveVoiceBusy && !liveTaskBusy) {
+                        runCatching {
+                            if (sharedLocalNeuralAsrLazy.isInitialized()) {
+                                sharedLocalNeuralAsr.releaseIdleOnDeviceEngine()
+                            }
+                        }
+                        runCatching { ai.sol.next.vision.SolPaddleOcrEngine.close() }
+                    }
+                }
                 if (shouldTrimPool) {
                     val liveSnap = vscreenPool.snapshot.value
                     val liveActivePool = liveSnap.activeCount > 0 ||

@@ -69,7 +69,7 @@ Vos sessions restent sur le téléphone, sans location mensuelle de machine dist
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, en direct</h3>
-      <p><sub>· Accueil Warm Sakura Sol Next et icône du renard rose<br/>· Flash Mini-App Studio qui génère et exécute une app autonome<br/>· Jusqu'à 4 écrans virtuels 1080p simultanés<br/>· Sélecteur de 36 langues avec recherche et miroir RTL<br/>· Connecteurs WeChat / Feishu / Telegram / WhatsApp<br/>· Entrée UNICEF sur l'accueil et centre de quota solidaire de ¥5.00</sub></p>
+      <p><sub>· Accueil Warm Sakura Sol Next et icône du renard rose<br/>· Flash Mini-App Studio qui génère et exécute une app autonome<br/>· Jusqu'à 4 écrans virtuels 1080p simultanés<br/>· Sélecteur de 36 langues avec recherche et miroir RTL<br/>· Connecteurs WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -106,7 +106,7 @@ Vos sessions restent sur le téléphone, sans location mensuelle de machine dist
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Gauche : entrée UNICEF sur l'accueil · Centre : sélecteur de 36 langues avec miroir RTL · Droite : quota initial de ¥5.00 et bourses de calcul gratuites.</sub></p>
+<p align="center"><sub>Gauche : entrée UNICEF sur l'accueil · Centre : sélecteur de 36 langues avec miroir RTL</sub></p>
 
 <br/>
 
@@ -137,7 +137,6 @@ Sol Next est fait pour les gens ordinaires du monde entier, pas pour une région
 - Thèmes Warm Sakura clair et sombre, validés pour la lecture prolongée, avec le renard rose comme marque du produit.
 - 36 langues dans l'app, changement par recherche, miroir RTL automatique et 32 indicatifs pays.
 - Entrée UNICEF dédiée à l'enfance sur l'accueil, sans aucun suivi.
-- Le crédit d’essai solidaire de ¥5.00 se sélectionne séparément. Son solde est indépendant de votre clé API.
 - Les aides au calcul sont réservées aux enfants défavorisés de moins de 16 ans, aux enseignants et aux élèves ou étudiants du monde entier. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

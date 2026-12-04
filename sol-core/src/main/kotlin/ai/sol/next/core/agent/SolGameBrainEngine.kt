@@ -80,7 +80,7 @@ object SolGameBrainEngine {
         RegexOption.IGNORE_CASE,
     )
     private val AUTO_CHESS_CARD_SLG_PKG_RE = Regex(
-        "(jkchess|tft|hearthstone|blizzard\\.wtcg|sanguosha|clashroyale|clashofclans|supercell\\.clash|arknights|hypergryph|hlddz|happymj|qqgame|doudizhu|mahjong|majiang|guandan|poker|solitaire|sgzzlb|stzb|lilithgame|riseofkingdoms|slaythespire|marvelsnap|yugioh|chess|lichess|droidfish)",
+        "(jkchess|tft|hearthstone|blizzard\\.wtcg|sanguosha|clashroyale|clashofclans|supercell\\.clash|arknights|hypergryph|hlddz|happymj|qqgame|doudizhu|mahjong|majiang|guandan|poker|solitaire|sgzzlb|stzb|lilithgame|riseofkingdoms|slaythespire|marvelsnap|yugioh|chess|qqchess|cnchess|happychinesechess|chinesechess|lichess|droidfish)",
         RegexOption.IGNORE_CASE,
     )
     private val CASUAL_PKG_RE = Regex(
@@ -105,7 +105,7 @@ object SolGameBrainEngine {
         RegexOption.IGNORE_CASE,
     )
     private val AUTO_CHESS_CARD_SLG_CUE_RE = Regex(
-        "(金铲铲|云顶|炉石|三国杀|皇室战争|部落冲突|明日方舟|斗地主|麻将|掼蛋|围棋|五子棋|出牌|不出|抢地主|叫地主|回合结束|刷新商店|升人口|备战席|海克斯|强化符文|法力值|部署|干员|卡组|选牌|auto[- ]?chess|end turn|mana|elixir|deploy|deck|hand|card)",
+        "(金铲铲|云顶|炉石|三国杀|皇室战争|部落冲突|明日方舟|斗地主|麻将|掼蛋|楚河|汉界|漢界|悔棋|残局|将军|围棋|五子棋|棋盘实时视觉识别|出牌|不出|抢地主|叫地主|回合结束|刷新商店|升人口|备战席|海克斯|强化符文|法力值|部署|干员|卡组|选牌|auto[- ]?chess|end turn|mana|elixir|deploy|deck|hand|card)",
         RegexOption.IGNORE_CASE,
     )
     private val CASUAL_CUE_RE = Regex(
@@ -239,53 +239,54 @@ object SolGameBrainEngine {
     ): String {
         val core = when (genre) {
             SolGameGenre.MMORPG_TURN_BASED -> """
-                [⚔️ 游戏专精脑 · MMORPG/回合制]
-                1. **先清弹窗绝不氪金**：优先关遮挡公告/活动弹窗（点右上角 `×`/`关闭`/`跳过`，免费福利可点 `免费领取`/`免费召唤`）；严禁点击 `首充/充值/元宝/点券/月卡/特惠礼包/¥价格`！
-                2. **任务栏驱动寻路**：盯紧任务追踪栏（`师门`/`主线`/`除暴`/`修行`/`日常`），直接点击任务条目触发自动寻路。
-                3. **动画期冷静等待**：见 `自动寻路中` 或回合战斗动画调 `ui_navigate(action="wait", duration_ms=2800)`（未开自动先点 `自动战斗`），绝不狂点！
-                4. **对话速通与脱困**：NPC对话用 `ui_gesture(kind="rapid_tap", x1, y1, count=4, interval_ms=110)`，再点 `接取`/`领取`/`确认出战`/`装备`；原地卡住重击任务栏或 `joystick_move` 脱困。
+                [⚔️ 游戏精通脑 · MMORPG/回合制（会玩+玩得好）]
+                1. **先清弹窗绝不氪金**：优先关公告/活动弹窗（点 `×`/`关闭`/`跳过`，免费福利可点 `免费领取`）；严禁点击 `首充/充值/元宝/点券/月卡/特惠礼包/¥价格`！
+                2. **高收益任务与战力闭环**：优先推进主线/师门/除暴/日常高经验任务；见背包/装备/技能/宠物红点顺手一键穿戴高战力装备与升级技能，战力稳步滚雪球。
+                3. **回合战斗最优解**：进战先点 `自动战斗`（若需手操则先集火残血/高威胁怪，残血优先补血/防御）；见 `自动寻路中` 或战斗动画调 `ui_navigate(action="wait", duration_ms=2600)` 冷静观战绝不狂点！
+                4. **对话速通与脱困**：NPC对话用 `ui_gesture(kind="rapid_tap", count=4, interval_ms=110)` 再点 `接取/领取/装备`；原地卡住重击任务栏或 `joystick_move` 脱困。
             """.trimIndent()
 
             SolGameGenre.MOBA_ARENA -> """
-                [🏟️ 游戏专精脑 · MOBA/竞技场]
+                [🏟️ 游戏精通脑 · MOBA/竞技场（会玩+玩得好）]
                 1. **大厅速配**：依次点 `开始匹配`/`确认`/`选英雄`/`锁定`；严禁误触皮肤/点券/战令充值。
-                2. **局内实时操控优先**：进入对局优先调 `realtime_play(app, genre="moba_arpg", duration_ms=60000)` 接管走位+连招。
-                3. **双指微操**：边走边放技能用 `ui_gesture(kind="multi_touch", tracks=[...])`；单向走位用 `joystick_move`；残血点 `治疗`/`回城`。
+                2. **经济推塔与保命法则**：优先清兵吃经济→推塔→控龙，右侧装备亮起立刻秒买；血量偏低及时点 `恢复`/`回城` 绝不盲目送头。
+                3. **实时微操接管**：进局优先调 `realtime_play(app, genre="moba_arpg", duration_ms=60000)` 走A+连招；手动微操用双指 `multi_touch` 边走边放技能、单向走位用 `joystick_move`。
             """.trimIndent()
 
             SolGameGenre.ARPG_3D_SANDBOX -> """
-                [🌍 游戏专精脑 · 3D动作RPG/沙盒]
-                1. **移动与视角分离**：左手走位用 `ui_gesture(kind="joystick_move", direction=..., duration_ms=1200)`；转视角用 `ui_gesture(kind="camera_pan", direction="left|right|up|down", duration_ms=320)`。
-                2. **连招与蓄力**：持续打怪优先 `realtime_play(app, genre="moba_arpg")` 或 `multi_touch`；蓄力/挖矿用 `ui_gesture(kind="hold", x1, y1, hold_ms=...)`。
-                3. **交互与剧情**：靠近宝箱/NPC点右侧交互键，剧情对话用 `rapid_tap` 跳过；绝不点抽卡充值/创世结晶。
+                [🌍 游戏精通脑 · 3D动作RPG/沙盒（会玩+玩得好）]
+                1. **移动视角与闪避循环**：左手 `joystick_move` 走位 + 右手 `camera_pan` 锁敌；先手元素技能/大招→普攻连招→见红圈/攻击前摇优先点闪避保血！
+                2. **连招与蓄力**：持续战斗优先 `realtime_play(app, genre="moba_arpg")` 或 `multi_touch`；蓄力/挖矿用 `hold`。
+                3. **交互与防氪**：靠近宝箱/锚点/NPC点右侧交互键，剧情用 `rapid_tap` 跳过；绝不点抽卡充值。
             """.trimIndent()
 
             SolGameGenre.FPS_SHOOTER -> """
-                [🎯 游戏专精脑 · FPS/射击]
-                1. **战前就位**：完成 `开始匹配`/`准备`/`跳伞` 进入实战，严禁触碰军需/点券充值。
-                2. **实时视觉伺服主控**：交火优先调 `realtime_play(app, genre="fps", duration_ms=90000, strafe=true)` 瞄准压枪射击。
-                3. **战术微调**：转视角/压枪用 `camera_pan`；跑毒移动用 `joystick_move`；边走边射用 `multi_touch`；舔包/换弹精准点坐标。
+                [🎯 游戏精通脑 · FPS/射击（会玩+玩得好）]
+                1. **战前就位与安全区**：完成 `开始匹配`/`准备`/`跳伞`；时刻关注毒圈提前向安全区中心转移，严禁触碰军需/点券充值。
+                2. **实时视觉伺服主控**：交火优先调 `realtime_play(app, genre="fps", duration_ms=90000, strafe=true)` 移动压枪射击。
+                3. **生存微操**：残弹立刻换弹、残血找掩体打药；转视角用 `camera_pan`，跑毒用 `joystick_move`。
             """.trimIndent()
 
             SolGameGenre.AUTO_CHESS_CARD_SLG -> """
-                [♟️ 游戏专精脑 · 自走棋/卡牌/策略SLG]
-                1. **棋牌连招**：金铲铲 (`com.tencent.jkchess`) 优先 `jcc_skill_plan`；多张选牌+出牌合并 1 个 `ui_tap_sequence` 防超时。
-                2. **精准抓放**：拖牌/上阵棋子/放兵/合装用 `ui_gesture(kind="hold_drag", x1, y1, x2, y2, hold_ms=140, duration_ms=420)`。
-                3. **回合节律**：对手回合/战斗演算调 `ui_navigate(action="wait", duration_ms=2400)` 冷静观战；严禁点卡包/钻石充值。
+                [♟️ 游戏精通脑 · 棋牌/对弈/自走棋/卡牌]
+                1. **开局清障**：关活动弹窗（`×`/`关闭`），严禁触碰充值！点 `开始` 无推进先查下方协议勾选框。
+                2. **斗地主**：有双王/多`2`/炸弹再叫分加倍；后手可点 `提示` 核对不拆炸弹后 `出牌`，见 `要不起` 秒点 `不出`；托管先点 `取消托管`。
+                3. **棋盘对弈**：快照含 `【棋盘实时视觉识别】` 时，已标定交叉点、双色棋子与合法推荐走法，严禁盲点棋盘中心——直接按精确坐标 `ui_tap_sequence([选子,落子])` 后 `wait(1800)` 等对手应招。
+                4. **自走棋**：金铲铲调 `jcc_skill_plan`；拖牌用 `hold_drag`；动画期冷静 `wait(1800)`。
             """.trimIndent()
 
             SolGameGenre.CASUAL_MATCH_RUNNER_RHYTHM -> """
-                [🧩 游戏专精脑 · 休闲益智/三消/跑酷/音游]
-                1. **棋盘与连线**：相邻交换用 `ui_gesture(kind="drag", duration_ms=220)`；多格连线用不抬手 `path_drag`；多块点选用 `ui_tap_sequence`。
-                2. **跑酷/音游引擎**：实时跑酷调 `realtime_play(genre="arcade_runner")`；音游调 `realtime_play(genre="tap_rhythm")`；蓄力跳用 `hold`。
-                3. **动画与防氪**：连锁消除期调 `ui_navigate(action="wait", duration_ms=1600)`；复活/买步数充值弹窗直接点 `关闭`/`×` 绝不付费！
+                [🧩 游戏精通脑 · 休闲益智/三消/跑酷/音游（会玩+玩得好）]
+                1. **三消/益智高分法则**：优先合成 4连/5连/T字/L字特效炸弹；优先消除**棋盘底部**触发自然连锁掉落，优先清理任务目标障碍物（冰块/木箱）！相邻交换用 `drag(duration_ms=220)`，多格连线用 `path_drag`，多块点选用 `ui_tap_sequence`。
+                2. **跑酷/音游毫秒引擎**：实时跑酷调 `realtime_play(genre="arcade_runner")`；音游调 `realtime_play(genre="tap_rhythm")`；蓄力跳用 `hold`。
+                3. **动画与防氪**：连锁消除期 `wait(1500)`；复活/买步数充值弹窗直接点 `关闭`/`×` 绝不付费！
             """.trimIndent()
 
             SolGameGenre.MINI_PROGRAM_H5_GENERIC -> """
-                [🕹️ 游戏专精脑 · 小程序/网页H5画布]
-                1. **防误退边界**：小程序避开右上角宿主胶囊（竖屏 `x>795,y<120`；横屏 `x>875,y<135`）；网页游戏忽略顶栏 `y<145`。
-                2. **广告与开局**：激励/插屏广告等倒计时结束再点 `×`；先点画布内 `开始游戏`/`继续`/`全屏`。
-                3. **通用操控**：连点用 `ui_tap_sequence`/`rapid_tap`，拖拽用 `drag`/`hold_drag`/`path_drag`，摇杆用 `joystick_move`，等待动画用 `wait(duration_ms)`；绝不触发内购支付。
+                [🕹️ 游戏精通脑 · 小程序/网页H5画布（会玩+玩得好）]
+                1. **防误退与授权边界**：微信/抖音小程序严禁误点右上角宿主胶囊（竖屏 `x>795,y<120`；横屏 `x>875,y<135`）；网页游戏忽略顶栏 `y<145`。首次进小游戏先勾选「已阅读并同意」再点 `允许`/`同意`。
+                2. **开局防卡与广告**：激励/插屏广告等倒计时归零再点 `×`；点 `开始游戏`/`经典模式` 若 2 次无推进立刻排查协议框/遮挡弹窗或坐标微调，绝不原地连点。
+                3. **全局操控**：多步选牌/连点用 `ui_tap_sequence`/`rapid_tap`，拖拽用 `drag`/`hold_drag`/`path_drag`，摇杆用 `joystick_move`，对手回合/动画用 `wait`；绝不触发内购支付。
             """.trimIndent()
         }
         val boundaryNote = when (surfaceKind) {
@@ -435,12 +436,29 @@ object SolGameBrainEngine {
     /**
      * Compresses an older screenshot turn's bulky `[屏幕观测数据]` tail into a crisp 1-line textual
      * frame digest (`<= 160 chars`) when pruning Base64 images in long marathon sessions.
+     *
+     * **Zero-Amnesia Guard**: If [content] contains the user's goal header or task/instruction
+     * contract, NEVER truncates or overwrites the goal section!
      */
     fun compactPrunedFrameMessageContent(content: String): String {
         val clean = content.trim()
         if (clean.length <= 180 || clean.startsWith("[历史帧已压缩]")) return clean
         val screenIdx = clean.indexOf("[屏幕观测数据")
         val header = if (screenIdx > 0) clean.substring(0, screenIdx).trim() else clean
+        val isFrameHeader = header.startsWith("最新") ||
+            header.startsWith("这是带") ||
+            header.startsWith("上一步") ||
+            header.startsWith("当前页面") ||
+            header.startsWith("当前模型") ||
+            header.startsWith("实时") ||
+            header.startsWith("[屏幕观测数据") ||
+            header.startsWith("SCREEN ")
+        val hasGoalOrContract = clean.contains("[🎯 核心任务目标") ||
+            clean.contains("[📌 严格指令遵循契约") ||
+            clean.contains("[全球多语种舒适准则]") ||
+            clean.contains("最终目标：") ||
+            clean.contains("[任务目标") ||
+            (screenIdx > 0 && !isFrameHeader)
         val ocrLine = Regex("""\[OCR\]\s*([^\n]{1,120})""").find(clean)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         val pkgLine = Regex("""SCREEN\s+pkg=([^\s]+)(?:\s+act=([^\s]+))?""").find(clean)?.let { m ->
             val p = m.groupValues[1].substringAfterLast('.')
@@ -455,8 +473,16 @@ object SolGameBrainEngine {
             } else {
                 append(header.replace('\n', ' ').take(100))
             }
+        }.take(160)
+        if (hasGoalOrContract) {
+            return if (screenIdx > 0) {
+                val goalPrefix = clean.substring(0, screenIdx).trimEnd()
+                "$goalPrefix\n\n$summary"
+            } else {
+                clean
+            }
         }
-        return summary.take(160)
+        return summary
     }
 
     /** Quantizes `(x, y)` onto a 20-unit grid so slight jitter doesn't fake distinct tap locations. */
@@ -605,6 +631,45 @@ object SolGameBrainEngine {
                 }
             }.trim().take(maxChars)
         }
+
+        /** Zero-latency (<0.2ms, 0 LLM tokens) per-turn live phase & winning-move tactical cue generator. */
+        fun inferLiveTacticalCue(genre: SolGameGenre, ocrSummary: String): String {
+            if (ocrSummary.isBlank()) return ""
+            return when {
+                ocrSummary.contains("【棋盘实时视觉识别") ->
+                    "♟️[局内战术·棋盘已精读] 棋盘交叉点、双色棋子与合法推荐走法已标定，直接按精确两步坐标调 ui_tap_sequence 选子+落子，严禁盲点棋盘中心！"
+                IN_GAME_RECHARGE_TRAP_RE.containsMatchIn(ocrSummary) &&
+                    Regex("""(关闭|跳过|×|✕|取消|暂不|以后再说)""").containsMatchIn(ocrSummary) ->
+                    "🛡️[游戏防氪拦截] 当前画面含充值/付费礼包弹窗，严禁点击价格或购买，立刻点 `×`/`关闭`/`取消`！"
+                Regex("""(取消托管|正在托管|托管中)""").containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·退出托管] 当前处于系统托管，优先点击「取消托管」由你亲自掌控最优打法！"
+                Regex("""(要不起)""").containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·要不起] 当前无牌可压，直接点击「要不起/不出」保持手牌完整，勿浪费回合！"
+                Regex("""(叫地主|抢地主)""").containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·叫地主评估] 快速扫描底牌王/`2`/炸弹数量：强牌果断「叫/抢地主」，弱散牌选「不叫」稳守农民！"
+                Regex("""(出牌)""").containsMatchIn(ocrSummary) && Regex("""(提示)""").containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·己方出牌] 优先先点「提示」高亮最优合法牌型，核对不误拆炸弹/王炸后点「出牌」（或合并为 1 轮 ui_tap_sequence 防超时）！"
+                Regex("""(加倍|超级加倍)""").containsMatchIn(ocrSummary) && Regex("""(不加倍)""").containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·加倍评估] 手握双王/炸弹/绝对控制牌选「加倍」，普通牌选「不加倍」控制风险！"
+                Regex("""(已阅读并同意|同意协议|用户协议|隐私保护指引)""").containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·协议复选框] 检测到协议/隐私授权提示，先点击左侧勾选框再点「同意/允许/开始游戏」！"
+                Regex("""(自动寻路|寻路中)""").containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·自动寻路中] 角色正在移动，冷静 wait(2500ms) 等待抵达，切勿乱点打断寻路！"
+                Regex("""(胜利|失败|平局|再来一局|继续挑战|Victory|Defeat|Play Again)""", RegexOption.IGNORE_CASE).containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·对局结算] 本局已出结果，如需继续可点「再来一局/继续」，严禁误触复活/翻倍充值！"
+                genre == SolGameGenre.CASUAL_MATCH_RUNNER_RHYTHM && Regex("""(剩余步数|步数|moves)""", RegexOption.IGNORE_CASE).containsMatchIn(ocrSummary) ->
+                    "🎯[局内战术·三消高分] 优先造 4/5 连特效炸弹并从棋盘底部消除，触发连锁掉落最大化每步收益！"
+                else -> ""
+            }
+        }
+
+        fun isInGameRechargeTrap(labelOrText: String): Boolean =
+            IN_GAME_RECHARGE_TRAP_RE.containsMatchIn(labelOrText)
+
+        private val IN_GAME_RECHARGE_TRAP_RE = Regex(
+            """(首充|立即充值|充值|购买钻石|购买元宝|购买点券|购买欢乐豆|特惠礼包|限时礼包|超值礼包|开通月卡|进阶战令|¥\s*\d+|\d+\s*元(?:购买|充值|领取|复活)|top.?up|buy\s+(?:gems|coins|diamonds))""",
+            RegexOption.IGNORE_CASE,
+        )
 
         companion object {
             private val QUEST_EXTRACT_RE = Regex(

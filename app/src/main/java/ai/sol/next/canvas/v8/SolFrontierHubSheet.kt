@@ -769,6 +769,40 @@ private fun FrontierMcpA2aTab(
     val connectorCfg by app.connectorPlugins.config.collectAsState()
     var addMcpDialogOpen by remember { mutableStateOf(false) }
     var addA2aDialogOpen by remember { mutableStateOf(false) }
+    var guidedServicesOpen by remember { mutableStateOf(false) }
+
+    // 1-tap Guided Official Remote OAuth Services banner (Notion / Sentry / GitHub / Cloudflare / Linear / Figma)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(DawnTokens.BlueSoft)
+            .border(0.85.dp, DawnTokens.Blue.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
+            .dawnPressable(onClick = { guidedServicesOpen = true }, pressedScale = 0.98f)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("内置官方远程授权服务", style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
+            Text("Notion · Sentry · GitHub · Cloudflare · Linear · Figma 官方 OAuth 2.1 一键接入", style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("notion", "sentry", "github", "cloudflare", "linear", "figma").forEach { brand ->
+                    ai.sol.next.canvas.orbit.SolServiceBrandBadge(brandId = brand, size = 24.dp, isDark = false)
+                }
+            }
+        }
+        Text("引导接入 ›", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+    }
+
+    if (guidedServicesOpen) {
+        val guidedPal = ai.sol.next.canvas.orbit.rememberOrbitPalette(isDark = false)
+        ai.sol.next.canvas.orbit.SolGuidedServicesSheet(
+            palette = guidedPal,
+            app = app,
+            onDismiss = { guidedServicesOpen = false },
+        )
+    }
 
     Column(
         Modifier

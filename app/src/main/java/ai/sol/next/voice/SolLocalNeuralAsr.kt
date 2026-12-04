@@ -49,6 +49,16 @@ class SolLocalNeuralAsr(context: Context) {
     val isOnDeviceProReady: Boolean get() = SolSenseVoiceModelManager.isReady(appContext)
     val isOnDeviceProLoaded: Boolean get() = onDeviceEngineLazy.isInitialized() && onDeviceEngine.isLoaded
 
+    /**
+     * Releases the ~239 MB on-device ONNX Runtime session cleanly under background memory pressure;
+     * transparently lazy-reloads on the next voice turn.
+     */
+    fun releaseIdleOnDeviceEngine() {
+        if (onDeviceEngineLazy.isInitialized() && onDeviceEngine.isLoaded) {
+            runCatching { onDeviceEngine.close() }
+        }
+    }
+
     val activeProvider: String
         get() {
             if (SolSenseVoiceModelManager.isReady(appContext)) return PROVIDER_SENSEVOICE_ONDEVICE_PRO

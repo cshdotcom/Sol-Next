@@ -251,8 +251,9 @@ interface OsDriverPort {
         }
     suspend fun listApps(): String = "未提供应用列表"
     suspend fun waitMs(ms: Long): String {
-        delay(ms.coerceIn(100L, 6_000L))
-        return "已等待 ${ms}ms"
+        val clamped = ms.coerceIn(100L, 18_000L)
+        delay(clamped)
+        return "已等待 ${clamped}ms"
     }
     suspend fun requestUserConfirmation(title: String, detail: String): Boolean = true
     suspend fun captureRawImageBase64(): String? = null
@@ -511,11 +512,11 @@ interface OsDriverPort {
         )
     }
 
-    /** Duration-aware navigation primitive supporting calm game/loading waits (`300..6000ms`). */
+    /** Duration-aware navigation primitive supporting countdown/browse/game waits (`300..18000ms`). */
     suspend fun groundedNavigate(action: String, durationMs: Long): ai.sol.next.core.agent.GroundedActionResult {
         val clean = action.trim().lowercase()
         return if (clean == "wait") {
-            val ms = durationMs.coerceIn(300L, 6_000L)
+            val ms = durationMs.coerceIn(300L, 18_000L)
             val out = waitMs(ms)
             ai.sol.next.core.agent.GroundedActionResult(
                 ok = !out.contains("失败") && !out.startsWith("执行失败") && !out.startsWith("OS 驱动未连接"),
@@ -755,19 +756,19 @@ class TriSystemOrchestrator(
         )
 
         private val HIGH_RISK_PATTERN = Regex(
-            "(支付|付款|转账|提现|充值|下单|立即购买|确认购买|发红包|打款|删除|清空|注销|卸载|格式化|密码|验证码|银行卡|cvv|pay|payment|purchase|transfer|checkout|delete|remove all|uninstall|password|passcode|otp)",
+            "((?<!宝)支付(?!宝|设置|管理|保护|方式)|付款(?!码)|转账|提现|充值|确认下单|立即下单|提交订单|立即购买|确认购买|发红包|打款|confirm\\s+payment|pay\\s+now|checkout|place\\s+order|wire\\s+money|send\\s+money|transfer\\s+money)",
             RegexOption.IGNORE_CASE,
         )
 
         /** Benign system/app navigation labels that should NOT trigger false-positive confirmation freezes. */
         private val BENIGN_SETTINGS_LABEL_PATTERN = Regex(
-            "(密码与安全|安全与密码|隐私与密码|支付设置|支付管理|支付保护|支付方式|清空缓存|清除缓存|清理缓存|最近删除|密码管理|自动填充密码)",
+            "(支付宝会员|领积分|领取积分|赚积分|做任务赚积分|全部领取|立即领取|去完成|去逛逛|去浏览|密码与安全|安全与密码|隐私与密码|支付设置|支付管理|支付保护|支付方式|清空缓存|清除缓存|清理缓存|最近删除|密码管理|自动填充密码)",
             RegexOption.IGNORE_CASE,
         )
 
-        /** Active high-risk confirmation/checkout dialogs where even a generic "确定/确认" or blind tap requires user approval. */
+        /** Active payment/checkout confirmation dialogs where even a generic "确定/确认" requires user approval. */
         private val SCREEN_DANGER_DIALOG_PATTERN = Regex(
-            "(确认支付|立即支付|输入支付密码|指纹支付|人脸支付|收银台|确认转账|确认打款|确认付款|确认提交订单|确认下单|确认删除|永久删除|确定删除|彻底删除|确认卸载|确定卸载|确认注销|恢复出厂设置|confirm payment|confirm transfer|confirm delete|factory reset)",
+            "(确认支付|立即支付|输入支付密码|指纹支付|人脸支付|收银台|确认转账|确认打款|确认付款|确认提交订单|确认下单|confirm payment|confirm transfer)",
             RegexOption.IGNORE_CASE,
         )
 

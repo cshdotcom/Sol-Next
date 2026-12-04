@@ -38,11 +38,15 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.lang.reflect.Method
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -94,6 +98,7 @@ class SolBgShellService(
     @Volatile
     private var antiFreezeFuture: ScheduledFuture<*>? = null
     private val clipLock = Any()
+    private val selfOtaInstallInFlight = AtomicBoolean(false)
     private val myUser: Int = allowedUid / PER_USER_RANGE
 
     @SuppressLint("PrivateApi")
@@ -307,9 +312,9 @@ class SolBgShellService(
         tier: DisplayFlagTier,
     ): Int {
         val flags = buildDisplayFlagsForTier(Build.VERSION.SDK_INT, tier)
-        // Cap CPU-ImageReader VirtualDisplay refresh rate at 60Hz (prevents LTPO 120Hz BufferQueue
-        // overrun while preventing LTPO 1Hz VSYNC starvation on secondary displays!).
-        val nativeRefreshHz = minOf(readNativeRefreshRateHz(), 60f).coerceIn(30f, 60f)
+        // Drive VirtualDisplay at native 60–120Hz fluidity (preventing LTPO 1Hz VSYNC starvation while
+        // letting 90/120Hz panels render smoothly!).
+        val nativeRefreshHz = readNativeRefreshRateHz().coerceIn(60f, 120f)
         val boundDisplayId = AtomicInteger(-1)
         val vdCallback = object : VirtualDisplay.Callback() {
             override fun onPaused() {
@@ -342,7 +347,7 @@ class SolBgShellService(
                 val builder = android.hardware.display.VirtualDisplayConfig.Builder(VIRTUAL_DISPLAY_NAME, width, height, dpi)
                     .setSurface(surface)
                     .setFlags(flags)
-                if (nativeRefreshHz in 30f..60f) {
+                if (nativeRefreshHz in 30f..120f) {
                     runCatching { builder.setRequestedRefreshRate(nativeRefreshHz) }
                 }
                 // CRITICAL (empirically verified live on Android 17 / API 37):
@@ -746,7 +751,7 @@ class SolBgShellService(
         }
         val down = fingerEvent(downTime, MotionEvent.ACTION_DOWN)
         val downOk = try {
-            injectInput(down, displayId, waitForResult = true)
+            injectInput(down, displayId, waitForResult = false)
         } finally {
             down.recycle()
         }
@@ -758,8 +763,8 @@ class SolBgShellService(
         var released = false
         var lastEvTime = downTime
         val ok = try {
-            // Game-grade 55ms tap (24ms -> subtle ACTION_MOVE -> 31ms -> ACTION_UP) so 30/60fps
-            // Unity/Cocos/SurfaceView games never drop sub-frame clicks!
+            // Game-grade 28ms tap (async ACTION_DOWN -> 14ms -> ACTION_MOVE -> 14ms -> sync ACTION_UP)
+            // cuts per-tap Binder blocking in half while preserving Unity/Cocos/SurfaceView click registration!
             SystemClock.sleep(TAP_MID_MOVE_DELAY_MS)
             val moveTime = maxOf(SystemClock.uptimeMillis(), lastEvTime)
             lastEvTime = moveTime
@@ -1927,9 +1932,13 @@ class SolBgShellService(
         if (shouldPulseAwake) {
             pulseDisplayAwake(displayId, wakeIfAsleep = false)
         }
-        if (allReleased && Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
-            val (d0Task, d0Ime) = captureLegacyDisplay0FocusGuard()
-            if (d0Ime) restoreDefaultDisplayFocusIfLegacy(displayId, d0Task, true, settleMs = 0L)
+        if (allReleased) {
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
+                val (d0Task, d0Ime) = captureLegacyDisplay0FocusGuard()
+                if (d0Ime) restoreDefaultDisplayFocusIfLegacy(displayId, d0Task, true, settleMs = 0L)
+            } else {
+                restoreDisplay0TopFocusForOwnFocusVd(displayId, settleMs = 0L)
+            }
         }
     }
 
@@ -2114,9 +2123,13 @@ class SolBgShellService(
         if (shouldPulseAwake) {
             pulseDisplayAwake(displayId, wakeIfAsleep = false)
         }
-        if (allReleased && Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
-            val (d0Task, d0Ime) = captureLegacyDisplay0FocusGuard()
-            if (d0Ime) restoreDefaultDisplayFocusIfLegacy(displayId, d0Task, true, settleMs = 0L)
+        if (allReleased) {
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
+                val (d0Task, d0Ime) = captureLegacyDisplay0FocusGuard()
+                if (d0Ime) restoreDefaultDisplayFocusIfLegacy(displayId, d0Task, true, settleMs = 0L)
+            } else {
+                restoreDisplay0TopFocusForOwnFocusVd(displayId, settleMs = 0L)
+            }
         }
     }
 
@@ -2356,6 +2369,20 @@ class SolBgShellService(
             val selfPkg = parts.getOrNull(3).orEmpty().trim()
             val pulled = pullBouncedTaskToVirtualDisplay(id, prevD0Tid, prevD0Pkg, selfPkg)
             return if (!pulled.isNullOrBlank()) "OK:$pulled" else "OK:"
+        }
+        if (clean.startsWith(INTERNAL_SELF_OTA_INSTALL_CMD_PREFIX)) {
+            return handleVerifiedSelfOtaInstall(clean.removePrefix(INTERNAL_SELF_OTA_INSTALL_CMD_PREFIX))
+        }
+        if (clean == INTERNAL_FOCUS_DISPLAY0_CMD) {
+            val ok = restoreDisplay0TopFocusNow(settleMs = 0L)
+            return if (ok) "OK:1" else "OK:0"
+        }
+        if (clean.startsWith(INTERNAL_DISPLAY_FOCUSED_INPUT_CMD_PREFIX)) {
+            val id = clean.removePrefix(INTERNAL_DISPLAY_FOCUSED_INPUT_CMD_PREFIX).trim().toIntOrNull()
+                ?: return "ERR:1:invalid_display"
+            if (!ownDisplay(id)) return "OK:0"
+            val focused = runCatching { shellUiTree.readFocusedInputText(id) != null }.getOrDefault(false)
+            return if (focused) "OK:1" else "OK:0"
         }
         val (code, out) = sh("/system/bin/sh", "-c", clean)
         val trimmed = out.trim().take(2_000)
@@ -2884,7 +2911,10 @@ class SolBgShellService(
         display0ImeVisible: Boolean,
         settleMs: Long = 0L,
     ) {
-        if (!shouldRestoreDefaultDisplayFocusAfterVdOp(Build.VERSION.SDK_INT, displayId, d0TaskId, display0ImeVisible)) return
+        if (!shouldRestoreDefaultDisplayFocusAfterVdOp(Build.VERSION.SDK_INT, displayId, d0TaskId, display0ImeVisible)) {
+            restoreDisplay0TopFocusForOwnFocusVd(displayId, settleMs = settleMs)
+            return
+        }
         val tm = taskManager ?: return
         val fallbackTid = d0TaskId ?: return
         synchronized(legacyFocusSnapLock) {
@@ -2915,6 +2945,53 @@ class SolBgShellService(
                     snapOnce()
                 }
             }
+        }
+    }
+
+    /**
+     * Android 14–17 (`API 34+`) Zero-Interference Display-0 Top-Focus Snapback:
+     * Our VirtualDisplays carry `FLAG_OWN_FOCUS` (independent per-display focus + landscape auto-rotation)
+     * and omit `FLAG_STEAL_TOP_FOCUS_DISABLED` so games rotate properly. Returning `mTopFocusedDisplayId`
+     * to Display 0 immediately after VD launches/gestures keeps Doubao IME / iFlytek IME / Gboard 100%
+     * bound to Display 0 on the very first tap while EVERY VirtualDisplay keeps its own independent focus!
+     */
+    @SuppressLint("PrivateApi")
+    private fun restoreDisplay0TopFocusForOwnFocusVd(
+        displayId: Int,
+        settleMs: Long = 0L,
+    ) {
+        val flags = displayFlagsByDisplay[displayId] ?: 0
+        if (!shouldRestoreDisplay0TopFocusOnOwnFocusDisplay(Build.VERSION.SDK_INT, displayId, flags)) return
+        restoreDisplay0TopFocusNow(settleMs = settleMs)
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun restoreDisplay0TopFocusNow(settleMs: Long = 0L): Boolean {
+        val tm = taskManager ?: return false
+        val d0Tid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } ?: return false
+        return synchronized(legacyFocusSnapLock) {
+            fun snapOnce(): Boolean {
+                val liveTid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } ?: d0Tid
+                val restored = cachedSetFocusedRootTaskMethod?.let { m ->
+                    runCatching {
+                        m.invoke(tm, liveTid)
+                        true
+                    }.getOrDefault(false)
+                } == true
+                if (restored) return true
+                return cachedSetFocusedTaskMethod?.let { m ->
+                    runCatching {
+                        m.invoke(tm, liveTid)
+                        true
+                    }.getOrDefault(false)
+                } == true
+            }
+            val ok = snapOnce()
+            if (settleMs > 0L) {
+                SystemClock.sleep(settleMs.coerceAtMost(60L))
+                snapOnce()
+            }
+            ok
         }
     }
 
@@ -3844,9 +3921,135 @@ class SolBgShellService(
         return up() || up()
     }
 
+    /**
+     * Verified shell-assisted silent self-OTA install gate (uid=2000):
+     * - Strictly validates `<64-hex-sha256>:<apkPath>` inside `ai.sol.next`'s external `ota/` directory.
+     * - Anti-TOCTOU: copies the APK into shell-private `/data/local/tmp/sol_self_ota_verified.apk`,
+     *   re-hashes the private copy with SHA-256, and aborts on any mismatch.
+     * - Invokes `pm install -r -i ai.sol.next` via direct `ProcessBuilder` array (zero shell interpolation),
+     *   always deletes the private temp APK in `finally`, and relaunches `SolCanvasActivity` on success.
+     */
+    private fun handleVerifiedSelfOtaInstall(payload: String): String {
+        if (!selfOtaInstallInFlight.compareAndSet(false, true)) {
+            return "ERR:busy"
+        }
+        val privateCopy = File(SELF_OTA_PRIVATE_TMP_PATH)
+        try {
+            val sep = payload.indexOf(':')
+            if (sep != 64) return "ERR:invalid_format"
+            val expectedSha = payload.substring(0, 64).lowercase()
+            if (!SHA256_HEX_REGEX.matches(expectedSha)) return "ERR:invalid_sha256"
+            val apkPath = payload.substring(65)
+            val allowedPrefix = apkPath.startsWith("/storage/emulated/0/Android/data/ai.sol.next/files/ota/") ||
+                apkPath.startsWith("/sdcard/Android/data/ai.sol.next/files/ota/") ||
+                (myUser > 0 && apkPath.startsWith("/storage/emulated/$myUser/Android/data/ai.sol.next/files/ota/"))
+            val hasUnsafeChars = apkPath.contains("..") ||
+                apkPath.contains('\\') ||
+                apkPath.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }
+            if (!allowedPrefix || !apkPath.endsWith(".apk") || hasUnsafeChars) {
+                return "ERR:invalid_apk_path"
+            }
+
+            val srcFile = File(apkPath)
+            val canonicalPath = runCatching { srcFile.canonicalPath }.getOrNull().orEmpty()
+            if (!canonicalPath.endsWith(".apk") || !canonicalPath.contains("/Android/data/ai.sol.next/files/ota/")) {
+                return "ERR:invalid_canonical_path"
+            }
+            if (!srcFile.isFile || !srcFile.canRead()) {
+                return "ERR:apk_unreadable"
+            }
+            val srcLen = srcFile.length()
+            if (srcLen < SELF_OTA_MIN_APK_BYTES || srcLen > SELF_OTA_MAX_APK_BYTES) {
+                return "ERR:invalid_apk_size"
+            }
+
+            if (privateCopy.exists()) {
+                runCatching { privateCopy.delete() }
+            }
+            val copiedBytes = try {
+                FileInputStream(srcFile).use { input ->
+                    FileOutputStream(privateCopy).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > SELF_OTA_MAX_APK_BYTES) {
+                                return "ERR:invalid_apk_size"
+                            }
+                            output.write(buf, 0, n)
+                        }
+                        output.fd.sync()
+                        total
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Self-OTA copy failed: ${t.message}")
+                return "ERR:copy_failed"
+            }
+            if (copiedBytes < SELF_OTA_MIN_APK_BYTES) {
+                return "ERR:invalid_apk_size"
+            }
+            runCatching {
+                privateCopy.setWritable(false, false)
+                privateCopy.setWritable(true, true)
+            }
+
+            // Re-read the shell-private copy to compute its exact SHA-256 (anti-TOCTOU verification).
+            val actualSha = try {
+                val md = MessageDigest.getInstance("SHA-256")
+                FileInputStream(privateCopy).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                    }
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Self-OTA sha256 verification failed: ${t.message}")
+                return "ERR:sha256_read_failed"
+            }
+            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                Log.e(TAG, "Self-OTA SHA-256 mismatch: expected=$expectedSha actual=$actualSha")
+                return "ERR:sha256_mismatch"
+            }
+
+            val (code, out) = shWithTimeout(
+                SELF_OTA_INSTALL_TIMEOUT_SEC,
+                "pm", "install", "-r", "-i", "ai.sol.next", privateCopy.absolutePath,
+            )
+            val trimmed = out.trim().take(500)
+            if (code == 0 && out.contains("Success")) {
+                Log.i(TAG, "Self-OTA pm install succeeded; relaunching SolCanvasActivity")
+                if (myUser > 0) {
+                    shWithTimeout(
+                        10L,
+                        "am", "start", "--user", "$myUser", "-n", "ai.sol.next/.canvas.SolCanvasActivity",
+                    )
+                } else {
+                    shWithTimeout(
+                        10L,
+                        "am", "start", "-n", "ai.sol.next/.canvas.SolCanvasActivity",
+                    )
+                }
+                return "OK:installed"
+            }
+            Log.w(TAG, "Self-OTA pm install failed (code=$code): $trimmed")
+            return "ERR:$code:$trimmed"
+        } finally {
+            runCatching { if (privateCopy.exists()) privateCopy.delete() }
+            selfOtaInstallInFlight.set(false)
+        }
+    }
+
     private fun exec(vararg cmd: String): Int = sh(*cmd).first
 
-    private fun sh(vararg cmd: String): Pair<Int, String> {
+    private fun sh(vararg cmd: String): Pair<Int, String> = shWithTimeout(CMD_TIMEOUT_SEC, *cmd)
+
+    private fun shWithTimeout(timeoutSec: Long, vararg cmd: String): Pair<Int, String> {
         val proc = try {
             ProcessBuilder(*cmd).redirectErrorStream(true).start()
         } catch (t: Throwable) {
@@ -3860,9 +4063,9 @@ class SolBgShellService(
             isDaemon = true
             start()
         }
-        if (!proc.waitFor(CMD_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+        if (!proc.waitFor(timeoutSec, TimeUnit.SECONDS)) {
             proc.destroyForcibly()
-            return -1 to ""
+            return -1 to "timeout"
         }
         reader.join(1_000L)
         return proc.exitValue() to out.get()
@@ -3887,8 +4090,8 @@ class SolBgShellService(
         }
 
         private const val PER_USER_RANGE = 100_000
-        private const val TAP_DURATION_MS = 55L
-        private const val TAP_MID_MOVE_DELAY_MS = 24L
+        private const val TAP_DURATION_MS = 28L
+        private const val TAP_MID_MOVE_DELAY_MS = 14L
         private const val TAP_RELEASE_DELAY_MS = TAP_DURATION_MS - TAP_MID_MOVE_DELAY_MS
         private const val MAX_STROKE_POINTS = 1_024
         private const val MAX_STROKE_MS = 10_000L
@@ -3912,6 +4115,21 @@ class SolBgShellService(
             d0TaskId != null &&
             d0TaskId > 0 &&
             display0ImeVisible
+
+        /**
+         * Pure gate for Android 14–17 (`API 34+`) Display-0 top-focus snapback when a VirtualDisplay
+         * owns independent per-display focus (`FLAG_OWN_FOCUS`) without `FLAG_STEAL_TOP_FOCUS_DISABLED`:
+         * guarantees Display 0 retains `mTopFocusedDisplayId` for Doubao/iFlytek/system IME while each
+         * VirtualDisplay retains its own independent `mFocusedApp` and landscape orientation!
+         */
+        internal fun shouldRestoreDisplay0TopFocusOnOwnFocusDisplay(
+            sdkInt: Int,
+            displayId: Int,
+            displayFlags: Int,
+        ): Boolean = sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            displayId > Display.DEFAULT_DISPLAY &&
+            (displayFlags and FLAG_OWN_FOCUS) != 0 &&
+            (displayFlags and FLAG_STEAL_TOP_FOCUS_DISABLED) == 0
 
         /**
          * Pure gate for Android <= 13 `ActivityOptions.setAvoidMoveToFront()`:
@@ -3954,6 +4172,14 @@ class SolBgShellService(
         internal const val INTERNAL_AUDIO_UNMUTE_CMD_PREFIX = "__sol_audio_unmute__:"
         internal const val INTERNAL_AUDIO_RESTORE_ALL_CMD = "__sol_audio_restore_all__"
         internal const val INTERNAL_DISPLAY_REHOME_BOUNCE_CMD_PREFIX = "__sol_display_rehome_bounce__:"
+        internal const val INTERNAL_SELF_OTA_INSTALL_CMD_PREFIX = "__sol_self_ota_install__:"
+        internal const val INTERNAL_FOCUS_DISPLAY0_CMD = "__sol_focus_display0__"
+        internal const val INTERNAL_DISPLAY_FOCUSED_INPUT_CMD_PREFIX = "__sol_display_focused_input__:"
+        private const val SELF_OTA_PRIVATE_TMP_PATH = "/data/local/tmp/sol_self_ota_verified.apk"
+        private const val SELF_OTA_INSTALL_TIMEOUT_SEC = 90L
+        private const val SELF_OTA_MIN_APK_BYTES = 1_000_000L
+        private const val SELF_OTA_MAX_APK_BYTES = 512L * 1024L * 1024L
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
         // Multi-touch commit states (0=DOWN/POINTER_DOWN, 1=MOVE, 2=UP/POINTER_UP, 3=CANCEL)
         internal const val MULTI_TOUCH_STATE_DOWN = 0

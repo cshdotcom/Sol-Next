@@ -46,8 +46,12 @@ object HiResEqPresets {
     val FREQ_LABELS: List<String> = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
     val FREQ_HZ: FloatArray = floatArrayOf(31.25f, 62.5f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
 
+    const val ADAPTIVE_MASTER = "自适应精强母带"
+    const val DOLBY_SPATIAL = "杜比全景环绕"
+    const val HIFI_PURE = "Hi-Fi 高解析"
+    const val ULTRA_MASTER = "精强母带优化"
     const val FLAT = "原音直出"
-    const val HARMAN = "Harman 参考"
+    const val HARMAN = "Harman 2019 参考"
     const val VOCAL = "人声监听"
     const val DEEP_BASS = "深潜低频"
     const val ACOUSTIC_LIVE = "现场原声"
@@ -56,16 +60,24 @@ object HiResEqPresets {
 
     /** Display pairs `(canonicalPresetName, shortPillLabel)` for clean single-row preset chips. */
     val PRESET_PILLS: List<Pair<String, String>> = listOf(
-        FLAT to "原音",
-        HARMAN to "Harman",
+        ADAPTIVE_MASTER to "自适应母带",
+        DOLBY_SPATIAL to "杜比环绕",
+        HIFI_PURE to "Hi-Fi 原音",
+        ULTRA_MASTER to "精强母带",
+        HARMAN to "Harman 2019",
         VOCAL to "人声",
         DEEP_BASS to "低频",
         ACOUSTIC_LIVE to "现场",
         NIGHT_CARE to "护耳",
+        FLAT to "原音直出",
     )
 
     fun gainsForPreset(name: String): List<Float> = when (name) {
-        HARMAN -> SolNativeKernel.AUDIO_EQ_PRESET_HIRES_REFERENCE.toList()
+        ADAPTIVE_MASTER -> SolAdaptiveAudioMasterEngine.CURVE_ULTRA_MASTER.toList()
+        DOLBY_SPATIAL -> SolAdaptiveAudioMasterEngine.CURVE_DOLBY_SPATIAL.toList()
+        HIFI_PURE -> SolAdaptiveAudioMasterEngine.CURVE_HIFI_ORATORY_REF.toList()
+        ULTRA_MASTER -> SolAdaptiveAudioMasterEngine.CURVE_ULTRA_MASTER.toList()
+        HARMAN, "Harman 参考" -> SolAdaptiveAudioMasterEngine.CURVE_HARMAN_IE_2019.toList()
         VOCAL -> SolNativeKernel.AUDIO_EQ_PRESET_VOCAL_STUDIO.toList()
         DEEP_BASS -> SolNativeKernel.AUDIO_EQ_PRESET_BASS_DEEP.toList()
         ACOUSTIC_LIVE -> SolNativeKernel.AUDIO_EQ_PRESET_ACOUSTIC_LIVE.toList()
@@ -79,14 +91,19 @@ object HiResEqPresets {
  * cleanly in `SharedPreferences`.
  */
 data class HiResDspConfig(
-    val eqPreset: String = HiResEqPresets.FLAT,
-    val eqBands10Db: List<Float> = List(10) { 0f },
-    val bs2bCrossfeed: Float = 0f,
-    val stereoWidth: Float = 1.0f,
+    val eqPreset: String = HiResEqPresets.ADAPTIVE_MASTER,
+    val eqBands10Db: List<Float> = SolAdaptiveAudioMasterEngine.CURVE_ULTRA_MASTER.toList(),
+    val bs2bCrossfeed: Float = 0.28f,
+    val stereoWidth: Float = 1.18f,
     val stereoBalance: Float = 0f,
-    val lufsNormalization: Boolean = false,
+    val lufsNormalization: Boolean = true,
     val truePeakLimiter: Boolean = true,
     val tpdfDither24Bit: Boolean = true,
+    val adaptiveAutoTune: Boolean = true,
+    val dolbySpatialEnabled: Boolean = true,
+    val hifiPureEnabled: Boolean = true,
+    val ultraMasterEnabled: Boolean = true,
+    val videoPictureMode: String = VideoPictureMode.ADAPTIVE_ULTRA.id,
 ) {
     fun normalized(): HiResDspConfig = copy(
         eqBands10Db = List(10) { idx ->
@@ -109,7 +126,7 @@ data class HiResAudioSpec(
     val isHiRes: Boolean = false,
     val isBitPerfectDac: Boolean = false,
     val isDirectFloatPipeline: Boolean = false,
-    val outputPipelineLabel: String = "32-bit Float · Rust 64-bit DSP 待命",
+    val outputPipelineLabel: String = "32-bit Float · 64-bit 精强母带待命",
 ) {
     val sampleRateShort: String
         get() = formatSampleRateShort(sampleRateHz)
@@ -179,7 +196,10 @@ class SolHiResAudioPipeline(context: Context) {
     val usbDacStatus: StateFlow<String> = _usbDacStatus.asStateFlow()
 
     @Volatile private var latestConfig: HiResDspConfig = HiResDspConfig()
+    @Volatile private var latestSolution: AdaptiveMasteringSolution? = null
     private val configVersion = AtomicLong(1L)
+    private val hardwareMasteringRack = SolHardwareMasteringRack()
+    @Volatile var onOutputRouteChanged: (() -> Unit)? = null
 
     @Volatile private var currentVolume: Float = 1.0f
     @Volatile private var currentSpeed: Float = 1.0f
@@ -259,6 +279,13 @@ class SolHiResAudioPipeline(context: Context) {
     fun updateDspConfig(config: HiResDspConfig) {
         latestConfig = config.normalized()
         configVersion.incrementAndGet()
+    }
+
+    /** Updates resolved per-track + per-speaker/headphone adaptive mastering solution live! */
+    fun updateAdaptiveSolution(solution: AdaptiveMasteringSolution) {
+        latestSolution = solution
+        configVersion.incrementAndGet()
+        runCatching { hardwareMasteringRack.apply(solution) }
     }
 
     /** Returns whether the direct Hi-Res pipeline currently has an active decoding session. */
@@ -730,11 +757,13 @@ class SolHiResAudioPipeline(context: Context) {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 val activeRate = activeSession?.sampleRateHz ?: 48_000
                 refreshOutputRoute(activeRate, negotiateBitPerfect = activeSession != null)
+                runCatching { onOutputRouteChanged?.invoke() }
             }
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
                 val activeRate = activeSession?.sampleRateHz ?: 48_000
                 refreshOutputRoute(activeRate, negotiateBitPerfect = false)
+                runCatching { onOutputRouteChanged?.invoke() }
             }
         }
         deviceCallback = cb
@@ -863,7 +892,7 @@ class SolHiResAudioPipeline(context: Context) {
                     isHiRes = isHiRes,
                     isBitPerfectDac = bitPerfectActive,
                     isDirectFloatPipeline = true,
-                    outputPipelineLabel = "$codecName · $rateShort/${sourceBitDepth}-bit → Rust 64-bit → $outStage",
+                    outputPipelineLabel = "$codecName · $rateShort/${sourceBitDepth}-bit → 64-bit 精强母带 → $outStage",
                 )
                 session.onSpecReady(spec, durationMs, dacResult.statusLabel)
             }
@@ -912,6 +941,17 @@ class SolHiResAudioPipeline(context: Context) {
 
                 dspHandle = SolNativeKernel.createAudioDsp(safeRate)
                 applyDspConfigLocked(dspHandle, latestConfig)
+
+                // Attach hardware MBC + Dolby Spatial Virtualizer on non-Bit-Perfect outputs (no double EQ!)
+                if (!dacResult.isBitPerfect) {
+                    val sol = latestSolution
+                    val sid = runCatching { audioTrack?.audioSessionId ?: 0 }.getOrDefault(0)
+                    if (sol != null && sid > 0) {
+                        hardwareMasteringRack.attach(sid, sol, applyInlineEq = false)
+                    }
+                } else {
+                    hardwareMasteringRack.release()
+                }
 
                 runCatching {
                     audioTrack?.setVolume(effectiveVolume())
@@ -1340,6 +1380,7 @@ class SolHiResAudioPipeline(context: Context) {
             if (dspHandle != 0L) {
                 runCatching { SolNativeKernel.destroyAudioDsp(dspHandle) }
             }
+            hardwareMasteringRack.release()
             audioTrack?.let { tr ->
                 if (!drainedNaturally) {
                     runCatching { tr.pause() }
@@ -1372,17 +1413,21 @@ class SolHiResAudioPipeline(context: Context) {
     private fun applyDspConfigLocked(dspHandle: Long, cfg: HiResDspConfig) {
         if (dspHandle <= 0L) return
         val normalized = cfg.normalized()
-        val eqArr = FloatArray(10) { i -> normalized.eqBands10Db.getOrElse(i) { 0f } }
+        val sol = latestSolution
+        val eqArr = FloatArray(10) { i ->
+            (sol?.effectiveBands10Db?.getOrElse(i) { 0f } ?: normalized.eqBands10Db.getOrElse(i) { 0f })
+                .coerceIn(-12f, 12f)
+        }
         SolNativeKernel.configureAudioDsp(
             handle = dspHandle,
             eqGainsDb = eqArr,
-            crossfeed = normalized.bs2bCrossfeed,
-            stereoWidth = normalized.stereoWidth,
+            crossfeed = sol?.effectiveCrossfeed ?: normalized.bs2bCrossfeed,
+            stereoWidth = sol?.effectiveStereoWidth ?: normalized.stereoWidth,
             balance = normalized.stereoBalance,
-            lufsNormEnabled = normalized.lufsNormalization,
+            lufsNormEnabled = sol?.enableLufsNorm ?: normalized.lufsNormalization,
             targetLufs = -14f,
-            limiterEnabled = normalized.truePeakLimiter,
-            ditherBits = if (normalized.tpdfDither24Bit) 24 else 0,
+            limiterEnabled = sol?.enableLimiter ?: normalized.truePeakLimiter,
+            ditherBits = if (sol?.enableDither ?: normalized.tpdfDither24Bit) 24 else 0,
         )
     }
 

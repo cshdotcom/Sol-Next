@@ -220,6 +220,19 @@ pub fn classify_risk_fast(action_type: &str, target: &str, screen_hint: &str) ->
     let blob = format!("{} {}", action_type.trim().to_lowercase(), target_l);
     let screen_l = screen_hint.to_lowercase();
 
+    // Safe points/tasks/free-claim operations must never falsely trip financial AEB veto
+    if target_l.contains("支付宝会员")
+        || target_l.contains("领积分")
+        || target_l.contains("赚积分")
+        || target_l.contains("全部领取")
+        || target_l.contains("立即领取")
+        || target_l.contains("去完成")
+        || target_l.contains("去逛逛")
+        || target_l.contains("去浏览")
+    {
+        return RISK_SAFE;
+    }
+
     // Layer 1: Deterministic Hard-AEB Barrier
     if HIGH_RISK_TERMS.iter().any(|t| blob.contains(t)) {
         return RISK_HIGH;

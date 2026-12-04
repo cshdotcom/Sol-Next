@@ -6,8 +6,11 @@
 package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * VisionOS Liquid-Glass Settings Sheet for Sol Next's Built-In **GKD 智能跳过广告引擎**.
@@ -62,12 +68,21 @@ internal fun OrbitGkdAdSkipSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val cfg by app.gkdAdSkip.state.collectAsState()
+    val a11yConnected by SolOsAccessibilityService.connected.collectAsState()
 
     var subInput by remember(cfg.subscriptionUrl) { mutableStateOf(cfg.subscriptionUrl) }
     var excludeInput by remember { mutableStateOf(cfg.excludedPackages.sorted().joinToString(", ")) }
     var importing by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
     var feedbackMsg by remember { mutableStateOf("") }
     var feedbackOk by remember { mutableStateOf(true) }
+    var coverage by remember { mutableStateOf(0 to 0) }
+
+    LaunchedEffect(cfg.customRules.size) {
+        coverage = withContext(Dispatchers.IO) {
+            app.gkdAdSkip.countInstalledAppCoverage()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -98,7 +113,7 @@ internal fun OrbitGkdAdSkipSheet(
                         color = palette.ink,
                     )
                     Text(
-                        text = "毫秒级无障碍快速检索 · 零输入法打扰 · 兼容标准 GKD 规则订阅",
+                        text = "毫秒级无障碍跳过 · 零输入法打扰 · 兼容完整 GKD 规则订阅与自动更新",
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                     )
@@ -107,6 +122,70 @@ internal fun OrbitGkdAdSkipSheet(
                     checked = cfg.enabled,
                     onCheckedChange = { app.gkdAdSkip.setEnabled(it) },
                 )
+            }
+
+            // Live Accessibility Service Runtime Status Banner
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (a11yConnected) palette.greenSoft else palette.amberSoft,
+                border = BorderStroke(
+                    0.8.dp,
+                    if (a11yConnected) palette.green.copy(alpha = 0.35f) else palette.amber.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("orbit-gkd-a11y-status"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (a11yConnected) {
+                                if (cfg.enabled) "✓ 跳过引擎运行中" else "无障碍已开启（总开关已暂停）"
+                            } else {
+                                "⚠ 请先开启无障碍服务，GKD 规则才会生效"
+                            },
+                            style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
+                            color = if (a11yConnected) palette.green else palette.amber,
+                        )
+                        Text(
+                            text = if (a11yConnected) {
+                                if (cfg.customRules.isNotEmpty() && coverage.second > 0) {
+                                    "已匹配本机 ${coverage.second} 个应用（${coverage.first} 条规则生效中）"
+                                } else {
+                                    "打开任意应用时将自动匹配开屏与弹窗跳过规则"
+                                }
+                            } else {
+                                "导入规则后必须在系统「无障碍」中开启 Sol Next 服务才能自动点击跳过"
+                            },
+                            style = SolType.Micro.copy(fontSize = 11.5.sp),
+                            color = palette.ink2,
+                        )
+                    }
+                    if (!a11yConnected) {
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    app.startActivity(
+                                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.blue,
+                                contentColor = palette.onBlue,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("去开启", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
 
             // Live Stats Banner
@@ -138,7 +217,7 @@ internal fun OrbitGkdAdSkipSheet(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("累计跳过 / 规则数", style = SolType.Micro.copy(fontSize = 11.5.sp), color = palette.ink3)
                         Text(
-                            text = "${cfg.totalSkipCount} 次 · ${cfg.customRules.size + 30}+ 条",
+                            text = "${cfg.totalSkipCount} 次 · ${cfg.customRules.size + 45}+ 条",
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                             color = palette.green,
                         )
@@ -154,6 +233,13 @@ internal fun OrbitGkdAdSkipSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GkdToggleRow(
+                        palette = palette,
+                        title = "规则订阅自动更新",
+                        subtitle = "定时自动检测已导入的订阅链接并静默更新，始终保持最新跳过规则",
+                        checked = cfg.autoUpdateEnabled,
+                        onCheckedChange = { app.gkdAdSkip.setAutoUpdateEnabled(it) },
+                    )
                     GkdToggleRow(
                         palette = palette,
                         title = "开屏广告毫秒级跳过",
@@ -185,7 +271,7 @@ internal fun OrbitGkdAdSkipSheet(
                 }
             }
 
-            // Standard GKD Subscription Import
+            // Standard GKD Subscription Import + Auto-Update Status
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = palette.surface,
@@ -194,34 +280,54 @@ internal fun OrbitGkdAdSkipSheet(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "导入 GKD 规则订阅（URL 或 JSON）",
+                        text = "GKD 规则订阅（支持自动更新）",
                         style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         color = palette.ink,
                     )
                     if (cfg.customRules.isNotEmpty()) {
+                        val verStr = if (cfg.subscriptionVersion > 0) " v${cfg.subscriptionVersion}" else ""
                         Surface(
-                            shape = SolShapes.Pill,
+                            shape = RoundedCornerShape(12.dp),
                             color = palette.greenSoft,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = "✓ 已加载「${cfg.subscriptionName.ifBlank { "自定义订阅" }}」共 ${cfg.customRules.size} 条规则",
-                                style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                                color = palette.green,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "✓ 已加载「${cfg.subscriptionName.ifBlank { "自定义订阅" }}」$verStr 共 ${cfg.customRules.size} 条规则",
+                                    style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    color = palette.green,
+                                )
+                                val statusLine = buildString {
+                                    if (cfg.lastUpdateStatus.isNotBlank()) append(cfg.lastUpdateStatus)
+                                    if (cfg.subscriptionUrl.isNotBlank()) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(if (cfg.autoUpdateEnabled) "自动更新已开启" else "自动更新已关闭")
+                                    }
+                                }
+                                if (statusLine.isNotBlank()) {
+                                    Text(
+                                        text = statusLine,
+                                        style = SolType.Micro.copy(fontSize = 11.sp),
+                                        color = palette.ink2,
+                                    )
+                                }
+                            }
                         }
                     }
                     OutlinedTextField(
                         value = subInput,
                         onValueChange = { subInput = it },
-                        label = { Text("粘贴 GKD JSON 订阅链接或规则正文", fontSize = 12.sp) },
+                        label = { Text("粘贴 GKD 订阅链接或规则正文", fontSize = 12.sp) },
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                if (importing) return@Button
+                                if (importing || checkingUpdate) return@Button
                                 importing = true
                                 feedbackMsg = "正在拉取并解析 GKD 规则…"
                                 feedbackOk = true
@@ -232,12 +338,33 @@ internal fun OrbitGkdAdSkipSheet(
                                     importing = false
                                 }
                             },
-                            enabled = !importing,
+                            enabled = !importing && !checkingUpdate,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(if (importing) "解析中…" else "导入 / 更新订阅", fontSize = 13.sp)
+                            Text(if (importing) "解析中…" else "导入 / 同步订阅", fontSize = 13.sp)
+                        }
+                        if (cfg.subscriptionUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (importing || checkingUpdate) return@OutlinedButton
+                                    checkingUpdate = true
+                                    feedbackMsg = "正在检查订阅最新版本…"
+                                    feedbackOk = true
+                                    scope.launch {
+                                        val (ok, msg) = app.gkdAdSkip.checkAndAutoUpdate(force = true)
+                                        feedbackOk = ok
+                                        feedbackMsg = msg
+                                        checkingUpdate = false
+                                    }
+                                },
+                                enabled = !importing && !checkingUpdate,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(0.8.dp, palette.border),
+                            ) {
+                                Text(if (checkingUpdate) "更新中…" else "检查更新", fontSize = 13.sp, color = palette.blue)
+                            }
                         }
                         if (cfg.customRules.isNotEmpty()) {
                             OutlinedButton(

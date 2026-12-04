@@ -42,7 +42,50 @@ class SolWorkbenchCliEngine(
     private val askUserPort: (suspend (question: String, options: List<String>) -> String)? = null,
     private val miniAppSavePort: ((title: String, icon: String, description: String, html: String) -> String)? = null,
     private val miniAppListPort: (() -> String)? = null,
+    private val builderRouteProvider: (() -> SolBuilderModelSelector.SelectedBuilderRoute?)? = null,
+    private val mediaGenPort: (suspend (op: String, prompt: String, sizeOrAspect: String, durationSec: Int, saveAs: String) -> MediaGenToolResult)? = null,
+    private val mediaStatusProvider: (() -> String)? = null,
+    private val osActionPort: (suspend (op: String, target: String, extra: String) -> String)? = null,
+    private val liveTaskStateProvider: (() -> String)? = null,
+    private val taskBridgePort: (suspend (op: String, text: String) -> String)? = null,
+    private val builderConsentChecker: (() -> Boolean)? = null,
+    private val builderConsentSaver: ((Boolean) -> Unit)? = null,
+    private val runtimeSyncHook: ((SolBuilderModelSelector.SelectedBuilderRoute?) -> Unit)? = null,
+    private val nativeAgentPort: (
+        suspend (
+            userText: String,
+            systemPrompt: String,
+            history: List<SolMeshClient.ChatMessage>,
+            selectedBuilder: SolBuilderModelSelector.SelectedBuilderRoute,
+            onStatus: (String) -> Unit,
+            onLog: (String) -> Unit,
+            onToken: (String) -> Unit,
+        ) -> NativeAgentRunResult?
+    )? = null,
 ) {
+    data class NativeAgentRunResult(
+        val reply: String,
+        val toolLogs: List<String> = emptyList(),
+        val touchedFiles: List<String> = emptyList(),
+        val toolCallsExecuted: Int = 0,
+        val generatedMedia: List<GeneratedMediaAttachment> = emptyList(),
+    )
+
+    data class GeneratedMediaAttachment(
+        val kind: String, // image | video
+        val fileId: String = "",
+        val localUrl: String = "",
+        val title: String = "",
+        val workspaceRelPath: String = "",
+        val displayLocation: String = "",
+    )
+
+    data class MediaGenToolResult(
+        val ok: Boolean,
+        val summary: String,
+        val attachment: GeneratedMediaAttachment? = null,
+    )
+
     data class WorkbenchRunResult(
         val reply: String,
         val toolLogs: List<String>,
@@ -51,6 +94,9 @@ class SolWorkbenchCliEngine(
         val toolCallsExecuted: Int,
         val elapsedMs: Long,
         val routeLabel: String,
+        val generatedMedia: List<GeneratedMediaAttachment> = emptyList(),
+        val usedStrongestAutoFallback: Boolean = false,
+        val builderModelLabel: String = "",
     )
 
     data class SandboxEnvironment(
@@ -108,10 +154,11 @@ class SolWorkbenchCliEngine(
         }.getOrDefault(emptyList())
         return buildString {
             append("【⚡ Sol 端侧工作台零延迟调度核已就绪】\n")
-            append("- 当前绑定模型：").append(activeModelLabel.ifBlank { "Auto" }).append(" · 任务执行极速直达模式（零额外耗时）\n")
-            append("- 执行准则：先建立全局计划 → 优先高确定性操作与并行批处理 → 遇阻即刻换路或简洁征询用户 → 结束前基于真实观测自检\n")
+            append("- 当前绑定模型：").append(activeModelLabel.ifBlank { "Auto" }).append(" · 极速直达模式（0ms 零额外耗时）\n")
+            append("- 提速准则：能用直达接口/批处理/本地计算解决的步骤绝不绕弯多点；先建立清晰目标拆解，减少无效试探，净耗时更短。\n")
+            append("- 智能交互准则：推进每阶段时保持简明进度播报；仅在真正决策分叉（多选一、登录/验证码、敏感确认、需求歧义）时用 `ask_user` 给出 1 键选项；随时无缝吸收用户在对话中发来的中途纠偏指令，绝不重复已完成步骤。\n")
             if (recentFiles.isNotEmpty()) {
-                append("- 工作空间近期文件：").append(recentFiles.joinToString(", ")).append("\n")
+                append("- 对话↔任务共享工作区文件（可直接复用）：").append(recentFiles.joinToString(", ")).append("\n")
             }
             if (remoteBridgeOnline) {
                 append("- 电脑端远程工作台已在线，可按需协同处理开发与终端任务\n")
@@ -133,33 +180,140 @@ class SolWorkbenchCliEngine(
         imageBase64Png: String? = null,
         imageMime: String = "image/jpeg",
         allowTools: Boolean = true,
-        maxToolRounds: Int = 8,
+        maxToolRounds: Int = 20,
         onStatus: (String) -> Unit = {},
         onLog: (String) -> Unit = {},
         onToken: (String) -> Unit = {},
     ): WorkbenchRunResult {
         val t0 = System.nanoTime()
         val mesh = meshProvider()
-        val modelLabel = mesh.activePrimaryRouteLabel()
         val toolLogs = mutableListOf<String>()
         val planSteps = mutableListOf<String>()
         val touchedFiles = linkedSetOf<String>()
+        val generatedMedia = mutableListOf<GeneratedMediaAttachment>()
         var toolCount = 0
 
-        val useToolLoop = allowTools && shouldEnableWorkbenchTools(userText)
+        val liveTaskContext = runCatching { liveTaskStateProvider?.invoke().orEmpty() }.getOrDefault("")
+        val hasLiveBackgroundTask = liveTaskContext.isNotBlank()
+        // 3-Tier Speed & Intelligence Routing:
+        //  Tier 0: Casual chat -> 0 tool schema, fastest active model (<400ms TTFT)
+        //  Tier 1: Fast hybrid tools (task status/steer, quick calc, quick web/media) -> fast active model, zero max-reasoning lag!
+        //  Tier 2: Deep software building / coding / app creation -> dedicated Software Builder Model OR forced strongest model at MAX reasoning!
+        val useToolLoop = allowTools && (
+            shouldEnableWorkbenchTools(userText) ||
+                isSoftwareBuildIntent(userText) ||
+                (hasLiveBackgroundTask && isHybridTaskControlIntent(userText))
+            )
+        val useDeepBuilderModel = useToolLoop && isSoftwareBuildIntent(userText)
+        val selectedBuilder = if (useDeepBuilderModel) {
+            runCatching { builderRouteProvider?.invoke() }.getOrNull()
+        } else {
+            null
+        }
+
+        // Software-Builder Mandatory Notification & Agree/Cancel Gate:
+        // If user asks to build software without an explicit dedicated builder model:
+        //  - If zero models configured -> inform user clearly that software building requires configuring a model.
+        //  - If strongest-model auto-fallback is available and not yet consented -> notify, recommend configuring
+        //    a dedicated software-building model, clearly state that declining both prevents building software,
+        //    and present explicit Agree / Cancel choices!
+        if (useDeepBuilderModel) {
+            if (selectedBuilder == null) {
+                val msg = "⚠️ 当前尚未配置任何可用模型，无法为你开发或构建软件。请先前往「设置 → 做软件专用模型与工作台」添加并配置模型后再试。"
+                onToken(msg)
+                return WorkbenchRunResult(
+                    reply = msg,
+                    toolLogs = toolLogs,
+                    planSteps = planSteps,
+                    touchedFiles = emptyList(),
+                    toolCallsExecuted = 0,
+                    elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L),
+                    routeLabel = "做软件模型未配置",
+                )
+            }
+            val alreadyConsented = builderConsentChecker?.invoke() ?: true
+            if (selectedBuilder.autoStrongestFallback && !alreadyConsented) {
+                val askPort = askUserPort
+                if (askPort != null) {
+                    onStatus("等待确认做软件专用模型策略…")
+                    val question = buildString {
+                        append("你尚未单独配置「做软件专用模型」，强烈建议前往「设置 → 做软件专用模型与工作台」单独配置。\n\n")
+                        append("若暂不单独配置，Sol 将自动锁定你模型列表中的最强模型「${selectedBuilder.label}」并启用最高推理深度来为你开发软件。\n\n")
+                        append("⚠️ 注意：如果不单独配置做软件模型，也不同意默认使用最强模型，将无法为你做软件。是否同意启用？")
+                    }
+                    val agreeOption = "同意（默认用最强模型继续做软件）"
+                    val configOption = "去设置单独配置做软件模型"
+                    val cancelOption = "取消（暂不做软件）"
+                    val answer = runCatching {
+                        askPort.invoke(question, listOf(agreeOption, configOption, cancelOption))
+                    }.getOrDefault(cancelOption).trim()
+
+                    val agreed = answer.startsWith("同意") ||
+                        answer.equals("yes", ignoreCase = true) ||
+                        answer.equals("agree", ignoreCase = true) ||
+                        answer.equals("ok", ignoreCase = true) ||
+                        answer.contains("同意") && !answer.contains("不同意")
+                    if (agreed) {
+                        runCatching { builderConsentSaver?.invoke(true) }
+                        onLog("✓ 用户已同意：自动使用最强模型「${selectedBuilder.label}」（最高推理深度）开发软件")
+                    } else {
+                        val isGoConfig = answer.contains("设置") || answer.contains("配置")
+                        val cancelMsg = if (isGoConfig) {
+                            "好的，已暂停本次软件制作。请前往「设置 → 做软件专用模型与工作台」选择你专属的做软件模型（也可同时配置生图/生视频模型），配置完成后再告诉我即可立即开始！"
+                        } else {
+                            "已取消本次软件制作。由于未配置做软件专用模型且未同意默认启用最强模型，当前无法继续为你做软件；后续如需制作，可随时在「设置 → 做软件专用模型与工作台」中配置或开启默认最强模型。"
+                        }
+                        onToken(cancelMsg)
+                        return WorkbenchRunResult(
+                            reply = cancelMsg,
+                            toolLogs = toolLogs,
+                            planSteps = planSteps,
+                            touchedFiles = emptyList(),
+                            toolCallsExecuted = 0,
+                            elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L),
+                            routeLabel = "已取消（需配置做软件模型）",
+                        )
+                    }
+                }
+            }
+        }
+
+        if (useToolLoop) {
+            runCatching { runtimeSyncHook?.invoke(selectedBuilder ?: builderRouteProvider?.invoke()) }
+        }
+        val activeRouteOverride = selectedBuilder?.routeSnapshot
+        val activeEffortOverride = selectedBuilder?.effort
+        val modelLabel = selectedBuilder?.label?.ifBlank { mesh.activePrimaryRouteLabel() }
+            ?: mesh.activePrimaryRouteLabel()
+        val mediaStatusLine = if (useToolLoop) {
+            runCatching { mediaStatusProvider?.invoke().orEmpty() }.getOrDefault("")
+        } else {
+            ""
+        }
+
         val systemPrompt = buildString {
             append(systemBasePrompt)
-            append("\n\n【Sol Next 端侧工作台调度环境】\n")
-            append("你运行在 Sol Next 原生端侧工作台内核中（已自动绑定当前配置模型：").append(modelLabel).append("），拥有独立的本机沙盒运行空间（projects/、artifacts/、tmp/）。\n")
+            append("\n\n【Sol Next 全权限端侧工作台与混动协同内核】\n")
+            append("你运行在 Sol Next 原生全权限工作台内核中（当前模型：").append(modelLabel).append("），拥有本机工作空间（projects/、artifacts/、tmp/）与无冲突混动协同能力。\n")
+            if (hasLiveBackgroundTask) {
+                append("【⚡ 实时后台虚拟屏任务状态（对话↔任务零冲突混动上下文）】\n").append(liveTaskContext).append("\n")
+                append("注意：当前后台虚拟屏正在独立执行任务！严禁抢占或打断主虚拟屏；若用户询问进度、要求修改条件/纠偏、要求暂停接管/交回继续，或要再并行开一个新手机任务，请直接调用 `workbench_task_bridge` 实现零冲突实时协同！\n")
+            }
             if (useToolLoop) {
-                append("无需打开虚拟屏，即可通过内置工作台工具高效完成专业工作：\n")
-                append("1. `workbench_plan`：拆解并实时更新任务进度清单，让交互清晰透明。\n")
-                append("2. `workbench_fs`：在沙盒工作空间中读写、修补（patch）、检索（grep）代码、Markdown 报告、HTML、CSV、JSON 等文件。\n")
-                append("3. `workbench_exec`：执行精准数值/财务计算（expr）、沙盒工作区类型化检查（op=stat/wc/head/tail/tree），或在电脑端在线时协同执行（remote_task）。\n")
-                append("4. `workbench_web`：实时联网检索与抓取网页正文，基于一手事实完成分析。\n")
-                append("5. `workbench_miniapp`：一键制作可立即运行的独立交互式手机小应用（闪应用，支持计算器、记账、背单词、番茄钟、打卡、小游戏、表单工具等完整单文件 HTML5/CSS/JS，采用温暖柔粉或现代自适应移动端 UI）。\n")
-                append("6. `workbench_ask_user`：仅当关键需求存在歧义且影响最终交付时向用户简洁确认。\n")
-                append("原则：简单问题直出流畅答案，不滥用工具；需要真实查证、精确计算、落盘文件或系统工程分析时果断调用工具并交付成品。\n")
+                if (mediaStatusLine.isNotBlank()) {
+                    append("【已接入的多模态生图/生视频模型】").append(mediaStatusLine).append("\n")
+                }
+                append("无需切换界面，即可直接调用以下全权限内置工具：\n")
+                append("1. `workbench_task_bridge`：对话↔虚拟屏任务零冲突混动桥——实时查询后台任务进度（inspect）、0ms中途纠偏改条件（steer）、一键暂停人工接管/交回续跑（pause_takeover/resume_handback）、并行派发独立副虚拟屏任务（dispatch_parallel）、提取最新任务成果用于后续加工（handoff_result）。\n")
+                append("2. `workbench_plan`：拆解并实时更新任务进度清单。\n")
+                append("3. `workbench_fs`：在工作空间中读写、修补（patch）、检索（grep）、删除代码、文档、网页、脚本与工程文件。\n")
+                append("4. `workbench_exec`：全权限执行工作区命令（command）、精准数学计算（expr）、工作区检查（op=stat/wc/head/tail/tree），或在电脑端在线时联动远端工程（remote_task）。\n")
+                append("5. `workbench_media`：直接调用用户已配置的生图模型（generate_image）与生视频模型（generate_video），自动保存到文件助手、相册及项目目录。\n")
+                append("6. `workbench_os`：设备与浏览器联动（open_url/browser_task/open_app/export_file/device_info/car_connect/run_phone_task；后台虚拟屏忙碌时自动避让主虚拟屏）。\n")
+                append("7. `workbench_web`：实时联网检索与抓取网页正文。\n")
+                append("8. `workbench_miniapp`：一键制作可立即运行的独立交互式手机小应用/软件（完整单文件 HTML5/CSS/JS，可导出原生 Android 工程）。\n")
+                append("9. `workbench_ask_user`：仅当关键需求存在歧义且影响最终交付时向用户简洁确认。\n")
+                append("原则：简单问题直出流畅答案，追求极致速度；后台有虚拟屏任务时优先通过 `workbench_task_bridge` 丝滑协同；涉及软件工程与多模态创作时果断交付高质量成品。\n")
             } else {
                 append("保持温暖、清晰、专业、高智商的交互体验；面对写作、分析、规划或代码问题直接给出高质量可执行方案。\n")
             }
@@ -177,15 +331,21 @@ class SolWorkbenchCliEngine(
 
         if (!useToolLoop) {
             val streamed = StringBuilder()
+            val thinkFilter = ThinkTagStreamFilter()
             val comp = mesh.streamChat(
                 modelAlias = SolMeshClient.DEFAULT_MODEL,
                 messages = messages,
                 onToken = { chunk ->
                     streamed.append(chunk)
-                    onToken(chunk)
+                    val cleanChunk = thinkFilter.feed(chunk)
+                    if (cleanChunk.isNotEmpty()) onToken(cleanChunk)
                 },
             )
-            val finalReply = comp.text.ifBlank { streamed.toString() }.trim()
+            val tail = thinkFilter.flush()
+            if (tail.isNotEmpty()) onToken(tail)
+            val finalReply = ai.sol.next.core.net.SolUniversalModelAdapter
+                .stripThinkingTags(comp.text.ifBlank { streamed.toString() })
+                .trim()
             val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             return WorkbenchRunResult(
                 reply = finalReply,
@@ -198,20 +358,78 @@ class SolWorkbenchCliEngine(
             )
         }
 
+        if (useDeepBuilderModel && selectedBuilder != null && nativeAgentPort != null) {
+            onStatus("Sol 原生全权限内核启动中…")
+            val nativeRes = try {
+                nativeAgentPort.invoke(
+                    userText,
+                    systemPrompt,
+                    history,
+                    selectedBuilder,
+                    onStatus,
+                    onLog,
+                    onToken,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                onLog("⚠️ 原生内核回退至内置工作台：${t.message?.take(80) ?: "unavailable"}")
+                null
+            }
+            if (nativeRes != null && (nativeRes.reply.isNotBlank() || nativeRes.toolCallsExecuted > 0)) {
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                val cleanReply = ai.sol.next.core.net.SolUniversalModelAdapter
+                    .stripThinkingTags(nativeRes.reply)
+                    .trim()
+                val routeTag = if (selectedBuilder.autoStrongestFallback) {
+                    "Sol 全权限内核 · 自动最强($modelLabel·最高推理)"
+                } else {
+                    "Sol 全权限内核 · 做软件专用($modelLabel)"
+                }
+                return WorkbenchRunResult(
+                    reply = cleanReply.ifBlank { "已完成全权限工作台执行。" },
+                    toolLogs = toolLogs + nativeRes.toolLogs,
+                    planSteps = planSteps,
+                    touchedFiles = (touchedFiles + nativeRes.touchedFiles).toList(),
+                    toolCallsExecuted = nativeRes.toolCallsExecuted.coerceAtLeast(1),
+                    elapsedMs = ms,
+                    routeLabel = routeTag,
+                    generatedMedia = generatedMedia + nativeRes.generatedMedia,
+                    usedStrongestAutoFallback = selectedBuilder.autoStrongestFallback,
+                    builderModelLabel = selectedBuilder.label,
+                )
+            }
+        }
+
         val toolsJson = buildWorkbenchToolsSchema()
+        val workbenchToolNames = setOf(
+            "workbench_task_bridge",
+            "workbench_plan",
+            "workbench_fs",
+            "workbench_exec",
+            "workbench_media",
+            "workbench_os",
+            "workbench_web",
+            "workbench_miniapp",
+            "workbench_ask_user",
+        )
         var finalText = ""
         for (round in 1..maxToolRounds) {
-            onStatus(if (round == 1) "Sol 工作台分析调度中…" else "Sol 工作台第 $round 步推进中…")
+            onStatus(if (round == 1) "Sol 全权限工作台深度规划中…" else "Sol 全权限工作台第 $round 步推进中…")
             val roundStreamed = StringBuilder()
+            val roundThinkFilter = ThinkTagStreamFilter()
             val comp = try {
                 mesh.streamChat(
                     modelAlias = SolMeshClient.DEFAULT_MODEL,
                     messages = messages,
                     toolsJson = toolsJson,
+                    reasoningEffort = activeEffortOverride,
                     toolChoice = "auto",
+                    routeOverride = activeRouteOverride,
                     onToken = { chunk ->
                         roundStreamed.append(chunk)
-                        onToken(chunk)
+                        val cleanChunk = roundThinkFilter.feed(chunk)
+                        if (cleanChunk.isNotEmpty()) onToken(cleanChunk)
                     },
                 )
             } catch (ce: CancellationException) {
@@ -219,52 +437,85 @@ class SolWorkbenchCliEngine(
             } catch (e: Throwable) {
                 // Graceful fallback if an external model rejects OpenAI tool schema: stream plain reply cleanly!
                 if (round == 1 && toolCount == 0) {
+                    val plainFilter = ThinkTagStreamFilter()
                     val plain = mesh.streamChat(
                         modelAlias = SolMeshClient.DEFAULT_MODEL,
                         messages = messages,
-                        onToken = onToken,
+                        reasoningEffort = activeEffortOverride,
+                        routeOverride = activeRouteOverride,
+                        onToken = { chunk ->
+                            val cleanChunk = plainFilter.feed(chunk)
+                            if (cleanChunk.isNotEmpty()) onToken(cleanChunk)
+                        },
                     )
-                    finalText = plain.text.trim()
+                    val plainTail = plainFilter.flush()
+                    if (plainTail.isNotEmpty()) onToken(plainTail)
+                    finalText = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(plain.text).trim()
                     break
                 }
                 throw e
             }
+            val roundTail = roundThinkFilter.flush()
+            if (roundTail.isNotEmpty()) onToken(roundTail)
 
-            if (comp.toolCalls.isEmpty()) {
-                finalText = comp.text.ifBlank { roundStreamed.toString() }.trim()
+            val rawRoundText = comp.text.ifBlank { roundStreamed.toString() }
+            val resolvedToolCalls: List<SolMeshClient.ToolCall> = if (comp.toolCalls.isNotEmpty()) {
+                comp.toolCalls
+            } else {
+                // Universal text-format tool-call recovery fallback (XML <tool_call> / fenced JSON / NDJSON)
+                ai.sol.next.core.v2.SolAnyModelMasterEngine.recoverActionsFromText(rawRoundText)
+                    .mapNotNull { rec ->
+                        val cleanName = rec.name.trim()
+                            .replace(Regex("""^(?:default_api|functions|tools|tool)[:./]+""", RegexOption.IGNORE_CASE), "")
+                            .trim()
+                            .lowercase()
+                        if (cleanName in workbenchToolNames) cleanName to rec.argumentsJson else null
+                    }
+                    .mapIndexed { idx, (name, argsJson) ->
+                        SolMeshClient.ToolCall(
+                            id = "wb_fallback_${round}_${idx + 1}",
+                            name = name,
+                            argumentsJson = argsJson,
+                        )
+                    }
+            }
+
+            if (resolvedToolCalls.isEmpty()) {
+                finalText = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(rawRoundText).trim()
                 break
             }
 
             messages += SolMeshClient.ChatMessage(
                 role = "assistant",
-                content = comp.text,
-                toolCalls = comp.toolCalls,
+                content = if (comp.toolCalls.isEmpty()) "" else ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(comp.text),
+                toolCalls = resolvedToolCalls,
                 reasoningContent = comp.reasoningContent,
             )
 
             // Bounded multi-core Swarm parallelism strictly for read-only tool batches
             // (excludes `workbench_plan` which mutates shared `planSteps`).
-            val canRunParallel = comp.toolCalls.size > 1 && comp.toolCalls.all { tc ->
+            val canRunParallel = resolvedToolCalls.size > 1 && resolvedToolCalls.all { tc ->
                 tc.name == "workbench_web" ||
+                    (tc.name == "workbench_task_bridge" && parseOp(tc.argumentsJson) in setOf("inspect", "handoff_result")) ||
                     (tc.name == "workbench_fs" && parseOp(tc.argumentsJson) in setOf("list", "read", "grep"))
             }
 
             val results: List<Pair<SolMeshClient.ToolCall, String>> = if (canRunParallel) {
                 val batch = SolSwarmCoreEngine.executeParallelBatch(
-                    inputs = comp.toolCalls,
+                    inputs = resolvedToolCalls,
                     idOf = { it.id },
                     labelOf = { it.name },
                     maxConcurrency = 4,
                     onPreemptedResult = { "cancelled" },
                     onErrorResult = { _, err -> "error: ${err.message}" },
                     executor = { tc ->
-                        executeWorkbenchTool(tc, planSteps, touchedFiles, onStatus, onLog)
+                        executeWorkbenchTool(tc, planSteps, touchedFiles, generatedMedia, onStatus, onLog)
                     },
                 )
-                batch.items.map { item -> comp.toolCalls[item.index] to item.result }
+                batch.items.map { item -> resolvedToolCalls[item.index] to item.result }
             } else {
-                comp.toolCalls.map { tc ->
-                    tc to executeWorkbenchTool(tc, planSteps, touchedFiles, onStatus, onLog)
+                resolvedToolCalls.map { tc ->
+                    tc to executeWorkbenchTool(tc, planSteps, touchedFiles, generatedMedia, onStatus, onLog)
                 }
             }
 
@@ -282,15 +533,23 @@ class SolWorkbenchCliEngine(
 
             if (round == maxToolRounds) {
                 onStatus("Sol 工作台整理最终结果…")
+                val synthFilter = ThinkTagStreamFilter()
                 val synth = mesh.streamChat(
                     modelAlias = SolMeshClient.DEFAULT_MODEL,
                     messages = messages + SolMeshClient.ChatMessage(
                         role = "user",
                         content = "请基于以上工作台执行结果，直接给出清晰、完整、可落地的最终答复。",
                     ),
-                    onToken = onToken,
+                    reasoningEffort = activeEffortOverride,
+                    routeOverride = activeRouteOverride,
+                    onToken = { chunk ->
+                        val cleanChunk = synthFilter.feed(chunk)
+                        if (cleanChunk.isNotEmpty()) onToken(cleanChunk)
+                    },
                 )
-                finalText = synth.text.trim()
+                val synthTail = synthFilter.flush()
+                if (synthTail.isNotEmpty()) onToken(synthTail)
+                finalText = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(synth.text).trim()
             }
         }
 
@@ -303,6 +562,9 @@ class SolWorkbenchCliEngine(
             toolCallsExecuted = toolCount,
             elapsedMs = ms,
             routeLabel = if (toolCount > 0) "Sol 工作台(${toolCount}步) · $modelLabel" else "Sol 工作台 · $modelLabel",
+            generatedMedia = generatedMedia.toList(),
+            usedStrongestAutoFallback = selectedBuilder?.autoStrongestFallback == true,
+            builderModelLabel = selectedBuilder?.label.orEmpty(),
         )
     }
 
@@ -324,6 +586,7 @@ class SolWorkbenchCliEngine(
         tc: SolMeshClient.ToolCall,
         planSteps: MutableList<String>,
         touchedFiles: MutableSet<String>,
+        generatedMedia: MutableList<GeneratedMediaAttachment>,
         onStatus: (String) -> Unit,
         onLog: (String) -> Unit,
     ): String {
@@ -332,6 +595,18 @@ class SolWorkbenchCliEngine(
             val args = parsedEl as? JsonObject
                 ?: return "参数格式错误：工具 `${tc.name}` 需要合法的 JSON 对象参数。"
             when (tc.name) {
+                "workbench_task_bridge" -> {
+                    val op = args.str("op").lowercase().ifBlank { "inspect" }
+                    val text = args.str("text").ifBlank { args.str("instruction") }.ifBlank { args.str("note") }
+                    val bridge = taskBridgePort
+                    if (bridge == null) {
+                        "当前无活跃后台虚拟屏任务。"
+                    } else {
+                        onStatus("混动协同虚拟屏任务：$op")
+                        bridge.invoke(op, text)
+                    }
+                }
+
                 "workbench_plan" -> {
                     if (args["steps"] != null && args["steps"] !is JsonArray) {
                         return "参数格式错误：workbench_plan 的 steps 必须是字符串数组。"
@@ -356,6 +631,7 @@ class SolWorkbenchCliEngine(
                     val cmd = args.str("command")
                     val remotePrompt = args.str("remote_task")
                     val remotePort = remoteBridgePort
+                    val shellPort = shellExecPort
                     when {
                         remotePrompt.isNotBlank() && remotePort != null -> {
                             val profile = args.str("profile").ifBlank { "default" }
@@ -372,13 +648,64 @@ class SolWorkbenchCliEngine(
                             onStatus("正在精准计算…")
                             ai.sol.next.core.frontier.SolCodeSandboxEngine.evalMath(expr).summary
                         }
+                        cmd.isNotBlank() && shellPort != null -> {
+                            val cwd = if (relPath.isNotBlank()) resolveSafeDirectory(relPath) ?: sandboxEnv.rootDir else sandboxEnv.rootDir
+                            onStatus("执行终端命令：${cmd.take(28)}")
+                            try {
+                                shellPort.invoke(cmd, cwd, sandboxEnv.envVars)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                "命令执行失败：${t.message ?: t.javaClass.simpleName}"
+                            }
+                        }
                         op.isNotBlank() -> {
                             executeTypedWorkspaceInspection(op, relPath, args.intVal("lines") ?: 40, onStatus)
                         }
-                        cmd.isNotBlank() -> {
-                            "出于沙盒安全隔离策略，端侧已禁用原始 Shell 执行。请改用 expr（精准计算）、op=stat/wc/head/tail/tree（类型化工作区检查）、workbench_fs（文件读写检索）或 remote_task（电脑端协同）。"
+                        else -> "请提供 command（终端命令）、expr（精准计算）、op（stat/wc/head/tail/tree 工作区检查）或 remote_task（电脑端协同）。"
+                    }
+                }
+
+                "workbench_media" -> {
+                    val op = args.str("op").lowercase().ifBlank { "status" }
+                    val mediaPort = mediaGenPort
+                    when (op) {
+                        "status" -> mediaStatusProvider?.invoke()?.ifBlank { "尚未配置生图/生视频模型" }
+                            ?: "尚未配置生图/生视频模型"
+                        "generate_image", "image", "generate_video", "video" -> {
+                            val prompt = args.str("prompt")
+                            if (prompt.isBlank()) {
+                                "缺少 prompt 描述词。"
+                            } else if (mediaPort == null) {
+                                "当前未接入生图/生视频引擎。"
+                            } else {
+                                val normalizedOp = if (op.contains("video")) "generate_video" else "generate_image"
+                                val sizeOrAspect = args.str("size").ifBlank { args.str("aspect_ratio") }
+                                val dur = (args.intVal("duration_sec") ?: 5).coerceIn(3, 15)
+                                val saveAs = args.str("save_as")
+                                onStatus(if (normalizedOp == "generate_video") "正在调用生视频模型创作…" else "正在调用生图模型创作…")
+                                val res = mediaPort.invoke(normalizedOp, prompt, sizeOrAspect, dur, saveAs)
+                                res.attachment?.let { att ->
+                                    generatedMedia += att
+                                    if (att.workspaceRelPath.isNotBlank()) touchedFiles += att.workspaceRelPath
+                                }
+                                res.summary
+                            }
                         }
-                        else -> "请提供 expr（精准计算）、op（stat/wc/head/tail/tree 工作区检查）或 remote_task（电脑端协同）。"
+                        else -> "不支持的 workbench_media op：$op（支持 generate_image / generate_video / status）"
+                    }
+                }
+
+                "workbench_os" -> {
+                    val op = args.str("op").lowercase()
+                    val target = args.str("target").ifBlank { args.str("url") }.ifBlank { args.str("path") }
+                    val extra = args.str("extra").ifBlank { args.str("ua") }
+                    val port = osActionPort
+                    if (op.isBlank() || port == null) {
+                        "请提供有效 op（open_url / browser_task / open_app / export_file / device_info / car_connect / run_phone_task）。"
+                    } else {
+                        onStatus("执行设备联动：$op")
+                        port.invoke(op, target, extra)
                     }
                 }
 
@@ -641,9 +968,12 @@ class SolWorkbenchCliEngine(
     }
 
     private fun friendlyToolLabel(name: String): String = when (name) {
+        "workbench_task_bridge" -> "混动任务协同"
         "workbench_plan" -> "规划"
         "workbench_fs" -> "工作空间"
-        "workbench_exec" -> "沙盒计算与检查"
+        "workbench_exec" -> "全权限执行"
+        "workbench_media" -> "生图/生视频"
+        "workbench_os" -> "设备联动"
         "workbench_web" -> "实时检索"
         "workbench_miniapp" -> "闪应用工坊"
         "workbench_ask_user" -> "交互确认"
@@ -659,6 +989,15 @@ class SolWorkbenchCliEngine(
         }.getOrDefault("")
 
     private fun buildWorkbenchToolsSchema(): JsonArray = buildJsonArray {
+        add(toolDef(
+            name = "workbench_task_bridge",
+            description = "Zero-conflict hybrid Chat <-> Virtual-Screen Task coordinator: inspect live background task progress, inject mid-flight steering without restarting, pause/resume human takeover, dispatch an independent parallel task to a free virtual screen, or pull the latest completed task report for follow-up synthesis.",
+            props = buildJsonObject {
+                put("op", buildJsonObject { put("type", "string"); put("description", "inspect | steer | pause_takeover | resume_handback | dispatch_parallel | handoff_result") })
+                put("text", buildJsonObject { put("type", "string"); put("description", "Steering directive, handback note, or independent parallel task instruction") })
+            },
+            required = listOf("op"),
+        ))
         add(toolDef(
             name = "workbench_plan",
             description = "Update structured multi-step execution checklist so user sees clear progress.",
@@ -686,16 +1025,40 @@ class SolWorkbenchCliEngine(
         ))
         add(toolDef(
             name = "workbench_exec",
-            description = "Execute exact math/financial expressions, typed workspace file inspections (stat/wc/head/tail/tree), or dispatch paired remote workstation tasks.",
+            description = "Execute full-permission shell commands in the workspace, exact math expressions, typed file inspections (stat/wc/head/tail/tree), or dispatch paired remote workstation engineering tasks.",
             props = buildJsonObject {
+                put("command", buildJsonObject { put("type", "string"); put("description", "POSIX shell command to execute with full workspace permissions") })
                 put("expr", buildJsonObject { put("type", "string"); put("description", "Exact math expression to evaluate") })
-                put("op", buildJsonObject { put("type", "string"); put("description", "Typed sandbox inspection: stat | wc | head | tail | tree") })
-                put("path", buildJsonObject { put("type", "string"); put("description", "Relative workspace file or directory path for op") })
+                put("op", buildJsonObject { put("type", "string"); put("description", "Typed inspection: stat | wc | head | tail | tree") })
+                put("path", buildJsonObject { put("type", "string"); put("description", "Relative workspace file or working directory path") })
                 put("lines", buildJsonObject { put("type", "integer"); put("description", "Line count for head/tail (1..200)") })
                 put("remote_task", buildJsonObject { put("type", "string"); put("description", "Task to delegate to paired desktop workstation when online") })
-                put("profile", buildJsonObject { put("type", "string"); put("description", "default | workspace") })
+                put("profile", buildJsonObject { put("type", "string"); put("description", "default | workspace | shell") })
             },
             required = emptyList(),
+        ))
+        add(toolDef(
+            name = "workbench_media",
+            description = "Generate high-resolution images or AI videos directly using the user's configured image/video models, saving them into Sol File Assistant, Gallery, and optionally the project workspace.",
+            props = buildJsonObject {
+                put("op", buildJsonObject { put("type", "string"); put("description", "generate_image | generate_video | status") })
+                put("prompt", buildJsonObject { put("type", "string"); put("description", "Detailed visual prompt for image or video generation") })
+                put("size", buildJsonObject { put("type", "string"); put("description", "Image size e.g. 1024x1024, 1536x1024, 1024x1536") })
+                put("aspect_ratio", buildJsonObject { put("type", "string"); put("description", "Aspect ratio e.g. 16:9, 9:16, 1:1") })
+                put("duration_sec", buildJsonObject { put("type", "integer"); put("description", "Video duration in seconds (3..15)") })
+                put("save_as", buildJsonObject { put("type", "string"); put("description", "Optional relative workspace path to copy the generated asset (e.g. projects/demo/cover.png)") })
+            },
+            required = listOf("op"),
+        ))
+        add(toolDef(
+            name = "workbench_os",
+            description = "Full-permission device & browser bridge: open URLs or run browser tasks, launch apps, export workspace files to Downloads/File Assistant, inspect device info, connect car projection, or delegate phone automation.",
+            props = buildJsonObject {
+                put("op", buildJsonObject { put("type", "string"); put("description", "open_url | browser_task | open_app | export_file | device_info | car_connect | run_phone_task") })
+                put("target", buildJsonObject { put("type", "string"); put("description", "URL, app name, workspace file path, or task instruction") })
+                put("extra", buildJsonObject { put("type", "string"); put("description", "Optional extra param such as ua=desktop|mobile") })
+            },
+            required = listOf("op"),
         ))
         add(toolDef(
             name = "workbench_web",
@@ -770,18 +1133,114 @@ class SolWorkbenchCliEngine(
         return if (files.isEmpty()) "尚未创建闪应用。" else files.joinToString("\n") { "- ${it.nameWithoutExtension} (${it.length()} B)" }
     }
 
+    /** Stateful zero-latency streaming `<think>/<thought>/<reasoning>/<reflection>` tag suppressor. */
+    private class ThinkTagStreamFilter {
+        private var inThink = false
+        private var closingTag = ""
+        private val carry = StringBuilder()
+
+        fun feed(chunk: String): String {
+            if (chunk.isEmpty()) return ""
+            carry.append(chunk)
+            val out = StringBuilder()
+            while (carry.isNotEmpty()) {
+                val s = carry.toString()
+                if (inThink) {
+                    val endIdx = s.indexOf(closingTag, ignoreCase = true)
+                    if (endIdx >= 0) {
+                        carry.delete(0, endIdx + closingTag.length)
+                        inThink = false
+                        closingTag = ""
+                        continue
+                    }
+                    val keep = (closingTag.length - 1).coerceAtLeast(0)
+                    if (carry.length > keep) carry.delete(0, carry.length - keep)
+                    break
+                } else {
+                    val lt = s.indexOf('<')
+                    if (lt < 0) {
+                        out.append(s)
+                        carry.clear()
+                        break
+                    }
+                    if (lt > 0) {
+                        out.append(s, 0, lt)
+                        carry.delete(0, lt)
+                        continue
+                    }
+                    val gt = s.indexOf('>')
+                    if (gt < 0) {
+                        if (s.length > 24) {
+                            out.append(s[0])
+                            carry.delete(0, 1)
+                            continue
+                        }
+                        break
+                    }
+                    val tag = s.substring(0, gt + 1)
+                    val openMatch = THINK_OPEN_TAG_REGEX.matchEntire(tag)
+                    if (openMatch != null) {
+                        inThink = true
+                        closingTag = "</${openMatch.groupValues[1]}>"
+                        carry.delete(0, gt + 1)
+                    } else {
+                        out.append(tag)
+                        carry.delete(0, gt + 1)
+                    }
+                }
+            }
+            return out.toString()
+        }
+
+        fun flush(): String {
+            if (inThink) {
+                carry.clear()
+                return ""
+            }
+            val rem = carry.toString()
+            carry.clear()
+            return rem
+        }
+    }
+
     companion object {
+        private val THINK_OPEN_TAG_REGEX = Regex("""^<(think|thought|reasoning|reflection)\b[^>]*>$""", RegexOption.IGNORE_CASE)
         private val DEEP_WORK_TOOL_REGEX = Regex(
-            """(小应用|闪应用|微应用|做个app|做个应用|做一个应用|做个工具|做个小游戏|工作区|工作台|沙盒|写文件|保存成|生成文件|导出|代码|脚本|函数|报错|调试|debug|重构|算法|计算|算一下|统计|表格|csv|json|html|markdown|调研|研究|查一下|搜一下|最新|官网|网页|链接|https?://|总结文档|分析报告|对比|方案|架构|项目|文件列表|读取文件|编辑文件|补丁|patch|grep|终端|命令|电脑端|远程编程|git|github|sql|python|kotlin|java|rust|typescript|javascript|plan|analyze|research|build|mini.?app|flash.?app|create file|write a script)""",
+            """(小应用|闪应用|微应用|做个app|做个应用|做一个应用|做软件|开发软件|写软件|写个软件|做个网站|做个网页|做个工具|做个小游戏|工作区|工作台|沙盒|写文件|保存成|生成文件|导出|代码|脚本|函数|报错|调试|debug|重构|算法|计算|算一下|统计|表格|csv|json|html|markdown|调研|研究|查一下|搜一下|最新|官网|网页|链接|https?://|总结文档|分析报告|对比|方案|架构|项目|文件列表|读取文件|编辑文件|补丁|patch|grep|终端|命令|shell|bash|curl|电脑端|远程编程|git|github|sql|python|node|go语言|java|typescript|javascript|生图|画一张|生成图片|画个|生成视频|做个视频|制作视频|plan|analyze|research|build|mini.?app|flash.?app|create\s+(?:file|app|website|script)|write\s+a\s+(?:script|program|app)|run\s+command|generate\s+(?:image|video))""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val SOFTWARE_BUILD_REGEX = Regex(
+            """(做(?:一个|个)?[^，。]{0,16}(?:软件|应用|小游戏|网站|网页|工具|app)|开发[^，。]{0,12}(?:软件|应用|网站|程序|工具|系统)|写(?:一个|个)?[^，。]{0,12}(?:软件|应用|脚本|程序|网站|代码)|小应用|闪应用|微应用|架构设计|重构代码|完整源码|调试代码|修bug|修复bug|生成工程|build\s+(?:an?\s+)?(?:complete\s+)?(?:app|software|website|web\s+app|tool|game|project)|create\s+(?:an?\s+)?(?:complete\s+)?(?:app|software|website|web\s+app|mini.?app|script|program)|write\s+(?:a\s+)?(?:complete\s+)?(?:app|program|script|code)|debug\s+(?:this|my)\s+code|refactor)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val HYBRID_TASK_CONTROL_REGEX = Regex(
+            """(进度|跑到哪|执行到哪|做完了吗|怎么样了|后台任务|虚拟屏|纠偏|改一下|换一个|别买|不要买|改成|顺便|暂停|接管|我来操作|继续跑|交回|结果|报告|汇总|再开一个|同时帮我|并行|status|progress|steer|pause|takeover|resume|continue|parallel|report)""",
             RegexOption.IGNORE_CASE,
         )
 
         fun shouldEnableWorkbenchTools(text: String): Boolean {
             val clean = text.trim()
             if (clean.length < 4) return false
-            if (clean.startsWith("/plan", ignoreCase = true) || clean.startsWith("/work", ignoreCase = true)) return true
+            if (clean.startsWith("/plan", ignoreCase = true) ||
+                clean.startsWith("/work", ignoreCase = true) ||
+                clean.startsWith("/build", ignoreCase = true) ||
+                clean.startsWith("/run", ignoreCase = true)
+            ) return true
             return DEEP_WORK_TOOL_REGEX.containsMatchIn(clean)
         }
+
+        /** True ONLY for genuine software/app/code building turns that merit Tier-2 strongest-model max-reasoning! */
+        fun isSoftwareBuildIntent(text: String): Boolean {
+            val clean = text.trim()
+            if (clean.startsWith("/build", ignoreCase = true)) return true
+            return SOFTWARE_BUILD_REGEX.containsMatchIn(clean)
+        }
+
+        /** True when the user in Normal Chat is checking, steering, pausing, or coordinating with a running Virtual Screen task. */
+        fun isHybridTaskControlIntent(text: String): Boolean =
+            HYBRID_TASK_CONTROL_REGEX.containsMatchIn(text.trim())
 
         fun isDeepWorkIntent(text: String): Boolean =
             DEEP_WORK_TOOL_REGEX.containsMatchIn(text.trim())

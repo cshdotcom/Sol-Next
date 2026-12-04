@@ -89,7 +89,7 @@ object SolInstantIntentLauncher {
         "网易云音乐", "QQ音乐", "酷狗音乐", "酷我音乐", "咪咕音乐", "汽水音乐", "喜马拉雅", "Spotify",
     )
     private val EXPLICIT_APP_ACTION = Regex(
-        """^(?:[，,]|里|中|上|内|并且|并|然后|接着|帮我|给我|请|直接|把|先|\s)*(?:在|给|发|查|看|搜|找|输入|点击|选择|切换|设置|播放|打开|玩|打|开打|来一局|来一把|排位|匹配|上分|通关|吃鸡|下棋)""",
+        """^(?:[，,]|里|中|上|内|并且|并|然后|接着|帮我|给我|请|直接|把|先|\s)*(?:在|给|发|查|看|搜|找|输入|点击|选择|切换|设置|播放|打开|玩|打|开打|来一局|来一把|排位|匹配|上分|通关|吃鸡|下棋|领|领取|赚|签|签到|做|刷|逛|清)""",
     )
     private val SCREEN_LABEL = Regex("""["“]([^"”\n]+)["”]""")
     private val SEARCH_RESULT = Regex("""搜索结果|没有找到相关|未找到相关|综合排序|按销量|按价格|Search results|No results""", RegexOption.IGNORE_CASE)
@@ -262,6 +262,28 @@ object SolInstantIntentLauncher {
         AppEntry("TapTap", "com.taptap", listOf("taptap", "TapTap"), true),
         AppEntry("酷安", "com.coolapk.market", listOf("酷安", "coolapk"), true),
         AppEntry("TikTok", "com.zhiliaoapp.musically", listOf("tiktok", "TikTok"), true),
+        AppEntry("红果免费短剧", "com.phoenix.read", listOf("红果免费短剧", "红果短剧", "红果"), true),
+        AppEntry("返利", "com.fanli.android.fans", listOf("返利", "返利网"), true),
+        AppEntry("同花顺", "com.hexin.plat.android", listOf("同花顺"), true),
+        AppEntry("交管12123", "com.tmri.app.main", listOf("交管12123", "12123"), false),
+        AppEntry("中国电信", "com.ct.client", listOf("中国电信", "电信营业厅"), false),
+        AppEntry("翼支付", "com.chinatelecom.bestpayclient", listOf("翼支付"), false),
+        AppEntry("米家", "com.xiaomi.smarthome", listOf("米家", "小米米家"), false),
+        AppEntry("小米汽车", "com.mi.car.mobile", listOf("小米汽车"), false),
+        AppEntry("极氪", "com.zeekrlife.mobile", listOf("极氪", "zeekr"), false),
+        AppEntry("Mercedes me", "com.daimler.ris.mercedesme.cn.android", listOf("Mercedes me", "mercedes me", "奔驰app"), false),
+        AppEntry("DeepSeek", "com.deepseek.chat", listOf("DeepSeek", "deepseek"), false),
+        AppEntry("Kimi", "com.moonshot.kimichat", listOf("Kimi", "kimi"), false),
+        AppEntry("豆包", "com.larus.nova", listOf("豆包", "doubao"), false),
+        AppEntry("ChatGPT", "com.openai.chatgpt", listOf("ChatGPT", "chatgpt"), false),
+        AppEntry("Grok", "ai.x.grok", listOf("Grok", "grok"), false),
+        AppEntry("Gemini", "com.google.android.apps.bard", listOf("Gemini", "gemini"), false),
+        AppEntry("Outlook", "com.microsoft.office.outlook", listOf("Outlook", "outlook"), false),
+        AppEntry("墨迹天气", "com.moji.mjweather", listOf("墨迹天气", "墨迹"), false),
+        AppEntry("最美天气", "com.icoolme.android.weather", listOf("最美天气"), false),
+        AppEntry("ToDesk", "youqu.android.todesk", listOf("ToDesk", "todesk"), false),
+        AppEntry("三星笔记", "com.samsung.android.app.notes", listOf("三星笔记", "备忘录"), false),
+        AppEntry("三星健康", "com.sec.android.app.shealth", listOf("三星健康", "Samsung Health"), false),
 
         // Global Mainstream Apps
         AppEntry("Google Maps", "com.google.android.apps.maps", listOf("Google Maps", "google maps", "谷歌地图", "gmaps"), true),
@@ -324,6 +346,7 @@ object SolInstantIntentLauncher {
         AppEntry("欢乐斗地主", "com.qqgame.hlddz", listOf("欢乐斗地主", "斗地主"), false),
         AppEntry("JJ斗地主", "cn.jj", listOf("JJ斗地主", "jj斗地主"), false),
         AppEntry("蛋仔派对", "com.netease.party", listOf("蛋仔派对", "蛋仔"), false),
+        AppEntry("问道手游", "com.gbits.atm", listOf("问道手游", "问道"), false),
     )
 
     internal fun exactApp(target: String): AppEntry? {
@@ -479,6 +502,11 @@ object SolInstantIntentLauncher {
             if (specKw.isNotBlank() && SolDeepLinkCatalog.resolve(app.canonical, specKw) != null) {
                 return InstantPlan.PrelaunchForLlm(app.canonical, specKw, "0ms 直达「${app.canonical}」搜索「$specKw」")
             }
+        }
+        if (!alreadyOpen && app.pkg == "com.eg.android.AlipayGphone" &&
+            (tail.contains("积分") || tail.contains("会员") || tail.contains("签到"))
+        ) {
+            return InstantPlan.PrelaunchForLlm(app.canonical, "会员积分", "0ms 直达「支付宝会员·领积分」")
         }
         if (!alreadyOpen && EXPLICIT_APP_ACTION.containsMatchIn(tail)) {
             return InstantPlan.PrelaunchForLlm(app.canonical, "", "预先打开「${app.canonical}」")

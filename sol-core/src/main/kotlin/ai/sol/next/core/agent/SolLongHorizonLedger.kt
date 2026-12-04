@@ -71,8 +71,10 @@ class SolLongHorizonLedger(
     private val contactedCounterparts = LinkedHashSet<String>()
     private val pinnedNotes = LinkedHashMap<String, String>()
     private var stepCount = 0
+    private var shallowNudgesIssued = 0
     private val lock = Any()
 
+    val maxAllowedNudges: Int = 2
     val profile: ThoroughnessProfile = analyzeThoroughnessProfile(rootGoal)
 
     fun recordStep(
@@ -218,6 +220,7 @@ class SolLongHorizonLedger(
         forbidsSendingMessages: Boolean = false,
     ): String? = synchronized(lock) {
         if (!profile.isThoroughProfessionalTask) return@synchronized null
+        if (shallowNudgesIssued >= maxAllowedNudges) return@synchronized null
 
         // Strictly count distinct verified observations recorded in the ledger — NEVER let raw
         // step count (>= 20) or unverified prose rows/category words in the finish summary bypass the gate!
@@ -226,17 +229,18 @@ class SolLongHorizonLedger(
         val effectiveChats = contactedCounterparts.size
 
         val gaps = mutableListOf<String>()
-        if (profile.requiresMultiCandidateBreadth && effectiveBreadth < profile.minBreadthItems) {
+        if (profile.requiresMultiCandidateBreadth && profile.minBreadthItems > 0 && effectiveBreadth < profile.minBreadthItems) {
             gaps += "当前仅核验覆盖 $effectiveBreadth 个有效候选（专业标准需至少全面核查 ${profile.minBreadthItems} 个以上候选/商家/方案并横向对比，不能只看两三个或仅凭文字总结就草草结束）"
         }
         if (profile.minDetailChecks > 0 && effectiveDetails < profile.minDetailChecks) {
             gaps += "当前仅完成 $effectiveDetails 项详情核查（不能只看列表表面价格/标题，需实际点进详情页核查规格型号、运费/隐性费用、售后保修、发票/资质与真实评价）"
         }
-        if (profile.requiresCounterpartCommunication && !forbidsSendingMessages && effectiveChats < profile.minChatInquiries) {
+        if (profile.requiresCounterpartCommunication && profile.minChatInquiries > 0 && !forbidsSendingMessages && effectiveChats < profile.minChatInquiries) {
             gaps += "当前仅沟通/询盘了 $effectiveChats 家（需像专业人员一样主动联系至少 ${profile.minChatInquiries} 家客服/对方确认库存、优惠底价、售后与交期，并跟进回复）"
         }
         if (gaps.isEmpty()) return@synchronized null
 
+        shallowNudgesIssued++
         buildString {
             append("⚠️ [专业级完整度核验拦截 · ${profile.domainLabel}] 任务尚未达到专业级交付标准：\n")
             gaps.forEachIndexed { idx, g -> append("${idx + 1}. $g\n") }
@@ -309,17 +313,22 @@ class SolLongHorizonLedger(
         private val checkpointJson = Json { prettyPrint = false; encodeDefaults = true }
 
         private val THOROUGH_PROCUREMENT_REGEX = Regex(
-            "(比价|采购|选品|货比三家|多找几家|全面对比|深度调研|全网比价|竞品分析|找房|租房|买房|挑一家|选出最划算|最优方案|筛选.*候选|全面核查|多问几家|谈价|询价|采购员)",
+            "(货比三家|对比多家|多找几家|多看商家|多看几家|全面比价|全网比价|全面对比|全面核查|深度调研|竞品分析|筛选.*候选|采购员|批量采购|公司采购|对比[3-9]家|比较[3-9]家|查[3-9]家|看[3-9]家|调研[3-9]个|对比[3-9]款|对比[3-9]个|多问几家|问多家客服|联系多家|咨询多家|batch\\s+procurement|multi-?vendor)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val EXPLICIT_MULTI_CHAT_REGEX = Regex(
+            "(问多家客服|多问几家|问几家客服|联系多家|咨询多家|问[2-9]家|联系[2-9]家|咨询[2-9]家|多方沟通|多方询价)",
             RegexOption.IGNORE_CASE,
         )
         private val COMMUNICATION_INTENT_REGEX = Regex(
-            "(问客服|联系客服|咨询客服|找商家|和商家沟通|跟商家沟通|沟通|询价|议价|砍价|聊一聊|问一下|确认库存|问清楚|采购|多问几家)",
+            "(问客服|联系客服|咨询客服|找商家|和商家.*沟通|跟商家.*沟通|询价|议价|砍价|聊一聊|确认库存|问清楚)",
             RegexOption.IGNORE_CASE,
         )
         private val MULTI_COMPARE_REGEX = Regex(
-            "(对比|比较|比一比|哪个划算|哪家便宜|哪家好|推荐几款|整理.*清单|汇总.*全部|查.*所有|全部.*订单|全部.*账单|调研|compare|procurement|research)",
+            "(整理.*全部清单|汇总.*全部|查.*所有.*(?:订单|账单)|全部.*(?:订单|账单))",
             RegexOption.IGNORE_CASE,
         )
+        private val EXPLICIT_COUNT_REGEX = Regex("(?:对比|比较|查|看|调研|找|问|联系)([3-9])(?:家|个|款|项)")
         private val CHAT_ACTION_REGEX = Regex("(客服|聊一聊|联系卖家|联系商家|发送|咨询|询问|回复|聊天|沟通过)")
         private val DETAIL_VIEW_REGEX = Regex("(详情|参数|规格|评价|评论|售后|保修|保障|店铺|资质|运费|发票|套餐|房源详情|酒店详情)")
         private val CHAT_NOTE_REGEX = Regex("(客服|商家回复|沟通|询价|报价|已问|承诺|开票|现货|交期)")
@@ -327,27 +336,42 @@ class SolLongHorizonLedger(
 
         fun analyzeThoroughnessProfile(goal: String): ThoroughnessProfile {
             val g = goal.trim()
-            val isProcure = THOROUGH_PROCUREMENT_REGEX.containsMatchIn(g)
-            val wantsChat = COMMUNICATION_INTENT_REGEX.containsMatchIn(g)
-            val wantsCompare = MULTI_COMPARE_REGEX.containsMatchIn(g)
-            val isThorough = isProcure || wantsCompare || (wantsChat && g.length >= 12)
+            val isExplicitMultiStore = THOROUGH_PROCUREMENT_REGEX.containsMatchIn(g)
+            val isFullAudit = MULTI_COMPARE_REGEX.containsMatchIn(g)
+            val wantsMultiChat = EXPLICIT_MULTI_CHAT_REGEX.containsMatchIn(g) ||
+                (isExplicitMultiStore && COMMUNICATION_INTENT_REGEX.containsMatchIn(g))
+            val isThorough = isExplicitMultiStore || isFullAudit || wantsMultiChat
             val domain = when {
                 g.contains("采购") || g.contains("比价") || g.contains("商家") || g.contains("选品") -> "专业采购与全维度比价"
                 g.contains("租房") || g.contains("买房") || g.contains("房源") -> "全维度房源筛选与经纪沟通"
                 g.contains("机票") || g.contains("酒店") || g.contains("旅游") || g.contains("行程") -> "差旅多方案精算与核验"
                 g.contains("订单") || g.contains("账单") -> "全量账单/订单审计核算"
-                wantsChat -> "多方沟通与深度核验"
+                wantsMultiChat -> "多方沟通与深度核验"
                 else -> "全维度深度调研与对比"
             }
             val isOrderOrBillAudit = (g.contains("订单") || g.contains("账单")) &&
-                !isProcure && !g.contains("详情") && !g.contains("比价") && !g.contains("对比")
+                !isExplicitMultiStore && !g.contains("详情") && !g.contains("比价") && !g.contains("对比")
+            val explicitTargetCount = EXPLICIT_COUNT_REGEX.find(g)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val minBreadth = when {
+                !isExplicitMultiStore && !isFullAudit -> 0
+                explicitTargetCount != null -> explicitTargetCount.coerceIn(3, 6)
+                g.contains("货比三家") -> 3
+                g.contains("采购") || g.contains("全面比价") || g.contains("全网比价") -> 5
+                else -> 3
+            }
+            val minDetails = if (isExplicitMultiStore && !isOrderOrBillAudit) 2 else 0
+            val minChats = when {
+                !wantsMultiChat -> 0
+                g.contains("采购") || g.contains("多看商家") -> 3
+                else -> 2
+            }
             return ThoroughnessProfile(
                 isThoroughProfessionalTask = isThorough,
-                requiresMultiCandidateBreadth = isProcure || wantsCompare,
-                requiresCounterpartCommunication = wantsChat,
-                minBreadthItems = if (isProcure) 5 else if (wantsCompare) 4 else 0,
-                minDetailChecks = if (isThorough && !isOrderOrBillAudit) 2 else 0,
-                minChatInquiries = if (wantsChat) 3 else 0,
+                requiresMultiCandidateBreadth = minBreadth > 0,
+                requiresCounterpartCommunication = minChats > 0,
+                minBreadthItems = minBreadth,
+                minDetailChecks = minDetails,
+                minChatInquiries = minChats,
                 domainLabel = domain,
             )
         }

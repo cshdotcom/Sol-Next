@@ -130,9 +130,9 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val http = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val sharedAsr: SolLocalNeuralAsr
@@ -143,10 +143,16 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
     private var prevFrameLuma32: IntArray? = null
     private var prevFrameTsMs: Long = 0L
 
-    // Bounded LRU cache so follow-up questions on the exact same image/frame pay 0ms!
+    private data class CachedDistillEntry(
+        val result: String,
+        val cachedAtMs: Long,
+    )
+
+    // Bounded LRU cache keyed by exact image-bytes SHA-256 + TTL so identical frames (even in game/video)
+    // are NEVER re-distilled!
     private val cacheLock = Any()
-    private val distillCache = object : LinkedHashMap<String, String>(24, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 24
+    private val distillCache = object : LinkedHashMap<String, CachedDistillEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDistillEntry>?): Boolean = size > 32
     }
 
     /**
@@ -178,6 +184,7 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         imageBase64: String,
         mime: String = "image/jpeg",
         userQuestion: String = "",
+        allowCloudSidecar: Boolean? = null,
     ): String = withContext(Dispatchers.IO) {
         val cleanB64 = imageBase64.trim()
         if (cleanB64.isEmpty()) return@withContext ""
@@ -185,22 +192,64 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         val fgPkg = extractPkgFromQuestionOrForeground(userQuestion)
         val isShortVideo = isShortVideoDomain(fgPkg, userQuestion)
         val isGameHint = isGameDomain(fgPkg, userQuestion, width = 0, height = 0)
-        // Live game/Douyin frames mutate continuously (motion delta + live transcript), so skip stale cache on active interactive streams
-        val useCache = !isGameHint && !isShortVideo
-        val cacheKey = sha256Short("${cleanB64.take(512)}:${cleanB64.length}:${userQuestion.trim().take(120)}:$fgPkg")
-        if (useCache) {
-            synchronized(cacheLock) {
-                distillCache[cacheKey]?.let { return@withContext it }
+        val isAutomatedUiStep = userQuestion.contains("[屏幕观测数据") ||
+            userQuestion.contains("SCREEN pkg=") ||
+            userQuestion.contains("这是带 #1..#N") ||
+            userQuestion.contains("上一步界面") ||
+            userQuestion.contains("当前页面为视觉") ||
+            userQuestion.contains("高清游戏/画布画面") ||
+            userQuestion.contains("独立虚拟屏") ||
+            userQuestion.contains("手机操控智能体") ||
+            userQuestion.contains("目标任务：") ||
+            userQuestion.contains("任务接管") ||
+            userQuestion.contains("操作步骤")
+        val hasExistingPass1Ocr = userQuestion.contains("[屏幕观测数据") ||
+            userQuestion.contains("SCREEN pkg=") ||
+            userQuestion.contains("[OCR]") ||
+            userQuestion.contains("端侧 ML Kit")
+        val hasExistingUniversalScene = userQuestion.contains("【端侧通用视觉场景图")
+        // Fast Vision Sidecar policy:
+        // - Zero cost (`0.01ms`) when user has NOT configured a separate vision profile (`resolveVisionSidecar() == null`).
+        // - For single-shot image Q&A: allow full sidecar.
+        // - For automated UI/game blind spots lacking a universal scene graph: allow a tightly bounded `<= 3.5s` sidecar!
+        val hasSidecarRoute = resolveVisionSidecar() != null
+        val fastBlindSpotSidecar = isAutomatedUiStep && isGameHint && !hasExistingUniversalScene && hasSidecarRoute
+        val enableCloudSidecar = allowCloudSidecar ?: (hasSidecarRoute && ((!isAutomatedUiStep && !isGameHint && !isShortVideo) || fastBlindSpotSidecar))
+
+        val rawBytes = runCatching { Base64.decode(cleanB64, Base64.DEFAULT) }.getOrNull()
+        val exactImgHash = if (rawBytes != null && rawBytes.isNotEmpty()) {
+            sha256ShortBytes(rawBytes)
+        } else {
+            sha256Short(cleanB64)
+        }
+        val cacheTtlMs = if (isGameHint || isShortVideo) 30_000L else 180_000L
+        val qBucket = if (isAutomatedUiStep) "ui" else sha256Short(userQuestion.trim().take(120))
+        val cacheKey = "$exactImgHash:$fgPkg:$qBucket:$enableCloudSidecar"
+        val nowMs = SystemClock.elapsedRealtime()
+        synchronized(cacheLock) {
+            distillCache[cacheKey]?.let { entry ->
+                if ((nowMs - entry.cachedAtMs) <= cacheTtlMs) {
+                    return@withContext entry.result
+                }
             }
         }
 
-        val rawBytes = runCatching { Base64.decode(cleanB64, Base64.DEFAULT) }.getOrNull()
         val bmp = rawBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
 
         val result = try {
             coroutineScope {
                 val sidecarDeferred = async {
-                    queryVisionSidecarDenseCaption(cleanB64, mime, userQuestion)
+                    if (enableCloudSidecar) {
+                        if (fastBlindSpotSidecar) {
+                            withTimeoutOrNull(3_500L) {
+                                queryVisionSidecarDenseCaption(cleanB64, mime, userQuestion)
+                            }
+                        } else {
+                            queryVisionSidecarDenseCaption(cleanB64, mime, userQuestion)
+                        }
+                    } else {
+                        null
+                    }
                 }
                 val cortexDeferred = async {
                     if (bmp != null && !bmp.isRecycled) {
@@ -213,8 +262,10 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                     } else null
                 }
+                // Skip running ML Kit OCR a SECOND time when `userQuestion` already carries Pass-1 OCR / screen snapshot!
+                val skipRedundantOcr = hasExistingPass1Ocr && !isShortVideo
                 val ocrDeferred = async {
-                    if (bmp != null && !bmp.isRecycled) {
+                    if (!skipRedundantOcr && bmp != null && !bmp.isRecycled) {
                         runCatching { SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = 1280, highRecall = isGameHint || isShortVideo).first }
                             .onFailure { if (it is CancellationException) throw it }
                             .getOrDefault(emptyList())
@@ -234,9 +285,18 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                     } else ""
                 }
 
+                val ocrBoxes = ocrDeferred.await()
+                val universalBundle = if (!hasExistingUniversalScene && bmp != null && !bmp.isRecycled) {
+                    runCatching {
+                        ai.sol.next.vision.SolUniversalVisualBridge.analyzeVisualScene(
+                            bitmap = bmp,
+                            existingOcrBoxes = ocrBoxes,
+                            includeDelta = false,
+                        )
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                } else null
                 val sidecarCaption = sidecarDeferred.await().orEmpty().trim()
                 val cortexReport = cortexDeferred.await()
-                val ocrBoxes = ocrDeferred.await()
                 val qrCodes = (qrDeferred.await() + cortexReport?.barcodes.orEmpty()).distinct()
                 val spatialText = spatialDeferred.await()
 
@@ -263,6 +323,9 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                         }
                         appendLine("【图像规格】${bmp.width}×${bmp.height}px（${if (bmp.width > bmp.height) "横屏" else "竖屏"} · $domainTag${if (fgPkg.isNotBlank()) " · pkg=$fgPkg" else ""}）")
                     }
+                    universalBundle?.formatPromptBlock(2_100)?.takeIf { it.isNotBlank() }?.let { uBlock ->
+                        appendLine(uBlock)
+                    }
                     if (sidecarCaption.isNotBlank()) {
                         appendLine("【高精度视觉语义与人物/主体定位（Vision Sidecar）】")
                         appendLine(sidecarCaption.take(2_400))
@@ -288,10 +351,15 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                         appendLine("【端侧像素空间与构图分析（离线可用）】")
                         appendLine(spatialText)
                     }
-                    if (ocrBoxes.isNotEmpty()) {
-                        appendLine("【端侧 ML Kit 画面文字/字幕与精确坐标 (0..999)】")
-                        ocrBoxes.take(40).forEach { box ->
-                            appendLine("- \"${box.text.take(80)}\" @ (${box.xNorm},${box.yNorm}) box=[${box.leftNorm},${box.topNorm},${box.rightNorm},${box.bottomNorm}]")
+                    if (ocrBoxes.isNotEmpty() && bmp != null && !bmp.isRecycled) {
+                        appendLine("【端侧 ML Kit 画面文字/视觉状态与精确坐标 (0..999)】")
+                        val clustered = ai.sol.next.vision.SolUniversalVisualBridge.formatCompactRowClusteredOcr(bmp, ocrBoxes, maxRows = 26)
+                        if (clustered.isNotBlank()) {
+                            appendLine(clustered)
+                        } else {
+                            ocrBoxes.take(40).forEach { box ->
+                                appendLine("- \"${box.text.take(80)}\" @ (${box.xNorm},${box.yNorm}) box=[${box.leftNorm},${box.topNorm},${box.rightNorm},${box.bottomNorm}]")
+                            }
                         }
                     }
                     if (qrCodes.isNotEmpty()) {
@@ -303,8 +371,10 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
             if (bmp != null && !bmp.isRecycled) runCatching { bmp.recycle() }
         }
 
-        if (useCache && result.isNotBlank()) {
-            synchronized(cacheLock) { distillCache[cacheKey] = result }
+        if (result.isNotBlank()) {
+            synchronized(cacheLock) {
+                distillCache[cacheKey] = CachedDistillEntry(result, SystemClock.elapsedRealtime())
+            }
         }
         result
     }
@@ -1104,16 +1174,16 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                     .take(10)
                     .joinToString(" | ") { "\"${it.text.trim().take(36)}\" @ (${it.xNorm},${it.yNorm})" }
                 appendLine("- [💬 评论区抽屉已打开] 评论区可见内容：$comments")
-                appendLine("- [🎵 评论区精确坐标 (0..999)] 评论输入框 tap_xy(420,955) | 关闭评论区点击上方视频区 tap_xy(500,150)")
+                appendLine("- [🎵 评论区精确坐标 (0..999)] 评论输入框 ui_click(x=420, y=955) | 关闭评论区点击上方视频区 ui_click(x=500, y=150)")
             } else {
                 appendLine("- 当前互动状态：${if (isLiked) "[❤️ 已赞]" else "[🤍 未赞]"} · ${if (isFavorited) "[⭐ 已收藏]" else "[☆ 未收藏]"}（基于右侧栏像素采样 ${w}×${h}）")
                 appendLine("【🎵 抖音/短视频精确交互坐标 (0..999)】")
-                appendLine("- 点赞：tap_xy(922,$likeIconY) 或 双击画面 multi_tap_xy(500,480,repeat=2)（当前：${if (isLiked) "已赞，切勿重复点成取消赞" else "未赞"}）")
-                appendLine("- 评论：tap_xy(922,$commentIconY)")
-                appendLine("- 收藏：tap_xy(922,$favIconY)（当前：${if (isFavorited) "已收藏" else "未收藏"}）")
-                appendLine("- 分享：tap_xy(922,$shareIconY)")
-                appendLine("- 关注作者(+号)：tap_xy(922,$followIconY)")
-                appendLine("- 上滑切下一个视频：swipe_xy(500,780 -> 500,220) | 下滑回上一个视频：swipe_xy(500,260 -> 500,780) | 暂停/播放：tap_xy(500,480)")
+                appendLine("- 点赞：ui_click(x=922, y=$likeIconY) 或 双击画面 ui_gesture(kind=\"double_tap\", x1=500, y1=480)（当前：${if (isLiked) "已赞，切勿重复点成取消赞" else "未赞"}）")
+                appendLine("- 评论：ui_click(x=922, y=$commentIconY)")
+                appendLine("- 收藏：ui_click(x=922, y=$favIconY)（当前：${if (isFavorited) "已收藏" else "未收藏"}）")
+                appendLine("- 分享：ui_click(x=922, y=$shareIconY)")
+                appendLine("- 关注作者(+号)：ui_click(x=922, y=$followIconY)")
+                appendLine("- 上滑切下一个视频：ui_scroll(direction=\"down\") 或 ui_gesture(kind=\"swipe\", x1=500, y1=780, x2=500, y2=220) | 下滑回上一个视频：ui_scroll(direction=\"up\") 或 ui_gesture(kind=\"swipe\", x1=500, y1=260, x2=500, y2=780) | 暂停/播放：ui_click(x=500, y=480)")
             }
         }.trimEnd()
     }
@@ -1213,16 +1283,10 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         val primaryModel = (primary?.model?.takeIf { it.isNotBlank() } ?: app.settings.customModelId.value)
             .trim()
             .lowercase(Locale.ROOT)
-        fun looksVisionModel(m: String): Boolean {
-            val low = m.trim().lowercase(Locale.ROOT)
-            if (low.isBlank()) return false
-            return low.contains("vl") || low.contains("vision") || low.contains("omni") ||
-                low.contains("4o") || low.contains("4.1") || low.contains("gpt-5") ||
-                low.contains("gemini") || low.contains("claude") || low.contains("deepseek-flash") ||
-                low.contains("doubao-seed") || low.contains("grok-2-vision") || low.contains("grok-3") ||
-                low.contains("grok-4") || low.contains("4v") || low.contains("4.5v") || low.contains("4.6v") ||
-                low.contains("o4-mini") || low.contains("qwen2.5-vl") || low.contains("qwen3-vl") ||
-                low.contains("llava") || low.contains("minicpm-v")
+        fun isCapableVisionModel(m: String, baseUrl: String): Boolean {
+            if (m.isBlank()) return false
+            if (ai.sol.next.core.v2.SolAnyModelMasterEngine.isKnownTextOnlyModel(m, baseUrl)) return false
+            return ai.sol.next.core.v2.SolAnyModelMasterEngine.isKnownVisionModel(m, baseUrl)
         }
 
         val isCharityActive = activeId == ai.sol.next.settings.SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
@@ -1233,14 +1297,13 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
 
         if (isCharityActive) {
             // NEVER spend saved user BYOK/CC-Switch vision keys when ¥5.00 charity quota is active!
-            // Allow ONLY the primary charity route itself if vision-capable; otherwise rely on 100% on-device OCR/Vision Cortex.
             val p = primary ?: return null
             val base = p.baseUrl.trim().trimEnd('/')
             val key = p.apiKey.trim()
             val model = p.model.trim()
             if (base.isBlank() || SolCcSwitchStore.isPlaceholderEndpoint(base) || key.isBlank()) return null
             if (p.isBuiltInCharity && !app.hasBuiltInCharityQuotaAvailable()) return null
-            if (looksVisionModel(model) && app.mesh.isVisionSupported(model)) {
+            if (isCapableVisionModel(model, base) && app.mesh.isNativeVisionSupported(model, base)) {
                 return VisionSidecarRoute(
                     baseUrl = base,
                     apiKey = key,
@@ -1253,22 +1316,17 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         }
 
         val isLocalOnly = primary?.allowKeylessLocal == true || cfg.allowKeylessLocal
-        val st = app.ccSwitch.state.value
-        val candidates = buildList {
-            app.ccSwitch.activeVisionProfile()?.let { add(it) }
-            st.profiles.forEach { if (it.id != st.activeVisionProfileId) add(it) }
-        }
-        for (p in candidates) {
-            val base = p.baseUrl.trim().trimEnd('/')
-            val key = p.apiKey.trim()
-            if (base.isBlank() || SolCcSwitchStore.isPlaceholderEndpoint(base)) continue
-            val isLocalCandidate = SolCcSwitchStore.isLocalEndpoint(base)
-            if (isLocalOnly && !isLocalCandidate) continue
-            if (key.isBlank() && !isLocalCandidate) continue
-            val m = p.visionModel.trim().ifBlank { p.chatModel.trim() }
-            if (looksVisionModel(m) && m.lowercase(Locale.ROOT) != primaryModel) {
-                return VisionSidecarRoute(baseUrl = base, apiKey = key, model = m, protocol = p.protocol)
-            }
+        // ONLY honor an explicitly selected CC-Switch vision profile — NEVER silently iterate arbitrary other profiles!
+        val explicitVisionProfile = app.ccSwitch.activeVisionProfile() ?: return null
+        val base = explicitVisionProfile.baseUrl.trim().trimEnd('/')
+        val key = explicitVisionProfile.apiKey.trim()
+        if (base.isBlank() || SolCcSwitchStore.isPlaceholderEndpoint(base)) return null
+        val isLocalCandidate = SolCcSwitchStore.isLocalEndpoint(base)
+        if (isLocalOnly && !isLocalCandidate) return null
+        if (key.isBlank() && !isLocalCandidate) return null
+        val m = explicitVisionProfile.visionModel.trim().ifBlank { explicitVisionProfile.chatModel.trim() }
+        if (isCapableVisionModel(m, base) && m.lowercase(Locale.ROOT) != primaryModel) {
+            return VisionSidecarRoute(baseUrl = base, apiKey = key, model = m, protocol = explicitVisionProfile.protocol)
         }
         return null
     }
@@ -1291,6 +1349,23 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
 
         val protoLow = route.protocol.trim().lowercase(Locale.ROOT)
         val urlLow = route.baseUrl.trim().lowercase(Locale.ROOT)
+        val mLower = route.model.trim().lowercase(Locale.ROOT)
+        val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+            baseUrl = route.baseUrl,
+            model = route.model,
+            userThinkingIntensity = "minimal",
+            protocol = route.protocol,
+        )
+        val isOpenAiReasoning = wireThinking.useMaxCompletionTokens ||
+            mLower.startsWith("o1") || mLower.startsWith("o3") || mLower.startsWith("o4") ||
+            mLower.contains("/o1") || mLower.contains("/o3") || mLower.contains("/o4") ||
+            mLower.contains("gpt-5")
+        val isReasoningModel = isOpenAiReasoning ||
+            wireThinking.family == ai.sol.next.core.v2.SolAnyModelMasterEngine.ModelFamily.OPENAI_RESPONSES ||
+            mLower.contains("reasoner") || mLower.contains("deepseek-r1") ||
+            mLower.contains("qwq") || mLower.contains("thinking") || mLower.contains("z1")
+        val effectiveMaxTokens = if (isReasoningModel) 2048 else 1024
+
         val isGeminiNative = protoLow == "gemini" ||
             (urlLow.contains("generativelanguage.googleapis.com") && !urlLow.contains("/openai"))
         if (isGeminiNative) {
@@ -1314,7 +1389,13 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", 0.1)
-                    put("maxOutputTokens", 700)
+                    put("maxOutputTokens", effectiveMaxTokens)
+                    if (!mLower.contains("gemini-1.") && !mLower.contains("gemini-2.0-flash-lite") &&
+                        (mLower.contains("gemini-2.5") || mLower.contains("gemini-3") || mLower.contains("flash") || mLower.contains("pro"))
+                    ) {
+                        val budget = if (mLower.contains("pro") && !mLower.contains("flash")) 128 else 0
+                        put("thinkingConfig", buildJsonObject { put("thinkingBudget", budget) })
+                    }
                 })
             }.toString()
             return runCatching {
@@ -1330,7 +1411,9 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                     val parts = json.parseToJsonElement(raw).jsonObject["candidates"]?.jsonArray
                         ?.firstOrNull()?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray
                     parts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                        ?.joinToString("")?.trim()?.takeIf { it.isNotBlank() }
+                        ?.joinToString("")
+                        ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it).trim() }
+                        ?.takeIf { it.isNotBlank() }
                 }
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
@@ -1341,8 +1424,8 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         if (wire == SolProviderGateway.PROTO_ANTHROPIC) {
             val body = buildJsonObject {
                 put("model", route.model)
-                put("max_tokens", 700)
-                put("temperature", 0.1)
+                put("max_tokens", effectiveMaxTokens)
+                if (wireThinking.allowTemperature) put("temperature", 0.1)
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "user")
@@ -1363,7 +1446,14 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
             return runCatching {
                 val req = Request.Builder()
                     .url("$normBase/messages")
-                    .apply { if (route.apiKey.isNotBlank()) header("x-api-key", route.apiKey) }
+                    .apply {
+                        if (route.apiKey.isNotBlank()) {
+                            header("x-api-key", route.apiKey)
+                            if (!normBase.contains("api.anthropic.com", ignoreCase = true)) {
+                                header("Authorization", "Bearer ${route.apiKey}")
+                            }
+                        }
+                    }
                     .header("anthropic-version", "2023-06-01")
                     .header("Content-Type", "application/json")
                     .post(body.toRequestBody(jsonMedia))
@@ -1373,7 +1463,9 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                     val raw = resp.body?.string().orEmpty()
                     json.parseToJsonElement(raw).jsonObject["content"]?.jsonArray
                         ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                        ?.joinToString("")?.trim()?.takeIf { it.isNotBlank() }
+                        ?.joinToString("")
+                        ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it).trim() }
+                        ?.takeIf { it.isNotBlank() }
                 }
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
@@ -1381,7 +1473,10 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         if (wire == SolProviderGateway.PROTO_OPENAI_RESPONSES) {
             val body = buildJsonObject {
                 put("model", route.model)
-                put("max_output_tokens", 700)
+                put("max_output_tokens", effectiveMaxTokens)
+                if (isReasoningModel) {
+                    put("reasoning", buildJsonObject { put("effort", "low") })
+                }
                 put("input", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "user")
@@ -1403,19 +1498,32 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                     if (!resp.isSuccessful) return@use null
                     val raw = resp.body?.string().orEmpty()
                     val obj = json.parseToJsonElement(raw).jsonObject
-                    val direct = obj["output_text"]?.jsonPrimitive?.contentOrNull?.trim()
+                    val direct = obj["output_text"]?.jsonPrimitive?.contentOrNull
+                        ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it).trim() }
                     if (!direct.isNullOrBlank()) return@use direct
                     obj["output"]?.jsonArray?.flatMap { it.jsonObject["content"]?.jsonArray.orEmpty() }
                         ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                        ?.joinToString("")?.trim()?.takeIf { it.isNotBlank() }
+                        ?.joinToString("")
+                        ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it).trim() }
+                        ?.takeIf { it.isNotBlank() }
                 }
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
 
         val body = buildJsonObject {
             put("model", route.model)
-            put("max_tokens", 700)
-            put("temperature", 0.1)
+            if (isOpenAiReasoning) {
+                put("max_completion_tokens", effectiveMaxTokens)
+            } else {
+                put("max_tokens", effectiveMaxTokens)
+                if (wireThinking.allowTemperature) put("temperature", 0.1)
+            }
+            wireThinking.openAiReasoningEffort?.let { put("reasoning_effort", it) }
+            wireThinking.qwenEnableThinking?.let { put("enable_thinking", it) }
+            wireThinking.ollamaThink?.let { put("think", it) }
+            wireThinking.vendorThinkingType?.let { t ->
+                put("thinking", buildJsonObject { put("type", t) })
+            }
             put(
                 "messages",
                 buildJsonArray {
@@ -1469,7 +1577,8 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
                 when (contentEl) {
                     is JsonArray -> contentEl.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }.joinToString("\n")
                     else -> contentEl?.jsonPrimitive?.contentOrNull
-                }?.trim()?.takeIf { it.isNotBlank() }
+                }?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it).trim() }
+                    ?.takeIf { it.isNotBlank() }
             }
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
@@ -1662,10 +1771,9 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         }
 
     private fun parseBoxJson(text: String): IntArray? {
-        val s = text.indexOf('{')
-        val e = text.lastIndexOf('}')
-        if (s < 0 || e <= s) return null
-        val obj = runCatching { json.parseToJsonElement(text.substring(s, e + 1)).jsonObject }.getOrNull() ?: return null
+        val cleaned = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(text)
+        val slice = ai.sol.next.core.net.SolUniversalModelAdapter.extractFirstJsonObject(cleaned) ?: return null
+        val obj = runCatching { json.parseToJsonElement(slice).jsonObject }.getOrNull() ?: return null
         val arr = obj["box"]?.jsonArray ?: return null
         if (arr.size < 4) return null
         val x1 = arr[0].jsonPrimitive.intOrNull ?: return null
@@ -1736,12 +1844,15 @@ class SolTextModelOmniBridge(private val app: SolNextApp) {
         return String.format(Locale.US, "%02d:%02d", m, s)
     }
 
-    private fun sha256Short(input: String): String = runCatching {
+    private fun sha256Short(input: String): String =
+        sha256ShortBytes(input.toByteArray(Charsets.UTF_8))
+
+    private fun sha256ShortBytes(bytes: ByteArray): String = runCatching {
         MessageDigest.getInstance("SHA-256")
-            .digest(input.toByteArray(Charsets.UTF_8))
-            .take(8)
+            .digest(bytes)
+            .take(12)
             .joinToString("") { "%02x".format(it) }
-    }.getOrDefault(input.hashCode().toString())
+    }.getOrDefault(bytes.contentHashCode().toString())
 
     companion object {
         private val SHORT_VIDEO_PACKAGES = setOf(

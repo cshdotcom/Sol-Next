@@ -136,100 +136,52 @@ internal fun OrbitModelDropdownMenu(
                 .fillMaxWidth()
                 .padding(vertical = 6.dp),
         ) {
-            // Explicitly Selectable ¥5.00 Public-Welfare Quota Hero Card
-            val charitySelected = activeProfileId == SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
-                activeProfileId == SolSettingsStore.BUILTIN_DEEPSEEK_FLASH ||
-                activeProfileId == SolSettingsStore.BUILTIN_DEEPSEEK_PRO
-            val charityBalanceBadge = if (trialRemainingLabel.isNotBlank()) {
-                "剩 $trialRemainingLabel / ¥5.00"
-            } else {
-                "公益体验"
-            }
-            Sol3DSpatialCard(
-                onClick = {
-                    onSelectProfile(SolSettingsStore.BUILTIN_CHARITY_QUOTA)
-                    onDismiss()
-                },
-                shape = RoundedCornerShape(20.dp),
-                containerColor = if (charitySelected) palette.blueContainer.copy(alpha = 0.56f) else palette.surface.copy(alpha = 0.84f),
-                borderColor = if (charitySelected) palette.blue else palette.border,
-                isDark = palette.isDark,
-                accentTint = if (charitySelected) palette.blue else Color.Unspecified,
-                elevation = if (charitySelected) 6.dp else 4.dp,
-                interactiveTilt = true,
-                maxTiltDeg = 4.5f,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .testTag("orbit-charity-quota-option"),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            if (customProfiles.isEmpty()) {
+                Sol3DSpatialCard(
+                    onClick = {
+                        onDismiss()
+                        onRequestAddCustomModel()
+                    },
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = palette.blueContainer.copy(alpha = 0.56f),
+                    borderColor = palette.blue,
+                    isDark = palette.isDark,
+                    accentTint = palette.blue,
+                    elevation = 5.dp,
+                    interactiveTilt = true,
+                    maxTiltDeg = 4.5f,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("orbit-configure-model-option"),
                 ) {
-                    Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                        if (charitySelected) {
-                            OrbitIcon(OrbitIconKind.CHECK, palette.blue, 17.dp)
-                        } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
                             OrbitSparkleMark(size = 15.dp)
                         }
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = "¥5.00 公益体验额度",
+                                text = "配置您的 AI 模型",
                                 style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
                             )
                             Text(
-                                text = charityBalanceBadge,
-                                style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                                color = palette.green,
+                                text = "点击接入自有 API Key、模型套餐或本地模型",
+                                style = SolType.Micro.copy(fontSize = 12.sp),
+                                color = palette.ink3,
                                 maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .clip(SolShapes.Pill)
-                                    .background(palette.greenSoft)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = if (charitySelected) {
-                                "当前使用公益体验通道 · 可随时切换至下方自有模型"
-                            } else {
-                                "点击切换使用 ¥5.00 公益体验额度（官方 DeepSeek 通道）"
-                            },
-                            style = SolType.Micro.copy(fontSize = 12.sp),
-                            color = palette.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
-
-            OrbitDropdownModelRow(
-                palette = palette,
-                title = "公益额度详情与助学申请",
-                subtitle = if (trialRemainingLabel.isNotBlank()) {
-                    "查看实时余额（剩 $trialRemainingLabel / ¥5.00）或同步网关账号"
-                } else {
-                    "查看 ¥5.00 公益体验额度、真机校验或邮件申请助学额度"
-                },
-                badge = if (trialRemainingLabel.isNotBlank()) trialRemainingLabel else "详情",
-                selected = false,
-                onClick = {
-                    onDismiss()
-                    onOpenTrialCredit()
-                },
-            )
 
             if (customProfiles.isNotEmpty()) {
                 HorizontalDivider(
@@ -240,6 +192,7 @@ internal fun OrbitModelDropdownMenu(
                 customProfiles.forEach { profile ->
                     OrbitDropdownModelRow(
                         palette = palette,
+                        brandId = inferProviderBrandId(profile.displayName, profile.baseUrl, profile.modelId),
                         title = profile.displayName,
                         subtitle = profile.modelId,
                         badge = profileBadgeLabel(profile),
@@ -477,6 +430,7 @@ internal fun profileBadgeLabel(profile: SolSettingsStore.CustomModelProfile): St
 @Composable
 private fun OrbitDropdownModelRow(
     palette: OrbitPalette,
+    brandId: String = "ai_generic",
     title: String,
     subtitle: String,
     badge: String?,
@@ -494,9 +448,14 @@ private fun OrbitDropdownModelRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+        SolServiceBrandBadge(
+            brandId = brandId,
+            size = 28.dp,
+            isDark = palette.isDark,
+        )
+        Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
             if (selected) {
-                OrbitIcon(OrbitIconKind.CHECK, palette.blue, 16.dp)
+                OrbitIcon(OrbitIconKind.CHECK, palette.blue, 15.dp)
             }
         }
 
@@ -1062,6 +1021,11 @@ internal fun OrbitAddCustomModelDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    SolServiceBrandBadge(
+                                        brandId = inferProviderBrandId(spec.id, spec.baseUrl, spec.defaultModel),
+                                        size = 34.dp,
+                                        isDark = palette.isDark,
+                                    )
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
                                             text = spec.name,
@@ -1207,17 +1171,27 @@ internal fun OrbitAddCustomModelDialog(
                                         ),
                                         modifier = Modifier.testTag("orbit-preset-${preset.id}"),
                                     ) {
-                                        Text(
-                                            text = "${preset.label} · ${preset.badge}",
-                                            style = SolType.Micro.copy(
-                                                fontSize = 12.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            ),
-                                            color = if (selected) palette.onBlue else palette.ink,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                        ) {
+                                            SolServiceBrandBadge(
+                                                brandId = inferProviderBrandId(preset.id, preset.defaultBaseUrl, preset.defaultModel),
+                                                size = 22.dp,
+                                                isDark = palette.isDark,
+                                            )
+                                            Text(
+                                                text = "${preset.label} · ${preset.badge}",
+                                                style = SolType.Micro.copy(
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                ),
+                                                color = if (selected) palette.onBlue else palette.ink,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1513,7 +1487,7 @@ internal fun OrbitAddCustomModelDialog(
                             Spacer(Modifier.width(5.dp))
                         }
                         Text(
-                            text = if (testingConn) "测速中…" else "测试连接",
+                            text = if (testingConn) "测速查余额中…" else "测试并查余额",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1653,7 +1627,7 @@ private suspend fun fetchGatewayModelsSafely(
     }
 }
 
-private fun probeGatewayBalanceSafely(
+internal fun probeGatewayBalanceSafely(
     baseUrl: String,
     apiKey: String,
 ): SolProviderGateway.BalanceProbeResult {
@@ -1671,10 +1645,42 @@ private fun probeGatewayBalanceSafely(
 }
 
 /**
+ * Combined 1-tap connectivity + multi-vendor live balance probe shared across Model Settings & Studio.
+ */
+internal suspend fun probeProfileConnectivityAndBalance(
+    baseUrl: String,
+    modelId: String,
+    apiKey: String,
+    protocol: String = SolProviderGateway.PROTO_AUTO,
+): Pair<Boolean, String> = coroutineScope {
+    val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+    val cleanKey = SolSettingsStore.normalizeApiKey(apiKey)
+    val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+    if (cleanUrl.isBlank()) return@coroutineScope false to "请先填写 API Base URL"
+    if (cleanKey.isBlank() && !isLocal) return@coroutineScope false to "请先填写 API Key 或订阅令牌"
+    val cleanModel = modelId.trim().ifBlank { SolSettingsStore.defaultModelForBaseUrl(cleanUrl) }
+    val c = async { probeCustomModelConnectivity(cleanUrl, cleanModel, cleanKey, protocol) }
+    val b = async(Dispatchers.IO) {
+        if (cleanKey.isNotBlank() && !isLocal) probeGatewayBalanceSafely(cleanUrl, cleanKey)
+        else SolProviderGateway.BalanceProbeResult(false)
+    }
+    val connRes = c.await()
+    val balRes = b.await()
+    val combined = if (balRes.available && balRes.summary.isNotBlank()) {
+        "${connRes.second} · ${balRes.summary}"
+    } else if (connRes.first) {
+        "${connRes.second} · 该接口未公开余额查询"
+    } else {
+        connRes.second
+    }
+    connRes.first to combined
+}
+
+/**
  * Executes a lightweight real round-trip probe (`max_tokens: 4`) against OpenAI Chat,
  * OpenAI Responses (`/responses`), or Anthropic Messages (`/messages`, dual header for Sub2API/New API).
  */
-private suspend fun probeCustomModelConnectivity(
+internal suspend fun probeCustomModelConnectivity(
     baseUrl: String,
     modelId: String,
     apiKey: String,

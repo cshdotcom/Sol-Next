@@ -146,10 +146,13 @@ object SolVisualServoEngine {
     )
 
     /**
-     * Maps upright `0..999` touch coordinates into physical buffer `0..999` via
-     * [SolDisplayGeometry.mapUprightPointToBuffer] when `rotatesWithContent == false` and the display's
-     * active input surface expects unrotated physical buffer orientation (avoiding double-rotation on
-     * API 34+ where `InputDispatcher` already uses rotated upright dimensions).
+     * Maps upright `0..999` touch coordinates into commit `0..999` space for [SolVirtualDisplay]:
+     * - When `rotatesWithContent == false` and the display's active input surface uses unrotated
+     *   physical buffer orientation, projects via [SolDisplayGeometry.mapUprightPointToBuffer].
+     * - When `rotatesWithContent == false` and a sideways rotation (`rotation == 1 || 3`) delivers
+     *   an upright letterboxed frame inside a portrait buffer while `InputDispatcher` uses landscape
+     *   `inputWidth × inputHeight`, un-letterboxes [activeViewport] (from `detectActiveViewport(bmp)`,
+     *   or analytical centered aspect-fit fallback) cleanly into `0..999` BEFORE scaling!
      */
     internal fun mapUprightNormToCommitNorm(
         xNorm: Float,
@@ -158,6 +161,7 @@ object SolVisualServoEngine {
         geometry: SolDisplayGeometry,
         inputWidth: Int,
         inputHeight: Int,
+        activeViewport: SolNativeKernel.ViewportRect? = null,
     ): Pair<Float, Float> {
         if (!xNorm.isFinite() || !yNorm.isFinite() || xNorm < 0f || yNorm < 0f) {
             return xNorm to yNorm
@@ -171,24 +175,54 @@ object SolVisualServoEngine {
             geometry.bufferWidth != geometry.bufferHeight &&
             (inputWidth > inputHeight) == (geometry.bufferWidth > geometry.bufferHeight)
         val needsBufferProjection = inputMatchesBuffer || (rot == 2 && !rotatesWithContent)
-        if (!needsBufferProjection) {
-            return xNorm.coerceIn(0f, 999f) to yNorm.coerceIn(0f, 999f)
+        if (needsBufferProjection) {
+            val ux = (xNorm.coerceIn(0f, 999f) / 999f) * (geometry.width - 1).coerceAtLeast(1)
+            val uy = (yNorm.coerceIn(0f, 999f) / 999f) * (geometry.height - 1).coerceAtLeast(1)
+            val (bx, by) = geometry.mapUprightPointToBuffer(ux, uy)
+            val bwSpan = (geometry.bufferWidth - 1).coerceAtLeast(1).toFloat()
+            val bhSpan = (geometry.bufferHeight - 1).coerceAtLeast(1).toFloat()
+            return ((bx / bwSpan) * 999f).coerceIn(0f, 999f) to ((by / bhSpan) * 999f).coerceIn(0f, 999f)
         }
-        val ux = (xNorm.coerceIn(0f, 999f) / 999f) * (geometry.width - 1).coerceAtLeast(1)
-        val uy = (yNorm.coerceIn(0f, 999f) / 999f) * (geometry.height - 1).coerceAtLeast(1)
-        val (bx, by) = geometry.mapUprightPointToBuffer(ux, uy)
-        val bwSpan = (geometry.bufferWidth - 1).coerceAtLeast(1).toFloat()
-        val bhSpan = (geometry.bufferHeight - 1).coerceAtLeast(1).toFloat()
-        return ((bx / bwSpan) * 999f).coerceIn(0f, 999f) to ((by / bhSpan) * 999f).coerceIn(0f, 999f)
+        val isLetterboxedSideways = isSideways &&
+            geometry.bufferWidth != geometry.bufferHeight &&
+            inputWidth > 0 && inputHeight > 0 &&
+            (inputWidth > inputHeight) != (geometry.bufferWidth > geometry.bufferHeight)
+        if (isLetterboxedSideways) {
+            val vp = activeViewport?.takeIf { it.width >= 100f && it.height >= 100f }
+                ?: run {
+                    val bufW = geometry.bufferWidth.coerceAtLeast(1).toFloat()
+                    val bufH = geometry.bufferHeight.coerceAtLeast(1).toFloat()
+                    val inW = inputWidth.toFloat()
+                    val inH = inputHeight.toFloat()
+                    val scale = minOf(bufW / inW, bufH / inH)
+                    val fitW = inW * scale
+                    val fitH = inH * scale
+                    val leftNorm = (((bufW - fitW) * 0.5f) / bufW) * 999f
+                    val topNorm = (((bufH - fitH) * 0.5f) / bufH) * 999f
+                    SolNativeKernel.ViewportRect(
+                        left = leftNorm,
+                        top = topNorm,
+                        right = leftNorm + (fitW / bufW) * 999f,
+                        bottom = topNorm + (fitH / bufH) * 999f,
+                    )
+                }
+            val unboxedX = (((xNorm - vp.left) / vp.width) * 999f).coerceIn(0f, 999f)
+            val unboxedY = (((yNorm - vp.top) / vp.height) * 999f).coerceIn(0f, 999f)
+            return unboxedX to unboxedY
+        }
+        return xNorm.coerceIn(0f, 999f) to yNorm.coerceIn(0f, 999f)
     }
 
     /**
      * Strictly monotonic `seq`-ordered touch commit gate:
      *  - Drops out-of-order / stale frames (`seq <= lastCommittedSeq`) across listener & watchdog threads.
      *  - Guarantees zero late commits after `closeAndRelease()` teardown.
-     *  - Caches display geometry off `URGENT_DISPLAY` to project `rotatesWithContent == false` coords with zero IPC.
+     *  - Caches display geometry & active viewport off `URGENT_DISPLAY` to project `rotatesWithContent == false` coords with zero IPC.
      */
-    private class ServoTouchCommitGate(private val vd: SolVirtualDisplay) {
+    private class ServoTouchCommitGate(
+        private val vd: SolVirtualDisplay,
+        initialActiveVp: SolNativeKernel.ViewportRect? = null,
+    ) {
         private val commitLock = Any()
         private val seqCounter = AtomicLong(0L)
         @Volatile
@@ -201,17 +235,20 @@ object SolVisualServoEngine {
         private var cachedInputW: Int = vd.viewportFlow.value?.inputWidth ?: vd.width
         @Volatile
         private var cachedInputH: Int = vd.viewportFlow.value?.inputHeight ?: vd.height
+        @Volatile
+        private var cachedActiveVp: SolNativeKernel.ViewportRect? = initialActiveVp
         private val rotatesWithContent: Boolean = vd.rotatesWithContent
 
         fun nextSeq(): Long = seqCounter.incrementAndGet()
 
-        fun refreshGeometry() {
+        fun refreshGeometry(activeVp: SolNativeKernel.ViewportRect? = cachedActiveVp) {
             runCatching {
                 val g = vd.geometry
                 val vp = vd.viewportFlow.value
                 cachedGeometry = g
                 cachedInputW = vp?.inputWidth ?: g.width
                 cachedInputH = vp?.inputHeight ?: g.height
+                if (activeVp != null) cachedActiveVp = activeVp
             }
         }
 
@@ -230,9 +267,10 @@ object SolVisualServoEngine {
             val g = cachedGeometry
             val inW = cachedInputW
             val inH = cachedInputH
-            val m0 = if ((activeMask and 0b001) != 0) mapUprightNormToCommitNorm(p0x, p0y, rotatesWithContent, g, inW, inH) else (p0x to p0y)
-            val m1 = if ((activeMask and 0b010) != 0) mapUprightNormToCommitNorm(p1x, p1y, rotatesWithContent, g, inW, inH) else (p1x to p1y)
-            val m2 = if ((activeMask and 0b100) != 0) mapUprightNormToCommitNorm(p2x, p2y, rotatesWithContent, g, inW, inH) else (p2x to p2y)
+            val avp = cachedActiveVp
+            val m0 = if ((activeMask and 0b001) != 0) mapUprightNormToCommitNorm(p0x, p0y, rotatesWithContent, g, inW, inH, avp) else (p0x to p0y)
+            val m1 = if ((activeMask and 0b010) != 0) mapUprightNormToCommitNorm(p1x, p1y, rotatesWithContent, g, inW, inH, avp) else (p1x to p1y)
+            val m2 = if ((activeMask and 0b100) != 0) mapUprightNormToCommitNorm(p2x, p2y, rotatesWithContent, g, inW, inH, avp) else (p2x to p2y)
             vd.commitTouchFrameNorm(
                 activeMask = activeMask,
                 p0x = m0.first,
@@ -277,10 +315,11 @@ object SolVisualServoEngine {
             val g = cachedGeometry
             val inW = cachedInputW
             val inH = cachedInputH
+            val avp = cachedActiveVp
             val fracXs = FloatArray(n)
             val fracYs = FloatArray(n)
             for (i in 0 until n) {
-                val mapped = mapUprightNormToCommitNorm(normXs999[i], normYs999[i], rotatesWithContent, g, inW, inH)
+                val mapped = mapUprightNormToCommitNorm(normXs999[i], normYs999[i], rotatesWithContent, g, inW, inH, avp)
                 fracXs[i] = (mapped.first / 999f).coerceIn(0f, 1f)
                 fracYs[i] = (mapped.second / 999f).coerceIn(0f, 1f)
             }
@@ -531,7 +570,7 @@ object SolVisualServoEngine {
         var hudMonitorJob: Job? = null
         var nerveHandle = 0L
         val nerveLock = Any()
-        val touchGate = ServoTouchCommitGate(vd)
+        val touchGate = ServoTouchCommitGate(vd, initialActiveVp = activeVp)
 
         var framesProcessed = 0
         var targetLocks = 0
@@ -571,8 +610,16 @@ object SolVisualServoEngine {
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        touchGate.refreshGeometry()
-                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = false)
+                        val curVp = activeVpRef.get()
+                        touchGate.refreshGeometry(curVp)
+                        val (scan, boxes) = runHudAndButtonScan(
+                            vd,
+                            curVp,
+                            stopKeywords,
+                            fullViewport = false,
+                            highRecall = false,
+                            maxSide = 720,
+                        )
                         synchronized(nerveLock) {
                             refineButtonCoords(activeLayout, boxes, config)
                             if (nerveHandle != 0L) {
@@ -589,7 +636,7 @@ object SolVisualServoEngine {
                             stopRequested.set(true)
                             break
                         }
-                        delay(900L)
+                        delay(1_500L)
                     }
                 }
 
@@ -630,7 +677,7 @@ object SolVisualServoEngine {
                                         activeLandscape = vpLandscape
                                         activeVpRef.set(detectedVp)
                                         activeLayout = buildLayout(detectedVp, config)
-                                        touchGate.refreshGeometry()
+                                        touchGate.refreshGeometry(detectedVp)
                                         val nextCal = verifiedCalCache[calCacheKey(pkgKey, activeLandscape)]
                                         val updatedCfg = buildNerveCfg21(
                                             activeVp,
@@ -862,7 +909,7 @@ object SolVisualServoEngine {
         val stopTextHit = AtomicReference<String?>(null)
         val pendingMenuTap = AtomicReference<Pair<Float, Float>?>(null)
         var hudMonitorJob: Job? = null
-        val touchGate = ServoTouchCommitGate(vd)
+        val touchGate = ServoTouchCommitGate(vd, initialActiveVp = activeVp)
 
         var framesProcessed = 0
         var targetLocks = 0
@@ -890,8 +937,16 @@ object SolVisualServoEngine {
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        touchGate.refreshGeometry()
-                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = true)
+                        val curVp = activeVpRef.get()
+                        touchGate.refreshGeometry(curVp)
+                        val (scan, boxes) = runHudAndButtonScan(
+                            vd,
+                            curVp,
+                            stopKeywords,
+                            fullViewport = true,
+                            highRecall = false,
+                            maxSide = 720,
+                        )
                         synchronized(lock) {
                             refineMobaLayout(activeLayout, boxes, config)
                         }
@@ -909,7 +964,7 @@ object SolVisualServoEngine {
                                 pendingMenuTap.set(menuBtn.xNorm.toFloat() to menuBtn.yNorm.toFloat())
                             }
                         }
-                        delay(850L)
+                        delay(1_500L)
                     }
                 }
 
@@ -957,7 +1012,7 @@ object SolVisualServoEngine {
                                     activeVpRef.set(detectedVp)
                                     activeLayout = buildMobaLayout(detectedVp, config, emptyList())
                                     prevLuma.fill(-1f)
-                                    touchGate.refreshGeometry()
+                                    touchGate.refreshGeometry(detectedVp)
                                     Log.i(
                                         TAG,
                                         "MOBA runtime layout reconfigured: landscape=$activeLandscape vp=${detectedVp.width.toInt()}x${detectedVp.height.toInt()}",
@@ -1126,7 +1181,7 @@ object SolVisualServoEngine {
         val stopTextHit = AtomicReference<String?>(null)
         val pendingMenuTap = AtomicReference<Pair<Float, Float>?>(null)
         var hudMonitorJob: Job? = null
-        val touchGate = ServoTouchCommitGate(vd)
+        val touchGate = ServoTouchCommitGate(vd, initialActiveVp = activeVp)
 
         var framesProcessed = 0
         var laneSwitches = 0
@@ -1154,8 +1209,16 @@ object SolVisualServoEngine {
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        touchGate.refreshGeometry()
-                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = true)
+                        val curVp = activeVpRef.get()
+                        touchGate.refreshGeometry(curVp)
+                        val (scan, boxes) = runHudAndButtonScan(
+                            vd,
+                            curVp,
+                            stopKeywords,
+                            fullViewport = true,
+                            highRecall = false,
+                            maxSide = 720,
+                        )
                         hudRef.set(mergeHud(hudRef.get(), scan))
                         if (scan.matchedStopKeyword != null) {
                             stopTextHit.set(scan.matchedStopKeyword)
@@ -1170,7 +1233,7 @@ object SolVisualServoEngine {
                                 pendingMenuTap.set(menuBtn.xNorm.toFloat() to menuBtn.yNorm.toFloat())
                             }
                         }
-                        delay(850L)
+                        delay(1_500L)
                     }
                 }
 
@@ -1230,7 +1293,7 @@ object SolVisualServoEngine {
                                     isLandscapeRacer = nextRacer
                                     activeVpRef.set(detectedVp)
                                     prevBand.fill(-1f)
-                                    touchGate.refreshGeometry()
+                                    touchGate.refreshGeometry(detectedVp)
                                     Log.i(
                                         TAG,
                                         "Runner runtime layout reconfigured: landscapeRacer=$isLandscapeRacer vp=${detectedVp.width.toInt()}x${detectedVp.height.toInt()}",
@@ -1387,7 +1450,7 @@ object SolVisualServoEngine {
         val stopTextHit = AtomicReference<String?>(null)
         val pendingMenuTap = AtomicReference<Pair<Float, Float>?>(null)
         var hudMonitorJob: Job? = null
-        val touchGate = ServoTouchCommitGate(vd)
+        val touchGate = ServoTouchCommitGate(vd, initialActiveVp = activeVp)
 
         var framesProcessed = 0
         var totalHits = 0
@@ -1427,8 +1490,16 @@ object SolVisualServoEngine {
             coroutineScope {
                 hudMonitorJob = launch(Dispatchers.IO) {
                     while (isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
-                        touchGate.refreshGeometry()
-                        val (scan, boxes) = runHudAndButtonScan(vd, activeVpRef.get(), stopKeywords, fullViewport = true)
+                        val curVp = activeVpRef.get()
+                        touchGate.refreshGeometry(curVp)
+                        val (scan, boxes) = runHudAndButtonScan(
+                            vd,
+                            curVp,
+                            stopKeywords,
+                            fullViewport = true,
+                            highRecall = false,
+                            maxSide = 720,
+                        )
                         hudRef.set(mergeHud(hudRef.get(), scan))
                         if (scan.matchedStopKeyword != null) {
                             stopTextHit.set(scan.matchedStopKeyword)
@@ -1443,7 +1514,7 @@ object SolVisualServoEngine {
                                 pendingMenuTap.set(menuBtn.xNorm.toFloat() to menuBtn.yNorm.toFloat())
                             }
                         }
-                        delay(900L)
+                        delay(1_500L)
                     }
                 }
 
@@ -1523,7 +1594,7 @@ object SolVisualServoEngine {
                                     zones = rebuilt.first
                                     zoneCoords = rebuilt.second
                                     baseEnergy.fill(-1f)
-                                    touchGate.refreshGeometry()
+                                    touchGate.refreshGeometry(detectedVp)
                                     Log.i(
                                         TAG,
                                         "Rhythm runtime layout reconfigured: landscape=$activeLandscape vp=${detectedVp.width.toInt()}x${detectedVp.height.toInt()}",
@@ -1938,6 +2009,8 @@ object SolVisualServoEngine {
         vp: SolNativeKernel.ViewportRect,
         stopKeywords: List<String>,
         fullViewport: Boolean,
+        highRecall: Boolean = false,
+        maxSide: Int = 720,
     ): Pair<HudSnapshot, List<OcrBox>> {
         // Always acquire an owned copy so concurrent preview recycling can never race with async ML Kit OCR!
         val bmp = if (fullViewport) {
@@ -1948,7 +2021,7 @@ object SolVisualServoEngine {
         return try {
             val boxes = if (fullViewport) {
                 runCatching {
-                    SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = 1280, highRecall = true).first
+                    SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = maxSide, highRecall = highRecall).first
                 }.getOrDefault(emptyList())
             } else {
                 val w = bmp.width
@@ -1961,7 +2034,7 @@ object SolVisualServoEngine {
                 if (crop != null) {
                     try {
                         val raw = runCatching {
-                            SolVisionEngine.analyzeOcrBoxes(crop, maxSide = 1280, highRecall = true).first
+                            SolVisionEngine.analyzeOcrBoxes(crop, maxSide = maxSide, highRecall = highRecall).first
                         }.getOrDefault(emptyList())
                         val cropSpanH = (cropH - 1).coerceAtLeast(1).toFloat()
                         raw.map { b ->
@@ -1983,7 +2056,7 @@ object SolVisualServoEngine {
                     }
                 } else {
                     runCatching {
-                        SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = 1280, highRecall = true).first
+                        SolVisionEngine.analyzeOcrBoxes(bmp, maxSide = maxSide, highRecall = highRecall).first
                     }.getOrDefault(emptyList())
                 }
             }

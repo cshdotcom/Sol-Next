@@ -182,7 +182,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = cleanDisplay,
-            successMessage = "✓ 注册并登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型",
+            successMessage = "✓ 注册并登录成功 · 可在模型菜单自由接入自有模型或本地模型",
         )
     }
 
@@ -207,7 +207,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = "",
-            successMessage = "✓ 登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型",
+            successMessage = "✓ 登录成功 · 可在模型菜单自由接入自有模型或本地模型",
         )
     }
 
@@ -568,7 +568,7 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
         )
         persistAccount(acct)
-        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型", acct, statusCode = code)
+        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = code)
     }
 
     /**
@@ -753,7 +753,7 @@ class SolAccountAuthManager internal constructor(
             bodyJson = body,
             parsedIdentifier = parsed,
             fallbackDisplayName = cleanDisplay,
-            successMessage = "✓ 验证码登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型",
+            successMessage = "✓ 验证码登录成功 · 可在模型菜单自由接入自有模型或本地模型",
         )
     }
 
@@ -836,7 +836,7 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
         )
         persistAccount(acct)
-        AuthActionResult(true, "✓ ${resolvedProv.label} 授权登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型", acct, statusCode = code)
+        AuthActionResult(true, "✓ ${resolvedProv.label} 授权登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = code)
     }
 
     /** Handles `solnext://auth/session?...` & `solnext://auth/google?...` OAuth deep-link callbacks. */
@@ -952,7 +952,7 @@ class SolAccountAuthManager internal constructor(
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
         )
         persistAccount(acct)
-        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单选用 ¥5.00 公益体验额度或配置自有模型", acct, statusCode = httpCode)
+        AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = httpCode)
     }
 
     /**

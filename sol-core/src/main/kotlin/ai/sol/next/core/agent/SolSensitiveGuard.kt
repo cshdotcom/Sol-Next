@@ -70,7 +70,8 @@ object SolSensitiveGuard {
     )
 
     private val BENIGN_SETTINGS_REGEX = Regex(
-        "(密码与安全|支付设置|支付管理|支付保护|支付方式|付款方式|微信支付分|微信支付设置|支付宝设置|清理缓存|清除缓存|" +
+        "(支付宝会员|会员积分|领积分|领取积分|赚积分|攒积分|做任务赚积分|每日签到|签到领积分|全部领取|一键领取|立即领取|免费领取|立即签到|去完成|去逛逛|去浏览|去看看|逛一逛|逛逛|浏览\\s*\\d+\\s*秒|积分兑换|蚂蚁森林|蚂蚁庄园|芭芭农场|" +
+            "密码与安全|支付设置|支付管理|支付保护|支付方式|付款方式|微信支付分|微信支付设置|支付宝设置|清理缓存|清除缓存|" +
             "(?:查看|查询|查一下|看看|浏览|核对|统计|汇总|导出)?(?:转账记录|交易记录|付款记录|支付记录|消费记录|充值记录|提现记录|红包记录|账单明细|交易明细|收支明细|消费明细|历史账单|月账单|年账单|查询账单|查看账单|查账单)|" +
             "(?:查看|出示|打开|展示|亮出)?付款码|" +
             "(?:取消|关闭|停用|退订|解除|放弃|暂不|不要|别再|别去|别|不用|切勿|严禁|禁止|先别|勿|不准|停止|停在)(?:自动续费|连续包月|连续包年|免密支付|免密付款|小额免密|付款|支付|下单|提交订单|结算|购买|买单|转账|充值|发红包|扣款)(?:前|之前)?|" +
@@ -80,6 +81,10 @@ object SolSensitiveGuard {
             "\\b(?:view|check|show|list)\\s+(?:transfer\\s+history|payment\\s+history|billing|transactions|receipts)\\b|" +
             "\\b(?:cancel|disable|turn\\s+off|stop\\s+before|do\\s+not|don't|never|avoid|without)\\s+(?:auto[- ]?renew(?:al)?|payment|paying|pay|checkout|order|ordering|transfer|purchas(?:e|ing))\\b)",
         RegexOption.IGNORE_CASE,
+    )
+
+    private val POINTS_OR_TASK_SCREEN_REGEX = Regex(
+        "(支付宝会员|赚积分|领积分|领取积分|做任务赚积分|全部领取|一键领取|浏览.{0,4}秒|逛一逛得积分|每日签到|任务中心|蚂蚁森林|蚂蚁庄园|芭芭农场)",
     )
 
     private val PAYMENT_ACTION_REGEX = Regex(
@@ -98,7 +103,7 @@ object SolSensitiveGuard {
     )
 
     private val ACTIVE_CASHIER_SCREEN_REGEX = Regex(
-        "(收银台|请输入支付密码|输入交易密码|支付密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|去支付|确认付款|立即付款|去付款|确认转账|立即转账|立即充值|免密支付|待支付|确认并支付|confirm\\s+payment|pay\\s+now)",
+        "(收银台|请输入支付密码|输入交易密码|支付密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|确认并支付|confirm\\s+payment|pay\\s+now)",
         RegexOption.IGNORE_CASE,
     )
 
@@ -144,13 +149,13 @@ object SolSensitiveGuard {
         RegexOption.IGNORE_CASE,
     )
 
-    // Exclude chat "发送" / "send" so messaging in WeChat NEVER falsely trips payment confirmation!
+    // Exclude chat "发送" / "send" and non-payment "立即领取/立即签到/去完成" so routine actions NEVER trip payment confirmation!
     private val GENERIC_COMMIT_LABELS = setOf(
-        "确认", "确定", "继续", "立即", "支付", "确定支付", "确认付款", "confirm", "pay", "submit",
+        "确认", "确定", "继续", "支付", "确定支付", "确认付款", "confirm", "pay", "submit",
     )
 
     private val GENERIC_COMMIT_REGEX = Regex(
-        """(?:^|[\s点击按选])(?:确认|确定|继续|立即|支付|付款|下单|提交|确定支付|下一步|confirm|pay|checkout|submit)(?:按钮|键)?(?:\s|$)""",
+        """(?:^|[\s点击按选])(?:确认|确定|继续|支付|付款|下单|提交|确定支付|下一步|confirm|pay|checkout|submit)(?:按钮|键)?(?:\s|$)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -159,10 +164,14 @@ object SolSensitiveGuard {
     fun stripBenignSettingsPhrases(raw: String): String =
         BENIGN_SETTINGS_REGEX.replace(raw, " ").replace(Regex("\\s+"), " ").trim()
 
+    fun isPointsOrTaskScreen(screenText: String): Boolean =
+        screenText.isNotBlank() && POINTS_OR_TASK_SCREEN_REGEX.containsMatchIn(screenText)
+
     fun isPaymentScreen(screenText: String): Boolean {
         val cleaned = stripBenignSettingsPhrases(screenText)
         if (cleaned.isEmpty()) return false
         if (HARD_CASHIER_SCREEN_REGEX.containsMatchIn(cleaned)) return true
+        if (isPointsOrTaskScreen(screenText)) return false
         if (NON_CHECKOUT_BROWSE_SCREEN_REGEX.containsMatchIn(cleaned)) return false
         return ACTIVE_CASHIER_SCREEN_REGEX.containsMatchIn(cleaned)
     }

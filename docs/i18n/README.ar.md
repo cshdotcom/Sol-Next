@@ -59,7 +59,7 @@
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0 مباشرة</h3>
-      <p><sub>· شاشة Warm Sakura الرئيسية لـ Sol Next وأيقونة الثعلب الوردية<br/>· Flash Mini-App Studio يولد ويشغّل تطبيقًا مستقلًا<br/>· حتى 4 شاشات افتراضية 1080p متزامنة<br/>· منتقي 36 لغة مع بحث وانعكاس RTL<br/>· موصلات WeChat / Feishu / Telegram / WhatsApp<br/>· مدخل UNICEF في الرئيسية ومركز حصة الرعاية البالغة ¥5.00</sub></p>
+      <p><sub>· شاشة Warm Sakura الرئيسية لـ Sol Next وأيقونة الثعلب الوردية<br/>· Flash Mini-App Studio يولد ويشغّل تطبيقًا مستقلًا<br/>· حتى 4 شاشات افتراضية 1080p متزامنة<br/>· منتقي 36 لغة مع بحث وانعكاس RTL<br/>· موصلات WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>يسارًا: مدخل UNICEF لرعاية الأطفال في الرئيسية · وسطًا: منتقي 36 لغة مع انعكاس RTL · يمينًا: حصة بداية ¥5.00 ومنح حوسبة مجانية.</sub></p>
+<p align="center"><sub>يسارًا: مدخل UNICEF لرعاية الأطفال في الرئيسية · وسطًا: منتقي 36 لغة مع انعكاس RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@
 - سمات Warm Sakura الفاتحة والداكنة، مُتحقّق منها للقراءة الطويلة، مع الثعلب الوردي كعلامة المنتج.
 - 36 لغة داخل التطبيق مع تبديل بالبحث، وانعكاس RTL تلقائي، و32 رمز اتصال دولي.
 - مدخل UNICEF المدمج لرعاية الأطفال في الرئيسية، دون أي تتبّع.
-- يمكن اختيار رصيد التجربة المجتمعي ¥5.00 بشكل مستقل عن مفتاح API الشخصي.
 - تتاح المنح فقط للأطفال المحرومين دون سن 16 عامًا وللمعلمين والطلاب في جميع أنحاء العالم. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

@@ -762,7 +762,7 @@ fun SolOrbitNavDrawer(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             Text(
-                                text = if (currentAccount != null) "已登录" else "¥5 公益可选",
+                                text = if (currentAccount != null) "已登录" else "账号同步",
                                 style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                                 color = if (currentAccount != null) palette.green else palette.ink2,
                                 maxLines = 1,
@@ -780,7 +780,7 @@ fun SolOrbitNavDrawer(
                             text = if (currentAccount != null) {
                                 "${currentAccount.provider.label} · $activeModelName"
                             } else {
-                                "可选 ¥5.00 公益额度或接入自有模型"
+                                "登录后可同步配置，支持自由接入自有模型"
                             },
                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                             color = palette.ink3,

@@ -35,6 +35,8 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Date
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import android.os.Build
 
 /**
  * Live Multi-Sensor + NPU/SNN Perception Snapshot for Sol Next Personal Twin.
@@ -193,12 +195,20 @@ class SolPersonalPerception(
         return !EXCLUDED_PACKAGES.contains(pkg)
     }
 
+    private val neuralScanInFlight = AtomicBoolean(false)
+    @Volatile
+    private var cachedUnlocked: Boolean = true
+    @Volatile
+    private var cachedUnlockedAtUptimeMs: Long = 0L
+
     fun onAccessibilityEvent(
         event: AccessibilityEvent,
         rootProvider: () -> AccessibilityNodeInfo?,
     ) {
         val pkg = event.packageName?.toString() ?: return
-        if (!acceptsPackage(pkg) || event.isPassword || !isDeviceUnlocked()) return
+        if (!acceptsPackage(pkg) || event.isPassword) return
+        val uptimeMs = SystemClock.uptimeMillis()
+        if (!isDeviceUnlockedFast(uptimeMs)) return
 
         val nowMs = System.currentTimeMillis()
         val kind = when (event.eventType) {
@@ -212,19 +222,19 @@ class SolPersonalPerception(
             .orEmpty()
         recordEventAsync(nowMs, pkg, kind, safeClass)
 
-        // Wire throttled on-device NPU/SNN screen perception (extracts safe non-password features on the
-        // callback thread so AccessibilityNodeInfo is never retained across threads, then runs NPU off-main).
-        val uptimeMs = SystemClock.uptimeMillis()
+        // Run ALL Accessibility tree IPC & on-device NPU perception 100% off the Main Thread
+        // so slow third-party apps (WeChat/WeCom/Chrome) can NEVER stall Choreographer or trigger ANR!
         val shouldPerceiveNpu = (
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 pkg != lastNeuralPkg ||
-                nowMs - lastNeuralAtMs >= 10_000L
+                nowMs - lastNeuralAtMs >= 12_000L
             ) && (uptimeMs - lastNeuralPerceiveUptimeMs >= NEURAL_THROTTLE_MS)
-        if (shouldPerceiveNpu) {
+        if (shouldPerceiveNpu && neuralScanInFlight.compareAndSet(false, true)) {
             lastNeuralPerceiveUptimeMs = uptimeMs
-            val features = extractSafeFeatures(pkg, rootProvider)
-            if (features != null) {
-                perceptionExecutor.execute {
+            perceptionExecutor.execute {
+                try {
+                    if (!isDeviceUnlocked()) return@execute
+                    val features = extractSafeFeatures(pkg, rootProvider) ?: return@execute
                     val archetype = runCatching {
                         perceiveScreenOnNpu(
                             pkg,
@@ -241,6 +251,8 @@ class SolPersonalPerception(
                         lastNeuralAtMs = System.currentTimeMillis()
                         runCatching { refreshLivePerception() }
                     }
+                } finally {
+                    neuralScanInFlight.set(false)
                 }
             }
         }
@@ -525,41 +537,72 @@ class SolPersonalPerception(
         val editableCount: Int,
     )
 
+    @Suppress("DEPRECATION")
+    private fun safeRecycle(node: AccessibilityNodeInfo?) {
+        if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            runCatching { node.recycle() }
+        }
+    }
+
     private fun extractSafeFeatures(
         pkg: String,
         rootProvider: () -> AccessibilityNodeInfo?,
     ): SafeScreenFeatures? {
         val root = runCatching { rootProvider() }.getOrNull() ?: return null
-        if (root.packageName?.toString() != pkg) return null
+        if (root.packageName?.toString() != pkg) {
+            safeRecycle(root)
+            return null
+        }
         val labels = ArrayList<String>(16)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
         var clickable = 0
         var editable = 0
-        while (queue.isNotEmpty() && visited < 72) {
-            val n = queue.removeFirst()
-            if (!n.isVisibleToUser || n.packageName?.toString() != pkg) continue
-            if (n.isPassword) return null
-            visited++
-            if (n.isClickable) clickable++
-            if (n.isEditable) {
-                editable++
-            } else if (labels.size < 16) {
-                val txt = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                if (txt.isNotEmpty() && !SENSITIVE_REGEX.containsMatchIn(txt)) {
-                    labels += txt.take(24)
+        try {
+            while (queue.isNotEmpty() && visited < 48) {
+                val n = queue.removeFirst()
+                try {
+                    if (!n.isVisibleToUser || n.packageName?.toString() != pkg) continue
+                    if (n.isPassword) return null
+                    visited++
+                    if (n.isClickable) clickable++
+                    if (n.isEditable) {
+                        editable++
+                    } else if (labels.size < 16) {
+                        val txt = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                        if (txt.isNotEmpty() && !SENSITIVE_REGEX.containsMatchIn(txt)) {
+                            labels += txt.take(24)
+                        }
+                    }
+                    val limit = minOf(n.childCount, 48 - visited - queue.size).coerceAtLeast(0)
+                    for (i in 0 until limit) n.getChild(i)?.let(queue::addLast)
+                } finally {
+                    safeRecycle(n)
                 }
             }
-            val limit = minOf(n.childCount, 72 - queue.size)
-            for (i in 0 until limit) n.getChild(i)?.let(queue::addLast)
+            return SafeScreenFeatures(
+                summary = labels.joinToString(" | ").take(240),
+                elementCount = visited,
+                clickableCount = clickable,
+                editableCount = editable,
+            )
+        } finally {
+            while (queue.isNotEmpty()) {
+                safeRecycle(queue.removeFirst())
+            }
         }
-        return SafeScreenFeatures(
-            summary = labels.joinToString(" | ").take(240),
-            elementCount = visited,
-            clickableCount = clickable,
-            editableCount = editable,
-        )
+    }
+
+    private fun isDeviceUnlockedFast(uptimeMs: Long): Boolean {
+        val prevAt = cachedUnlockedAtUptimeMs
+        if (prevAt > 0L && (uptimeMs - prevAt) in 0L..2_000L) {
+            return cachedUnlocked
+        }
+        val unlocked = isDeviceUnlocked()
+        cachedUnlocked = unlocked
+        cachedUnlockedAtUptimeMs = uptimeMs
+        return unlocked
     }
 
     private fun isDeviceUnlocked(): Boolean = runCatching {
@@ -630,7 +673,7 @@ class SolPersonalPerception(
 
     companion object {
         private const val DB_NAME = "sol-next-timeline.db"
-        private const val NEURAL_THROTTLE_MS = 1_500L
+        private const val NEURAL_THROTTLE_MS = 4_000L
         private const val RETENTION_DAYS = 30L
         private val SAFE_CLASS_REGEX = Regex("[a-zA-Z0-9_.$]{1,200}")
         private val SENSITIVE_REGEX = Regex(

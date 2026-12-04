@@ -69,7 +69,7 @@ Deine App-Sitzungen bleiben auf dem Gerät. Die monatliche Cloud-Telefonmiete en
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, live</h3>
-      <p><sub>· Love-&-Peace-Warm-Sakura-Start und das rosa Fuchs-Icon<br/>· Flash-Mini-App-Studio, das eine eigenständige App erzeugt und ausführt<br/>· Bis zu 4 gleichzeitige 1080p-Virtualscreens<br/>· Durchsuchbare 36-Sprachen-Auswahl mit RTL-Spiegelung<br/>· WeChat-/Feishu-/Telegram-/WhatsApp-Konnektoren<br/>· UNICEF-Einstieg auf dem Start und ¥5.00-Gemeinwohl-Kontingent</sub></p>
+      <p><sub>· Love-&-Peace-Warm-Sakura-Start und das rosa Fuchs-Icon<br/>· Flash-Mini-App-Studio, das eine eigenständige App erzeugt und ausführt<br/>· Bis zu 4 gleichzeitige 1080p-Virtualscreens<br/>· Durchsuchbare 36-Sprachen-Auswahl mit RTL-Spiegelung<br/>· WeChat-/Feishu-/Telegram-/WhatsApp-Konnektoren<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -106,7 +106,7 @@ Deine App-Sitzungen bleiben auf dem Gerät. Die monatliche Cloud-Telefonmiete en
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Links: UNICEF-Kinderhilfe-Einstieg auf dem Start · Mitte: 36-Sprachen-Suche mit RTL-Spiegelung · Rechts: ¥5.00-Startkontingent und kostenlose Rechenzeit.</sub></p>
+<p align="center"><sub>Links: UNICEF-Kinderhilfe-Einstieg auf dem Start · Mitte: 36-Sprachen-Suche mit RTL-Spiegelung</sub></p>
 
 <br/>
 
@@ -137,7 +137,6 @@ Sol Next ist für gewöhnliche Menschen überall auf der Welt gemacht, nicht fü
 - Warme Sakura-Hell- und Dunkelthemen, für langes Lesen geprüft, mit dem rosa Fuchs als Produktzeichen.
 - 36 Sprachen in der App mit durchsuchbarer Auswahl, automatischer RTL-Spiegelung und 32 Ländervorwahlen.
 - Ein integrierter UNICEF-Kinderhilfe-Einstieg auf dem Start, ohne Tracking.
-- Das wählbare soziale Testguthaben von ¥5.00 wird getrennt von deinem eigenen API-Schlüssel abgerechnet.
 - Rechenzeitstipendien sind ausschließlich für benachteiligte Kinder unter 16 Jahren sowie für Lehrkräfte, Schüler und Studierende weltweit vorgesehen. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

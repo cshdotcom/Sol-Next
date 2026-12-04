@@ -109,6 +109,10 @@ data class OpenMediaState(
     val hiResSpec: HiResAudioSpec = HiResAudioSpec(),
     val dspTelemetry: AudioDspTelemetrySnapshot = AudioDspTelemetrySnapshot(),
     val usbDacStatus: String = "32-bit Float Hi-Res 直出",
+    val activeMasteringSummary: String = "杜比空间·Hi-Fi·精强母带·自适应",
+    val outputAcousticLabel: String = "本机扬声器 · 自适应补偿",
+    val trackProfileLabel: String = "智能自适应母带",
+    val videoPictureMode: VideoPictureMode = VideoPictureMode.ADAPTIVE_ULTRA,
 )
 
 private enum class AudioBackend { NONE, HIRES_PIPELINE, MEDIA_PLAYER }
@@ -172,10 +176,15 @@ class SolOpenMediaEngine(private val context: Context) {
     }
 
     private var mediaPlayer: MediaPlayer? = null
+    private val mediaMasteringRack = SolHardwareMasteringRack()
     private var mediaEqualizer: Equalizer? = null
     private var mediaLoudness: LoudnessEnhancer? = null
     private var mediaVisualizer: Visualizer? = null
     @Volatile private var activeBackend: AudioBackend = AudioBackend.NONE
+    @Volatile private var currentTrackProfile: TrackAcousticProfile = TrackAcousticProfile.POP_MODERN
+    @Volatile private var currentMasteringSolution: AdaptiveMasteringSolution? = null
+    @Volatile private var liveSpectralTrim: FloatArray = FloatArray(10)
+    @Volatile private var lastSpectralAdaptMs: Long = 0L
     private var tickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     @Volatile private var lastResumePersistMs: Long = 0L
@@ -298,7 +307,16 @@ class SolOpenMediaEngine(private val context: Context) {
     init {
         val loaded = loadOrSeedLibrary()
         val loadedDsp = loadPersistedDspConfig()
+        val (outClass, outDevName) = SolAdaptiveAudioMasterEngine.detectOutputClass(appContext)
+        val initSolution = SolAdaptiveAudioMasterEngine.resolveMasteringSolution(
+            config = loadedDsp,
+            outputClass = outClass,
+            outputDeviceName = outDevName,
+            trackProfile = TrackAcousticProfile.POP_MODERN,
+        )
+        currentMasteringSolution = initSolution
         hiResPipeline.updateDspConfig(loadedDsp)
+        hiResPipeline.updateAdaptiveSolution(initSolution)
         _state = MutableStateFlow(
             OpenMediaState(
                 audioLibrary = loaded.audio,
@@ -306,14 +324,25 @@ class SolOpenMediaEngine(private val context: Context) {
                 statusMessage = "已就绪 · 曲库 ${loaded.audio.size} 首 · 片库 ${loaded.video.size} 部",
                 dspConfig = loadedDsp,
                 usbDacStatus = hiResPipeline.usbDacStatus.value,
+                activeMasteringSummary = initSolution.summaryLabel,
+                outputAcousticLabel = "${outDevName} · ${outClass.targetCurveName}",
+                trackProfileLabel = initSolution.trackProfile.labelZh,
+                videoPictureMode = VideoPictureMode.fromId(loadedDsp.videoPictureMode),
             ),
         )
         state = _state.asStateFlow()
+
+        hiResPipeline.onOutputRouteChanged = {
+            recomputeAndApplyAdaptiveMastering(resetSpectral = false)
+        }
 
         scope.launch {
             hiResPipeline.telemetry.collect { snap ->
                 _state.update { st ->
                     if (st.dspTelemetry == snap) st else st.copy(dspTelemetry = snap)
+                }
+                if (snap.isActive && snap.spectrumBins32.size >= 32) {
+                    maybeUpdateLiveSpectralAdaptation(snap.spectrumBins32)
                 }
             }
         }
@@ -337,8 +366,191 @@ class SolOpenMediaEngine(private val context: Context) {
     fun applyEqPreset(presetName: String) {
         val gains = HiResEqPresets.gainsForPreset(presetName)
         updateDspConfig(statusNote = "已切换音效：$presetName") { cfg ->
-            cfg.copy(eqPreset = presetName, eqBands10Db = gains)
+            when (presetName) {
+                HiResEqPresets.ADAPTIVE_MASTER -> cfg.copy(
+                    eqPreset = presetName,
+                    eqBands10Db = gains,
+                    adaptiveAutoTune = true,
+                    dolbySpatialEnabled = true,
+                    hifiPureEnabled = true,
+                    ultraMasterEnabled = true,
+                    lufsNormalization = true,
+                    truePeakLimiter = true,
+                    tpdfDither24Bit = true,
+                )
+                HiResEqPresets.DOLBY_SPATIAL -> cfg.copy(
+                    eqPreset = presetName,
+                    eqBands10Db = gains,
+                    dolbySpatialEnabled = true,
+                    stereoWidth = 1.32f,
+                    bs2bCrossfeed = 0.28f,
+                )
+                HiResEqPresets.HIFI_PURE -> cfg.copy(
+                    eqPreset = presetName,
+                    eqBands10Db = gains,
+                    hifiPureEnabled = true,
+                    dolbySpatialEnabled = false,
+                    stereoWidth = 1.06f,
+                    bs2bCrossfeed = 0.35f,
+                    tpdfDither24Bit = true,
+                )
+                HiResEqPresets.ULTRA_MASTER -> cfg.copy(
+                    eqPreset = presetName,
+                    eqBands10Db = gains,
+                    ultraMasterEnabled = true,
+                    lufsNormalization = true,
+                    truePeakLimiter = true,
+                    tpdfDither24Bit = true,
+                    stereoWidth = 1.20f,
+                )
+                HiResEqPresets.FLAT -> cfg.copy(
+                    eqPreset = presetName,
+                    eqBands10Db = gains,
+                    adaptiveAutoTune = false,
+                    dolbySpatialEnabled = false,
+                    hifiPureEnabled = false,
+                    ultraMasterEnabled = false,
+                    stereoWidth = 1.0f,
+                    bs2bCrossfeed = 0f,
+                )
+                else -> cfg.copy(eqPreset = presetName, eqBands10Db = gains)
+            }
         }
+    }
+
+    fun setAdaptiveAutoTune(enabled: Boolean) {
+        updateDspConfig(
+            statusNote = if (enabled) "✓ 已开启开源参数自适应调声（扬声器/耳机/全曲库自动优化）" else "已关闭自适应调声",
+        ) { it.copy(adaptiveAutoTune = enabled) }
+    }
+
+    fun setDolbySpatialEnabled(enabled: Boolean) {
+        updateDspConfig(
+            statusNote = if (enabled) "✓ 已开启杜比全景空间音效" else "已关闭空间音效",
+        ) { it.copy(dolbySpatialEnabled = enabled) }
+    }
+
+    fun setHifiPureEnabled(enabled: Boolean) {
+        updateDspConfig(
+            statusNote = if (enabled) "✓ 已开启 Hi-Fi 高解析参考调音" else "已关闭 Hi-Fi 调音",
+        ) { it.copy(hifiPureEnabled = enabled) }
+    }
+
+    fun setUltraMasterEnabled(enabled: Boolean) {
+        updateDspConfig(
+            statusNote = if (enabled) "✓ 已开启精强母带多段动态优化" else "已关闭精强母带优化",
+        ) {
+            it.copy(
+                ultraMasterEnabled = enabled,
+                lufsNormalization = if (enabled) true else it.lufsNormalization,
+                truePeakLimiter = if (enabled) true else it.truePeakLimiter,
+            )
+        }
+    }
+
+    fun setVideoPictureMode(mode: VideoPictureMode) {
+        updateDspConfig(statusNote = "✓ 视频画质已切换为「${mode.labelZh}」") {
+            it.copy(videoPictureMode = mode.id)
+        }
+    }
+
+    /** Resolves real-time spatial + speaker-compensated mastering solution for video audio tracks. */
+    fun resolveVideoMasteringSolution(): AdaptiveMasteringSolution {
+        val carConnected = runCatching { ai.sol.next.auto.SolCarAutoConnectEngine.state.value.connected }.getOrDefault(false)
+        val (outClass, outDevName) = SolAdaptiveAudioMasterEngine.detectOutputClass(appContext, carConnected)
+        return SolAdaptiveAudioMasterEngine.resolveMasteringSolution(
+            config = _state.value.dspConfig,
+            outputClass = outClass,
+            outputDeviceName = outDevName,
+            trackProfile = TrackAcousticProfile.CINEMA_VIDEO,
+        )
+    }
+
+    /** Follows HTTP 301/302/307/308 redirects on IO thread so Android MediaPlayer never stalls on redirect chains. */
+    suspend fun resolvePlayableVideoUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
+        val clean = rawUrl.trim()
+        if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+            return@withContext clean
+        }
+        var current = clean
+        for (hop in 0 until MAX_REDIRECTS) {
+            if (validatePublicHttpUrl(current) != null) return@withContext clean
+            val req = Request.Builder()
+                .url(current)
+                .header("User-Agent", MEDIA_USER_AGENT)
+                .head()
+                .build()
+            val nextLoc = runCatching {
+                crawlerHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.code in 300..399) resp.header("Location")?.trim() else null
+                }
+            }.getOrNull()
+            if (nextLoc.isNullOrBlank()) break
+            val resolved = resolveRelativeUrl(current, nextLoc) ?: break
+            if (validatePublicHttpUrl(resolved) != null) break
+            current = resolved
+        }
+        current
+    }
+
+    private fun recomputeAndApplyAdaptiveMastering(
+        trackItem: OpenMediaItem? = _state.value.currentAudio,
+        codecName: String = _state.value.hiResSpec.codecName,
+        sampleRateHz: Int = _state.value.hiResSpec.sampleRateHz,
+        bitrateKbps: Int = _state.value.hiResSpec.bitrateKbps,
+        resetSpectral: Boolean = false,
+    ): AdaptiveMasteringSolution {
+        if (resetSpectral) {
+            liveSpectralTrim = FloatArray(10)
+            lastSpectralAdaptMs = 0L
+        }
+        val profile = SolAdaptiveAudioMasterEngine.classifyTrackProfile(
+            item = trackItem,
+            codecName = codecName,
+            sampleRateHz = sampleRateHz,
+            bitrateKbps = bitrateKbps,
+        )
+        currentTrackProfile = profile
+        val carConnected = runCatching { ai.sol.next.auto.SolCarAutoConnectEngine.state.value.connected }.getOrDefault(false)
+        val (outClass, outDevName) = SolAdaptiveAudioMasterEngine.detectOutputClass(appContext, carConnected)
+        val cfg = _state.value.dspConfig
+        val solution = SolAdaptiveAudioMasterEngine.resolveMasteringSolution(
+            config = cfg,
+            outputClass = outClass,
+            outputDeviceName = outDevName,
+            trackProfile = profile,
+            liveSpectralTrim10Db = if (cfg.adaptiveAutoTune) liveSpectralTrim else null,
+        )
+        currentMasteringSolution = solution
+        hiResPipeline.updateAdaptiveSolution(solution)
+        synchronized(playerLock) {
+            if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                mediaMasteringRack.apply(solution)
+            }
+        }
+        _state.update { st ->
+            st.copy(
+                activeMasteringSummary = solution.summaryLabel,
+                outputAcousticLabel = "$outDevName · ${outClass.targetCurveName}",
+                trackProfileLabel = profile.labelZh,
+                videoPictureMode = VideoPictureMode.fromId(cfg.videoPictureMode),
+            )
+        }
+        return solution
+    }
+
+    private fun maybeUpdateLiveSpectralAdaptation(spectrum32: List<Float>) {
+        val cfg = _state.value.dspConfig
+        if (!cfg.adaptiveAutoTune) return
+        val now = System.currentTimeMillis()
+        if (now - lastSpectralAdaptMs < 2_500L) return
+        lastSpectralAdaptMs = now
+        val nextTrim = SolAdaptiveAudioMasterEngine.computeLiveSpectralMicroTrim(
+            spectrum32 = spectrum32,
+            previousTrim10 = liveSpectralTrim,
+        )
+        liveSpectralTrim = nextTrim
+        recomputeAndApplyAdaptiveMastering(resetSpectral = false)
     }
 
     fun setEqBandGain(bandIndex: Int, gainDb: Float) {
@@ -386,13 +598,15 @@ class SolOpenMediaEngine(private val context: Context) {
     }
 
     fun resetDspToReference() {
-        updateDspConfig(statusNote = "已重置为原音参考监听曲线") { HiResDspConfig() }
+        liveSpectralTrim = FloatArray(10)
+        updateDspConfig(statusNote = "✓ 已恢复默认自适应精强母带 + 杜比空间 + Hi-Fi 调音") { HiResDspConfig() }
     }
 
     fun refreshAudioOutputDevice(): UsbDacNegotiationResult {
         val rate = _state.value.hiResSpec.sampleRateHz.takeIf { it > 0 } ?: 48_000
         val res = hiResPipeline.refreshOutputRoute(rate, negotiateBitPerfect = true)
         _state.update { it.copy(usbDacStatus = res.statusLabel) }
+        recomputeAndApplyAdaptiveMastering(resetSpectral = false)
         return res
     }
 
@@ -402,12 +616,15 @@ class SolOpenMediaEngine(private val context: Context) {
             nextConfig = transform(st.dspConfig).normalized()
             st.copy(
                 dspConfig = nextConfig,
+                videoPictureMode = VideoPictureMode.fromId(nextConfig.videoPictureMode),
                 statusMessage = statusNote ?: st.statusMessage,
             )
         }
         hiResPipeline.updateDspConfig(nextConfig)
+        val sol = recomputeAndApplyAdaptiveMastering(resetSpectral = false)
         synchronized(playerLock) {
             if (activeBackend == AudioBackend.MEDIA_PLAYER) {
+                mediaMasteringRack.apply(sol)
                 applyDspToMediaPlayerEffectsLocked(nextConfig)
             }
         }
@@ -419,15 +636,8 @@ class SolOpenMediaEngine(private val context: Context) {
         val sessionId = runCatching { mp.audioSessionId }.getOrDefault(0)
         if (sessionId <= 0) return
 
-        // 1. Hardware Android Equalizer mapped from our 10-band EQ curve
-        mediaEqualizer = runCatching {
-            Equalizer(0, sessionId).apply { enabled = true }
-        }.getOrNull()
-
-        // 2. Hardware Android LoudnessEnhancer for ITU-R loudness boost on MediaPlayer streams
-        mediaLoudness = runCatching {
-            LoudnessEnhancer(sessionId).apply { enabled = true }
-        }.getOrNull()
+        val sol = currentMasteringSolution ?: recomputeAndApplyAdaptiveMastering(resetSpectral = false)
+        mediaMasteringRack.attach(sessionId, sol, applyInlineEq = true)
 
         applyDspToMediaPlayerEffectsLocked(_state.value.dspConfig)
 
@@ -638,9 +848,11 @@ class SolOpenMediaEngine(private val context: Context) {
         _state.update { st ->
             if (activeBackend == AudioBackend.MEDIA_PLAYER && st.isAudioPlaying) st.copy(dspTelemetry = snap) else st
         }
+        maybeUpdateLiveSpectralAdaptation(snap.spectrumBins32)
     }
 
     private fun releaseMediaPlayerEffectsLocked() {
+        mediaMasteringRack.release()
         runCatching {
             mediaVisualizer?.enabled = false
             mediaVisualizer?.release()
@@ -664,7 +876,7 @@ class SolOpenMediaEngine(private val context: Context) {
     }
 
     private fun loadPersistedDspConfig(): HiResDspConfig = runCatching {
-        val preset = dspPrefs.getString(KEY_DSP_PRESET, HiResEqPresets.FLAT) ?: HiResEqPresets.FLAT
+        val preset = dspPrefs.getString(KEY_DSP_PRESET, HiResEqPresets.ADAPTIVE_MASTER) ?: HiResEqPresets.ADAPTIVE_MASTER
         val bandsRaw = dspPrefs.getString(KEY_DSP_BANDS, null)
         val bands = if (!bandsRaw.isNullOrBlank()) {
             val parts = bandsRaw.split(',').mapNotNull { it.trim().toFloatOrNull() }
@@ -675,12 +887,18 @@ class SolOpenMediaEngine(private val context: Context) {
         HiResDspConfig(
             eqPreset = preset,
             eqBands10Db = bands,
-            bs2bCrossfeed = dspPrefs.getFloat(KEY_DSP_CROSSFEED, 0f),
-            stereoWidth = dspPrefs.getFloat(KEY_DSP_WIDTH, 1.0f),
+            bs2bCrossfeed = dspPrefs.getFloat(KEY_DSP_CROSSFEED, 0.28f),
+            stereoWidth = dspPrefs.getFloat(KEY_DSP_WIDTH, 1.18f),
             stereoBalance = dspPrefs.getFloat(KEY_DSP_BALANCE, 0f),
-            lufsNormalization = dspPrefs.getBoolean(KEY_DSP_LUFS_NORM, false),
+            lufsNormalization = dspPrefs.getBoolean(KEY_DSP_LUFS_NORM, true),
             truePeakLimiter = dspPrefs.getBoolean(KEY_DSP_LIMITER, true),
             tpdfDither24Bit = dspPrefs.getBoolean(KEY_DSP_DITHER, true),
+            adaptiveAutoTune = dspPrefs.getBoolean(KEY_DSP_ADAPTIVE, true),
+            dolbySpatialEnabled = dspPrefs.getBoolean(KEY_DSP_DOLBY, true),
+            hifiPureEnabled = dspPrefs.getBoolean(KEY_DSP_HIFI, true),
+            ultraMasterEnabled = dspPrefs.getBoolean(KEY_DSP_ULTRA, true),
+            videoPictureMode = dspPrefs.getString(KEY_VIDEO_PICTURE_MODE, VideoPictureMode.ADAPTIVE_ULTRA.id)
+                ?: VideoPictureMode.ADAPTIVE_ULTRA.id,
         ).normalized()
     }.getOrDefault(HiResDspConfig())
 
@@ -698,6 +916,11 @@ class SolOpenMediaEngine(private val context: Context) {
                 .putBoolean(KEY_DSP_LUFS_NORM, cfg.lufsNormalization)
                 .putBoolean(KEY_DSP_LIMITER, cfg.truePeakLimiter)
                 .putBoolean(KEY_DSP_DITHER, cfg.tpdfDither24Bit)
+                .putBoolean(KEY_DSP_ADAPTIVE, cfg.adaptiveAutoTune)
+                .putBoolean(KEY_DSP_DOLBY, cfg.dolbySpatialEnabled)
+                .putBoolean(KEY_DSP_HIFI, cfg.hifiPureEnabled)
+                .putBoolean(KEY_DSP_ULTRA, cfg.ultraMasterEnabled)
+                .putString(KEY_VIDEO_PICTURE_MODE, cfg.videoPictureMode)
                 .apply()
         }
     }
@@ -722,6 +945,7 @@ class SolOpenMediaEngine(private val context: Context) {
 
         saveCurrentPositionSnapshot()
         val gen = playbackGeneration.incrementAndGet()
+        recomputeAndApplyAdaptiveMastering(trackItem = item, resetSpectral = true)
 
         cancelTicker()
         _state.update {
@@ -782,6 +1006,13 @@ class SolOpenMediaEngine(private val context: Context) {
             startPositionMs = resumeHintMs,
             onSpecReady = { spec, durMs, dacStatus ->
                 if (playbackGeneration.get() != gen) return@playLocal
+                recomputeAndApplyAdaptiveMastering(
+                    trackItem = item,
+                    codecName = spec.codecName,
+                    sampleRateHz = spec.sampleRateHz,
+                    bitrateKbps = spec.bitrateKbps,
+                    resetSpectral = false,
+                )
                 val actualRestore = if (
                     durMs > RESUME_MIN_MS + RESUME_TAIL_MARGIN_MS &&
                     resumeHintMs > RESUME_MIN_MS &&
@@ -1647,6 +1878,7 @@ class SolOpenMediaEngine(private val context: Context) {
             if (playbackGeneration.get() == stopGen) {
                 runCatching { hiResPipeline.stop() }
             }
+            mediaMasteringRack.release()
             runCatching {
                 detached.visualizer?.enabled = false
                 detached.visualizer?.release()
@@ -1730,13 +1962,25 @@ class SolOpenMediaEngine(private val context: Context) {
             artistOrSource = "本地文件",
             uri = uriStr,
             isLocal = true,
-            coverNote = rawName.take(72),
+            coverNote = if (kind == MediaKind.AUDIO) {
+                val prof = SolAdaptiveAudioMasterEngine.classifyTrackProfile(
+                    OpenMediaItem("tmp", kind, cleanTitle, "本地文件", uriStr, true, rawName, detectedCodec),
+                    codecName = detectedCodec,
+                )
+                "${rawName.take(40)} · ${prof.labelZh}已自适应调音"
+            } else {
+                rawName.take(72)
+            },
             licenseTag = detectedCodec,
         )
         insertAndPersist(item)
         _state.update {
             it.copy(
-                statusMessage = "已添加本地${if (kind == MediaKind.AUDIO) "音乐" else "视频"}：${item.title}",
+                statusMessage = if (kind == MediaKind.AUDIO) {
+                    "✓ 已导入「${item.title}」并自动启用杜比空间 + Hi-Fi 精强母带自适应优化"
+                } else {
+                    "✓ 已导入本地视频「${item.title}」（支持自适应画质与空间音效）"
+                },
             )
         }
         return item
@@ -1829,7 +2073,11 @@ class SolOpenMediaEngine(private val context: Context) {
 
     fun selectVideo(item: OpenMediaItem?) {
         if (item != null) {
-            if (!item.isLocal && !item.uri.startsWith("content://", ignoreCase = true)) {
+            val isLocalPath = item.isLocal ||
+                item.uri.startsWith("content://", ignoreCase = true) ||
+                item.uri.startsWith("file://", ignoreCase = true) ||
+                item.uri.startsWith("/")
+            if (!isLocalPath) {
                 val blocked = validatePublicHttpUrl(item.uri)
                 if (blocked != null) {
                     _state.update { it.copy(statusMessage = blocked) }
@@ -1954,8 +2202,9 @@ class SolOpenMediaEngine(private val context: Context) {
         }
 
         withCrawlJob("正在扫描本机音乐与视频媒体库…") {
-            val scannedAudio = if (canReadAudio) queryDeviceAudioItems(maxAudio.coerceIn(1, 500)) else emptyList()
-            val scannedVideo = if (canReadVideo) queryDeviceVideoItems(maxVideo.coerceIn(1, 300)) else emptyList()
+            val appSaved = scanSolLocalMediaFiles()
+            val scannedAudio = (if (canReadAudio) queryDeviceAudioItems(maxAudio.coerceIn(1, 500)) else emptyList()) + appSaved.first
+            val scannedVideo = (if (canReadVideo) queryDeviceVideoItems(maxVideo.coerceIn(1, 300)) else emptyList()) + appSaved.second
 
             var addedAudio = 0
             var addedVideo = 0
@@ -2075,7 +2324,7 @@ class SolOpenMediaEngine(private val context: Context) {
             MediaStore.Video.Media.DURATION,
         )
         val selection = "${MediaStore.Video.Media.DURATION} >= ?"
-        val selectionArgs = arrayOf("3000")
+        val selectionArgs = arrayOf("500")
         val sortOrder = "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
 
         runCatching {
@@ -2118,7 +2367,36 @@ class SolOpenMediaEngine(private val context: Context) {
         return out
     }
 
-    // ==================== Public Media Discovery & Web Extractor ====================
+    /** Scans Sol Next's own saved videos & audio (e.g. generated videos, downloads, workbench exports). */
+    private fun scanSolLocalMediaFiles(): Pair<List<OpenMediaItem>, List<OpenMediaItem>> {
+        val audios = ArrayList<OpenMediaItem>()
+        val videos = ArrayList<OpenMediaItem>()
+        val candidateDirs = listOfNotNull(
+            File(appContext.filesDir, "file_assistant"),
+            File(appContext.filesDir, "sol_workbench/artifacts"),
+            appContext.getExternalFilesDir(null)?.let { File(it, "file_assistant") },
+        ).filter { it.isDirectory }
+        for (dir in candidateDirs) {
+            runCatching {
+                dir.walkTopDown().maxDepth(3).filter { it.isFile && it.length() > 4096L }.forEach { f ->
+                    val ext = f.extension.lowercase(Locale.ROOT)
+                    val kind = classifyExtension(ext) ?: return@forEach
+                    val item = OpenMediaItem(
+                        id = "sol_${shortHash(f.absolutePath)}",
+                        kind = kind,
+                        title = f.nameWithoutExtension.take(64).ifBlank { f.name },
+                        artistOrSource = "Sol 本地文件",
+                        uri = f.absolutePath,
+                        isLocal = true,
+                        coverNote = "${ext.uppercase(Locale.ROOT)} · ${SolMagnetTorrentEngine.formatBytes(f.length())}",
+                        licenseTag = ext.uppercase(Locale.ROOT),
+                    )
+                    if (kind == MediaKind.AUDIO) audios += item else videos += item
+                }
+            }
+        }
+        return audios to videos
+    }
 
     suspend fun searchOpenMusic(query: String): List<OpenMediaItem> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().ifBlank { "ambient" }
@@ -2463,6 +2741,96 @@ class SolOpenMediaEngine(private val context: Context) {
                 val (a, v) = scanDeviceMediaLibrary()
                 if (a + v > 0) "✓ 已扫描并导入本机音乐 $a 首、视频 $v 部"
                 else _state.value.statusMessage
+            }
+
+            "play_video", "watch_video" -> {
+                if (cleanUrl.isNotBlank()) {
+                    val added = addDirectUrl(cleanUrl, cleanQuery, MediaKind.VIDEO, source = "语音/助手视频")
+                        ?: return "执行失败：${_state.value.statusMessage}"
+                    selectVideo(added)
+                    return "✓ 已开始播放视频「${added.title}」（已开启自适应画质增强与空间音效）"
+                }
+                val st = _state.value
+                val matched = if (cleanQuery.isNotBlank()) {
+                    st.videoLibrary.firstOrNull {
+                        it.title.contains(cleanQuery, ignoreCase = true) ||
+                            it.artistOrSource.contains(cleanQuery, ignoreCase = true)
+                    } ?: st.crawlResults.firstOrNull {
+                        it.kind == MediaKind.VIDEO && it.title.contains(cleanQuery, ignoreCase = true)
+                    }
+                } else {
+                    st.currentVideo ?: st.videoLibrary.firstOrNull()
+                }
+                if (matched != null) {
+                    val saved = addMediaItem(matched)
+                    selectVideo(saved)
+                    "✓ 已打开并播放视频「${saved.title}」"
+                } else if (cleanQuery.isNotBlank()) {
+                    val found = searchOpenVideos(cleanQuery)
+                    val top = found.firstOrNull()
+                    if (top != null) {
+                        val saved = addMediaItem(top)
+                        selectVideo(saved)
+                        "✓ 已检索并开始播放视频「${saved.title}」"
+                    } else {
+                        "未找到「$cleanQuery」对应的公开视频。"
+                    }
+                } else {
+                    "片库为空，可先扫描手机视频或导入本地视频。"
+                }
+            }
+
+            "set_audio_mode", "master_audio" -> {
+                val q = cleanQuery.lowercase(Locale.ROOT)
+                when {
+                    q.contains("杜比") || q.contains("dolby") || q.contains("空间") -> {
+                        applyEqPreset(HiResEqPresets.DOLBY_SPATIAL)
+                        "✓ 已切换至杜比全景空间音效"
+                    }
+                    q.contains("hifi") || q.contains("hi-fi") || q.contains("高解析") -> {
+                        applyEqPreset(HiResEqPresets.HIFI_PURE)
+                        "✓ 已切换至 Hi-Fi 高解析参考调音"
+                    }
+                    q.contains("母带") || q.contains("master") -> {
+                        applyEqPreset(HiResEqPresets.ULTRA_MASTER)
+                        "✓ 已切换至精强母带多段动态优化"
+                    }
+                    q.contains("原音") || q.contains("flat") -> {
+                        applyEqPreset(HiResEqPresets.FLAT)
+                        "✓ 已切换至原音直出模式"
+                    }
+                    else -> {
+                        applyEqPreset(HiResEqPresets.ADAPTIVE_MASTER)
+                        "✓ 已开启全自适应精强母带（杜比空间 + Hi-Fi + 扬声器/耳机开源参数自适应）"
+                    }
+                }
+            }
+
+            "search_magnet", "parse_magnet" -> {
+                val magnetHub = SolMagnetTorrentEngine.get(appContext)
+                if (cleanUrl.startsWith("magnet:", true) || cleanQuery.startsWith("magnet:", true) ||
+                    Regex("""^[0-9a-fA-F]{40}$""").matches(cleanQuery)
+                ) {
+                    val target = cleanUrl.ifBlank { cleanQuery }
+                    val item = magnetHub.importMagnetOrHash(target, boostTrackers = true)
+                    if (item != null) {
+                        "✓ 已解析并优化磁力种子「${item.title}」（InfoHash: ${item.infoHash}，已注入 ${item.trackers.size} 个高速 Tracker）。"
+                    } else {
+                        "磁力链接格式无效。"
+                    }
+                } else {
+                    val found = magnetHub.searchOpenMagnets(cleanQuery.ifBlank { "4k" })
+                    if (found.isEmpty()) {
+                        "未检索到与「$cleanQuery」匹配的公开磁力种子。"
+                    } else {
+                        buildString {
+                            appendLine("✓ 磁力种子中心找到 ${found.size} 条资源：")
+                            found.take(6).forEachIndexed { i, it ->
+                                appendLine("${i + 1}. ${it.title} [${it.category} · ${SolMagnetTorrentEngine.formatBytes(it.totalSizeBytes)}] — ${it.infoHash.take(12)}…")
+                            }
+                        }.trim()
+                    }
+                }
             }
 
             "list" -> {
@@ -3150,22 +3518,31 @@ class SolOpenMediaEngine(private val context: Context) {
 
     private fun starterVideoLibrary(): List<OpenMediaItem> = listOf(
         OpenMediaItem(
-            id = "seed_ia_bbb",
+            id = "seed_w3_sintel",
             kind = MediaKind.VIDEO,
-            title = "Big Buck Bunny (Blender 3D 动画)",
-            artistOrSource = "Internet Archive · Blender",
-            uri = "https://archive.org/download/BigBuckBunny_328/BigBuckBunny_512kb.mp4",
-            coverNote = "Blender 基金会经典 3D 动画短片",
+            title = "Sintel 3D 奇幻动画预告 (HD)",
+            artistOrSource = "Blender Foundation · W3C 公共镜像",
+            uri = "https://media.w3.org/2010/05/sintel/trailer.mp4",
+            coverNote = "Blender 经典 3D 短片 · 高速直连 MP4",
             licenseTag = "CC BY 3.0",
         ),
         OpenMediaItem(
-            id = "seed_ia_elephants",
+            id = "seed_w3_bunny",
             kind = MediaKind.VIDEO,
-            title = "Elephants Dream (经典 3D 短片)",
+            title = "Big Buck Bunny (Blender 3D 动画)",
+            artistOrSource = "Blender Foundation · W3C 公共镜像",
+            uri = "https://media.w3.org/2010/05/bunny/trailer.mp4",
+            coverNote = "经典 3D 动画短片 · 秒开高清测试片源",
+            licenseTag = "CC BY 3.0",
+        ),
+        OpenMediaItem(
+            id = "seed_ia_bbb",
+            kind = MediaKind.VIDEO,
+            title = "Big Buck Bunny 完整版 (Archive)",
             artistOrSource = "Internet Archive · Blender",
-            uri = "https://archive.org/download/ElephantsDream/ed_1024_512kb.mp4",
-            coverNote = "经典 3D 动画电影 · 互联网档案馆直连",
-            licenseTag = "CC BY 2.5",
+            uri = "https://archive.org/download/BigBuckBunny_328/BigBuckBunny_512kb.mp4",
+            coverNote = "完整版 3D 动画短片 · 互联网档案馆",
+            licenseTag = "CC BY 3.0",
         ),
     )
 
@@ -3296,6 +3673,11 @@ class SolOpenMediaEngine(private val context: Context) {
         private const val KEY_DSP_LUFS_NORM = "dsp_lufs_norm"
         private const val KEY_DSP_LIMITER = "dsp_true_peak_limiter"
         private const val KEY_DSP_DITHER = "dsp_tpdf_dither24"
+        private const val KEY_DSP_ADAPTIVE = "dsp_adaptive_autotune_v2"
+        private const val KEY_DSP_DOLBY = "dsp_dolby_spatial_v2"
+        private const val KEY_DSP_HIFI = "dsp_hifi_pure_v2"
+        private const val KEY_DSP_ULTRA = "dsp_ultra_master_v2"
+        private const val KEY_VIDEO_PICTURE_MODE = "dsp_video_picture_mode_v2"
         private const val SLEEP_FADE_OUT_MS = 10_000L
         private const val MEDIA_DUCK_VOLUME_FACTOR = 0.25f
         private const val RESUME_MIN_MS = 5_000L

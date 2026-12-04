@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.3.1 (Build 1012) — 2026-12-04
+
+- **Interactive 3D Roaming Pet & Live Task Phone-Operating Animation**: Full-stage 3D living pet roaming freely across the main screen (playing soccer, dancing, coding on a holographic mini laptop, napping, drag-and-throw physics, long-press action dock) plus automatic phone-operating animation during live tasks.
+- **Model Hub Upgrade**: Authentic vector brand logos for all major providers, 1-tap connectivity + multi-vendor live balance probe, and Hybrid Subscription + API Co-Routing (*Subscription First + API Fallback*, *Smart Split*, *API First + Subscription Fallback*).
+- **Zero-Blindspot 36-Language UI & Full-Power Multilingual Capability**: Instant full-app localization across 36 languages while keeping 100% full reasoning, multi-screen parallelism, voice, and multi-script OCR power in every language.
+- **Open-Source Plugin Ecosystem, Global Square & Bump-to-Friend**: Open-source Plugin Plaza (`sol-plugin.json` v1 SDK, 1-tap install & developer submit) + mature X-style Global Square + phone-to-phone NFC / BLE Nearby / QR Bump-to-Friend.
+- **Efficiency & Privacy Toolbox**: 1-tap AI chat history migration from mainstream AI apps, local `127.0.0.1` transparent token consumption auditor, and all-app privacy & 30+ tracker SDK monitor.
+- **Built-in Official OAuth Services & Cross-Page Settings Search**: Guided official OAuth 2.1 integration (Notion, Sentry, GitHub, Cloudflare Workers AI, Linear, Figma, Supabase, Vercel, Stripe, Groq, Slack) and instant Settings Search with scroll & highlight.
+- **Core Stability**: True 4-screen simultaneous execution, Display-0 IME isolation, OEM real-time voice fixes, and multi-mirror Wi-Fi / 4G / 5G OTA updates.
+
+
+## v0.3.1 (Latest Build)
+
+- **修复 GKD 规则导入后不生效的问题**：导入各类 GKD 订阅规则或自定义规则后即可正常生效，帮你稳定自动跳过应用开屏广告与弹窗，打开手机更清爽省心。
+- **新增 GKD 规则自动更新**：已导入的 GKD 订阅规则会自动在后台保持最新，无需反复手动删除重导，广告跳过效果持续跟上应用更新，也可随时一键检查更新或自由开关。
+
+### English
+- **Fixed Imported GKD Rules Not Taking Effect**: Imported GKD subscriptions and custom rules now work reliably right after import, automatically skipping splash ads and intrusive pop-ups across your apps.
+- **Automatic GKD Rule Updates**: Subscribed GKD rules now stay up to date automatically in the background—no need to manually re-import lists again—with a simple toggle and one-tap manual check whenever you want.
+
+---
+
+## v0.3.1 (2026-12-03)
+
+## 新增功能与实用价值（中文）
+
+- **会玩游戏，更能玩得好**：不仅能帮你打开游戏，更能看懂当前局势、主动推进任务、躲避危险、配合走位与操作，主流手游和小游戏都能更稳地托管；充值入口依然全程锁定防误触。
+- **随时人机无缝轮流接管**：后台做任务或玩游戏时，你随时可以亲自点两下（如过验证、挑商品或打关键操作），松手交回后 Sol 会接着你的进度继续完成，无需重头来过。
+- **内置顺滑浏览器 + 电脑版/手机版一键切换**：在软件内即可流畅浏览网页、查资料、填表格，需要完整电脑页面时一键切换电脑版视图，并支持随时与助手轮流操作同一网页。
+- **普通对话直接做软件、生图生视频，还能顺手指挥后台任务**：聊天时即可制作实用小软件、调用你配置的生图与生视频模型直接出图出片，还能一边聊一边查看、调整、暂停或新开后台任务，互不打扰、更快更顺手；做软件支持单独指定模型，未指定时会先征求你同意后再自动选用列表中能力最强的模型。
+- **影音中心全面升级（视频播放 + 画质自适应 + 影院音质 + 磁力种子）**：
+  - 彻底修复视频播放，手机本地视频、在线视频与生成的视频都能顺滑播放，支持全屏与倍速；
+  - 新增视频画质自适应增强（自适应、影院、锐亮、护眼），让不同清晰度的视频观感都更清晰舒适；
+  - 所有音乐（包含你上传导入的本地音乐）与视频均支持杜比空间音效、高解析音质与精强母带优化，并会根据你的手机扬声器、耳机或车载音响自动调整声音，让每一首歌和每一段视频都更好听；
+  - 新增磁力种子中心，支持搜索公开磁力资源、解析磁力链接与本地种子文件、查看种子内文件列表、一键复制或唤起手机下载工具，支持直接播放的资源还能一键在线看/听。
+- **百度 CarLife+ 等国内主流车机全自动连接与车载语音呼唤**：上车连接车载蓝牙或数据线后自动识别并连接百度 CarLife+、HiCar、CarWith、Car+、Jovi InCar、亿连等主流车机投屏，并支持直接通过车机语音助手呼唤 Sol 帮你导航、查信息、发消息或放音乐。
+- **外部软件一键联动**：支持手机或电脑上的其他软件、快捷指令或语音工具直接把任务交给 Sol 执行，开关简单、配置方便。
+- **一键接入火山引擎 Coding Plan 与 Agent Plan**：新增火山方舟两大套餐快捷配置入口，填入对应套餐密钥即可直接使用。
+- **首页新版本自动弹窗提醒与全面细节打磨**：有新版本时首页温和弹窗提醒一键升级；多屏并行更流畅、规则订阅导入更省心、多语言体验更完整，全面适配 Android 10–17。
+
+---
+
+## What's New & How It Helps You (English)
+
+- **Smarter Gameplay That Plays Well**: Understands objectives, avoids hazards, and plays smoothly across mini-games and full mobile titles while keeping top-up and payment doors locked.
+- **Seamless Human-and-Assistant Takeover**: Step in anytime to handle a check or tricky move, then hand control right back—Sol continues from your progress without restarting.
+- **Smooth Built-In Browser with Desktop/Mobile Toggle**: Browse, research, and fill out web pages smoothly in-app, switch between mobile and desktop layouts in one tap, and share page control seamlessly.
+- **Create Apps, Images & Videos in Chat + Live Task Coordination**: Build handy mini-apps, generate images and videos with your configured models, and check, steer, pause, or launch background tasks right from chat without interrupting running work. Includes a dedicated app-building model selector with clear user confirmation before auto-selecting your strongest model.
+- **Upgraded Media Center (Video + Adaptive Picture + Spatial Sound + Magnet Hub)**:
+  - Smooth local and online video playback with fullscreen and playback speed controls;
+  - Adaptive picture enhancement (Adaptive, Cinema, Vivid, Eye-Comfort) for clearer, more enjoyable viewing;
+  - Spatial surround sound, high-fidelity clarity, and adaptive mastering automatically tuned to your phone speaker, headphones, or car stereo across all music (including every uploaded song) and videos;
+  - Built-in Magnet & Torrent Hub to search open magnet resources, inspect magnet links and local torrent files, browse file lists, copy or open in your downloader app, or stream directly playable items.
+- **Automatic Car-Link Projection & Car Voice Control**: Automatically recognizes and connects to Baidu CarLife+ and major car-link systems when you get in the car, and responds directly to your car voice assistant.
+- **Easy External App Triggering**: Let other mobile or desktop apps and voice shortcuts send tasks straight to Sol with a simple one-tap switch.
+- **One-Tap Volcengine Coding Plan & Agent Plan Presets**: Quick presets ready for both plans.
+- **Home-Screen Update Popup & Everyday Polish**: Gentle update reminder on the home screen, smoother multi-screen multitasking, improved rule imports, fuller multilingual support, and broad Android 10–17 compatibility.
+
+---
+
 ## v0.3.0
 
 这次更新让 Sol Next 不只能帮你办日常杂事，更能陪你玩任何手游、同时在后台帮你多线干活，而且主屏完全不耽误你正常用手机。

@@ -199,7 +199,9 @@ class SolHyperAgentV950Test {
         tmpFile.delete()
 
         val sb = SolSkillBookEngine(tmpFile)
-        assertEquals(8, sb.allSkills().size)
+        val baseCount = SolSkillBookEngine.BUILT_IN_SKILLS.size
+        assertTrue("Expected >= 9 built-in skills", baseCount >= 9)
+        assertEquals(baseCount, sb.allSkills().size)
 
         // Progressive disclosure selects web_batch_operator & parallel_price_compare on demand
         val matched = sb.matchSkillsForIntent("帮我同时对比 https://a.com 和 https://b.com 两个网页哪个便宜", topK = 2)
@@ -219,10 +221,10 @@ class SolHyperAgentV950Test {
         assertTrue(learnedMsg.startsWith("✓"))
 
         val reloaded = SolSkillBookEngine(tmpFile)
-        assertEquals(9, reloaded.allSkills().size)
+        assertEquals(baseCount + 1, reloaded.allSkills().size)
         assertEquals("morning_briefing_pro", reloaded.matchSkillsForIntent("给我一份早安简报", topK = 1).first().id)
         assertTrue(reloaded.deleteCustomSkill("morning_briefing_pro"))
-        assertEquals(8, reloaded.allSkills().size)
+        assertEquals(baseCount, reloaded.allSkills().size)
 
         // Post-Action Auditor redacts accidentally echoed keys & detects placeholders
         val syntheticKey = "sk-" + "1234567890abcdefghijklmnop"

@@ -161,22 +161,36 @@ fun SolStarPetAvatar(
         label = "pet3dVoiceRms",
     )
 
-    // Continuous ambient living motion (cleanly frozen when reduceMotion is true)
-    val breath: Float
-    val swayRad: Float
-    val orbitPhase: Float
-    val sleepPhase: Float
-    val ripplePhase: Float
+    val showOrbitalRing = mood == StarPetMood.WORKING || mood == StarPetMood.THINKING
+    val showVoiceRipples = smoothVoice > 0.05f || mood == StarPetMood.LISTENING
+    val showSleepZzz = mood == StarPetMood.SLEEPING
 
-    if (reduceMotion) {
-        breath = 0.4f
-        swayRad = 0f
-        orbitPhase = 0.25f
-        sleepPhase = 0.35f
-        ripplePhase = 0.35f
+    // Zero-recomposition ambient motion:
+    // - Tiny badge/pill/chat avatars (<= 44.dp) stay completely static at 0 FPS / 0% GPU.
+    // - Active hero avatars defer ALL State<Float> reads into graphicsLayer {} & Canvas {} DrawScope
+    //   so Compose recomposition stays at 0/sec even on 120Hz displays!
+    val runHeroLivingMotion = !reduceMotion && size > 44.dp
+    val staticBreath = remember { mutableFloatStateOf(0.4f) }
+    val staticZero = remember { mutableFloatStateOf(0f) }
+    val staticOrbit = remember { mutableFloatStateOf(0.25f) }
+    val staticSleep = remember { mutableFloatStateOf(0.35f) }
+    val staticRipple = remember { mutableFloatStateOf(0.35f) }
+
+    val breathState: androidx.compose.runtime.State<Float>
+    val swayState: androidx.compose.runtime.State<Float>
+    val orbitState: androidx.compose.runtime.State<Float>
+    val sleepState: androidx.compose.runtime.State<Float>
+    val rippleState: androidx.compose.runtime.State<Float>
+
+    if (!runHeroLivingMotion) {
+        breathState = staticBreath
+        swayState = staticZero
+        orbitState = staticOrbit
+        sleepState = staticSleep
+        rippleState = staticRipple
     } else {
         val motion = rememberInfiniteTransition(label = "pet3dLivingMotion")
-        val animBreath by motion.animateFloat(
+        breathState = motion.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -194,7 +208,7 @@ fun SolStarPetAvatar(
             ),
             label = "breath",
         )
-        val animSway by motion.animateFloat(
+        swayState = motion.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
             animationSpec = infiniteRepeatable(
@@ -210,38 +224,39 @@ fun SolStarPetAvatar(
             ),
             label = "sway",
         )
-        val animOrbit by motion.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                tween(durationMillis = 2_800, easing = LinearEasing),
-                RepeatMode.Restart,
-            ),
-            label = "orbit",
-        )
-        val animSleep by motion.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                tween(durationMillis = 3_600, easing = LinearEasing),
-                RepeatMode.Restart,
-            ),
-            label = "sleepDrift",
-        )
-        val animRipple by motion.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                tween(durationMillis = 1_650, easing = LinearEasing),
-                RepeatMode.Restart,
-            ),
-            label = "voiceRipple",
-        )
-        breath = animBreath
-        swayRad = animSway
-        orbitPhase = animOrbit
-        sleepPhase = animSleep
-        ripplePhase = animRipple
+        orbitState = if (showOrbitalRing) {
+            motion.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    tween(durationMillis = 2_800, easing = LinearEasing),
+                    RepeatMode.Restart,
+                ),
+                label = "orbit",
+            )
+        } else staticOrbit
+        sleepState = if (showSleepZzz) {
+            motion.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    tween(durationMillis = 3_600, easing = LinearEasing),
+                    RepeatMode.Restart,
+                ),
+                label = "sleepDrift",
+            )
+        } else staticSleep
+        rippleState = if (showVoiceRipples) {
+            motion.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    tween(durationMillis = 1_650, easing = LinearEasing),
+                    RepeatMode.Restart,
+                ),
+                label = "voiceRipple",
+            )
+        } else staticRipple
     }
 
     // Interactive touch 3D tilt targets (up to ±22° toward user's finger)
@@ -364,45 +379,25 @@ fun SolStarPetAvatar(
         }
     }
 
-    // Compute 3D living idle pose + vocal resonance + interactive tilt
-    val idleRotY = if (reduceMotion) {
-        0f
-    } else {
-        val ampY = when (mood) {
-            StarPetMood.SLEEPING -> 2.4f
-            StarPetMood.FOCUSING -> 4.0f
-            StarPetMood.WORKING, StarPetMood.CELEBRATING -> 8.5f
-            StarPetMood.LISTENING -> 6.2f
-            else -> 7.0f
-        }
-        sin(swayRad) * ampY
+    // Pre-compute static mood/size parameters (actual animated breath/sway reads are deferred into
+    // graphicsLayer {} and Canvas {} DrawScope for 0 recompositions/sec on 120Hz displays!)
+    val ampY = when (mood) {
+        StarPetMood.SLEEPING -> 2.4f
+        StarPetMood.FOCUSING -> 4.0f
+        StarPetMood.WORKING, StarPetMood.CELEBRATING -> 8.5f
+        StarPetMood.LISTENING -> 6.2f
+        else -> 7.0f
     }
-    val idleRotX = if (reduceMotion) {
-        0f
-    } else {
-        val ampX = when (mood) {
-            StarPetMood.SLEEPING -> 1.2f
-            StarPetMood.FOCUSING -> 1.8f
-            else -> 3.0f
-        }
-        cos(swayRad * 1.0f) * ampX
+    val ampX = when (mood) {
+        StarPetMood.SLEEPING -> 1.2f
+        StarPetMood.FOCUSING -> 1.8f
+        else -> 3.0f
     }
-
-    val combinedRotY = (idleRotY + touchRotY).coerceIn(-25f, 25f)
-    val combinedRotX = (idleRotX + touchRotX).coerceIn(-24f, 24f)
-
-    // Subtle chest breathing (1.00 <-> 1.03) + volume-preserving press + vocal bounce + Pixar squash/stretch
-    val breathScaleY = if (reduceMotion) 1f else 1f + 0.030f * breath + 0.042f * smoothVoice
-    val breathScaleX = if (reduceMotion) 1f else 1f + 0.012f * breath - 0.016f * smoothVoice
     val pressScaleX = 1f + 0.045f * pressSquash
     val pressScaleY = 1f - 0.040f * pressSquash
-    val finalScaleX = (breathScaleX * pressScaleX * squashX.value).coerceIn(0.84f, 1.22f)
-    val finalScaleY = (breathScaleY * pressScaleY * squashY.value).coerceIn(0.82f, 1.20f)
-
-    // Gentle floating hover + jump lift + vocal bounce (scaled proportionally to avatar size)
     val sizeScale = (size.value / 96f).coerceIn(0.45f, 1.6f)
     val hoverAmpDp = when {
-        reduceMotion -> 0f
+        !runHeroLivingMotion -> 0f
         mood == StarPetMood.SLEEPING -> 0.9f
         skin == StarPetSkin.LUMINA_JELLY -> 4.2f
         mood == StarPetMood.WORKING || mood == StarPetMood.CELEBRATING -> 3.6f
@@ -410,14 +405,7 @@ fun SolStarPetAvatar(
         else -> 2.6f
     } * sizeScale
     val vocalBounceDp = if (reduceMotion) 0f else smoothVoice * 4.4f * sizeScale
-    val jumpBounceDp = if (reduceMotion) 0f else jumpLift.value * 5.8f * sizeScale
-    val totalLiftDp = hoverAmpDp * breath + vocalBounceDp + jumpBounceDp
-    val translationYPx = with(density) { (-totalLiftDp).dp.toPx() }
-    val shakePx = with(density) { (3.2f * sizeScale).dp.toPx() } * errorShake.value
-
-    // Normalized lift [0..1] for dynamic ground contact shadow shrinking & lightening
     val maxExpectedLift = (hoverAmpDp + 5.8f * sizeScale + 4.4f * sizeScale).coerceAtLeast(1f)
-    val liftFraction = (totalLiftDp / maxExpectedLift).coerceIn(-0.15f, 1f)
 
     val focusActive = state.isFocusActive || mood == StarPetMood.FOCUSING
     val focusRemainingFraction = if (state.isFocusActive) {
@@ -428,9 +416,6 @@ fun SolStarPetAvatar(
         0f
     }
     val needsApproval = mood == StarPetMood.NEEDS_APPROVAL || mood == StarPetMood.WAITING || state.hasPendingApproval
-    val showOrbitalRing = mood == StarPetMood.WORKING || mood == StarPetMood.THINKING
-    val showVoiceRipples = smoothVoice > 0.05f || mood == StarPetMood.LISTENING
-    val showSleepZzz = mood == StarPetMood.SLEEPING
 
     val overlayPaths = remember { OverlayPaths() }
     val interactionSource = remember { MutableInteractionSource() }
@@ -522,16 +507,23 @@ fun SolStarPetAvatar(
         // back half of 3D holographic cyan orbital ring, and dynamic feathered ground contact shadow
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
+            val curBreath = breathState.value
+            val curSway = swayState.value
+            val curIdleRotY = if (runHeroLivingMotion) sin(curSway) * ampY else 0f
+            val curCombinedRotY = (curIdleRotY + touchRotY).coerceIn(-25f, 25f)
+            val curJumpDp = if (reduceMotion) 0f else jumpLift.value * 5.8f * sizeScale
+            val curTotalLiftDp = hoverAmpDp * curBreath + vocalBounceDp + curJumpDp
+            val curLiftFrac = (curTotalLiftDp / maxExpectedLift).coerceIn(-0.15f, 1f)
             drawBackHaloAndShadow(
                 skin = skin,
                 mood = mood,
                 isDark = isDark,
-                breath = breath,
+                breath = curBreath,
                 voice = smoothVoice,
-                ripplePhase = ripplePhase,
-                orbitPhase = orbitPhase,
-                liftFraction = liftFraction,
-                tiltRotYDeg = combinedRotY,
+                ripplePhase = rippleState.value,
+                orbitPhase = orbitState.value,
+                liftFraction = curLiftFrac,
+                tiltRotYDeg = curCombinedRotY,
                 focusActive = focusActive,
                 focusRemainingFraction = focusRemainingFraction,
                 needsApproval = needsApproval,
@@ -540,28 +532,36 @@ fun SolStarPetAvatar(
             )
         }
 
-        // Layer 2: 3D Studio WebP Figurine + Equipped Accessory in 3D lockstep
+        // Layer 2: 3D Studio WebP Figurine + Equipped Accessory in 3D lockstep (0 Compose recompositions!)
         val accessory = state.accessory
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = size * 0.065f)
                 .graphicsLayer {
+                    val curBreath = breathState.value
+                    val curSway = swayState.value
+                    val curIdleRotY = if (runHeroLivingMotion) sin(curSway) * ampY else 0f
+                    val curIdleRotX = if (runHeroLivingMotion) cos(curSway) * ampX else 0f
+                    val curBreathScaleY = if (!runHeroLivingMotion) 1f else 1f + 0.030f * curBreath + 0.042f * smoothVoice
+                    val curBreathScaleX = if (!runHeroLivingMotion) 1f else 1f + 0.012f * curBreath - 0.016f * smoothVoice
+                    val curJumpDp = if (reduceMotion) 0f else jumpLift.value * 5.8f * sizeScale
+                    val curTotalLiftDp = hoverAmpDp * curBreath + vocalBounceDp + curJumpDp
                     cameraDistance = 12f * this.density
                     transformOrigin = TransformOrigin(0.5f, 0.72f)
-                    rotationX = combinedRotX
-                    rotationY = combinedRotY
-                    scaleX = finalScaleX
-                    scaleY = finalScaleY
-                    translationY = translationYPx
-                    translationX = shakePx
+                    rotationX = (curIdleRotX + touchRotX).coerceIn(-24f, 24f)
+                    rotationY = (curIdleRotY + touchRotY).coerceIn(-25f, 25f)
+                    scaleX = (curBreathScaleX * pressScaleX * squashX.value).coerceIn(0.84f, 1.22f)
+                    scaleY = (curBreathScaleY * pressScaleY * squashY.value).coerceIn(0.82f, 1.20f)
+                    translationY = (-curTotalLiftDp).dp.toPx()
+                    translationX = (3.2f * sizeScale).dp.toPx() * errorShake.value
                 },
             contentAlignment = Alignment.Center,
         ) {
             if (accessory == StarPetAccessory.STAR_CAPE) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
-                    drawStarCapeBack(breath = breath, accentHex = skin.accentHex)
+                    drawStarCapeBack(breath = breathState.value, accentHex = skin.accentHex)
                 }
             }
             Crossfade(
@@ -584,7 +584,7 @@ fun SolStarPetAvatar(
                     if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
                     drawEquippedAccessoryFront(
                         accessory = accessory,
-                        breath = breath,
+                        breath = breathState.value,
                         accentColor = Color(skin.accentHex),
                     )
                 }
@@ -592,19 +592,19 @@ fun SolStarPetAvatar(
         }
 
         // Layer 3: Foreground 3D overlays (front half of cyan holographic orbit, drifting sleep zZz,
-        // and golden 3D petting hearts + star sparkles burst — reads burstProgress inside DrawScope!)
+        // and golden 3D petting hearts + star sparkles burst — reads all states inside DrawScope!)
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (this.size.width <= 1f || this.size.height <= 1f) return@Canvas
             if (showOrbitalRing) {
                 drawHolographicOrbitHalf(
-                    orbitPhase = orbitPhase,
+                    orbitPhase = orbitState.value,
                     isFrontHalf = true,
                     isDark = isDark,
                 )
             }
             if (showSleepZzz) {
                 drawDriftingSleepZzz(
-                    sleepPhase = sleepPhase,
+                    sleepPhase = sleepState.value,
                     isDark = isDark,
                     zzzPath = overlayPaths.zzz,
                 )

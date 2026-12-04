@@ -59,7 +59,7 @@ Sol Next อ่านหน้าจอและใช้งานแอปจ�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0 สด</h3>
-      <p><sub>· หน้าแรก Warm Sakura Sol Next และไอคอนสุนัขจิ้งจอกสีชมพู<br/>· Flash Mini-App Studio สร้างและรันแอปอิสระ<br/>· หน้าจอเสมือน 1080p สูงสุด 4 จอพร้อมกัน<br/>· ตัวเลือก 36 ภาษาพร้อมค้นหาและกระจก RTL<br/>· คอนเนกเตอร์ WeChat / Feishu / Telegram / WhatsApp<br/>· ทางเข้า UNICEF บนหน้าแรกและศูนย์โควตาสวัสดิภาพ ¥5.00</sub></p>
+      <p><sub>· หน้าแรก Warm Sakura Sol Next และไอคอนสุนัขจิ้งจอกสีชมพู<br/>· Flash Mini-App Studio สร้างและรันแอปอิสระ<br/>· หน้าจอเสมือน 1080p สูงสุด 4 จอพร้อมกัน<br/>· ตัวเลือก 36 ภาษาพร้อมค้นหาและกระจก RTL<br/>· คอนเนกเตอร์ WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Sol Next อ่านหน้าจอและใช้งานแอปจ�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>ซ้าย: ทางเข้า UNICEF บนหน้าแรก · กลาง: ตัวเลือก 36 ภาษาพร้อมกระจก RTL · ขวา: โควตาเริ่มต้น ¥5.00 และทุนคอมพิวเตอร์ฟรี</sub></p>
+<p align="center"><sub>ซ้าย: ทางเข้า UNICEF บนหน้าแรก · กลาง: ตัวเลือก 36 ภาษาพร้อมกระจก RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next สร้างเพื่อคนธรรมดาทุกที�
 - ธีม Warm Sakura สว่างและมืดที่ผ่านการทดสอบสำหรับการอ่านนาน โดยมีสุนัขจิ้งจอกสีชมพูเป็นเครื่องหมายผลิตภัณฑ์
 - 36 ภาษาภายในแอป สลับได้พร้อมค้นหา กระจก RTL อัตโนมัติ และรหัสประเทศ 32 รหัส
 - ทางเข้าดูแลเด็ก UNICEF ในหน้าแรก โดยไม่มีการติดตาม
-- เครดิตทดลองเพื่อสาธารณประโยชน์ ¥5.00 เป็นตัวเลือกแยก ยอดใช้งานไม่รวมกับคีย์ API ของคุณ
 - ทุนนี้สงวนไว้สำหรับเด็กด้อยโอกาสอายุต่ำกว่า 16 ปี รวมถึงครูและนักเรียนนักศึกษาทั่วโลกเท่านั้น [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

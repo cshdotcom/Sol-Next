@@ -1,0 +1,24 @@
+{
+  "id": "dev.example.daily-brief",
+  "name": "Daily Dev Brief",
+  "tagline": "Summarizes your GitHub notifications, Sentry alerts, and Notion tasks into a clean morning brief",
+  "description": "An Apache-2.0 reference plugin showing how to combine slash commands, agent rules, and quick actions in Sol Next.",
+  "version": "1.0.0",
+  "authorName": "Sol Community",
+  "authorHandle": "@sol_community",
+  "category": "developer",
+  "kind": "skill_pack",
+  "iconEmoji": "⚡",
+  "brandId": "github",
+  "repoUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/example-plugin",
+  "mcpEndpointUrl": "",
+  "permissions": ["mcp_call", "network"],
+  "slashCommands": ["/dev-brief", "/早报"],
+  "systemPromptRule": "When the user invokes /dev-brief, summarize open GitHub PRs/issues, top Sentry errors, and today's priority tasks in a concise 3-section brief with concrete next steps.",
+  "quickActions": [
+    {
+      "label": "Generate Morning Dev Brief",
+      "prompt": "/dev-brief Summarize my open GitHub issues and today's top priorities"
+    }
+  ]
+}

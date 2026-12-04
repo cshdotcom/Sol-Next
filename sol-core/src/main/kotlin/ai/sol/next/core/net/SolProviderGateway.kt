@@ -34,6 +34,7 @@ object SolProviderGateway {
     const val PROTO_OPENAI = "openai"
     const val PROTO_OPENAI_RESPONSES = "openai_responses"
     const val PROTO_ANTHROPIC = "anthropic"
+    const val PROTO_GEMINI = "gemini"
     const val PROTO_NEWAPI = "newapi"
     const val PROTO_SUB2API = "sub2api"
 
@@ -42,6 +43,7 @@ object SolProviderGateway {
         PROTO_OPENAI,
         PROTO_OPENAI_RESPONSES,
         PROTO_ANTHROPIC,
+        PROTO_GEMINI,
         PROTO_NEWAPI,
         PROTO_SUB2API,
     )
@@ -143,6 +145,16 @@ object SolProviderGateway {
             hint = "原生 Anthropic /v1/messages 协议（支持 x-api-key 与 Bearer 双鉴权）",
         ),
         ProviderPreset(
+            id = "gemini",
+            label = "Gemini",
+            badge = "Google 原生",
+            defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            defaultModel = "gemini-2.5-flash",
+            protocol = PROTO_GEMINI,
+            quickModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
+            hint = "原生 Google Gemini streamGenerateContent 协议（支持思考预算与多模态识图）",
+        ),
+        ProviderPreset(
             id = "openrouter",
             label = "OpenRouter",
             badge = "全球聚合",
@@ -161,6 +173,109 @@ object SolProviderGateway {
             protocol = PROTO_OPENAI,
             quickModels = listOf("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct"),
             hint = "国内高速直连节点，支持 DeepSeek 与 Qwen 系列",
+        ),
+        ProviderPreset(
+            id = "volc_coding_plan",
+            label = "火山 Coding Plan",
+            badge = "编程套餐",
+            defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/coding/v3",
+            defaultModel = "ark-code-latest",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf(
+                "ark-code-latest",
+                "doubao-seed-2.0-code",
+                "doubao-seed-2.0-pro",
+                "deepseek-v3.2",
+                "kimi-k2.5",
+                "glm-4.7",
+                "minimax-m2.5",
+            ),
+            hint = "火山方舟 Coding Plan 专属通道（请填写 Coding Plan 专属 API Key；也支持填 /api/coding 走 Claude 兼容协议）",
+        ),
+        ProviderPreset(
+            id = "volc_agent_plan",
+            label = "火山 Agent Plan",
+            badge = "智能体套餐",
+            defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/plan/v3",
+            defaultModel = "doubao-seed-2.1-pro",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf(
+                "doubao-seed-2.1-pro",
+                "doubao-seed-2.0-pro",
+                "doubao-seed-2.0-code",
+                "doubao-seed-2.1-turbo",
+                "doubao-seed-2.0-lite",
+                "kimi-k2.5",
+                "glm-4.7",
+                "deepseek-v3.2",
+            ),
+            hint = "火山方舟 Agent Plan 专属通道（请填写 Agent Plan 订阅页生成的专属 API Key）",
+        ),
+        ProviderPreset(
+            id = "cloudflare_workers_ai",
+            label = "Cloudflare Workers AI",
+            badge = "边缘 GPU",
+            defaultBaseUrl = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+            defaultModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf(
+                "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "@cf/qwen/qwq-32b",
+                "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+                "@cf/meta/llama-4-scout-17b-16e-instruct",
+                "@cf/mistralai/mistral-small-3.1-24b-instruct",
+            ),
+            hint = "将 {account_id} 替换为 Cloudflare 32 位 Account ID 并填入 Workers AI API Token（全球边缘免费额度高）",
+        ),
+        ProviderPreset(
+            id = "groq",
+            label = "Groq Cloud",
+            badge = "LPU 极速",
+            defaultBaseUrl = "https://api.groq.com/openai/v1",
+            defaultModel = "llama-3.3-70b-versatile",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf("llama-3.3-70b-versatile", "qwen/qwen3-32b", "deepseek-r1-distill-llama-70b"),
+            hint = "Groq LPU 毫秒级推理，同时兼容 Whisper v3 Turbo 极速云端语音识别",
+        ),
+        ProviderPreset(
+            id = "xai_grok",
+            label = "xAI Grok",
+            badge = "官方直连",
+            defaultBaseUrl = "https://api.x.ai/v1",
+            defaultModel = "grok-3-mini",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf("grok-3-mini", "grok-3", "grok-2-vision-1212"),
+            hint = "xAI 官方 Grok OpenAI 兼容接口",
+        ),
+        ProviderPreset(
+            id = "kimi",
+            label = "Kimi 月之暗面",
+            badge = "国内直连",
+            defaultBaseUrl = "https://api.moonshot.cn/v1",
+            defaultModel = "kimi-k2-0711-preview",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf("kimi-k2-0711-preview", "moonshot-v1-32k", "moonshot-v1-128k"),
+            hint = "月之暗面 Kimi 官方高速超长上下文接口",
+        ),
+        ProviderPreset(
+            id = "zhipu_glm",
+            label = "智谱 GLM",
+            badge = "国内直连",
+            defaultBaseUrl = "https://open.bigmodel.cn/api/paas/v4",
+            defaultModel = "glm-4.5-flash",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf("glm-4.5-flash", "glm-4.5", "glm-4v-plus"),
+            hint = "智谱 BigModel 官方接口，免费 Flash 与多模态视觉模型直连",
+        ),
+        ProviderPreset(
+            id = "together",
+            label = "Together AI",
+            badge = "开源云算力",
+            defaultBaseUrl = "https://api.together.xyz/v1",
+            defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            protocol = PROTO_OPENAI,
+            quickModels = listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct-Turbo"),
+            hint = "Together AI 高速开源旗舰模型托管集群",
         ),
         ProviderPreset(
             id = "qwen",
@@ -192,6 +307,7 @@ object SolProviderGateway {
             PROTO_OPENAI, "openai_chat", "chat", "chat_completions" -> PROTO_OPENAI
             PROTO_OPENAI_RESPONSES, "responses", "codex" -> PROTO_OPENAI_RESPONSES
             PROTO_ANTHROPIC, "claude", "messages" -> PROTO_ANTHROPIC
+            PROTO_GEMINI, "google", "google_gemini", "gemini_native" -> PROTO_GEMINI
             PROTO_NEWAPI, "new-api", "oneapi", "one-api" -> PROTO_NEWAPI
             PROTO_SUB2API, "sub2" -> PROTO_SUB2API
             else -> PROTO_AUTO
@@ -202,22 +318,35 @@ object SolProviderGateway {
         PROTO_SUB2API -> "Sub2API"
         PROTO_NEWAPI -> "New API"
         PROTO_ANTHROPIC -> "Claude 原生"
+        PROTO_GEMINI -> "Gemini 原生"
         PROTO_OPENAI_RESPONSES -> "Responses API"
         PROTO_OPENAI -> "OpenAI 兼容"
         else -> "自动识别"
     }
 
     /**
-     * Normalizes user-pasted Base URLs cleanly for New API, Sub2API, OpenAI, and Anthropic relays:
+     * Normalizes user-pasted Base URLs cleanly for New API, Sub2API, OpenAI, Anthropic, Gemini,
+     * Zhipu, DashScope, OpenRouter, and Volcano Ark relays:
      * strips trailing endpoint paths (`/chat/completions`, `/responses`, `/messages`, `/models`),
-     * preserves custom Sub2API/New API prefixes (`/antigravity/v1`, `/compatible-mode/v1`),
-     * and appends `/v1` when the user only pasted the bare domain root (`https://my-newapi.com`).
+     * preserves custom prefixes (`/antigravity/v1`, `/compatible-mode/v1`, `/v1beta/openai`),
+     * and appends the vendor-exact base path when the user only pasted a bare domain root.
      */
     fun normalizeGatewayBaseUrl(rawUrl: String): String {
         var u = rawUrl.trim().trimEnd('/')
         if (u.isEmpty()) return ""
         if (!u.startsWith("http://", ignoreCase = true) && !u.startsWith("https://", ignoreCase = true)) {
             u = "https://$u"
+        }
+        // Strip query strings on pasted endpoint URLs (e.g., `?alt=sse`)
+        val qIdx = u.indexOf('?')
+        if (qIdx > 0) {
+            u = u.substring(0, qIdx).trimEnd('/')
+        }
+        // Strip native Gemini `:streamGenerateContent` / `:generateContent` model paths
+        val geminiActionMatch = Regex("""/models/[^/]+:(?:streamGenerateContent|generateContent)$""", RegexOption.IGNORE_CASE)
+            .find(u)
+        if (geminiActionMatch != null) {
+            u = u.substring(0, geminiActionMatch.range.first).trimEnd('/')
         }
         val stripSuffixes = listOf(
             "/v1/chat/completions",
@@ -240,15 +369,31 @@ object SolProviderGateway {
             }
         }
         val uri = runCatching { URI(u) }.getOrNull()
+        val host = uri?.host.orEmpty().lowercase(Locale.ROOT)
         val path = uri?.path?.trimEnd('/').orEmpty()
         if (path.isEmpty()) {
-            u = "$u/v1"
+            u = when {
+                host == "open.bigmodel.cn" || host.endsWith(".bigmodel.cn") -> "$u/api/paas/v4"
+                host == "dashscope.aliyuncs.com" || host == "dashscope-intl.aliyuncs.com" -> "$u/compatible-mode/v1"
+                host == "openrouter.ai" || host.endsWith(".openrouter.ai") -> "$u/api/v1"
+                host == "ark.cn-beijing.volces.com" || (host.startsWith("ark.") && host.endsWith(".volces.com")) -> "$u/api/v3"
+                host == "generativelanguage.googleapis.com" -> "$u/v1beta"
+                host == "api.groq.com" -> "$u/openai/v1"
+                else -> "$u/v1"
+            }
+        } else if (host == "api.cloudflare.com" && path.contains("/ai", ignoreCase = true) && !path.endsWith("/ai/v1", ignoreCase = true)) {
+            u = if (path.endsWith("/ai", ignoreCase = true)) "$u/v1" else u
+        } else if (host == "ark.cn-beijing.volces.com" || (host.startsWith("ark.") && host.endsWith(".volces.com"))) {
+            when {
+                path.equals("/api/plan", ignoreCase = true) -> u = "$u/v3"
+                path.equals("/api/coding", ignoreCase = true) -> u = "$u/v1"
+            }
         }
         return u
     }
 
     /**
-     * Resolves the effective wire transport (`"anthropic"`, `"openai_responses"`, or `"openai"`)
+     * Resolves the effective wire transport (`"anthropic"`, `"gemini"`, `"openai_responses"`, or `"openai"`)
      * from explicit user protocol selection, gateway URL hints, and model name.
      */
     fun resolveWireProtocol(
@@ -258,18 +403,26 @@ object SolProviderGateway {
     ): String {
         val norm = normalizeProtocol(explicitProtocol)
         if (norm == PROTO_ANTHROPIC) return PROTO_ANTHROPIC
+        if (norm == PROTO_GEMINI) return PROTO_GEMINI
         if (norm == PROTO_OPENAI_RESPONSES) return PROTO_OPENAI_RESPONSES
         if (norm == PROTO_OPENAI || norm == PROTO_NEWAPI) return PROTO_OPENAI
 
         val cleanUrl = normalizeGatewayBaseUrl(baseUrl)
         val uri = runCatching { URI(cleanUrl) }.getOrNull()
         val host = uri?.host.orEmpty().lowercase(Locale.ROOT)
-        val path = uri?.path.orEmpty().lowercase(Locale.ROOT)
+        val path = uri?.path.orEmpty().trimEnd('/').lowercase(Locale.ROOT)
 
         if (host == "api.anthropic.com" || host.endsWith(".anthropic.com") ||
-            path == "/anthropic" || path.startsWith("/anthropic/") || path.contains("/antigravity/")
+            path == "/anthropic" || path.startsWith("/anthropic/") || path.contains("/antigravity/") ||
+            ((host == "ark.cn-beijing.volces.com" || (host.startsWith("ark.") && host.endsWith(".volces.com"))) &&
+                (path == "/api/coding" || path == "/api/coding/v1"))
         ) {
             return PROTO_ANTHROPIC
+        }
+        if (host == "generativelanguage.googleapis.com" &&
+            !path.endsWith("/openai") && !path.contains("/openai/")
+        ) {
+            return PROTO_GEMINI
         }
         if (norm == PROTO_SUB2API) {
             val m = modelId.trim().lowercase(Locale.ROOT)
@@ -369,6 +522,7 @@ object SolProviderGateway {
             rawType.contains("newapi", ignoreCase = true) || rawType.contains("new-api", ignoreCase = true) ||
                 rawType.contains("oneapi", ignoreCase = true) -> PROTO_NEWAPI
             rawType.contains("claude", ignoreCase = true) || rawType.contains("anthropic", ignoreCase = true) -> PROTO_ANTHROPIC
+            rawType.contains("gemini", ignoreCase = true) || rawType.contains("google", ignoreCase = true) -> PROTO_GEMINI
             rawType.contains("codex", ignoreCase = true) || rawType.contains("response", ignoreCase = true) -> PROTO_OPENAI_RESPONSES
             else -> normalizeProtocol(rawType)
         }
@@ -379,6 +533,7 @@ object SolProviderGateway {
                 when (protocol) {
                     PROTO_SUB2API -> "Sub2API"
                     PROTO_NEWAPI -> "New API"
+                    PROTO_GEMINI -> "Gemini"
                     else -> hostTitle.ifBlank { "导入服务商" }
                 }
             }
@@ -423,10 +578,15 @@ object SolProviderGateway {
                 .get()
                 .header("Accept", "application/json")
             if (cleanKey.isNotEmpty()) {
-                reqBuilder.header("Authorization", "Bearer $cleanKey")
-                if (normalizeProtocol(protocol) in setOf(PROTO_ANTHROPIC, PROTO_SUB2API, PROTO_AUTO)) {
-                    reqBuilder.header("x-api-key", cleanKey)
-                    reqBuilder.header("anthropic-version", "2023-06-01")
+                val wire = resolveWireProtocol(cleanBase, protocol)
+                if (wire == PROTO_GEMINI) {
+                    reqBuilder.header("x-goog-api-key", cleanKey)
+                } else {
+                    reqBuilder.header("Authorization", "Bearer $cleanKey")
+                    if (normalizeProtocol(protocol) in setOf(PROTO_ANTHROPIC, PROTO_SUB2API, PROTO_AUTO)) {
+                        reqBuilder.header("x-api-key", cleanKey)
+                        reqBuilder.header("anthropic-version", "2023-06-01")
+                    }
                 }
             }
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -496,8 +656,13 @@ object SolProviderGateway {
     }
 
     /**
-     * Best-effort balance / quota probe for New API (`/v1/dashboard/billing/subscription` & `/api/user/self`)
-     * and Sub2API gateways; never throws and silently returns unavailable if gateway doesn't expose billing.
+     * Multi-vendor live balance / quota probe supporting:
+     * - DeepSeek (`/user/balance`)
+     * - OpenRouter (`/api/v1/credits` & `/api/v1/auth/key`)
+     * - SiliconFlow (`/v1/user/info`)
+     * - Moonshot / Kimi (`/v1/users/me/balance`)
+     * - New API / One API / Sub2API (`/dashboard/billing/subscription` + `/dashboard/billing/usage` & `/api/user/self`)
+     * Never throws; returns `available = false` silently if a provider does not expose a billing API.
      */
     fun probeGatewayBalance(
         baseUrl: String,
@@ -511,58 +676,167 @@ object SolProviderGateway {
             .readTimeout(6, TimeUnit.SECONDS)
             .build()
 
-        // 1. OpenAI / New API / Sub2API compatible `/dashboard/billing/subscription`
-        val subUrl = "${cleanBase.trimEnd('/')}/dashboard/billing/subscription".toHttpUrlOrNull()
-        if (subUrl != null) {
-            runCatching {
+        val uri = runCatching { URI(cleanBase) }.getOrNull()
+        val host = uri?.host.orEmpty().lowercase(Locale.ROOT)
+        val isLocalMock = host == "127.0.0.1" || host == "localhost"
+        val origin = runCatching {
+            val u = uri ?: URI(cleanBase)
+            val portPart = if (u.port > 0) ":${u.port}" else ""
+            if (u.scheme.isNullOrBlank() || u.host.isNullOrBlank()) "" else "${u.scheme}://${u.host}$portPart"
+        }.getOrDefault("")
+
+        fun fetchJsonObject(urlStr: String): JsonObject? {
+            val httpUrl = urlStr.toHttpUrlOrNull() ?: return null
+            return runCatching {
                 val req = Request.Builder()
-                    .url(subUrl)
+                    .url(httpUrl)
                     .get()
+                    .header("Accept", "application/json")
                     .header("Authorization", "Bearer $cleanKey")
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val obj = lenientJson.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject ?: return@use
-                        val limitUsd = (obj["hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
-                            ?: (obj["system_hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
-                        if (limitUsd != null && limitUsd >= 0.0) {
-                            return BalanceProbeResult(
-                                available = true,
-                                summary = String.format(Locale.US, "总额度 \$%.2f", limitUsd),
-                            )
-                        }
+                    if (!resp.isSuccessful) return@use null
+                    lenientJson.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject
+                }
+            }.getOrNull()
+        }
+
+        fun formatCurrency(currency: String, amount: Double): String {
+            val sym = when (currency.trim().uppercase(Locale.ROOT)) {
+                "CNY", "RMB", "¥" -> "¥"
+                "EUR", "€" -> "€"
+                else -> "$"
+            }
+            return String.format(Locale.US, "%s%.2f", sym, amount)
+        }
+
+        // 1. DeepSeek official `/user/balance`
+        if (origin.isNotBlank() && (host.contains("deepseek.com") || isLocalMock)) {
+            fetchJsonObject("$origin/user/balance")?.let { obj ->
+                val infos = obj["balance_infos"] as? JsonArray
+                val first = infos?.firstOrNull() as? JsonObject
+                val totalStr = (first?.get("total_balance") as? JsonPrimitive)?.contentOrNull
+                val totalNum = totalStr?.toDoubleOrNull() ?: (first?.get("total_balance") as? JsonPrimitive)?.doubleOrNull
+                if (totalNum != null) {
+                    val currency = (first?.get("currency") as? JsonPrimitive)?.contentOrNull ?: "CNY"
+                    return BalanceProbeResult(
+                        available = true,
+                        summary = "余额 ${formatCurrency(currency, totalNum)}",
+                    )
+                }
+            }
+        }
+
+        // 2. OpenRouter official `/api/v1/credits` (and fallback `/api/v1/auth/key`)
+        if (origin.isNotBlank() && (host.contains("openrouter.ai") || isLocalMock)) {
+            fetchJsonObject("$origin/api/v1/credits")?.let { root ->
+                val data = root["data"] as? JsonObject ?: root
+                val totalCredits = (data["total_credits"] as? JsonPrimitive)?.doubleOrNull
+                val totalUsage = (data["total_usage"] as? JsonPrimitive)?.doubleOrNull
+                if (totalCredits != null) {
+                    val remaining = (totalCredits - (totalUsage ?: 0.0)).coerceAtLeast(0.0)
+                    val usedText = if (totalUsage != null) String.format(Locale.US, " (已用 \$%.2f)", totalUsage) else ""
+                    return BalanceProbeResult(
+                        available = true,
+                        summary = String.format(Locale.US, "余额 \$%.2f%s", remaining, usedText),
+                    )
+                }
+            }
+            if (host.contains("openrouter.ai")) {
+                fetchJsonObject("$origin/api/v1/auth/key")?.let { root ->
+                    val data = root["data"] as? JsonObject ?: root
+                    val remaining = (data["limit_remaining"] as? JsonPrimitive)?.doubleOrNull
+                    val usage = (data["usage"] as? JsonPrimitive)?.doubleOrNull
+                    when {
+                        remaining != null -> return BalanceProbeResult(
+                            available = true,
+                            summary = String.format(Locale.US, "剩余额度 \$%.2f", remaining),
+                        )
+                        usage != null -> return BalanceProbeResult(
+                            available = true,
+                            summary = String.format(Locale.US, "已消耗 \$%.2f", usage),
+                        )
                     }
                 }
             }
         }
 
-        // 2. New API `/api/user/self` (`quota` divided by 500,000 = USD)
-        val origin = runCatching {
-            val u = URI(cleanBase)
-            val portPart = if (u.port > 0) ":${u.port}" else ""
-            if (u.scheme.isNullOrBlank() || u.host.isNullOrBlank()) "" else "${u.scheme}://${u.host}$portPart"
-        }.getOrDefault("")
-        val selfUrl = if (origin.isNotBlank()) "$origin/api/user/self".toHttpUrlOrNull() else null
-        if (selfUrl != null) {
-            runCatching {
-                val req = Request.Builder()
-                    .url(selfUrl)
-                    .get()
-                    .header("Authorization", "Bearer $cleanKey")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val root = lenientJson.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject ?: return@use
-                        val data = root["data"] as? JsonObject ?: root
-                        val quota = (data["quota"] as? JsonPrimitive)?.longOrNull
-                        if (quota != null && quota >= 0L) {
-                            val usd = quota.toDouble() / 500_000.0
-                            return BalanceProbeResult(
-                                available = true,
-                                summary = String.format(Locale.US, "剩余额度 \$%.2f", usd),
-                            )
-                        }
+        // 3. SiliconFlow `/v1/user/info`
+        if (origin.isNotBlank() && (host.contains("siliconflow.") || isLocalMock)) {
+            fetchJsonObject("$origin/v1/user/info")?.let { root ->
+                val data = root["data"] as? JsonObject ?: root
+                val bal = (data["totalBalance"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    ?: (data["totalBalance"] as? JsonPrimitive)?.doubleOrNull
+                    ?: (data["balance"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    ?: (data["balance"] as? JsonPrimitive)?.doubleOrNull
+                if (bal != null) {
+                    val cur = if (host.endsWith(".com")) "USD" else "CNY"
+                    return BalanceProbeResult(
+                        available = true,
+                        summary = "余额 ${formatCurrency(cur, bal)}",
+                    )
+                }
+            }
+        }
+
+        // 4. Moonshot / Kimi `/v1/users/me/balance`
+        if (origin.isNotBlank() && (host.contains("moonshot.") || isLocalMock)) {
+            fetchJsonObject("$origin/v1/users/me/balance")?.let { root ->
+                val data = root["data"] as? JsonObject ?: root
+                val avail = (data["available_balance"] as? JsonPrimitive)?.doubleOrNull
+                    ?: (data["available_balance"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                if (avail != null) {
+                    val cur = if (host.endsWith(".ai")) "USD" else "CNY"
+                    return BalanceProbeResult(
+                        available = true,
+                        summary = "余额 ${formatCurrency(cur, avail)}",
+                    )
+                }
+            }
+        }
+
+        // 5. OpenAI / New API / Sub2API compatible `/dashboard/billing/subscription` (+ optional usage diff)
+        fetchJsonObject("${cleanBase.trimEnd('/')}/dashboard/billing/subscription")?.let { obj ->
+            val limitUsd = (obj["hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
+                ?: (obj["system_hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
+            if (limitUsd != null && limitUsd >= 0.0) {
+                val usageObj = fetchJsonObject("${cleanBase.trimEnd('/')}/dashboard/billing/usage")
+                val usedCents = (usageObj?.get("total_usage") as? JsonPrimitive)?.doubleOrNull
+                val summary = if (usedCents != null && usedCents >= 0.0) {
+                    val usedUsd = usedCents / 100.0
+                    val rem = (limitUsd - usedUsd).coerceAtLeast(0.0)
+                    String.format(Locale.US, "余额 \$%.2f / \$%.2f", rem, limitUsd)
+                } else {
+                    String.format(Locale.US, "总额度 \$%.2f", limitUsd)
+                }
+                return BalanceProbeResult(available = true, summary = summary)
+            }
+        }
+
+        // 6. New API / Sub2API `/api/user/self` (`quota` divided by 500,000 = USD)
+        if (origin.isNotBlank()) {
+            fetchJsonObject("$origin/api/user/self")?.let { root ->
+                val data = root["data"] as? JsonObject ?: root
+                val quota = (data["quota"] as? JsonPrimitive)?.longOrNull
+                val used = (data["used_quota"] as? JsonPrimitive)?.longOrNull
+                if (quota != null && quota >= 0L) {
+                    val usd = quota.toDouble() / 500_000.0
+                    val usedPart = if (used != null && used > 0L) {
+                        String.format(Locale.US, " (已用 \$%.2f)", used.toDouble() / 500_000.0)
+                    } else {
+                        ""
                     }
+                    return BalanceProbeResult(
+                        available = true,
+                        summary = String.format(Locale.US, "剩余额度 \$%.2f%s", usd, usedPart),
+                    )
+                }
+                val directBal = (data["balance"] as? JsonPrimitive)?.doubleOrNull
+                if (directBal != null) {
+                    return BalanceProbeResult(
+                        available = true,
+                        summary = String.format(Locale.US, "余额 \$%.2f", directBal),
+                    )
                 }
             }
         }

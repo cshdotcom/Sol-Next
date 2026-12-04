@@ -59,7 +59,7 @@ Sol Next membaca layar dan mengoperasikan aplikasi sungguhan. Hingga empat ponse
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, langsung</h3>
-      <p><sub>· Beranda Warm Sakura Sol Next dan ikon rubah merah muda<br/>· Flash Mini-App Studio membuat dan menjalankan aplikasi mandiri<br/>· Hingga 4 layar virtual 1080p bersamaan<br/>· Pemilih 36 bahasa dengan pencarian dan pencerminan RTL<br/>· Konektor WeChat / Feishu / Telegram / WhatsApp<br/>· Entri UNICEF di Beranda dan pusat kuota kesejahteraan ¥5.00</sub></p>
+      <p><sub>· Beranda Warm Sakura Sol Next dan ikon rubah merah muda<br/>· Flash Mini-App Studio membuat dan menjalankan aplikasi mandiri<br/>· Hingga 4 layar virtual 1080p bersamaan<br/>· Pemilih 36 bahasa dengan pencarian dan pencerminan RTL<br/>· Konektor WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Banyak agen ponsel tampak mengesankan dalam demo lalu runtuh dalam satu hari ker
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Kiri: entri UNICEF di Beranda · Tengah: pemilih 36 bahasa dengan pencerminan RTL · Kanan: kuota awal ¥5.00 dan hibah komputasi gratis.</sub></p>
+<p align="center"><sub>Kiri: entri UNICEF di Beranda · Tengah: pemilih 36 bahasa dengan pencerminan RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next dibuat untuk orang biasa di mana saja, bukan untuk satu wilayah atau ek
 - Tema Warm Sakura terang dan gelap, teruji untuk membaca lama, dengan rubah merah muda sebagai tanda produk.
 - 36 bahasa di aplikasi dengan pergantian pencarian, pencerminan RTL otomatis, dan 32 kode negara.
 - Entri perawatan anak UNICEF bawaan di Beranda, tanpa pelacakan.
-- Saldo uji coba sosial ¥5.00 bersifat opsional dan dihitung terpisah dari kunci API Anda.
 - Hibah khusus tersedia hanya bagi anak kurang mampu di bawah 16 tahun, guru, dan pelajar di seluruh dunia. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

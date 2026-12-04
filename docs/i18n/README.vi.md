@@ -59,7 +59,7 @@ Sol Next đọc màn hình và thao tác trong ứng dụng thật. Tối đa b�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, trực tiếp</h3>
-      <p><sub>· Trang chủ Warm Sakura Sol Next và biểu tượng cáo hồng<br/>· Flash Mini-App Studio tạo và chạy ứng dụng độc lập<br/>· Tối đa 4 màn hình ảo 1080p cùng lúc<br/>· Bộ chọn 36 ngôn ngữ có tìm kiếm và gương RTL<br/>· Kết nối WeChat / Feishu / Telegram / WhatsApp<br/>· Mục UNICEF trên Trang chủ và trung tâm hạn mức phúc lợi ¥5.00</sub></p>
+      <p><sub>· Trang chủ Warm Sakura Sol Next và biểu tượng cáo hồng<br/>· Flash Mini-App Studio tạo và chạy ứng dụng độc lập<br/>· Tối đa 4 màn hình ảo 1080p cùng lúc<br/>· Bộ chọn 36 ngôn ngữ có tìm kiếm và gương RTL<br/>· Kết nối WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Nhiều tác nhân trên điện thoại trông ấn tượng trong demo rồi s
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Trái: mục UNICEF trên Trang chủ · Giữa: bộ chọn 36 ngôn ngữ với gương RTL · Phải: hạn mức khởi đầu ¥5.00 và tài trợ máy tính miễn phí.</sub></p>
+<p align="center"><sub>Trái: mục UNICEF trên Trang chủ · Giữa: bộ chọn 36 ngôn ngữ với gương RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next được làm cho những người bình thường ở bất cứ đâu
 - Giao diện Warm Sakura sáng và tối đã kiểm chứng cho đọc lâu, với cáo hồng làm dấu hiệu sản phẩm.
 - 36 ngôn ngữ trong ứng dụng, chuyển đổi có tìm kiếm, tự động gương RTL và 32 mã quốc gia.
 - Mục chăm sóc trẻ em UNICEF ngay trên Trang chủ, không theo dõi.
-- Khoản tín dụng trải nghiệm cộng đồng ¥5.00 là tùy chọn có số dư tách biệt với khóa API cá nhân.
 - Tài trợ chỉ dành cho trẻ em có hoàn cảnh khó khăn dưới 16 tuổi, giáo viên và học sinh, sinh viên trên toàn thế giới. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

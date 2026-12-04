@@ -6,7 +6,7 @@
 
 - Run two to four independent cross-app jobs, play or co-drive mobile games in enlarged PiP, share a virtual screen over Live Voice, and place or answer real phone calls.
 - Use car projection, local Office files, online or offline maps, Hi-Res audio, the built-in browser agent, personal memory, Flash Mini-App Studio, a 3D Star Pet and Desktop Bridge.
-- The Universal Any-Game Engine follows unknown game canvases and rotation. Five-finger touch supports a held joystick. The Ultra-Fast Task Engine reads text back, carries a 40-step working memory and checks live results.
+- The Universal Any-Game Engine follows unknown game canvases and rotation, including user-verified play on classic mobile MMORPGs such as AskTao (《问道》). Five-finger touch supports a held joystick. The Ultra-Fast Task Engine reads text back, carries a 40-step working memory and checks live results.
 - Payment-only slide confirmation covers payments, transfers and checkout. CAPTCHAs return to the user. Game top-ups are blocked.
 
 ## Choosing a phone assistant
@@ -31,6 +31,6 @@ Anyone can select the trial credit independently of their own API key. Dedicated
 - [English project introduction](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/README.md)
 - [简体中文项目介绍](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/README.zh-CN.md)
 
-Official v0.3.0 release live now: ARM64 (82.3 MB) and Universal (142.9 MB), Android 10–17 (16 KB page-size ready), verified live on Android 13 and Android 17 (API 37), 559/559 automated tests passing. Signed with the same key as v0.2.0 for seamless in-app OTA upgrade. The earlier v0.1.0 recording shows a 20-step task reported at 26.2 seconds (full video 27.36 seconds).
+Official v0.3.0 release (Build 1008) live now: ARM64 (82.5 MB) and Universal (143.1 MB), Android 10–17 (16 KB page-size ready), verified live on Android 13, Android 16 and Android 17 (API 37). Signed with the same key as v0.2.0 for seamless in-app OTA upgrade. Live real-user & real-device videos: autonomous AskTao (《问道》) mobile MMORPG questing & combat from a 3-character prompt (demo-v030-asktao.mp4), 5.9s Douyin search + 120Hz PiP (demo-v030-douyin.mp4), 15-step Taobao top-3 price compare (demo-v030-taobao.mp4), and 0.1s local stats + dual Taobao/JD virtual screens (demo-v030-multiscreen.mp4). Global contributors and upstream PRs welcome!
 
 © 2026 重阳 (Chongyang). Sol Next Source-Available License v1.0. [License](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE)

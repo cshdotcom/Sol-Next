@@ -94,7 +94,7 @@ object SolPrecisionGroundingEngine {
     )
 
     private val SAFE_SPLASH_REGEX = Regex(
-        """^(?:跳过(?:\s*广告)?(?:\s*\d+\s*[sS秒]?)?|skip(?:\s+ad)?(?:\s*\d+\s*s?)?|关闭广告|关闭弹窗|暂不开通|暂不升级|暂不更新|以后再说|下次再说|稍后再说|忽略此版本|暂不需要|放弃福利|残忍拒绝|不感兴趣)$""",
+        """^(?:(?:\d+\s*[sS秒]?\s*)?跳过(?:\s*广告)?(?:\s*\d+\s*[sS秒]?)?|skip(?:\s+ad)?(?:\s*\d+\s*s?)?|\d+\s*s\s*skip|关闭广告|关闭弹窗|暂不开通|暂不开启|暂不升级|暂不更新|暂不体验|暂不设置|暂不评价|以后再说|下次再说|下次提醒|稍后再说|忽略此版本|忽略更新|跳过引导|跳过此步|暂不需要|放弃福利|残忍拒绝|不感兴趣|not\s+now|maybe\s+later|no\s+thanks)$""",
         RegexOption.IGNORE_CASE,
     )
 

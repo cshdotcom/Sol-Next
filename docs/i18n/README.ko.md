@@ -69,7 +69,7 @@ Sol Next v0.3.0은 Android 10–17용으로 100% 자체 개발한 온디바이�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0 실제 화면</h3>
-      <p><sub> 따뜻한 사쿠라 홈과 핑크 여우 아이콘<br/>· Flash 미니앱 스튜디오에서 한 문장으로 독립 앱 생성·실행<br/>· 최대 4개의 1080p 가상 화면 동시 실행<br/>· 36개 언어 검색 전환과 RTL 미러링<br/>· WeChat / Feishu / Telegram / WhatsApp 4채널 연결<br/>· 홈의 UNICEF 입구와 ¥5.00 공익 쿼터</sub></p>
+      <p><sub> 따뜻한 사쿠라 홈과 핑크 여우 아이콘<br/>· Flash 미니앱 스튜디오에서 한 문장으로 독립 앱 생성·실행<br/>· 최대 4개의 1080p 가상 화면 동시 실행<br/>· 36개 언어 검색 전환과 RTL 미러링<br/>· WeChat / Feishu / Telegram / WhatsApp 4채널 연결<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -106,7 +106,7 @@ Sol Next v0.3.0은 Android 10–17용으로 100% 자체 개발한 온디바이�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>왼쪽: 홈의 UNICEF 아동 지원 입구 · 가운데: 36개 언어 검색과 RTL 미러링 · 오른쪽: ¥5.00 공익 쿼터와 무료 컴퓨트 신청.</sub></p>
+<p align="center"><sub>왼쪽: 홈의 UNICEF 아동 지원 입구 · 가운데: 36개 언어 검색과 RTL 미러링</sub></p>
 
 <br/>
 
@@ -137,7 +137,6 @@ Sol Next는 특정 지역이나 생태계가 아니라 전 세계 평범한 사�
 - 오래 읽어도 편한 따뜻한 사쿠라 라이트/다크 테마와 핑크 여우 제품 마크.
 - 앱 내 36개 언어, 검색 전환, 자동 RTL 미러링, 32개 국가 다이얼 코드.
 - 홈에 UNICEF 아동 지원 입구를 내장했으며 어떤 추적도 붙지 않습니다.
-- 선택형 ¥5.00 공익 체험 잔액은 개인 API 키 사용량과 따로 계산합니다.
 - 공익 지원 대상은 전 세계 경제적으로 어려운 만 16세 미만 어린이와 교사 및 학생으로 한정합니다. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

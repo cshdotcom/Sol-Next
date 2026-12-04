@@ -741,7 +741,7 @@ class SolCcSwitchStore(
         val st = _state.value
         val active = activeChatProfile()
         val activeLabel = when {
-            isBuiltInCharityActive() -> "¥5.00 公益额度（DeepSeek）"
+            isBuiltInCharityActive() -> "未配置模型"
             active != null -> active.name
             else -> "未选"
         }
@@ -1003,8 +1003,11 @@ class SolCcSwitchStore(
         // Ensure built-in New API, Sub2API relays AND Local Model API presets always exist across upgrades
         val existingIds = base.profiles.map { it.id }.toSet()
         val missingRelays = defaultProfiles().filter { it.builtInRelay && it.id !in existingIds }
+        val missingVolcPlans = defaultProfiles().filter {
+            (it.id == "preset_volc_coding_plan" || it.id == "preset_volc_agent_plan") && it.id !in existingIds
+        }
         val missingLocals = defaultProfiles().filter { it.id.startsWith("local_") && it.id !in existingIds }
-        var profiles = missingRelays + base.profiles + missingLocals
+        var profiles = missingRelays + base.profiles + missingVolcPlans + missingLocals
 
         // Hydrate any existing custom key from SolSettingsStore if no profile has a key yet
         val savedKey = settings.customApiKey.value
@@ -1155,6 +1158,28 @@ class SolCcSwitchStore(
                 imageModel = "wanx2.1-t2i-turbo",
                 videoModel = "wanx2.1-t2v-turbo",
                 failoverPriority = 7,
+            ),
+            ProviderProfile(
+                id = "preset_volc_coding_plan",
+                name = "火山 Coding Plan (编程套餐)",
+                kind = "volc_coding",
+                category = "chat",
+                baseUrl = "https://ark.cn-beijing.volces.com/api/coding/v3",
+                protocol = "openai",
+                chatModel = "ark-code-latest",
+                quotaLabel = "火山方舟 Coding Plan 专属通道",
+                failoverPriority = 8,
+            ),
+            ProviderProfile(
+                id = "preset_volc_agent_plan",
+                name = "火山 Agent Plan (智能体套餐)",
+                kind = "volc_agent",
+                category = "chat",
+                baseUrl = "https://ark.cn-beijing.volces.com/api/plan/v3",
+                protocol = "openai",
+                chatModel = "doubao-seed-2.1-pro",
+                quotaLabel = "火山方舟 Agent Plan 专属通道",
+                failoverPriority = 9,
             ),
             ProviderProfile(
                 id = "preset_doubao",

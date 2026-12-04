@@ -269,8 +269,16 @@ internal fun SolOtaUpdateSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val versionTransitionText = if (
+                            BuildConfig.VERSION_NAME == info.latestVersion &&
+                            info.latestVersionCode > BuildConfig.VERSION_CODE
+                        ) {
+                            "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) → v${info.latestVersion} (${info.latestVersionCode})"
+                        } else {
+                            "v${BuildConfig.VERSION_NAME} → v${info.latestVersion}"
+                        }
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME} → v${info.latestVersion}",
+                            text = versionTransitionText,
                             style = SolType.Micro.copy(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,

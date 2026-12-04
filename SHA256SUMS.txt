@@ -1,4 +1,2 @@
-# Sol Next v0.3.0 (Official Release · versionCode 1005 · Sol Next Source-Available License v1.0 · Android 10–17 only; HarmonyOS & iOS not supported)
-# Signing Cert SHA-256: d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478
-6f46b4156884d6126d223bc33c3e9c131c013c9b0971d078250e68b23c27360f  Sol-Next-v0.3.0-arm64.apk
-6f79cfc04823ecdc694e052453572d9bd56d77b257b88d43c5a75eff3822c31e  Sol-Next-v0.3.0-universal.apk
+524b5abff4e3b6130c4a78aaf4e221c5ff39c0a15a346df05c9c9f27bd549f40  Sol-Next-v0.3.1-arm64.apk
+b401013a4018d9fa105f95c4b4c0ecd1e66ddb5c1a799ef9c88624d0fcc7c183  Sol-Next-v0.3.1-universal.apk

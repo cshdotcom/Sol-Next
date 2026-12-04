@@ -614,13 +614,10 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
             val t0 = System.nanoTime()
             return try {
                 val env = OrtEnvironment.getEnvironment()
-                val intraThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+                val intraThreads = ai.sol.next.os.SolSocProfileEngine.current.onnxIntraThreads
                 val opts = OrtSession.SessionOptions()
                 val session = try {
-                    opts.setIntraOpNumThreads(intraThreads)
-                    opts.setInterOpNumThreads(1)
-                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    opts.setMemoryPatternOptimization(true)
+                    ai.sol.next.os.SolSocProfileEngine.configureOrtSessionOptions(opts)
                     env.createSession(modelFile.absolutePath, opts)
                 } finally {
                     runCatching { opts.close() }

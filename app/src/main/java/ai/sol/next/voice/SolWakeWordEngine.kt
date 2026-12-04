@@ -258,6 +258,15 @@ class SolWakeWordController(private val app: SolNextApp) {
     private val micRouteVersion = AtomicLong(0L)
     @Volatile private var listenJob: Job? = null
     @Volatile private var lastTriggeredAtMs = 0L
+    private val activeWakeRecorder = java.util.concurrent.atomic.AtomicReference<AudioRecord?>(null)
+
+    /** Immediately stops any active wake-word AudioRecord so live voice never hits mic contention on OEM phones. */
+    fun releaseMicImmediatelyForLiveVoice() {
+        runCatching { activeWakeRecorder.getAndSet(null)?.stop() }
+        if (!_state.value.pausedForMicBusy) {
+            _state.value = _state.value.copy(pausedForMicBusy = true)
+        }
+    }
 
     private val _state = MutableStateFlow(WakeState())
     val state: StateFlow<WakeState> = _state.asStateFlow()
@@ -769,6 +778,7 @@ class SolWakeWordController(private val app: SolNextApp) {
                     val activeRoute = recorderHandle.route
                     val usingBtMic = recorderHandle.usingBluetoothMic
                     val recorder = recorderHandle.recorder
+                    activeWakeRecorder.set(recorder)
 
                     _state.value = _state.value.copy(
                         wakePhrase = loopCfg.wakePhrase,
@@ -917,6 +927,7 @@ class SolWakeWordController(private val app: SolNextApp) {
                     Log.w(TAG, "Wake loop transient error: ${t.message}")
                     delay(1_200L)
                 } finally {
+                    activeWakeRecorder.set(null)
                     recorderHandle?.let { h ->
                         cleanupBluetoothRoute(
                             am = am,

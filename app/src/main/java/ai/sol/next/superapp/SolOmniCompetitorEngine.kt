@@ -1280,7 +1280,7 @@ class SolOmniCompetitorEngine(private val app: SolNextApp) {
         if (isCharityActive || isLocalActive || isExplicitCustomActive) {
             if (!app.hasConfiguredModelApi()) {
                 val errHint = when {
-                    isCharityActive -> "¥5.00 公益额度已用完或暂未就绪，请在设置中切换模型或配置自有 API Key"
+                    isCharityActive -> "请先在顶部模型菜单或「设置 → 模型与多路路由中心」配置自有 API Key 或本地模型"
                     isLocalActive -> "本地模型服务未就绪，请检查本机/局域网模型端点配置"
                     else -> "当前所选模型线路尚未配置可用的 API Key"
                 }

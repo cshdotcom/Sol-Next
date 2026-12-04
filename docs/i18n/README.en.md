@@ -19,7 +19,7 @@ You give it one sentence. Sol finds the right buttons, handles the pop-ups, read
 
 This is not a chat window that writes you a plan and wishes you luck. This is the hands.
 
-**[ARM64 APK · 82.3 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk)** — recommended · **[Universal APK · 142.9 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk)** · **[China fast mirror](https://webui.67-230-181-51.sslip.io/assets/sol-updates/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk)** · **[v0.3.0 release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)** · **[Interactive website](https://chongyangzhang92-hub.github.io/Sol-Next/)** · **[Creator page](https://chongyangzhang92-hub.github.io/Sol-Next/creator.html)** · **[Global press kit](https://chongyangzhang92-hub.github.io/Sol-Next/press.html)**
+**[ARM64 APK · 166.8 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** — recommended · **[Universal APK · 189.8 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk)** · **[China fast mirror](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** · **[v0.3.1 release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1)** · **[Interactive website](https://chongyangzhang92-hub.github.io/Sol-Next/)** · **[Creator page](https://chongyangzhang92-hub.github.io/Sol-Next/creator.html)** · **[Global press kit](https://chongyangzhang92-hub.github.io/Sol-Next/press.html)**
 
 <a href="https://chongyangzhang92-hub.github.io/Sol-Next/">
 <picture>
@@ -28,7 +28,7 @@ This is not a chat window that writes you a plan and wishes you luck. This is th
 </picture>
 </a>
 
-<sub>v0.3.0 · Android 10–17 · Verified on real Android 13 and Android 17 devices · 559/559 automated tests passing · [Watch the demo](#live-demos) · [The showdown](#why-sol-next) · [Games and tasks](#capabilities) · [Screenshots](#screenshots) · [Compute grants](#grants) · [Checksums](../../SHA256SUMS.txt)</sub>
+<sub>v0.3.1 · Android 10–17 · Verified across Android 13, 14, 15, 16 and 17 · 591/591 automated tests passing · [Watch the demo](#live-demos) · [The showdown](#why-sol-next) · [Games and tasks](#capabilities) · [Screenshots](#screenshots) · [Compute grants](#grants) · [Checksums](../../SHA256SUMS.txt)</sub>
 
 ---
 
@@ -43,7 +43,7 @@ Every mobile assistant promises the same thing: let it handle the boring part. T
 | **A cloud chatbot** | A confident reply in a chat bubble. You still open the app, copy the address, paste it into Maps and drive every tap yourself. It has no eyes and no hands inside your apps. | Sol reads the screen, pulls the address out of the chat, opens Maps, checks the pin is on the right building, saves the trip — then moves on to the next app without being asked twice. |
 | **Single-screen macros and recorders** | A script that takes your screen hostage. One button moves, one page loads a mini-program, one game changes its layout — and the recording taps empty space or freezes on a frame from ten seconds ago. | Four independent background screens. Your display is never touched, your keyboard never drops, and a stalled screen is detected and recovered on its own — mid-game, mid-checkout, mid-anything. |
 | **Rented cloud phones** | A phone in someone else's building, billed every month, with a network delay on every single touch. Your WeChat or banking session lives on their machine, not yours. | Every app, every sign-in, every touch stays on the handset in your hand. Zero monthly rent. A remote model only ever receives the task context you choose to send to it. |
-| **A closed, single-vendor assistant** | One company decides your model, your limits and your price. When they change the terms, your workflow simply stops. | Bring any API key you like, point it at your own private server, or use the separate ¥5.00 starter credit. 54+ tools run on the phone with no model and no credit at all. |
+| **A closed, single-vendor assistant** | One company decides your model, your limits and your price. When they change the terms, your workflow simply stops. | Bring any API key you like or point it at your own private server. 54+ tools run on the phone with no model at all. |
 
 <details>
 <summary>See the six-pillar advantage board</summary>
@@ -59,12 +59,29 @@ Every mobile assistant promises the same thing: let it handle the boring part. T
 
 ## Watch it happen on a real phone
 
-No studio, no cuts, no actors. Two recordings, both from actual handsets.
+No studio, no speed-up, no actors. **Flagship highlight — real user playing a full live MMORPG (`AskTao / 《问道》`) in the background virtual screen from a single 3-character prompt (`去做任务`):**
+
+> ### Real User Gameplay Highlight: Autonomous **AskTao (`《问道》`)** Mobile MMORPG
+>
+> | Live Background MMORPG Questing & Combat (`AskTao / 《问道》`) | What You Are Seeing (Unaccelerated User Recording) |
+> | :---: | :--- |
+> | [<img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="240" alt="New 2m21s real-phone uncut demo: voice command driving 32+ autonomous AskTao quests and ranked Arena battles in background PiP">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4) | **NEW · 2m21s Uncut Voice Demo (`去把能做的任务都做了` / "Go do all available quests") → 32+ Autonomous Steps in `AskTao (《问道》)`.**<br><br>• Voice-commanded live on a real phone while `AskTao (《问道》)` stays open in the draggable bottom-right landscape PiP<br>• Runs 32+ consecutive steps autonomously: navigates activity hubs, clears NPC quests, enters the **Arena (`竞技场`)**, and challenges ranked opponents<br>• Main phone screen remains 100% free and responsive throughout the entire 2m21s run<br><br>**[▶ Watch Full 2m21s AskTao (`《问道》`) MP4 (6.2 MB)](https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4)** · **[China Fast Mirror](https://webui.67-230-181-51.sslip.io/assets/sol-public/media/demo-v031-asktao-quests.mp4)** |
+> | [<img src="../media/v030/demo-v030-asktao-preview.gif" width="240" alt="Real user recording: Sol Next autonomously playing AskTao (《问道》) mobile MMORPG inside a draggable landscape PiP virtual screen">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4) | **Type 3 characters (`去做任务` / "Go do quests") → Sol plays `AskTao (《问道》)` autonomously.**<br><br>• Runs the real **AskTao (`《问道》`)** mobile app inside an isolated background virtual screen (`独立虚拟屏 · 问道`)<br>• Automatically taps game UI coordinates, skips NPC dialogue, runs quests, and fights live turn-based MMORPG squad battles<br>• Draggable floating landscape **`● game` PiP** — play alongside Sol with both hands or let Sol grind while your main screen stays 100% free<br>• Built-in in-game recharge lock prevents any accidental top-up<br><br>**[▶ Watch full AskTao (`《问道》`) gameplay MP4 (849 KB)](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4)** |
+
+| 5.9s · 120Hz Background Video PiP | 15 Steps · Live E-Commerce Price Compare | 0.1s Instant Stats + Dual Virtual Screens |
+| --- | --- | --- |
+| [<img src="../media/v030/demo-v030-douyin-preview.gif" width="240" alt="Real Android 16 capture: 5.9s Douyin search and live 120Hz picture-in-picture playback">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4) | [<img src="../media/v030/demo-v030-taobao-preview.gif" width="240" alt="Real Android 16 capture: Taobao RTX 5090 search sorted by sales with top-3 price summary">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4) | [<img src="../media/v030/demo-v030-multiscreen-preview.gif" width="240" alt="Real Android 16 capture: 0.1s local battery/storage readout and dual Taobao + JD virtual screens side by side">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4) |
+| **One sentence from Chat Mode → done in 5.9s.** Sol opens Douyin on a 120Hz zero-copy background virtual screen, searches `5090`, opens the top video live inside the floating PiP window, and summarizes key figures automatically. **[Watch 60fps MP4](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4)** | **Cross-app shopping comparison in one take.** Sol opens Taobao in the background, searches `5090 GPU`, sorts by sales, extracts the exact top-3 prices (`¥31,999` / `¥37,488` / `¥19,399`), and flags full-PC bundles vs standalone cards. **[Watch 60fps MP4](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4)** | **0.1s zero-token device check + multi-screen wall.** Instant local battery & storage report in `0.1s`, then opens the Multi-Virtual-Screen Matrix running **Taobao + JD simultaneously** on two live independent Android screens. **[Watch 60fps MP4](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4)** |
+
+<details>
+<summary>More recordings: Android 17 full walkthrough & earlier v0.1.0 benchmark</summary>
 
 | 20 steps in 26.2 seconds | v0.3.0 on Android 17 — the full walkthrough |
 | --- | --- |
 | [<img src="../media/demo/sol-next-demo-preview.gif" width="240" alt="Real-device recording: Sol searches Taobao and drafts a price negotiation">](https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4) | [<img src="../media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 walkthrough: multi-screen wall, game picture-in-picture, mini-app studio">](../media/v030/demo-v030-walkthrough.gif) |
-| Unaccelerated v0.1.0 footage: Sol opens Taobao, finds a 5090 seller and drafts a price negotiation — 26.2 seconds, including two human confirmations. The clip runs 27.36s. v0.3.0 is faster again across 460+ workflows. **[Play the original video](https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4)** | One take on Android 17: four virtual screens standing by together, 60 FPS games in landscape and portrait picture-in-picture, live control of Settings inside a virtual screen without losing your own, the mini-app studio, and the 36-language picker. **[Open the walkthrough](../media/v030/demo-v030-walkthrough.gif)** |
+| Unaccelerated v0.1.0 footage: Sol opens Taobao, finds a 5090 seller and drafts a price negotiation — 26.2 seconds, including two human confirmations. **[Play the original video](https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4)** | One take on Android 17: four virtual screens standing by together, 60 FPS games in landscape and portrait picture-in-picture, live control of Settings, mini-app studio, and 36 languages. **[Open the walkthrough](../media/v030/demo-v030-walkthrough.gif)** |
+
+</details>
 
 <a name="capabilities"></a>
 
@@ -132,7 +149,6 @@ Describe a focus timer. An expense tracker. A flashcard deck. A ridiculous littl
 
 - **Everything runs on the handset.** Zero cloud-phone rent, zero ads, zero behavioural tracking.
 - **Bring any API key** for a compatible standard endpoint, or connect your own private server. A remote model sees only the context you send.
-- **Or start separate.** The ¥5.00 starter credit keeps its own balance and never charges your personal key.
 - **54+ tools need no model at all** — they run offline and consume nothing.
 - **36 languages**, right-to-left layouts included, in light and dark.
 
@@ -164,30 +180,56 @@ Your apps, your sign-ins and your touch input never leave your handset. There is
 
 ## Compute grants, for the people who need them most
 
-Anyone can choose the **¥5.00 public-welfare trial credit** at any time. It keeps a completely separate balance, never touches your personal API key, and switching back leaves both accounts isolated.
-
 **Dedicated compute grants are reserved for underprivileged children under 16, teachers, and students anywhere in the world.** Write in any language and tell Chongyang what you want to learn or teach: [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com).
 
 <a name="release"></a>
 
-## Get Sol Next v0.3.0
+## Get Sol Next v0.3.1
 
 | Build | Size | Choose it if… | Download |
 | --- | --- | --- | --- |
-| **ARM64** | 82.3 MB | you have a modern 64-bit Android phone — this is almost certainly you | **[Download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk)** |
-| **Universal** | 142.9 MB | you are not sure which build your phone needs | **[Download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk)** |
-| **China fast mirror** | 82.3 MB | you are downloading from mainland China and want speed | **[Download](https://webui.67-230-181-51.sslip.io/assets/sol-updates/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk)** |
+| **ARM64** | 166.8 MB | you have a modern 64-bit Android phone — this is almost certainly you | **[Download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** |
+| **Universal** | 189.8 MB | you are not sure which build your phone needs | **[Download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk)** |
+| **China fast mirror** | 166.8 MB | you are downloading from mainland China and want speed | **[Download](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** |
 
 Already on **v0.2.0**? Open **Settings → Check for Updates**. Same signing key, so it upgrades in place with every setting, sign-in and saved task exactly where you left it.
 
-**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](../../SHA256SUMS.txt), read the [changelog](../../CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0).
+**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](../../SHA256SUMS.txt), read the [changelog](../../CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1).
+
+---
+
+## Use Sol Next as an AI Agent Skill (Open `SKILL.md` & Agensi.io)
+
+Drive your Android 10–17 phone directly from Claude Code, Cursor, or any open-standard `SKILL.md` AI agent while your main phone display stays completely free:
+
+- **Open Agent Skill in this repo:** [`skills/sol-next-android-agent/`](../../skills/sol-next-android-agent/) — zero external dependencies (Python 3 standard-library local ADB controller, offline v0.3.0 SHA-256 verification, 1:1 virtual display checks, and on-device payment confirmation guardrails).
+- **Agensi.io Skill Marketplace:** Official free (**$0**) listing **`Sol Next — Background Android Agent`** (paired with optional ElevenLabs & MiniMax hosted voice briefings) is **LIVE** at [**Sol Next — Background Android Agent @ Agensi.io**](https://www.agensi.io/skills/sol-next-background-android-agent) ([Creator profile](https://www.agensi.io/skills/sol-next-background-android-agent)).
+
+---
+
+## Contributors & Pull Requests Welcome
+
+Thank you to everyone building, testing, and improving **Sol Next**! Every merged PR contributor automatically appears on the live avatar wall below and is credited in release notes.
+
+<a href="https://github.com/chongyangzhang92-hub/Sol-Next/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=chongyangzhang92-hub/Sol-Next" alt="Sol Next Contributors" />
+</a>
+
+| Contributor | Role & Contributions |
+| --- | --- |
+| [**@chongyangzhang92-hub**](https://github.com/chongyangzhang92-hub) (重阳) | Creator & Core Maintainer |
+| [**@Zockim**](https://github.com/Zockim) | Early Community Bug Reporter ([#7](https://github.com/chongyangzhang92-hub/Sol-Next/issues/7)) |
+| [**@tanbopp**](https://github.com/tanbopp) | Indonesian (`id`) Localization, `docs/i18n/` & RTL Layout Contributor ([#11](https://github.com/chongyangzhang92-hub/Sol-Next/issues/11)) |
+| **Community Gamers & Testers** | Real-device **AskTao (`《问道》`)** live gameplay verification & cross-device testing |
+
+Browse [`good first issue`](https://github.com/chongyangzhang92-hub/Sol-Next/labels/good%20first%20issue) / [`help wanted`](https://github.com/chongyangzhang92-hub/Sol-Next/labels/help%20wanted), read [CONTRIBUTING.md](../../CONTRIBUTING.md), and join [Discussions #13](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/13)!
 
 <details>
-<summary>v0.3.0 release banner</summary>
+<summary>v0.3.1 release banner</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../media/v030/sol-next-v030-banner-en-dark.png">
-  <img src="../media/v030/sol-next-v030-banner-en-light.png" width="100%" alt="Sol Next v0.3.0 release banner">
+  <img src="../media/v030/sol-next-v030-banner-en-light.png" width="100%" alt="Sol Next v0.3.1 release banner">
 </picture>
 
 </details>

@@ -81,7 +81,7 @@ data class UiElement(
     }
 
     fun formatCompactLine(): String = buildString {
-        append('#').append(id).append(' ').append(role)
+        append('#').append(id).append(' ').append(role.ifBlank { "text" })
         val mainText = label.ifBlank { hint }.take(44)
         if (mainText.isNotBlank()) {
             append('"').append(mainText.replace('"', '\'')).append('"')
@@ -103,16 +103,16 @@ data class UiElement(
         if (longClickable && !clickable) append("[LONG]")
         if (fromOcr) append("[OCR]")
         append(bounds.compactString())
+        append("@(").append(bounds.centerX).append(',').append(bounds.centerY).append(')')
     }
 
     /**
-     * Ultra-compact TSV-style wire line (`@(x,y)` center coordinates, omits redundant `"text"` role)
-     * cutting UI-tree prompt tokens by 50-60% for 2-3× faster LLM TTFT while keeping full rects
-     * only on large scrollables/inputs.
+     * Unified compact wire line (`#id role"label"...@(cx,cy)`) keeping semantic role and explicit
+     * center coordinates consistent across Turn 1 and Turn 2+ so every model (including small
+     * text-only models) lands clicks accurately on the first try.
      */
     fun formatUltraCompactLine(): String = buildString {
-        append('#').append(id)
-        if (role != "text" && role != "txt") append(' ').append(role)
+        append('#').append(id).append(' ').append(role.ifBlank { "text" })
         val mainText = label.ifBlank { hint }.take(40)
         if (mainText.isNotBlank()) {
             append('"').append(mainText.replace('"', '\'')).append('"')
@@ -131,9 +131,8 @@ data class UiElement(
         if (fromOcr) append("[OCR]")
         if (scrollable || editable) {
             append(bounds.compactString())
-        } else {
-            append("@(").append(bounds.centerX).append(',').append(bounds.centerY).append(')')
         }
+        append("@(").append(bounds.centerX).append(',').append(bounds.centerY).append(')')
     }
 }
 
@@ -179,7 +178,7 @@ data class UiSnapshot(
     val focusedInput: FocusedInputSnapshot? = null,
     val scrollableIds: List<Int> = emptyList(),
     val imageBase64: String? = null,
-    val imageMime: String = "image/webp",
+    val imageMime: String = "image/jpeg",
     val ocrSummary: String = "",
     val qrCodes: List<String> = emptyList(),
     val captureMs: Long = 0L,
@@ -256,12 +255,20 @@ data class UiSnapshot(
                 el.bounds.area < 450_000 &&
                 (el.displayName.isNotBlank() || el.isInteractive)
         }
-        val combinedText = buildString {
-            append(ocrSummary)
+        val nativeTextCombined = buildString {
             nativeElems.take(24).forEach { append(' ').append(it.displayName) }
         }
+        val combinedText = buildString {
+            append(ocrSummary)
+            append(nativeTextCombined)
+        }
         val hasGameCues = GAME_UI_CUES_REGEX.containsMatchIn(combinedText)
-        val hasBusinessAppCues = NON_GAME_BUSINESS_MINI_PROGRAM_RE.containsMatchIn(combinedText)
+        // Only treat OCR business words (e.g. "商城"/"客服" in a Mini-Game lobby!) as non-game commerce
+        // when there are NO strong game cues; native Accessibility commerce cues remain authoritative.
+        val hasNativeBusinessCues = NON_GAME_BUSINESS_MINI_PROGRAM_RE.containsMatchIn(nativeTextCombined)
+        val hasOcrCommerceOnlyCues = !hasGameCues && ocrSummary.isNotBlank() &&
+            NON_GAME_BUSINESS_MINI_PROGRAM_RE.containsMatchIn(ocrSummary)
+        val hasBusinessAppCues = hasNativeBusinessCues || hasOcrCommerceOnlyCues
         val hasHybridContainer = nativeElems.any { HYBRID_CONTAINER_CLASS_RE.containsMatchIn(it.className) }
 
         // 1. Explicit Mini-Game runtime activities (always Mini-Program game)
@@ -275,8 +282,10 @@ data class UiSnapshot(
         val isMiniGameActivity = MINI_PROGRAM_GAME_ACTIVITIES.any { lowAct.contains(it) }
         if (isMiniProgramHost && isMiniGameActivity) {
             val topBarOnlyChrome = nativeElems.size <= 12 && midViewportNative <= 1
-            val capsuleOnlyChrome = nativeElems.isNotEmpty() && nativeElems.size <= 4 &&
-                nativeElems.all { it.bounds.top <= 145 && it.bounds.left >= 700 }
+            // Android 16 WeChat AppBrandUI often exposes 4-6 top-bar/capsule chrome nodes while mid-viewport is pure WebGL canvas.
+            val capsuleOnlyChrome = nativeElems.isNotEmpty() && nativeElems.size <= 6 &&
+                midViewportNative == 0 &&
+                nativeElems.all { it.bounds.top <= 180 }
             val looksLikeMiniGame = focusedInput == null &&
                 !hasBusinessAppCues &&
                 !hasHybridContainer &&
@@ -438,8 +447,9 @@ data class UiSnapshot(
         if (qrCodes.isNotEmpty()) {
             sb.append("\nQR: ").append(qrCodes.take(3).joinToString(" | "))
         }
-        if (isGameOrCanvas && ocrSummary.isNotBlank()) {
-            sb.append("\n[OCR] ").append(ocrSummary.take(900))
+        if (ocrSummary.isNotBlank() && (isGameOrCanvas || ocrSummary.contains("【端侧通用视觉场景图") || ocrSummary.contains("【棋盘实时视觉识别"))) {
+            val ocrCap = if (ocrSummary.contains("【端侧通用视觉场景图") || ocrSummary.contains("【棋盘实时视觉识别")) 2_400 else 1_100
+            sb.append("\n[OCR] ").append(ocrSummary.take(ocrCap))
         }
 
         // Prune empty/decorative non-interactive nodes & child text nodes already subsumed inside enclosing cards!
@@ -670,6 +680,10 @@ data class UiSnapshot(
             "2048",
             "lichess",
             "chess",
+            "qqchess",
+            "cnchess",
+            "happychinesechess",
+            "chinesechess",
             "sudoku",
             "minesweeper",
             "gesture.bench",
@@ -708,7 +722,7 @@ data class UiSnapshot(
         )
 
         private val GAME_UI_CUES_REGEX = Regex(
-            "(开始游戏|继续游戏|开始匹配|再来一局|关卡|得分|分数|金币|血量|技能|出牌|不出|抢地主|叫地主|师门任务|自动寻路|自动战斗|提示|过关|复活|体力|Score|Play|Start|Level|HP|XP|Game Over|Retry|Next Level|Combo)",
+            "(开始游戏|继续游戏|开始匹配|快速开始|经典模式|不洗牌|癞子|再来一局|欢乐斗地主|斗地主|麻将|掼蛋|叫地主|抢地主|不叫|明牌|加倍|出牌|不出|要不起|关卡|闯关|对战|排位|开局|回合|得分|分数|金币|欢乐豆|血量|技能|师门任务|自动寻路|自动战斗|提示|过关|复活|体力|Score|Play|Start|Level|HP|XP|Game Over|Retry|Next Level|Combo)",
             RegexOption.IGNORE_CASE,
         )
 

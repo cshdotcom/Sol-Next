@@ -8,6 +8,7 @@ package ai.sol.next.os
 import ai.sol.next.BuildConfig
 import ai.sol.next.R
 import ai.sol.next.SolNextApp
+import ai.sol.next.bg.SolBgShellService
 import ai.sol.next.canvas.SolCanvasActivity
 import ai.sol.next.core.net.SolReleaseUpdater
 import ai.sol.next.core.net.SolSharedHttp
@@ -82,12 +83,22 @@ class SolOtaManager(private val app: SolNextApp) {
             get() = info != null && info.ok && info.isNewer && info.arm64DownloadUrl.isNotBlank()
 
         val shouldShowBanner: Boolean
-            get() = hasAvailableUpdate && info?.latestVersion != bannerDismissedVersion
+            get() {
+                val i = info ?: return false
+                return hasAvailableUpdate && releaseKey(i.latestVersion, i.latestVersionCode) != bannerDismissedVersion
+            }
 
         /** Automatically pops up the in-app version update dialog whenever OTA detects a new release! */
         val shouldShowPopup: Boolean
-            get() = hasAvailableUpdate && info?.latestVersion != popupDismissedVersion
+            get() {
+                val i = info ?: return false
+                return hasAvailableUpdate && releaseKey(i.latestVersion, i.latestVersionCode) != popupDismissedVersion
+            }
     }
+
+    /** Optional verified uid=2000 shell executor wired by host runtime for silent self-OTA upgrades. */
+    @Volatile
+    var silentShellExecutor: (suspend (String) -> String?)? = null
 
     private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(OtaState())
@@ -108,25 +119,202 @@ class SolOtaManager(private val app: SolNextApp) {
     @Volatile
     private var pendingAutoInstallAfterPermission = false
 
+    @Volatile
+    private var lastResumeCheckAtMs = 0L
+
+    @Volatile
+    private var lastNetworkCallbackTriggerMs = 0L
+
+    @Volatile
+    private var networkCallbackRegistered = false
+
+    private fun isAllAutomationIdle(): Boolean {
+        val mainIdle = runCatching { app.session.liveTurn.value?.active != true }.getOrDefault(false)
+        val poolIdle = runCatching { app.vscreenPool.snapshot.value.activeCount == 0 }.getOrDefault(false)
+        return mainIdle && poolIdle
+    }
+
+    /** Hydrates an already-downloaded verified APK from previous session so offline startup stays App-Store reliable. */
+    private fun hydratePersistedReadyUpdate() {
+        runCatching {
+            val ver = prefs.getString(K_CACHED_VER, "").orEmpty().trim()
+            val vc = prefs.getInt(K_CACHED_VC, 0)
+            val dlUrl = prefs.getString(K_CACHED_URL, "").orEmpty().trim()
+            val sha = prefs.getString(K_CACHED_SHA, "").orEmpty().trim()
+            val notes = prefs.getString(K_CACHED_NOTES, "").orEmpty()
+            val abi = prefs.getString(K_CACHED_ABI, "arm64").orEmpty()
+            val path = prefs.getString(K_CACHED_PATH, "").orEmpty().trim()
+            if (ver.isBlank() || path.isBlank()) return
+            val isNewer = SolReleaseUpdater.isReleaseNewer(
+                latestVersion = ver,
+                currentVersion = BuildConfig.VERSION_NAME,
+                latestVersionCode = vc,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+            )
+            if (!isNewer) {
+                clearPersistedUpdateMeta()
+                return
+            }
+            val apk = File(path)
+            if (!apk.isFile || verifyDownloadedApk(apk, sha, vc) != null) return
+            val restored = SolReleaseUpdater.UpdateInfo(
+                ok = true,
+                currentVersion = BuildConfig.VERSION_NAME,
+                latestTag = "v$ver",
+                latestVersion = ver,
+                isNewer = true,
+                arm64DownloadUrl = dlUrl.ifBlank { "https://github.com/${BuildConfig.SOL_UPDATE_REPO}/releases/latest" },
+                arm64SizeBytes = apk.length(),
+                arm64Sha256 = sha,
+                summary = notes.take(280),
+                releaseNotes = notes,
+                selectedAbi = abi,
+                sourceChannel = "本地已验证缓存",
+                latestVersionCode = vc,
+            )
+            _state.update { cur ->
+                if (cur.info?.ok == true) cur
+                else cur.copy(
+                    info = restored,
+                    downloadedApkPath = apk.absolutePath,
+                    progressPct = 100,
+                    statusText = "新版本 v$ver 已自动下载就绪，点击立即安装",
+                )
+            }
+        }
+    }
+
+    private fun persistUpdateMeta(info: SolReleaseUpdater.UpdateInfo, downloadedApkPath: String?) {
+        runCatching {
+            prefs.edit()
+                .putString(K_CACHED_VER, info.latestVersion)
+                .putInt(K_CACHED_VC, info.latestVersionCode)
+                .putString(K_CACHED_URL, info.arm64DownloadUrl)
+                .putString(K_CACHED_SHA, info.arm64Sha256)
+                .putString(K_CACHED_NOTES, info.releaseNotes.ifBlank { info.summary }.take(1_200))
+                .putString(K_CACHED_ABI, info.selectedAbi)
+                .putString(K_CACHED_PATH, downloadedApkPath.orEmpty())
+                .apply()
+        }
+    }
+
+    private fun clearPersistedUpdateMeta() {
+        runCatching {
+            prefs.edit()
+                .remove(K_CACHED_VER)
+                .remove(K_CACHED_VC)
+                .remove(K_CACHED_URL)
+                .remove(K_CACHED_SHA)
+                .remove(K_CACHED_NOTES)
+                .remove(K_CACHED_ABI)
+                .remove(K_CACHED_PATH)
+                .apply()
+        }
+    }
+
+    private fun registerNetworkAutoResumeCallback() {
+        if (networkCallbackRegistered) return
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                triggerNetworkAutoResume()
+            }
+
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    triggerNetworkAutoResume()
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun triggerNetworkAutoResume() {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (nowMs - lastNetworkCallbackTriggerMs < NETWORK_RESUME_DEBOUNCE_MS) return
+        val st = _state.value
+        val needsResumeDownload = app.settings.autoOtaUpdate.value &&
+            st.hasAvailableUpdate &&
+            st.downloadedApkPath.isNullOrBlank() &&
+            !st.downloading &&
+            !downloadGuard.get()
+        val needsFreshCheck = st.info?.ok != true && !st.checking
+        if (!needsResumeDownload && !needsFreshCheck) return
+        lastNetworkCallbackTriggerMs = nowMs
+        app.appScope.launch(Dispatchers.IO) {
+            delay(1_200L)
+            if (!hasValidatedInternet()) return@launch
+            if (needsResumeDownload) {
+                val info = _state.value.info ?: return@launch
+                val err = downloadApkInternal(
+                    mirrors = info.downloadMirrors.ifEmpty { listOf(info.arm64DownloadUrl) },
+                    version = info.latestVersion,
+                    versionCode = info.latestVersionCode,
+                    expectedSha256 = info.arm64Sha256,
+                    launchInstaller = false,
+                )
+                if (err == null) {
+                    handleBackgroundDownloadReady(info)
+                }
+            } else {
+                runCatching { checkForUpdates(manual = false) }
+            }
+        }
+    }
+
+    private suspend fun handleBackgroundDownloadReady(info: SolReleaseUpdater.UpdateInfo) {
+        val downloadedFile = _state.value.downloadedApkPath?.let { File(it) }
+            ?.takeIf { it.isFile && it.length() >= MIN_APK_BYTES }
+        persistUpdateMeta(info, downloadedFile?.absolutePath)
+        if (downloadedFile != null &&
+            silentShellExecutor != null &&
+            isAllAutomationIdle() &&
+            verifyDownloadedApk(downloadedFile, info.arm64Sha256, info.latestVersionCode) == null &&
+            trySilentShellInstall(downloadedFile)
+        ) {
+            _state.update { it.copy(statusText = "✓ 已在后台静默更新并刷新 Sol Next") }
+            return
+        }
+        // Surface ready-to-install popup & update notification immediately so upgrade is 1-tap instant!
+        _state.update { it.copy(popupDismissedVersion = null) }
+        postUpdateNotification(info, readyToInstall = downloadedFile != null)
+    }
+
     /**
      * Smoothly resumes pending APK installation automatically on Android 11–16 as soon as the user
-     * returns from granting `ACTION_MANAGE_UNKNOWN_APP_SOURCES`.
+     * returns from granting `ACTION_MANAGE_UNKNOWN_APP_SOURCES`, AND triggers a lightweight
+     * rate-limited update check whenever the user returns to the Home screen so any newly
+     * published release immediately pops up [ai.sol.next.canvas.orbit.SolOtaUpdateSheet].
      */
     fun onHostActivityResumed(activity: android.app.Activity) {
-        if (!pendingAutoInstallAfterPermission) return
-        if (!app.packageManager.canRequestPackageInstalls()) return
-        pendingAutoInstallAfterPermission = false
-        val apkPath = _state.value.downloadedApkPath ?: return
-        val apkFile = File(apkPath).takeIf { it.isFile && it.length() >= MIN_APK_BYTES } ?: return
-        app.appScope.launch(Dispatchers.IO) {
-            val expectedSha = _state.value.info?.arm64Sha256.orEmpty()
-            if (verifyDownloadedApk(apkFile, expectedSha) == null) {
-                withContext(Dispatchers.Main) {
-                    val err = launchInstaller(activity, apkFile)
-                    _state.update {
-                        it.copy(statusText = err ?: "✓ 已开启安装权限，正在调起系统安装器…")
+        if (pendingAutoInstallAfterPermission && app.packageManager.canRequestPackageInstalls()) {
+            pendingAutoInstallAfterPermission = false
+            val apkPath = _state.value.downloadedApkPath
+            val apkFile = apkPath?.let { File(it) }?.takeIf { it.isFile && it.length() >= MIN_APK_BYTES }
+            if (apkFile != null) {
+                app.appScope.launch(Dispatchers.IO) {
+                    val info = _state.value.info
+                    val expectedSha = info?.arm64Sha256.orEmpty()
+                    val minVersionCode = info?.latestVersionCode ?: 0
+                    if (verifyDownloadedApk(apkFile, expectedSha, minVersionCode) == null) {
+                        withContext(Dispatchers.Main) {
+                            val err = launchInstaller(activity, apkFile)
+                            _state.update {
+                                it.copy(statusText = err ?: "✓ 已开启安装权限，正在调起系统安装器…")
+                            }
+                        }
                     }
                 }
+            }
+        }
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (!_state.value.checking && (lastResumeCheckAtMs == 0L || nowMs - lastResumeCheckAtMs >= RESUME_CHECK_COOLDOWN_MS)) {
+            lastResumeCheckAtMs = nowMs
+            app.appScope.launch(Dispatchers.IO) {
+                runCatching { checkForUpdates(manual = false) }
             }
         }
     }
@@ -134,25 +322,51 @@ class SolOtaManager(private val app: SolNextApp) {
     fun startAutonomousChecks() {
         if (periodicStarted) return
         periodicStarted = true
+        registerNetworkAutoResumeCallback()
         app.appScope.launch(Dispatchers.IO) {
-            delay(3_500L)
+            hydratePersistedReadyUpdate()
+            delay(1_500L)
             while (isActive) {
-                if (app.settings.autoOtaUpdate.value) {
-                    runCatching { checkForUpdates(manual = false) }
-                }
+                // Always check for new releases so Home immediately pops up SolOtaUpdateSheet;
+                // `settings.autoOtaUpdate` still strictly gates silent background download/install!
+                lastResumeCheckAtMs = android.os.SystemClock.elapsedRealtime()
+                runCatching { checkForUpdates(manual = false) }
                 delay(CHECK_INTERVAL_MS)
+            }
+        }
+        // If verified uid=2000 shell helper connects later while a verified APK is already cached & all
+        // tasks/virtual screens are idle, apply the silent update automatically!
+        app.appScope.launch(Dispatchers.IO) {
+            app.bgHelper.connected.collect { connected ->
+                if (!connected || !app.settings.autoOtaUpdate.value || silentShellExecutor == null) return@collect
+                delay(2_500L)
+                if (!isAllAutomationIdle()) return@collect
+                val st = _state.value
+                val info = st.info ?: return@collect
+                if (!st.hasAvailableUpdate) return@collect
+                val apkFile = st.downloadedApkPath?.let { File(it) }
+                    ?.takeIf { it.isFile && it.length() >= MIN_APK_BYTES } ?: return@collect
+                if (verifyDownloadedApk(apkFile, info.arm64Sha256, info.latestVersionCode) == null &&
+                    trySilentShellInstall(apkFile)
+                ) {
+                    _state.update { it.copy(statusText = "✓ 已在后台静默更新并刷新 Sol Next") }
+                }
             }
         }
     }
 
     fun dismissBannerForCurrentUpdate() {
-        val ver = _state.value.info?.latestVersion ?: return
-        _state.update { it.copy(bannerDismissedVersion = ver) }
+        val info = _state.value.info ?: return
+        val key = releaseKey(info.latestVersion, info.latestVersionCode)
+        if (key.isBlank()) return
+        _state.update { it.copy(bannerDismissedVersion = key) }
     }
 
     fun dismissPopupForCurrentUpdate() {
-        val ver = _state.value.info?.latestVersion ?: return
-        _state.update { it.copy(popupDismissedVersion = ver) }
+        val info = _state.value.info ?: return
+        val key = releaseKey(info.latestVersion, info.latestVersionCode)
+        if (key.isBlank()) return
+        _state.update { it.copy(popupDismissedVersion = key) }
     }
 
     fun reopenUpdatePopup() {
@@ -193,11 +407,11 @@ class SolOtaManager(private val app: SolNextApp) {
             )
         }
         val cachedApk = if (res.ok && res.isNewer) {
-            existingApkFile(res.latestVersion)
-                ?.takeIf { verifyDownloadedApk(it, res.arm64Sha256) == null }
+            existingApkFile(res.latestVersion, res.latestVersionCode)
+                ?.takeIf { verifyDownloadedApk(it, res.arm64Sha256, res.latestVersionCode) == null }
         } else null
         val targetPartName = if (res.ok && res.isNewer && res.latestVersion.isNotBlank()) {
-            "sol-next-${SolReleaseUpdater.sanitizeVersionForFilename(res.latestVersion)}.apk.part"
+            "${apkFileName(res.latestVersion, res.latestVersionCode)}.part"
         } else null
         // Clean up older/stale APK downloads ONLY after a successful remote check confirms
         // the current target/latest version (never wipe cached APKs on offline/network failure!).
@@ -248,18 +462,42 @@ class SolOtaManager(private val app: SolNextApp) {
             }
         }
 
+        if (res.ok && !res.isNewer) {
+            clearPersistedUpdateMeta()
+        }
         if (res.ok && res.isNewer && res.arm64DownloadUrl.isNotBlank()) {
+            persistUpdateMeta(res, cachedApk?.absolutePath)
             val autoOn = app.settings.autoOtaUpdate.value
-            if (autoOn && cachedApk == null && isUnmeteredNetwork()) {
-                // Auto-download quietly on Wi-Fi using multi-mirror parallel accelerator so upgrade is 1-tap instant!
+            if (autoOn && cachedApk == null && hasValidatedInternet()) {
+                // Auto-download smoothly over BOTH Wi-Fi (8-stream) AND 4G/5G Mobile Data (4-stream)
+                // with full HTTP Range resume so upgrade is 1-tap instant (or auto-applies silently when idle!).
                 app.appScope.launch(Dispatchers.IO) {
                     val err = downloadApkInternal(
                         mirrors = res.downloadMirrors.ifEmpty { listOf(res.arm64DownloadUrl) },
                         version = res.latestVersion,
+                        versionCode = res.latestVersionCode,
                         expectedSha256 = res.arm64Sha256,
                         launchInstaller = false,
                     )
-                    postUpdateNotification(res, readyToInstall = err == null)
+                    if (err == null) {
+                        handleBackgroundDownloadReady(res)
+                    } else {
+                        postUpdateNotification(res, readyToInstall = false)
+                    }
+                }
+            } else if (autoOn &&
+                cachedApk != null &&
+                silentShellExecutor != null &&
+                isAllAutomationIdle()
+            ) {
+                app.appScope.launch(Dispatchers.IO) {
+                    if (verifyDownloadedApk(cachedApk, res.arm64Sha256, res.latestVersionCode) == null &&
+                        trySilentShellInstall(cachedApk)
+                    ) {
+                        _state.update { it.copy(statusText = "✓ 已在后台静默更新并刷新 Sol Next") }
+                        return@launch
+                    }
+                    postUpdateNotification(res, readyToInstall = true)
                 }
             } else {
                 postUpdateNotification(res, readyToInstall = cachedApk != null)
@@ -274,8 +512,18 @@ class SolOtaManager(private val app: SolNextApp) {
 
         val existing = _state.value.downloadedApkPath?.let { File(it) }?.takeIf { it.exists() && it.length() > MIN_APK_BYTES }
         if (existing != null) {
-            val verifyErr = withContext(Dispatchers.IO) { verifyDownloadedApk(existing, info.arm64Sha256) }
+            val verifyErr = withContext(Dispatchers.IO) {
+                verifyDownloadedApk(existing, info.arm64Sha256, info.latestVersionCode)
+            }
             if (verifyErr == null) {
+                if (silentShellExecutor != null) {
+                    _state.update { it.copy(statusText = "正在通过后台安全通道静默更新 v${info.latestVersion}…") }
+                    if (trySilentShellInstall(existing)) {
+                        _state.update { it.copy(statusText = "✓ 已在后台静默更新并刷新 Sol Next") }
+                        return null
+                    }
+                    _state.update { it.copy(statusText = "✓ v${info.latestVersion} 校验通过，正在调起系统安装器…") }
+                }
                 val launchErr = launchInstaller(context, existing)
                 if (launchErr != null) {
                     _state.update { it.copy(statusText = launchErr) }
@@ -289,6 +537,7 @@ class SolOtaManager(private val app: SolNextApp) {
         return downloadApkInternal(
             mirrors = info.downloadMirrors.ifEmpty { listOf(info.arm64DownloadUrl) },
             version = info.latestVersion,
+            versionCode = info.latestVersionCode,
             expectedSha256 = info.arm64Sha256,
             launchInstaller = true,
             installContext = context,
@@ -301,6 +550,7 @@ class SolOtaManager(private val app: SolNextApp) {
         expectedSha256: String,
         launchInstaller: Boolean,
         installContext: Context = app,
+        versionCode: Int = 0,
     ): String? = withContext(Dispatchers.IO) {
         if (!downloadGuard.compareAndSet(false, true)) return@withContext null
         val httpsMirrors = mirrors.map { it.trim() }.filter { it.startsWith("https://", ignoreCase = true) }.distinct()
@@ -310,7 +560,7 @@ class SolOtaManager(private val app: SolNextApp) {
             _state.update { it.copy(statusText = "更新失败：$msg") }
             return@withContext msg
         }
-        val safeVersion = SolReleaseUpdater.sanitizeVersionForFilename(version)
+        val targetApkName = apkFileName(version, versionCode)
         _state.update {
             it.copy(
                 downloading = true,
@@ -327,8 +577,8 @@ class SolOtaManager(private val app: SolNextApp) {
         try {
             val outDir = File(app.cacheDir, "ota").apply { mkdirs() }
             val canonicalOutDir = outDir.canonicalPath
-            val partFile = File(outDir, "sol-next-$safeVersion.apk.part")
-            val finalFile = File(outDir, "sol-next-$safeVersion.apk")
+            val partFile = File(outDir, "$targetApkName.part")
+            val finalFile = File(outDir, targetApkName)
             require(
                 partFile.canonicalPath.startsWith(canonicalOutDir + File.separator) &&
                     finalFile.canonicalPath.startsWith(canonicalOutDir + File.separator),
@@ -344,14 +594,8 @@ class SolOtaManager(private val app: SolNextApp) {
                 addAll(httpsMirrors)
             }.distinct()
 
-            val dlRes = ai.sol.next.core.net.SolOtaDownloader.downloadAccelerated(
-                mirrors = effectiveMirrors,
-                partFile = partFile,
-                client = downloadClient,
-                minBytes = MIN_APK_BYTES,
-                maxStreams = 6,
-                allowLocalhostForTest = false,
-            ) { p ->
+            val adaptiveStreams = if (isUnmeteredNetwork()) 8 else 4
+            val onDlProgress: (ai.sol.next.core.net.SolOtaDownloader.DownloadProgress) -> Unit = { p ->
                 val speedTxt = ai.sol.next.i18n.SolI18n.formatSpeed(p.speedBytesPerSec)
                 val speedPart = if (speedTxt.isNotBlank()) " · $speedTxt" else ""
                 _state.update {
@@ -366,8 +610,38 @@ class SolOtaManager(private val app: SolNextApp) {
                     )
                 }
             }
+            var dlRes = ai.sol.next.core.net.SolOtaDownloader.downloadAccelerated(
+                mirrors = effectiveMirrors,
+                partFile = partFile,
+                client = downloadClient,
+                minBytes = MIN_APK_BYTES,
+                maxStreams = adaptiveStreams,
+                allowLocalhostForTest = false,
+                expectedSha256 = expectedSha256,
+                resumeExisting = true,
+                onProgress = onDlProgress,
+            )
+            // Automatic 1-shot exponential-backoff Range resume retry for brief Wi-Fi ↔ 5G drops!
+            if (!dlRes.ok && hasValidatedInternet() && !(dlRes.error.orEmpty().contains("SHA-256") || dlRes.error.orEmpty().contains("HTTPS"))) {
+                _state.update { it.copy(statusText = "网络波动，正在断点续传重试 v$version…") }
+                delay(2_500L)
+                dlRes = ai.sol.next.core.net.SolOtaDownloader.downloadAccelerated(
+                    mirrors = effectiveMirrors,
+                    partFile = partFile,
+                    client = downloadClient,
+                    minBytes = MIN_APK_BYTES,
+                    maxStreams = if (isUnmeteredNetwork()) 6 else 4,
+                    allowLocalhostForTest = false,
+                    expectedSha256 = expectedSha256,
+                    resumeExisting = true,
+                    onProgress = onDlProgress,
+                )
+            }
             if (!dlRes.ok) {
-                runCatching { if (partFile.exists()) partFile.delete() }
+                // Preserve valid partial `.part` on transient network drops so next network callback resumes from byte N!
+                if (dlRes.error.orEmpty().contains("SHA-256") || dlRes.error.orEmpty().contains("416")) {
+                    runCatching { if (partFile.exists()) partFile.delete() }
+                }
                 errMsg = dlRes.error ?: "下载失败"
                 return@withContext errMsg
             }
@@ -376,7 +650,7 @@ class SolOtaManager(private val app: SolNextApp) {
                 errMsg = "更新包体积异常，已取消安装"
                 return@withContext errMsg
             }
-            val verifyErr = verifyDownloadedApk(partFile, expectedSha256)
+            val verifyErr = verifyDownloadedApk(partFile, expectedSha256, versionCode)
             if (verifyErr != null) {
                 partFile.delete()
                 errMsg = verifyErr
@@ -388,6 +662,7 @@ class SolOtaManager(private val app: SolNextApp) {
                 partFile.delete()
             }
             pruneStaleCachedApks(keepFileName = finalFile.name, preserveActiveParts = false)
+            _state.value.info?.let { persistUpdateMeta(it, finalFile.absolutePath) }
             finishedCleanly = true
             _state.update {
                 it.copy(
@@ -399,6 +674,14 @@ class SolOtaManager(private val app: SolNextApp) {
                 )
             }
             if (launchInstaller) {
+                if (silentShellExecutor != null) {
+                    _state.update { it.copy(statusText = "正在通过后台安全通道静默更新 v$version…") }
+                    if (trySilentShellInstall(finalFile)) {
+                        _state.update { it.copy(statusText = "✓ 已在后台静默更新并刷新 Sol Next") }
+                        return@withContext null
+                    }
+                    _state.update { it.copy(statusText = "✓ v$version 校验通过，正在调起系统安装器…") }
+                }
                 val installErr = launchInstaller(installContext, finalFile)
                 if (installErr != null) {
                     errMsg = installErr
@@ -429,10 +712,55 @@ class SolOtaManager(private val app: SolNextApp) {
     }
 
     /**
+     * Attempts silent verified self-OTA installation through the connected uid=2000 shell service.
+     * Precondition: [apkFile] has ALREADY passed [verifyDownloadedApk] (packageName, monotonic
+     * versionCode, SHA-256, and signing certificate continuity).
+     */
+    private suspend fun trySilentShellInstall(apkFile: File): Boolean = withContext(Dispatchers.IO) {
+        val exec = silentShellExecutor ?: return@withContext false
+        if (!apkFile.isFile || apkFile.length() < MIN_APK_BYTES) return@withContext false
+        val extOtaDir = app.getExternalFilesDir("ota") ?: return@withContext false
+        if (!extOtaDir.exists() && !extOtaDir.mkdirs()) return@withContext false
+        val staged = File(extOtaDir, STAGED_SELF_OTA_FILENAME)
+        try {
+            val sha = sha256Hex(apkFile)
+            if (sha.length != 64) return@withContext false
+            FileInputStream(apkFile).use { input ->
+                FileOutputStream(staged).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                    }
+                    output.fd.sync()
+                }
+            }
+            val cmd = "${SolBgShellService.INTERNAL_SELF_OTA_INSTALL_CMD_PREFIX}$sha:${staged.absolutePath}"
+            val resp = runCatching { exec(cmd) }.getOrNull().orEmpty().trim()
+            val ok = resp.startsWith("OK:")
+            if (!ok) {
+                Log.w(TAG, "Silent shell OTA install declined/failed: ${resp.ifBlank { "<empty>" }}")
+            }
+            ok
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Log.w(TAG, "Silent shell OTA install error: ${t.message}")
+            false
+        } finally {
+            runCatching { if (staged.exists()) staged.delete() }
+        }
+    }
+
+    /**
      * Verifies integrity, package identity, monotonic versionCode, and signing certificate continuity
      * before Android's package installer is ever invoked. Returns `null` when valid, or a Chinese reason.
      */
-    internal fun verifyDownloadedApk(apkFile: File, expectedSha256: String = ""): String? {
+    internal fun verifyDownloadedApk(
+        apkFile: File,
+        expectedSha256: String = "",
+        expectedMinVersionCode: Int = 0,
+    ): String? {
         if (!apkFile.isFile || apkFile.length() < MIN_APK_BYTES) {
             return "更新包文件损坏或体积异常"
         }
@@ -473,6 +801,9 @@ class SolOtaManager(private val app: SolNextApp) {
 
         if (archiveInfo.longVersionCode < installedInfo.longVersionCode) {
             return "更新包版本号低于当前版本，已阻止降级安装"
+        }
+        if (expectedMinVersionCode > 0 && archiveInfo.longVersionCode < expectedMinVersionCode.toLong()) {
+            return "更新包构建号低于目标版本，需重新下载最新构建"
         }
         val installedCerts = extractSigningDigests(installedInfo.signingInfo)
         val archiveCerts = extractSigningDigests(archiveInfo.signingInfo)
@@ -548,12 +879,20 @@ class SolOtaManager(private val app: SolNextApp) {
         }.getOrElse { it.message ?: "无法调起系统安装器" }
     }
 
-    private fun existingApkFile(version: String): File? {
-        val safeVersion = SolReleaseUpdater.sanitizeVersionForFilename(version)
+    private fun existingApkFile(version: String, versionCode: Int = 0): File? {
         val outDir = File(app.cacheDir, "ota")
-        val f = File(outDir, "sol-next-$safeVersion.apk")
-        val inside = runCatching { f.canonicalPath.startsWith(outDir.canonicalPath + File.separator) }.getOrDefault(false)
-        return if (inside && f.exists()) f else null
+        val canonicalDir = runCatching { outDir.canonicalPath }.getOrNull() ?: return null
+        fun resolveInside(name: String): File? {
+            val f = File(outDir, name)
+            val inside = runCatching { f.canonicalPath.startsWith(canonicalDir + File.separator) }.getOrDefault(false)
+            return if (inside && f.exists()) f else null
+        }
+        resolveInside(apkFileName(version, versionCode))?.let { return it }
+        if (versionCode > 0) {
+            val safeVersion = SolReleaseUpdater.sanitizeVersionForFilename(version)
+            resolveInside("sol-next-$safeVersion.apk")?.let { return it }
+        }
+        return null
     }
 
     /**
@@ -567,17 +906,24 @@ class SolOtaManager(private val app: SolNextApp) {
     ) {
         runCatching {
             val outDir = File(app.cacheDir, "ota")
-            if (!outDir.isDirectory) return
-            val files = outDir.listFiles() ?: return
-            for (f in files) {
-                if (keepFileName != null && f.name == keepFileName) continue
-                if (f.name.endsWith(".apk.part")) {
-                    if (preserveActiveParts && downloadGuard.get()) continue
-                    if (keepPartFileName != null && f.name == keepPartFileName && f.length() > 0L) continue
-                    f.delete()
-                } else if (f.name.endsWith(".apk")) {
-                    f.delete()
+            if (outDir.isDirectory) {
+                val files = outDir.listFiles().orEmpty()
+                for (f in files) {
+                    if (keepFileName != null && f.name == keepFileName) continue
+                    if (f.name.endsWith(".apk.part")) {
+                        if (preserveActiveParts && downloadGuard.get()) continue
+                        if (keepPartFileName != null && f.name == keepPartFileName && f.length() > 0L) continue
+                        f.delete()
+                    } else if (f.name.endsWith(".apk")) {
+                        f.delete()
+                    }
                 }
+            }
+            // Clean up any leftover staged self-OTA APK left behind if an earlier silent upgrade restarted the process.
+            val extOtaDir = app.getExternalFilesDir("ota")
+            if (extOtaDir != null && extOtaDir.isDirectory) {
+                val leftover = File(extOtaDir, STAGED_SELF_OTA_FILENAME)
+                if (leftover.exists()) leftover.delete()
             }
         }
     }
@@ -588,9 +934,20 @@ class SolOtaManager(private val app: SolNextApp) {
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }.getOrDefault(false)
 
+    private fun hasValidatedInternet(): Boolean = runCatching {
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+        val net = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+    }.getOrDefault(false)
+
     @SuppressLint("MissingPermission")
     private fun postUpdateNotification(info: SolReleaseUpdater.UpdateInfo, readyToInstall: Boolean) {
-        val notifyKey = "${info.latestVersion}:${if (readyToInstall) "ready" else "avail"}"
+        val notifyKey = "${releaseKey(info.latestVersion, info.latestVersionCode)}:${if (readyToInstall) "ready" else "avail"}"
         if (prefs.getString(K_LAST_NOTIFIED, "") == notifyKey) return
 
         // Check notification permission & enabled state BEFORE posting and BEFORE persisting K_LAST_NOTIFIED
@@ -618,7 +975,8 @@ class SolOtaManager(private val app: SolNextApp) {
             }
             val openIntent = Intent(app, SolCanvasActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra(SolCanvasActivity.EXTRA_OPEN_TAB, SolCanvasActivity.TAB_SETTINGS)
+                putExtra(SolCanvasActivity.EXTRA_OPEN_OTA_POPUP, true)
+                putExtra(SolCanvasActivity.EXTRA_OPEN_TAB, SolCanvasActivity.TAB_CHAT)
             }
             val pi = PendingIntent.getActivity(
                 app,
@@ -657,9 +1015,27 @@ class SolOtaManager(private val app: SolNextApp) {
         private const val TAG = "SolOtaManager"
         private const val PREFS_NAME = "sol_next_ota_prefs"
         private const val K_LAST_NOTIFIED = "last_notified_key"
+        private const val K_CACHED_VER = "cached_update_ver"
+        private const val K_CACHED_VC = "cached_update_vc"
+        private const val K_CACHED_URL = "cached_update_url"
+        private const val K_CACHED_SHA = "cached_update_sha"
+        private const val K_CACHED_NOTES = "cached_update_notes"
+        private const val K_CACHED_ABI = "cached_update_abi"
+        private const val K_CACHED_PATH = "cached_update_path"
         private const val OTA_CHANNEL_ID = "sol_next_ota_updates"
         private const val OTA_NOTIF_ID = 9201
         private const val MIN_APK_BYTES = 1_000_000L
-        private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1_000L
+        private const val CHECK_INTERVAL_MS = 30L * 60L * 1_000L
+        private const val NETWORK_RESUME_DEBOUNCE_MS = 12_000L
+        internal const val RESUME_CHECK_COOLDOWN_MS = 10L * 60L * 1_000L
+        private const val STAGED_SELF_OTA_FILENAME = "sol-next-self-ota.apk"
+
+        internal fun releaseKey(version: String, versionCode: Int): String =
+            if (versionCode > 0) "$version#$versionCode" else version
+
+        internal fun apkFileName(version: String, versionCode: Int): String {
+            val safeVersion = SolReleaseUpdater.sanitizeVersionForFilename(version)
+            return "sol-next-${safeVersion}${if (versionCode > 0) "-b$versionCode" else ""}.apk"
+        }
     }
 }

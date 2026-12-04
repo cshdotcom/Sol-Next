@@ -43,6 +43,8 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -437,11 +439,35 @@ private fun SolCanvasWorkspaceRoot(
 
     val threads by app.conversations.threads.collectAsState()
     val activeThreadId by app.conversations.activeThreadId.collectAsState()
-    val anyTurn by app.session.liveTurn.collectAsState()
-    // Casual voice chat turns stay on Screen 1; only real phone tasks drive Screen 2 & the task pill.
-    val sessionTurn = anyTurn?.takeUnless { it.conversational }
-    val chatTurn = anyTurn?.takeIf { it.conversational }
-    val liveTurn = sessionTurn?.takeIf { it.threadId == activeThreadId }
+    // Root collects ONLY coarse boolean/id lifecycle flags from liveTurn so 30Hz streamed tokens & logs
+    // NEVER recompose the 3,700-line SolCanvasRoot shell (active tabs receive full liveTurn via SolLiveTurnScope!).
+    val rootTurnSummary by remember(app, activeThreadId) {
+        app.session.liveTurn
+            .map { t ->
+                val session = t?.takeUnless { it.conversational }
+                val live = session?.takeIf { it.threadId == activeThreadId }
+                SolRootTurnSummary(
+                    anyActive = t?.active == true,
+                    sessionTurnId = session?.id,
+                    sessionTurnActive = session?.active == true,
+                    liveTaskId = live?.id,
+                    liveTaskActive = live?.active == true,
+                )
+            }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = app.session.liveTurn.value.let { t ->
+            val session = t?.takeUnless { it.conversational }
+            val live = session?.takeIf { it.threadId == activeThreadId }
+            SolRootTurnSummary(
+                anyActive = t?.active == true,
+                sessionTurnId = session?.id,
+                sessionTurnActive = session?.active == true,
+                liveTaskId = live?.id,
+                liveTaskActive = live?.active == true,
+            )
+        },
+    )
     val pendingSnap by app.session.pendingSnapshot.collectAsState()
     val pendingConfirm by app.session.pendingConfirmation.collectAsState()
     val capsuleEnabled by app.session.capsuleEnabled.collectAsState()
@@ -455,7 +481,25 @@ private fun SolCanvasWorkspaceRoot(
     val starPetState by app.starPet.state.collectAsState()
     val openMediaState by app.openMedia.state.collectAsState()
     val parallelTasksList by app.parallelTasks.tasks.collectAsState()
-    val vscreenPoolState by app.vscreenPool.snapshot.collectAsState()
+    val vscreenPoolSummary by remember(app) {
+        app.vscreenPool.snapshot
+            .map { snap ->
+                SolRootVScreenPoolSummary(
+                    visible = snap.visible,
+                    slotCount = snap.slots.size,
+                    activeCount = snap.activeCount,
+                )
+            }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = app.vscreenPool.snapshot.value.let { snap ->
+            SolRootVScreenPoolSummary(
+                visible = snap.visible,
+                slotCount = snap.slots.size,
+                activeCount = snap.activeCount,
+            )
+        },
+    )
     val browserOverlayState by app.interactiveBrowser.state.collectAsState()
     val liveMediaState by app.liveMediaCompanion.state.collectAsState()
     val runningParallelCount = remember(parallelTasksList) {
@@ -471,10 +515,10 @@ private fun SolCanvasWorkspaceRoot(
         }
     }
 
-    LaunchedEffect(anyTurn?.active, pendingConfirm != null) {
+    LaunchedEffect(rootTurnSummary.anyActive, pendingConfirm != null) {
         when {
             pendingConfirm != null -> app.starPet.setMood(ai.sol.next.pet.StarPetMood.WAITING, "需要你确认一步关键操作哟")
-            anyTurn?.active == true -> app.starPet.setMood(ai.sol.next.pet.StarPetMood.WORKING, "正在全速处理中…")
+            rootTurnSummary.anyActive -> app.starPet.setMood(ai.sol.next.pet.StarPetMood.WORKING, "正在全速处理中…")
             app.starPet.state.value.mood == ai.sol.next.pet.StarPetMood.WORKING ||
                 app.starPet.state.value.mood == ai.sol.next.pet.StarPetMood.WAITING ->
                 app.starPet.setMood(ai.sol.next.pet.StarPetMood.IDLE)
@@ -748,25 +792,7 @@ private fun SolCanvasWorkspaceRoot(
     val activeModelProfileId by app.settings.activeModelProfileId.collectAsState()
     val deepseekEffort by app.settings.deepseekEffort.collectAsState()
     val ccSwitchState by app.ccSwitch.state.collectAsState()
-    val hasBuiltInCharityKey = remember {
-        ai.sol.next.settings.SolModelCredentials.hasDeepseekKey()
-    }
-    val charitySpentYuan by app.settings.charitySpentYuan.collectAsState()
-    val trialRemainingLabel = remember(trialState, hasBuiltInCharityKey, charitySpentYuan) {
-        when {
-            trialState.channelMode == "gateway" && trialState.sessionToken.isNotBlank() ->
-                "¥${trialState.remainingYuan}"
-            hasBuiltInCharityKey ->
-                "¥" + String.format(
-                    java.util.Locale.US,
-                    "%.2f",
-                    (ai.sol.next.SolNextApp.BUILTIN_CHARITY_GRANT_YUAN - charitySpentYuan)
-                        .coerceIn(0.0, ai.sol.next.SolNextApp.BUILTIN_CHARITY_GRANT_YUAN),
-                )
-            trialState.signedIn -> "¥${trialState.remainingYuan}"
-            else -> ""
-        }
-    }
+    val trialRemainingLabel = ""
     val activeCcProfile = remember(ccSwitchState) {
         ccSwitchState.profiles.firstOrNull {
             it.id == ccSwitchState.activeChatProfileId &&
@@ -780,20 +806,18 @@ private fun SolCanvasWorkspaceRoot(
         customApiKey,
         customBaseUrl,
         activeCcProfile,
-        trialRemainingLabel,
     ) {
-        val isCharity = activeModelProfileId == ai.sol.next.settings.SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
+        val isLegacyBuiltIn = activeModelProfileId == ai.sol.next.settings.SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
             activeModelProfileId == ai.sol.next.settings.SolSettingsStore.BUILTIN_DEEPSEEK_FLASH ||
             activeModelProfileId == ai.sol.next.settings.SolSettingsStore.BUILTIN_DEEPSEEK_PRO
         val matched = customModelProfiles.firstOrNull { it.id == activeModelProfileId }
         val isLocalActive = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(customBaseUrl)
-        val hasDirectByokOrLocal = !isCharity && (customApiKey.isNotBlank() || isLocalActive)
-        val ccMatchesCurrent = !isCharity && activeCcProfile != null && (
+        val hasDirectByokOrLocal = !isLegacyBuiltIn && (customApiKey.isNotBlank() || isLocalActive)
+        val ccMatchesCurrent = !isLegacyBuiltIn && activeCcProfile != null && (
             activeCcProfile.chatModel.equals(customModelId, ignoreCase = true) ||
                 activeCcProfile.baseUrl.trimEnd('/').equals(customBaseUrl.trimEnd('/'), ignoreCase = true)
             )
         when {
-            isCharity -> if (trialRemainingLabel.isNotBlank()) "公益 $trialRemainingLabel" else "¥5.00 公益体验"
             activeModelProfileId == ai.sol.next.settings.SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID && activeCcProfile != null ->
                 customModelId.ifBlank { activeCcProfile.chatModel.ifBlank { activeCcProfile.name } }.take(20)
             matched != null && (customModelId.isBlank() || matched.modelId.equals(customModelId, ignoreCase = true)) ->
@@ -827,8 +851,8 @@ private fun SolCanvasWorkspaceRoot(
 
     // Strictly synchronize voice engine routing with explicit Chat Mode vs Task Mode!
     // Chat Mode = pure conversational voice chat; Task Mode = full phone automation + simultaneous voice steering!
-    LaunchedEffect(activeTab, orbitMode, vDisplayActive, liveTurn?.active) {
-        val inTaskContext = orbitMode == SolOrbitMode.TASK || vDisplayActive || (liveTurn?.active == true && liveTurn.conversational != true)
+    LaunchedEffect(activeTab, orbitMode, vDisplayActive, rootTurnSummary.liveTaskActive) {
+        val inTaskContext = orbitMode == SolOrbitMode.TASK || vDisplayActive || rootTurnSummary.liveTaskActive
         app.liveVoice.setChatOnlyMode(orbitMode == SolOrbitMode.CHAT)
         app.liveVoice.setTaskScreenActive(inTaskContext)
     }
@@ -858,7 +882,7 @@ private fun SolCanvasWorkspaceRoot(
         trialCreditSheetOpen ||
         flashMiniAppSheetOpen ||
         multiVScreenWallOpen ||
-        vscreenPoolState.visible ||
+        vscreenPoolSummary.visible ||
         ccSwitchStudioOpen ||
         browserOverlayState.visible
 
@@ -894,7 +918,7 @@ private fun SolCanvasWorkspaceRoot(
 
     val activeThread = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
     val persistedTurns = activeThread?.turns.orEmpty()
-    val isRunning = liveTurn?.active == true
+    val isRunning = rootTurnSummary.liveTaskActive
 
     fun stopIdleVoice() {
         val st = voiceState
@@ -1122,8 +1146,8 @@ private fun SolCanvasWorkspaceRoot(
     }
 
     // Auto-switch to Task Mode when a real phone task starts (keep VOICE_LIVE untouched if user is in Live voice!)
-    LaunchedEffect(liveTurn?.id) {
-        if (liveTurn?.active == true && !liveTurn.conversational) {
+    LaunchedEffect(rootTurnSummary.liveTaskId) {
+        if (rootTurnSummary.liveTaskActive) {
             orbitMode = SolOrbitMode.TASK
             if (activeTab != SolTab.CHAT && activeTab != SolTab.TASKS && activeTab != SolTab.VOICE_LIVE) {
                 activeTab = SolTab.CHAT
@@ -1146,11 +1170,11 @@ private fun SolCanvasWorkspaceRoot(
         }
     }
     // Viewing a finished task on main screen clears report notification.
-    LaunchedEffect(activeTab, sessionTurn?.id, sessionTurn?.active) {
-        val t = sessionTurn
+    LaunchedEffect(activeTab, rootTurnSummary.sessionTurnId, rootTurnSummary.sessionTurnActive) {
+        val tid = rootTurnSummary.sessionTurnId
         if (activeTab == SolTab.CHAT || activeTab == SolTab.TASKS) {
             ai.sol.next.bg.SolBgTaskService.clearTaskReportNotice(app)
-            if (t != null && !t.active) dismissedTaskPillId = t.id
+            if (tid != null && !rootTurnSummary.sessionTurnActive) dismissedTaskPillId = tid
         }
     }
     LaunchedEffect(requestedTab, incomingIntent, incomingTaskMode) {
@@ -1218,20 +1242,6 @@ private fun SolCanvasWorkspaceRoot(
     }
     val activeMagicCue = magicCue?.takeIf { it.payload != dismissedCuePayload }
 
-    val taskPill = sessionTurn?.let { t ->
-        when {
-            t.active -> SolHomeTaskPill(running = true, title = t.intentText.take(28))
-            t.id != dismissedTaskPillId && t.intentText.isNotBlank() -> {
-                val preview = t.streamedReply
-                    .replace(Regex("""[*#`_>]+"""), "")
-                    .replace(Regex("""\s+"""), " ")
-                    .trim()
-                    .take(64)
-                SolHomeTaskPill(running = false, title = t.intentText.take(28), reportPreview = preview)
-            }
-            else -> null
-        }
-    }
     val callActive = callState.phase != ai.sol.next.calls.CallPhase.IDLE
     val vsStatus by app.session.virtualScreenStatus.collectAsState()
     val resolvedAppLabel = remember(vsStatus.topAppLabel, vsStatus.topPackage) {
@@ -1325,7 +1335,7 @@ private fun SolCanvasWorkspaceRoot(
             editingReportTarget != null -> editingReportTarget = null
             browserOverlayState.visible -> app.interactiveBrowser.close()
             ccSwitchStudioOpen -> ccSwitchStudioOpen = false
-            multiVScreenWallOpen || vscreenPoolState.visible -> {
+            multiVScreenWallOpen || vscreenPoolSummary.visible -> {
                 multiVScreenWallOpen = false
                 app.vscreenPool.setWallVisible(false)
             }
@@ -1402,7 +1412,7 @@ private fun SolCanvasWorkspaceRoot(
                 agents = agents,
                 archivedReportCount = archivedReports.size,
                 virtualScreenActive = virtualScreen.active,
-                taskRunning = sessionTurn?.active == true,
+                taskRunning = rootTurnSummary.sessionTurnActive,
                 notificationReadoutEnabled = notificationReadoutEnabled,
                 activeRoutineCount = routines.count { it.enabled },
                 onCloseDrawer = { scope.launch { drawerState.close() } },
@@ -1517,8 +1527,13 @@ private fun SolCanvasWorkspaceRoot(
             ) { tab ->
                 when (tab) {
                     // --- Unified Sol Next Workspace (`对话 | 任务` + Top-Left Model Dropdown + Virtual Screen + On-Device Realtime Voice) ---
-                    SolTab.CHAT, SolTab.TASKS -> SolOrbitMainScreen(
-                        isDark = isThemeDark,
+                    SolTab.CHAT, SolTab.TASKS -> SolLiveTurnScope(
+                        liveTurnFlow = app.session.liveTurn,
+                        activeThreadId = activeThreadId,
+                        dismissedTaskPillId = dismissedTaskPillId,
+                    ) { liveTurn, chatTurn, taskPill ->
+                        SolOrbitMainScreen(
+                            isDark = isThemeDark,
                         mode = orbitMode,
                         onSelectMode = ::selectGeminiMode,
                         activeModelName = activeModelName,
@@ -1581,15 +1596,9 @@ private fun SolCanvasWorkspaceRoot(
                                 id == ai.sol.next.settings.SolSettingsStore.BUILTIN_DEEPSEEK_FLASH ||
                                 id == ai.sol.next.settings.SolSettingsStore.BUILTIN_DEEPSEEK_PRO
                             ) {
-                                val (ok, msg) = app.trialGateway.activateBuiltInCharityQuota(app)
-                                if (!ok) {
-                                    trialCreditSheetOpen = true
-                                    showToast(msg)
-                                } else {
-                                    app.settings.selectBuiltInCharityQuota()
-                                    app.appScope.launch(Dispatchers.IO) { runCatching { app.mesh.warmConnections() } }
-                                    showToast(msg.ifBlank { "已切换至 ¥5.00 公益体验额度" })
-                                }
+                                editingCustomProfile = null
+                                addCustomModelDialogOpen = true
+                                showToast("请配置自有模型 API Key 或本地模型")
                             } else {
                                 app.settings.selectModelProfile(id)
                                 // Pre-warm DNS + TLS 1.3 + HTTP/2 immediately for ANY newly selected custom/BYOK model!
@@ -1652,6 +1661,8 @@ private fun SolCanvasWorkspaceRoot(
                         },
                         starPetState = starPetState,
                         onOpenStarPet = { starPetSheetOpen = true },
+                        onPetHead = { app.starPet.petHead() },
+                        onFeedPet = { app.starPet.feedStardust() },
                         onOpenSuperHub = { superHubSheetOpen = true },
                         savedLanguageCode = appLanguageCode,
                         onSelectAppLanguage = { code -> app.settings.setAppLanguage(code) },
@@ -1695,7 +1706,7 @@ private fun SolCanvasWorkspaceRoot(
                             }
                             essentialAppsSheetOpen = true
                         },
-                        multiVScreenCount = vscreenPoolState.slots.size,
+                        multiVScreenCount = vscreenPoolSummary.slotCount,
                         onOpenMultiVirtualScreen = { multiVScreenWallOpen = true },
                         onToggleInChatVoice = ::toggleInChatSimultaneousVoice,
                         onOpenOrbitVoice = ::openVoiceLiveScreen,
@@ -1786,10 +1797,16 @@ private fun SolCanvasWorkspaceRoot(
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    }
 
                     // --- Sol Next Full-Screen Realtime Voice (with Chat/Task Mode Toggle + Simultaneous Task & Virtual Screen Preview) ---
-                    SolTab.VOICE_LIVE -> SolOrbitLiveVoiceScreen(
-                        mode = orbitMode,
+                    SolTab.VOICE_LIVE -> SolLiveTurnScope(
+                        liveTurnFlow = app.session.liveTurn,
+                        activeThreadId = activeThreadId,
+                        dismissedTaskPillId = dismissedTaskPillId,
+                    ) { liveTurn, _, _ ->
+                        SolOrbitLiveVoiceScreen(
+                            mode = orbitMode,
                         onSelectMode = { orbitMode = it },
                         voiceState = voiceState,
                         micAmplitudeFlow = app.liveVoice.micAmplitudeFlow,
@@ -1865,10 +1882,16 @@ private fun SolCanvasWorkspaceRoot(
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    }
 
                     // --- Native Material 3: 已安排 & 任务中心 ---
-                    SolTab.TASK_CENTER -> ai.sol.next.canvas.orbit.SolOrbitScheduledScreen(
-                        isDark = isThemeDark,
+                    SolTab.TASK_CENTER -> SolLiveTurnScope(
+                        liveTurnFlow = app.session.liveTurn,
+                        activeThreadId = activeThreadId,
+                        dismissedTaskPillId = dismissedTaskPillId,
+                    ) { liveTurn, _, _ ->
+                        ai.sol.next.canvas.orbit.SolOrbitScheduledScreen(
+                            isDark = isThemeDark,
                         liveTurn = liveTurn,
                         centerTasks = centerTasks,
                         routines = routines,
@@ -1963,6 +1986,7 @@ private fun SolCanvasWorkspaceRoot(
                         onOpenReportArchive = { reportArchiveSheetOpen = true },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    }
 
                     // --- 100% Native Material 3: 智能体管理器 ---
                     SolTab.AGENTS -> ai.sol.next.canvas.orbit.SolOrbitAgentsScreen(
@@ -2166,7 +2190,7 @@ private fun SolCanvasWorkspaceRoot(
             }
 
             // Living 3D Pet Dynamic Island Bar (mounts only when user enabled the toggle in Pet Center or Settings)
-            if (!anyOverlaySheetOpen && !drawerOpen && activeTab != SolTab.VOICE_LIVE) {
+            if (!anyOverlaySheetOpen && !drawerOpen && !loginSheetOpen && activeTab != SolTab.VOICE_LIVE) {
                 ai.sol.next.pet.Sol3DPetDynamicIslandBar(
                     app = app,
                     onOpenPetCenter = { starPetSheetOpen = true },
@@ -2768,12 +2792,13 @@ private fun SolCanvasWorkspaceRoot(
 
             // Flagship Visual Scrollable Material 3 OTA Upgrade Bottom Sheet
             val otaUpd = otaState.info
+            val otaHostContext = androidx.compose.ui.platform.LocalContext.current
             if (otaState.shouldShowPopup && otaUpd != null && pendingConfirm == null) {
                 ai.sol.next.canvas.orbit.SolOtaUpdateSheet(
                     palette = m3Pal,
                     otaState = otaState,
                     onDismiss = { app.otaManager.dismissPopupForCurrentUpdate() },
-                    onStartOrInstall = { scope.launch { app.otaManager.downloadAndInstallNow(app) } },
+                    onStartOrInstall = { scope.launch { app.otaManager.downloadAndInstallNow(otaHostContext) } },
                 )
             }
 
@@ -2835,10 +2860,10 @@ private fun SolCanvasWorkspaceRoot(
             }
 
             // Floating Multi-Virtual-Screen Mini Pill when slots run in background while Wall is collapsed
-            if (vscreenPoolState.slots.isNotEmpty() && !multiVScreenWallOpen && !vscreenPoolState.visible && !ccSwitchStudioOpen && !browserOverlayState.visible) {
+            if (vscreenPoolSummary.slotCount > 0 && !multiVScreenWallOpen && !vscreenPoolSummary.visible && !ccSwitchStudioOpen && !browserOverlayState.visible) {
                 ai.sol.next.canvas.orbit.MultiVirtualScreenMiniPill(
-                    slotCount = vscreenPoolState.slots.size,
-                    activeCount = vscreenPoolState.activeCount,
+                    slotCount = vscreenPoolSummary.slotCount,
+                    activeCount = vscreenPoolSummary.activeCount,
                     palette = m3Pal,
                     onExpand = { multiVScreenWallOpen = true },
                     modifier = Modifier
@@ -2878,7 +2903,7 @@ private fun SolCanvasWorkspaceRoot(
             }
 
             // Editorial Multi-Virtual-Screen Parallel Workbench (up to 4 simultaneous Android Virtual Displays)
-            if (multiVScreenWallOpen || vscreenPoolState.visible) {
+            if (multiVScreenWallOpen || vscreenPoolSummary.visible) {
                 ai.sol.next.canvas.orbit.SolMultiVirtualScreenWallSheet(
                     app = app,
                     palette = m3Pal,
@@ -2904,14 +2929,23 @@ private fun SolCanvasWorkspaceRoot(
                 )
             }
 
-            // Antigravity-Speed & JEV System-1 Interactive Built-in Browser Overlay (with 1-tap human takeover)
+            // 120Hz Mature Built-in Browser Overlay (Desktop/Mobile UA toggle + multi-tab + seamless AI <-> Human alternating takeover!)
             if (browserOverlayState.visible) {
                 ai.sol.next.superapp.SolInteractiveBrowserOverlay(
                     controller = app.interactiveBrowser,
                     fileAssistant = app.fileAssistant,
                     onAskAgentOnPage = { url, title ->
-                        app.interactiveBrowser.close()
+                        // Keep live WebView open with preserved cookies, login & SPA state!
                         app.session.submitIntent("用内置浏览器分析当前页面「${title.ifBlank { url }}」($url) 并总结核心要点")
+                    },
+                    onRunCommandOnPage = { command, url, title ->
+                        val trimmed = command.trim()
+                        val fullPrompt = if (trimmed.contains("浏览器") || trimmed.contains("browser", ignoreCase = true)) {
+                            trimmed
+                        } else {
+                            "在当前内置浏览器页面「${title.ifBlank { url }}」上执行：$trimmed"
+                        }
+                        app.session.submitIntent(fullPrompt)
                     },
                     onNotify = ::showToast,
                     modifier = Modifier.fillMaxSize(),
@@ -3760,5 +3794,58 @@ private suspend fun extractPdfReadableText(
         return (header + text).take(12_000)
     }
     return "【已附带 PDF 文档】文件名：$displayName${if (sizeLbl.isNotBlank()) " · $sizeLbl" else ""}${if (pageCount > 0) " · 共 $pageCount 页" else ""}（暂未提取到纯文本，可能为加密或纯图版式）"
+}
+
+private data class SolRootTurnSummary(
+    val anyActive: Boolean = false,
+    val sessionTurnId: String? = null,
+    val sessionTurnActive: Boolean = false,
+    val liveTaskId: String? = null,
+    val liveTaskActive: Boolean = false,
+)
+
+private data class SolRootVScreenPoolSummary(
+    val visible: Boolean = false,
+    val slotCount: Int = 0,
+    val activeCount: Int = 0,
+)
+
+/**
+ * Non-inline leaf recomposition boundary for streaming [ai.sol.next.session.SolSessionHub.LiveTurn]
+ * tokens and execution logs so token bursts ONLY recompose the active tab and NEVER the 3,700-line
+ * [SolCanvasRoot] shell, drawer, or floating PiP overlay.
+ */
+@Composable
+private fun SolLiveTurnScope(
+    liveTurnFlow: kotlinx.coroutines.flow.StateFlow<ai.sol.next.session.SolSessionHub.LiveTurn?>,
+    activeThreadId: String,
+    dismissedTaskPillId: String?,
+    content: @Composable (
+        liveTurn: ai.sol.next.session.SolSessionHub.LiveTurn?,
+        chatTurn: ai.sol.next.session.SolSessionHub.LiveTurn?,
+        taskPill: SolHomeTaskPill?,
+    ) -> Unit,
+) {
+    val anyTurn by liveTurnFlow.collectAsState()
+    val sessionTurn = anyTurn?.takeUnless { it.conversational }
+    val chatTurn = anyTurn?.takeIf { it.conversational }
+    val liveTurn = sessionTurn?.takeIf { it.threadId == activeThreadId }
+    val taskPill = remember(sessionTurn, dismissedTaskPillId) {
+        sessionTurn?.let { t ->
+            when {
+                t.active -> SolHomeTaskPill(running = true, title = t.intentText.take(28))
+                t.id != dismissedTaskPillId && t.intentText.isNotBlank() -> {
+                    val preview = t.streamedReply
+                        .replace(Regex("""[*#`_>]+"""), "")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                        .take(64)
+                    SolHomeTaskPill(running = false, title = t.intentText.take(28), reportPreview = preview)
+                }
+                else -> null
+            }
+        }
+    }
+    content(liveTurn, chatTurn, taskPill)
 }
 

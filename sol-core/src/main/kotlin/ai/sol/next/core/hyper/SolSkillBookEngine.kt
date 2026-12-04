@@ -33,6 +33,7 @@ import java.util.Locale
  */
 class SolSkillBookEngine(
     private val backingFile: File? = null,
+    rsiCompiler: ai.sol.next.core.rsi.RsiSkillCompiler? = null,
 ) {
     @Serializable
     data class OperationalSkill(
@@ -56,9 +57,16 @@ class SolSkillBookEngine(
     private val lock = Any()
     private val _skills = MutableStateFlow<List<OperationalSkill>>(BUILT_IN_SKILLS)
     val skills: StateFlow<List<OperationalSkill>> = _skills.asStateFlow()
+    @Volatile
+    private var boundRsiCompiler: ai.sol.next.core.rsi.RsiSkillCompiler? = rsiCompiler
 
     init {
         loadFromDisk()
+    }
+
+    /** Optional runtime binding to [RsiSkillCompiler] so Turn-0 automatically surfaces compact CRSI-SIM lessons. */
+    fun attachRsiCompiler(compiler: ai.sol.next.core.rsi.RsiSkillCompiler?) {
+        boundRsiCompiler = compiler
     }
 
     fun allSkills(): List<OperationalSkill> = _skills.value
@@ -93,16 +101,52 @@ class SolSkillBookEngine(
         storageFile = backingFile?.parentFile?.let { java.io.File(it, "learned_app_playbooks.json") },
     )
 
-    /** Formats compact progressive-disclosure skill + mainstream App full-lifecycle + adaptive RSI block for Turn-0. */
-    fun formatMatchedPlaybookBlock(intent: String, currentPkg: String = "", maxChars: Int = 1_850): String {
+    /**
+     * Formats compact progressive-disclosure skill + mainstream App full-lifecycle + adaptive RSI
+     * + optional CRSI-SIM cross-model memory block for Turn-0 within a tight character budget.
+     */
+    fun formatMatchedPlaybookBlock(
+        intent: String,
+        currentPkg: String = "",
+        maxChars: Int = 1_850,
+        rsiCompiler: ai.sol.next.core.rsi.RsiSkillCompiler? = null,
+        targetModelFamily: String = "",
+    ): String {
         val matched = matchSkillsForIntent(intent, topK = 2)
-        val appBlock = SolAppPlaybookAtlas.formatPlaybookBlock(intent, currentPkg)
-        val learnedBlock = if (currentPkg.isNotBlank()) learnedAppPlaybooks.formatLearnedTipsFor(currentPkg) else ""
-        val rsiBlock = ai.sol.next.core.rsi.SolUniversalRsiSkillAtlas.formatAdaptiveRsiBlock(intent, currentPkg, maxChars = 540)
-        if (matched.isEmpty() && appBlock.isBlank() && rsiBlock.isBlank() && learnedBlock.isBlank()) return ""
+        // When invoked from Sol Next Home (`ai.sol.next`), resolve the target app mentioned in `intent`
+        // so Turn 0 immediately loads that app's learned local shortcuts, failure pitfalls, AND CRSI-SIM lessons!
+        val isOwnOrBlankPkg = currentPkg.isBlank() ||
+            currentPkg.equals("ai.sol.next", ignoreCase = true) ||
+            currentPkg.startsWith("ai.sol.next.", ignoreCase = true)
+        val effectivePkg = if (!isOwnOrBlankPkg) {
+            currentPkg
+        } else {
+            ai.sol.next.core.graph.SolInstantIntentLauncher.leadingApp(intent, requireVerb = false)?.pkg
+                ?: SolAppPlaybookAtlas.match(intent, "", maxApps = 1).firstOrNull()?.packageHints?.firstOrNull()
+                ?: currentPkg
+        }
+        val appBlock = SolAppPlaybookAtlas.formatPlaybookBlock(intent, effectivePkg)
+        val learnedBlock = if (effectivePkg.isNotBlank()) learnedAppPlaybooks.formatLearnedTipsFor(effectivePkg) else ""
+        val activeRsi = rsiCompiler ?: boundRsiCompiler
+        val simBlock = activeRsi?.formatSimGuidanceBlock(
+            intent = intent,
+            currentPkg = effectivePkg,
+            targetModelFamily = targetModelFamily,
+            maxChars = 280,
+        ).orEmpty()
+        val rsiBlock = ai.sol.next.core.rsi.SolUniversalRsiSkillAtlas.formatAdaptiveRsiBlock(
+            intent = intent,
+            currentPkg = effectivePkg,
+            maxChars = if (simBlock.isNotBlank()) 480 else 540,
+        )
+        if (matched.isEmpty() && appBlock.isBlank() && rsiBlock.isBlank() && simBlock.isBlank() && learnedBlock.isBlank()) return ""
         return buildString {
             if (rsiBlock.isNotBlank()) {
                 append(rsiBlock)
+                if (simBlock.isNotBlank() || appBlock.isNotBlank() || learnedBlock.isNotBlank() || matched.isNotEmpty()) append("\n\n")
+            }
+            if (simBlock.isNotBlank()) {
+                append(simBlock)
                 if (appBlock.isNotBlank() || learnedBlock.isNotBlank() || matched.isNotEmpty()) append("\n\n")
             }
             if (appBlock.isNotBlank()) {
@@ -270,6 +314,14 @@ class SolSkillBookEngine(
                 triggerKeywords = listOf("记住", "以后都", "保存技能", "学一下", "固化流程", "下次直接"),
                 summary = "将用户偏好或复杂任务的最优流程通过 skill_hub(op=\"learn\") 持久化成专属技能",
                 playbook = "当用户要求记住某种固定流程或纠正操作方式时，调用 skill_hub(op=\"learn\", skill_id=..., title=..., triggers_csv=..., playbook=...) 固化成可复用技能，下次命中触发词即自动激活。",
+                builtIn = true,
+            ),
+            OperationalSkill(
+                id = "reward_coin_routine",
+                title = "领金币/签到/看广告/刷视频持续执行技",
+                triggerKeywords = listOf("撸金币", "领金币", "赚金币", "刷金币", "淘金币", "领京豆", "签到", "领红包", "开宝箱", "看广告", "刷视频", "神券", "领券", "做任务"),
+                summary = "多步连续完成签到、开宝箱、倒计时看广告、刷视频领金币并自动防广告逃逸",
+                playbook = "1) 直达 App「赚钱/福利/签到/领金币」中心；2) 先领签到与开宝箱，再逐项执行浏览/看广告任务；3) 看到广告或浏览倒计时（如 15s/30s）必须用 wait 耐心等待结束再去点关闭×领取，严禁中途退出；4) 若广告跳转第三方应用/落地页立刻 back 或 relaunch 返回原 App；5) 遇滑块验证码/付款弹窗立即停下交由用户。",
                 builtIn = true,
             ),
         )

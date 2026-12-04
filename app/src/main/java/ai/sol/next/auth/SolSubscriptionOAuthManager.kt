@@ -199,6 +199,15 @@ class SolSubscriptionOAuthManager {
                 badge = "Claude",
             ),
             SubscriptionProviderSpec(
+                id = "cloudflare_workers_ai",
+                name = "Cloudflare Workers AI",
+                subtitle = "全球边缘 GPU 推理（每日免费额度 · Llama 3.3 / QwQ / DeepSeek）",
+                baseUrl = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+                defaultModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                authPortalUrl = "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+                badge = "边缘 AI",
+            ),
+            SubscriptionProviderSpec(
                 id = "deepseek_sub",
                 name = "DeepSeek / 硅基流动账号",
                 subtitle = "国内直连极速订阅账号接入",

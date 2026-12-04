@@ -189,6 +189,8 @@ fun SolOrbitMainScreen(
     onCloseVirtualDisplay: () -> Unit,
     starPetState: ai.sol.next.pet.StarPetState? = null,
     onOpenStarPet: () -> Unit = {},
+    onPetHead: () -> String = { "喵~ 心情变更好啦 ✦" },
+    onFeedPet: () -> String = { "星尘小零食真好吃 ✦" },
     onOpenSuperHub: () -> Unit = {},
     runningParallelCount: Int = 0,
     onOpenParallelTasks: () -> Unit = {},
@@ -617,6 +619,19 @@ fun SolOrbitMainScreen(
                             )
                         }
 
+                        // Animated 3D Pet Operating Phone live companion card during active phone task execution
+                        if (isPhoneTaskRunning && starPetState != null) {
+                            item(key = "orbit_pet_operating_phone") {
+                                ai.sol.next.pet.SolPetOperatingPhoneBanner(
+                                    petState = starPetState,
+                                    stepHint = liveTurn?.statusHint?.ifBlank {
+                                        liveTurn.logs.lastOrNull()?.replace(Regex("""^\[\d{2}:\d{2}:\d{2}]\s*"""), "")
+                                    }.orEmpty(),
+                                    isDark = palette.isDark,
+                                )
+                            }
+                        }
+
                         // Inline Live Virtual Screen Card ONLY when floating PiP is hidden
                         if (inlineVScreenVisible) {
                             item(key = "orbit_inline_vscreen") {
@@ -731,6 +746,23 @@ fun SolOrbitMainScreen(
                     else -> globalCopy.composerHintChat
                 },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+            )
+        }
+
+        // Full-Stage Interactive 3D Roaming Pet Playground (Soccer · Dance · Laptop · Operating Phone · Drag & Throw!)
+        if (starPetState != null) {
+            val imeVisibleNow = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+            ai.sol.next.pet.Sol3DRoamingPetStage(
+                petState = starPetState,
+                isDark = palette.isDark,
+                isTaskRunning = isPhoneTaskRunning,
+                liveStepHint = liveTurn?.statusHint.orEmpty(),
+                liveStepCount = liveTurn?.logs?.size ?: 0,
+                imeOpen = imeVisibleNow,
+                onPetHead = onPetHead,
+                onFeedPet = onFeedPet,
+                onOpenPetPanel = onOpenStarPet,
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }

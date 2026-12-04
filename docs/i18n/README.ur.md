@@ -59,7 +59,7 @@ Sol Next اسکرین پڑھ کر اصلی ایپس چلاتا ہے۔ پس من�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0، لائیو</h3>
-      <p><sub> Warm Sakura ہوم اور گلابی لومڑی آئیکن<br/>· Flash Mini-App Studio ایک جملے سے خودمختار ایپ بناتا اور چلاتا ہے<br/>· بیک وقت زیادہ سے زیادہ 4 1080p ورچوئل اسکرینیں<br/>· تلاش کے قابل 36 زبانوں کا انتخاب اور RTL مررنگ<br/>· WeChat / Feishu / Telegram / WhatsApp کنیکٹرز<br/>· ہوم پر UNICEF داخلی راستہ اور ¥5.00 فلاحی کوٹہ مرکز</sub></p>
+      <p><sub> Warm Sakura ہوم اور گلابی لومڑی آئیکن<br/>· Flash Mini-App Studio ایک جملے سے خودمختار ایپ بناتا اور چلاتا ہے<br/>· بیک وقت زیادہ سے زیادہ 4 1080p ورچوئل اسکرینیں<br/>· تلاش کے قابل 36 زبانوں کا انتخاب اور RTL مررنگ<br/>· WeChat / Feishu / Telegram / WhatsApp کنیکٹرز<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Sol Next اسکرین پڑھ کر اصلی ایپس چلاتا ہے۔ پس من�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>بائیں: ہوم پر UNICEF بچوں کی دیکھ بھال کا راستہ · درمیان: 36 زبانوں کا انتخاب اور RTL مررنگ · دائیں: ¥5.00 ابتدائی کوٹہ اور مفت کمپیوٹ گرانٹس۔</sub></p>
+<p align="center"><sub>بائیں: ہوم پر UNICEF بچوں کی دیکھ بھال کا راستہ · درمیان: 36 زبانوں کا انتخاب اور RTL مررنگ</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next دنیا بھر کے عام لوگوں کے لیے ہے، کسی ایک
 - طویل مطالعے کے لیے جانچے گئے Warm Sakura روشن اور تاریک تھیمز، مصنوعات کی علامت کے طور پر گلابی لومڑی۔
 - ایپ میں 36 زبانیں، تلاش کے قابل تبدیلی، خودکار RTL مررنگ اور 32 ملکی ڈائل کوڈز۔
 - ہوم پر UNICEF بچوں کی دیکھ بھال کا داخلی راستہ، بغیر کسی ٹریکنگ کے۔
-- اختیاری ¥5.00 فلاحی آزمائشی کریڈٹ کا حساب آپ کی ذاتی API کلید سے الگ رہتا ہے۔
 - گرانٹ صرف دنیا بھر کے 16 سال سے کم عمر محروم بچوں، اساتذہ اور طلبہ کے لیے ہے۔ [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

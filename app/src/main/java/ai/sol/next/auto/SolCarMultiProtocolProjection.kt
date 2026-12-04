@@ -1957,28 +1957,49 @@ object SolCarProtocolMatrix {
     private const val PKG_ANDROID_AUTO = "com.google.android.projection.gearhead"
     private val PKGS_HICAR = listOf(
         "com.huawei.hicar",
+        "com.huawei.ohos.car",
+        "com.hihonor.carconnect",
         "com.hihonor.hicar",
         "com.huawei.hms.car",
         "com.hihonor.magiclink",
+        "com.hihonor.magiccar",
     )
     private val PKGS_CARWITH = listOf(
         "com.miui.carlink",
         "com.xiaomi.carwith",
         "com.mi.car.mobile",
+        "com.xiaomi.carlink",
     )
     private val PKGS_CARLIFE = listOf(
         "com.baidu.carlife",
         "com.baidu.carlifevehicle",
         "com.baidu.carlife.xiaomi",
+        "com.baidu.carlife.vivo",
+        "com.baidu.carlife.oppo",
+        "com.baidu.carlife.samsung",
+        "com.baidu.carlife.honor",
+        "com.baidu.carlife.meizu",
+        "com.baidu.carlife.oneplus",
     )
     private val PKGS_ICCOA_BOX = listOf(
         "com.iccoa.carlink",
         "com.oplus.carlink",
         "com.heytap.carlink",
+        "com.coloros.carlink",
         "com.vivo.car.networking",
+        "com.vivo.carlauncher",
+        "com.vivo.joviincar",
         "com.flyme.auto.link",
+        "com.flyme.link",
+        "com.meizu.flymelink",
+        "com.upuphone.star.launcher",
+        "net.easyconn",
+        "net.easyconn.carman",
+        "com.carbit.link",
         "cn.manstep.phonemirrorBox",
         "com.carlinkit.autokit",
+        "com.tencent.wecar",
+        "com.baidu.duer.auto",
     )
 
     fun isInCarUiMode(context: Context): Boolean {

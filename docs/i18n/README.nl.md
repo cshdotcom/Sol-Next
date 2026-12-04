@@ -59,7 +59,7 @@ Sol Next leest het scherm en bedient echte apps. Tot vier afzonderlijke virtuele
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, live</h3>
-      <p><sub>· Warm Sakura Sol Next-thuisscherm en roze vossenicoon<br/>· Flash Mini-App Studio maakt en start zelfstandige apps<br/>· Maximaal 4 virtuele 1080p-schermen tegelijk<br/>· Doorzoekbare 36-talenkiezer met RTL-spiegeling<br/>· WeChat / Feishu / Telegram / WhatsApp-connectors<br/>· UNICEF-ingang op het thuisscherm en ¥5.00 welzijnsquotum</sub></p>
+      <p><sub>· Warm Sakura Sol Next-thuisscherm en roze vossenicoon<br/>· Flash Mini-App Studio maakt en start zelfstandige apps<br/>· Maximaal 4 virtuele 1080p-schermen tegelijk<br/>· Doorzoekbare 36-talenkiezer met RTL-spiegeling<br/>· WeChat / Feishu / Telegram / WhatsApp-connectors<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Veel telefoonagenten imponeren in een demo en bezwijken in een werkdag: traag, c
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Links: UNICEF-ingang op het thuisscherm · Midden: 36-talenkiezer met RTL-spiegeling · Rechts: ¥5.00 startquotum en gratis rekencapaciteit.</sub></p>
+<p align="center"><sub>Links: UNICEF-ingang op het thuisscherm · Midden: 36-talenkiezer met RTL-spiegeling</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next is gemaakt voor gewone mensen overal, niet voor één regio of ecosyste
 - Geteste Warm Sakura lichte en donkere thema's voor lang lezen, met de roze vos als productteken.
 - 36 talen in de app met doorzoekbare wisseling, automatische RTL-spiegeling en 32 landcodes.
 - UNICEF-kinderzorgingang op het thuisscherm, zonder tracking.
-- Het optionele proeftegoed van ¥5.00 heeft een apart saldo en wordt los van je eigen API-sleutel verrekend.
 - De bijdrage is uitsluitend voor kansarme kinderen onder de 16 jaar, docenten en leerlingen of studenten wereldwijd. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

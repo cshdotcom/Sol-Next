@@ -307,14 +307,15 @@ object SolVoiceTiers {
         10 -> "系统语音识别请求过于频繁" // TOO_MANY_REQUESTS
         11 -> "系统语音识别服务已断开" // SERVER_DISCONNECTED
         12, 13 -> "系统语音识别不支持中文，请安装中文语音包" // LANGUAGE_NOT_SUPPORTED / UNAVAILABLE
+        14 -> "端侧语音识别暂不可用" // CANNOT_CHECK_SUPPORT
         else -> "系统语音识别出错（$code）"
     }
 
     /** NO_MATCH / SPEECH_TIMEOUT are benign "didn't hear you" outcomes, not hard failures. */
     fun isBenignRecognizerError(code: Int): Boolean = code == 6 || code == 7
 
-    /** ERROR_LANGUAGE_NOT_SUPPORTED (12) / ERROR_LANGUAGE_UNAVAILABLE (13). */
-    fun isLocaleRecognizerError(code: Int): Boolean = code == 12 || code == 13
+    /** ERROR_LANGUAGE_NOT_SUPPORTED (12) / ERROR_LANGUAGE_UNAVAILABLE (13) / ERROR_CANNOT_CHECK_SUPPORT (14). */
+    fun isLocaleRecognizerError(code: Int): Boolean = code == 12 || code == 13 || code == 14
 
     /** Why the whole cascade could not produce a working voice turn. */
     enum class Failure { NO_RECOGNIZER, ASR_AUTH, ASR_RATE_LIMITED, NETWORK, MIC_UNAVAILABLE, RECOGNIZER_ERROR }

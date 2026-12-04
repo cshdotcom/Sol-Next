@@ -59,7 +59,7 @@ Binabasa ng Sol Next ang screen at kumikilos sa mga tunay na app. Hanggang apat 
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, live</h3>
-      <p><sub>· Warm Sakura Sol Next home at pink na icon ng fox<br/>· Flash Mini-App Studio gumagawa at nagpapatakbo ng standalone app<br/>· Hanggang 4 na 1080p virtual screen nang sabay<br/>· Mairesearch na 36-wika selector na may RTL mirroring<br/>· WeChat / Feishu / Telegram / WhatsApp connectors<br/>· UNICEF entry sa Home at ¥5.00 welfare quota hub</sub></p>
+      <p><sub>· Warm Sakura Sol Next home at pink na icon ng fox<br/>· Flash Mini-App Studio gumagawa at nagpapatakbo ng standalone app<br/>· Hanggang 4 na 1080p virtual screen nang sabay<br/>· Mairesearch na 36-wika selector na may RTL mirroring<br/>· WeChat / Feishu / Telegram / WhatsApp connectors<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Maraming phone agent ang kahanga-hanga sa demo at pagkatapos ay bumagsak sa isan
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Kaliwa: UNICEF entry sa Home · Gitna: 36-wika selector na may RTL mirroring · Kanan: ¥5.00 starter quota at libreng compute grant.</sub></p>
+<p align="center"><sub>Kaliwa: UNICEF entry sa Home · Gitna: 36-wika selector na may RTL mirroring</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Ginawa ang Sol Next para sa ordinaryong tao saanman, hindi para sa isang rehiyon
 - Nasubok na Warm Sakura light at dark theme para sa mahabang pagbasa, kasama ang pink na fox bilang tanda ng produkto.
 - 36 wika sa app na may searchable switching, automatic RTL mirroring at 32 country dial code.
 - UNICEF child-care entry sa Home, walang anumang tracking.
-- Maaaring piliin ang ¥5.00 na trial credit. Hiwalay ang balanse nito sa paggamit ng sarili mong API key.
 - Para lamang ang grant sa mga batang kapos sa buhay na wala pang 16, mga guro at mga mag-aaral sa buong mundo. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

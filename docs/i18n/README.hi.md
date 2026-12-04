@@ -59,7 +59,7 @@ Sol Next स्क्रीन पढ़कर असली ऐप चलात�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, लाइव</h3>
-      <p><sub> का वॉर्म साकुरा होम और गुलाबी फ़ॉक्स आइकन<br/>· Flash Mini-App Studio एक वाक्य से स्वतंत्र ऐप बनाकर चलाता है<br/>· एक साथ अधिकतम 4 1080p वर्चुअल स्क्रीन<br/>· 36 भाषाओं का खोज-योग्य चयन और RTL मिररिंग<br/>· WeChat / Feishu / Telegram / WhatsApp कनेक्टर<br/>· होम पर UNICEF प्रवेश और ¥5.00 कल्याण कोटा केंद्र</sub></p>
+      <p><sub> का वॉर्म साकुरा होम और गुलाबी फ़ॉक्स आइकन<br/>· Flash Mini-App Studio एक वाक्य से स्वतंत्र ऐप बनाकर चलाता है<br/>· एक साथ अधिकतम 4 1080p वर्चुअल स्क्रीन<br/>· 36 भाषाओं का खोज-योग्य चयन और RTL मिररिंग<br/>· WeChat / Feishu / Telegram / WhatsApp कनेक्टर<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Sol Next स्क्रीन पढ़कर असली ऐप चलात�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>बाएँ: होम पर UNICEF बाल-देखभाल प्रवेश · मध्य: 36 भाषाओं का चयन और RTL मिररिंग · दाएँ: ¥5.00 शुरुआती कोटा और मुफ़्त कंप्यूट अनुदान।</sub></p>
+<p align="center"><sub>बाएँ: होम पर UNICEF बाल-देखभाल प्रवेश · मध्य: 36 भाषाओं का चयन और RTL मिररिंग</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next दुनिया भर के आम लोगों के लि�
 - लंबे पठन के लिए सत्यापित वॉर्म साकुरा लाइट और डार्क थीम, उत्पाद चिह्न के रूप में गुलाबी फ़ॉक्स।
 - ऐप में 36 भाषाएँ, खोज-योग्य स्विचिंग, स्वचालित RTL मिररिंग और 32 देश डायल कोड।
 - होम पर UNICEF बाल-देखभाल प्रवेश, बिना किसी ट्रैकिंग के।
-- वैकल्पिक ¥5.00 जनकल्याण परीक्षण क्रेडिट का हिसाब आपकी अपनी API कुंजी से अलग रहता है।
 - अनुदान केवल दुनिया भर के 16 साल से कम उम्र के वंचित बच्चों, शिक्षकों और विद्यार्थियों के लिए है। [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

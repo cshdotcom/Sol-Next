@@ -71,6 +71,36 @@ class SolSettingsStore internal constructor(
     private val _deepseekEffort = MutableStateFlow(prefs.getString(K_DEEPSEEK_EFFORT, "low") ?: "low")
     val deepseekEffort: StateFlow<String> = _deepseekEffort.asStateFlow()
 
+    /** Dedicated Software-Builder model profile ID (`""` = Auto-force strongest configured model + max reasoning). */
+    private val _softwareBuilderProfileId = MutableStateFlow(prefs.getString(K_SOFTWARE_BUILDER_PROFILE_ID, "") ?: "")
+    val softwareBuilderProfileId: StateFlow<String> = _softwareBuilderProfileId.asStateFlow()
+
+    /**
+     * Hybrid Subscription + API Co-Routing (`订阅与 API 混合掺用`):
+     * - `"off"` — single active route
+     * - `"sub_primary_api_fallback"` — Subscription/Plan first; auto-failover to BYOK API on 429/quota/timeout
+     * - `"smart_split"` — Deep/standard dialogue uses Subscription; fast/minimal automation steps use API (mutual failover)
+     * - `"api_primary_sub_fallback"` — BYOK API first; auto-failover to Subscription on quota/timeout
+     */
+    private val _hybridSubApiMode = MutableStateFlow(
+        normalizeHybridSubApiMode(prefs.getString(K_HYBRID_SUB_API_MODE, HYBRID_OFF)),
+    )
+    val hybridSubApiMode: StateFlow<String> = _hybridSubApiMode.asStateFlow()
+
+    private val _hybridSubProfileId = MutableStateFlow(prefs.getString(K_HYBRID_SUB_PROFILE_ID, "") ?: "")
+    val hybridSubProfileId: StateFlow<String> = _hybridSubProfileId.asStateFlow()
+
+    private val _hybridApiProfileId = MutableStateFlow(prefs.getString(K_HYBRID_API_PROFILE_ID, "") ?: "")
+    val hybridApiProfileId: StateFlow<String> = _hybridApiProfileId.asStateFlow()
+
+    /** Reasoning depth for Software-Builder & full-permission workbench (`"max"` by default). */
+    private val _softwareBuilderEffort = MutableStateFlow(prefs.getString(K_SOFTWARE_BUILDER_EFFORT, "max") ?: "max")
+    val softwareBuilderEffort: StateFlow<String> = _softwareBuilderEffort.asStateFlow()
+
+    /** Whether the user has explicitly agreed to auto-use the strongest configured model at max reasoning when unconfigured. */
+    private val _softwareBuilderAutoConsent = MutableStateFlow(prefs.getBoolean(K_SOFTWARE_BUILDER_AUTO_CONSENT, false))
+    val softwareBuilderAutoConsent: StateFlow<Boolean> = _softwareBuilderAutoConsent.asStateFlow()
+
     private val _voiceAutoSpeak = MutableStateFlow(prefs.getBoolean(K_VOICE_AUTO_SPEAK, false))
     val voiceAutoSpeak: StateFlow<Boolean> = _voiceAutoSpeak.asStateFlow()
 
@@ -334,14 +364,19 @@ class SolSettingsStore internal constructor(
     val customModelProfiles: StateFlow<List<CustomModelProfile>> = _customModelProfiles.asStateFlow()
 
     private val _activeModelProfileId = MutableStateFlow(
-        prefs.getString(K_ACTIVE_MODEL_PROFILE_ID, null)?.takeIf { it.isNotBlank() }
-            ?: if (_customApiKey.value.isNotBlank() ||
-                ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(_customApiBaseUrl.value)
-            ) {
-                "legacy_custom"
-            } else {
-                BUILTIN_CHARITY_QUOTA
-            },
+        run {
+            val saved = prefs.getString(K_ACTIVE_MODEL_PROFILE_ID, null)?.trim().orEmpty()
+            val isRetiredBuiltIn = saved == BUILTIN_CHARITY_QUOTA ||
+                saved == BUILTIN_DEEPSEEK_FLASH ||
+                saved == BUILTIN_DEEPSEEK_PRO
+            when {
+                saved.isNotBlank() && !isRetiredBuiltIn -> saved
+                _customModelProfiles.value.isNotEmpty() -> _customModelProfiles.value.first().id
+                _customApiKey.value.isNotBlank() ||
+                    ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(_customApiBaseUrl.value) -> "legacy_custom"
+                else -> ""
+            }
+        },
     )
     val activeModelProfileId: StateFlow<String> = _activeModelProfileId.asStateFlow()
 
@@ -649,11 +684,27 @@ class SolSettingsStore internal constructor(
         }
     }
 
-    /** Removes a custom model profile; if it was active, safely restores the selectable ¥5.00 charity profile. */
+    /** Removes a custom model profile; if it was active, selects the next saved profile or clears active selection. */
     fun deleteCustomModelProfile(profileId: String) {
         val remaining = _customModelProfiles.value.filterNot { it.id == profileId }
         if (persistModelProfiles(remaining) && _activeModelProfileId.value == profileId) {
-            selectBuiltInCharityQuota()
+            val fallback = remaining.firstOrNull()
+            if (fallback != null) {
+                selectModelProfile(fallback.id)
+            } else {
+                synchronized(routeLock) {
+                    commitPrimaryRouteAtomicLocked(
+                        activeProfileId = "",
+                        baseUrl = "",
+                        modelId = "",
+                        apiKey = "",
+                        protocol = "openai",
+                        clearCustomPrefs = true,
+                        effortOverride = null,
+                        preserveExistingCustomPrefs = false,
+                    )
+                }
+            }
         }
     }
 
@@ -1058,6 +1109,7 @@ class SolSettingsStore internal constructor(
         val clean = normalizeAppLanguage(code)
         _appLanguage.value = clean
         prefs.edit().putString(K_APP_LANGUAGE, clean).apply()
+        ai.sol.next.vision.SolVisionEngine.activeAppLanguageCode = clean
     }
 
     fun setNeuralVoiceSid(sid: Int) {
@@ -1119,6 +1171,41 @@ class SolSettingsStore internal constructor(
         prefs.edit().putString(K_DEEPSEEK_EFFORT, clean).apply()
     }
 
+    fun setSoftwareBuilderModel(profileId: String, effort: String = "max") {
+        val cleanId = profileId.trim()
+        val cleanEffort = when (effort.trim().lowercase()) {
+            "low" -> "low"
+            "medium", "balanced" -> "medium"
+            "high", "deep" -> "high"
+            else -> "max"
+        }
+        _softwareBuilderProfileId.value = cleanId
+        _softwareBuilderEffort.value = cleanEffort
+        prefs.edit()
+            .putString(K_SOFTWARE_BUILDER_PROFILE_ID, cleanId)
+            .putString(K_SOFTWARE_BUILDER_EFFORT, cleanEffort)
+            .apply()
+    }
+
+    fun setSoftwareBuilderAutoConsent(agreed: Boolean) {
+        _softwareBuilderAutoConsent.value = agreed
+        prefs.edit().putBoolean(K_SOFTWARE_BUILDER_AUTO_CONSENT, agreed).apply()
+    }
+
+    fun setHybridSubApiConfig(mode: String, subProfileId: String, apiProfileId: String) {
+        val cleanMode = normalizeHybridSubApiMode(mode)
+        val cleanSub = subProfileId.trim()
+        val cleanApi = apiProfileId.trim()
+        _hybridSubApiMode.value = cleanMode
+        _hybridSubProfileId.value = cleanSub
+        _hybridApiProfileId.value = cleanApi
+        prefs.edit()
+            .putString(K_HYBRID_SUB_API_MODE, cleanMode)
+            .putString(K_HYBRID_SUB_PROFILE_ID, cleanSub)
+            .putString(K_HYBRID_API_PROFILE_ID, cleanApi)
+            .apply()
+    }
+
     private fun updateBool(key: String, flow: MutableStateFlow<Boolean>, value: Boolean) {
         flow.value = value
         prefs.edit().putBoolean(key, value).apply()
@@ -1140,6 +1227,38 @@ class SolSettingsStore internal constructor(
         private const val K_PERSONAL_PROACTIVE_NOTIF = "personal_proactive_notifications"
         private const val K_FLOATING_CAPSULE = "floating_capsule"
         private const val K_DEEPSEEK_EFFORT = "deepseek_effort"
+        private const val K_SOFTWARE_BUILDER_PROFILE_ID = "software_builder_profile_id_v1"
+        private const val K_SOFTWARE_BUILDER_EFFORT = "software_builder_effort_v1"
+        private const val K_SOFTWARE_BUILDER_AUTO_CONSENT = "software_builder_auto_consent_v1"
+        private const val K_HYBRID_SUB_API_MODE = "hybrid_sub_api_mode_v1"
+        private const val K_HYBRID_SUB_PROFILE_ID = "hybrid_sub_profile_id_v1"
+        private const val K_HYBRID_API_PROFILE_ID = "hybrid_api_profile_id_v1"
+        const val HYBRID_OFF = "off"
+        const val HYBRID_SUB_PRIMARY_API_FALLBACK = "sub_primary_api_fallback"
+        const val HYBRID_SMART_SPLIT = "smart_split"
+        const val HYBRID_API_PRIMARY_SUB_FALLBACK = "api_primary_sub_fallback"
+
+        fun normalizeHybridSubApiMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            HYBRID_SUB_PRIMARY_API_FALLBACK -> HYBRID_SUB_PRIMARY_API_FALLBACK
+            HYBRID_SMART_SPLIT -> HYBRID_SMART_SPLIT
+            HYBRID_API_PRIMARY_SUB_FALLBACK -> HYBRID_API_PRIMARY_SUB_FALLBACK
+            else -> HYBRID_OFF
+        }
+
+        fun isSubscriptionLikeProfile(p: CustomModelProfile): Boolean {
+            val nameL = p.displayName.lowercase()
+            val urlL = p.baseUrl.lowercase()
+            return p.authMode == "subscription_oauth" ||
+                p.protocol == ai.sol.next.core.net.SolProviderGateway.PROTO_SUB2API ||
+                urlL.contains("/api/coding") ||
+                urlL.contains("/api/plan") ||
+                urlL.contains("sub2") ||
+                nameL.contains("plan") ||
+                nameL.contains("订阅") ||
+                nameL.contains("sub2") ||
+                nameL.contains("oauth") ||
+                nameL.contains("pro")
+        }
         private const val K_VOICE_AUTO_SPEAK = "voice_auto_speak"
         private const val K_THEME_MODE = "theme_mode"
         private const val K_ZERO_ANIMATION_TURBO = "zero_animation_turbo"
@@ -1184,6 +1303,10 @@ class SolSettingsStore internal constructor(
             Triple("api.x.ai", "/v1", "grok-3-mini"),
             Triple("api.groq.com", "/openai/v1", "llama-3.3-70b-versatile"),
             Triple("api.mistral.ai", "/v1", "mistral-small-latest"),
+            Triple("api.cloudflare.com", "/client/v4/accounts/{account_id}/ai/v1", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+            Triple("api.together.xyz", "/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+            Triple("api.fireworks.ai", "/inference/v1", "accounts/fireworks/models/deepseek-v3"),
+            Triple("api.perplexity.ai", "", "sonar"),
         )
 
         private fun hostOf(url: String): String =

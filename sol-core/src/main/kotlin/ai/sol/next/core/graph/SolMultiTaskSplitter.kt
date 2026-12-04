@@ -1,0 +1,240 @@
+/*
+ * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
+ */
+
+package ai.sol.next.core.graph
+
+import java.util.Locale
+
+/**
+ * Pure-JVM Parallel Multi-Task Splitter & Concurrent-vs-Steer Classifier.
+ *
+ * Enables TRUE simultaneous multi-task execution across up to 4 independent Virtual Screens
+ * directly from the user's natural voice/chat prompt:
+ *  1. Splits single-sentence multi-task requests (e.g. `"同时帮我打开淘宝搜5090、打开京东搜5090、再去支付宝领积分"`,
+ *     `"一边玩问道一边打开支付宝领积分"`, `"分别在淘宝和京东搜耳机"`) into 2–4 clean independent subtasks,
+ *     while strictly preserving sequential cross-app data-flow chains (`"先复制微信地址再导航"`, `"查完发给妈妈"`).
+ *  2. Classifies follow-up prompts while Task #1 is actively running: distinguishes a live steer/stop
+ *     for Task #1 vs a brand-new independent Task #2 that should launch concurrently on Virtual Screen #2!
+ */
+object SolMultiTaskSplitter {
+
+    private val SEQUENTIAL_DATA_DEPENDENCY_RE = Regex(
+        "(然后把|再把|接着把|查完后?发给|查完后?告诉|搜完后?发给|复制.{0,12}(?:发给|粘贴|去|到)|把.{0,12}(?:结果|地址|链接|截图|消息|价格).{0,8}(?:发给|粘贴|填|输入|存进)|拿到.{0,10}再|导出.{0,8}发给|先.{1,16}再把|" +
+            "copy.{0,24}(?:and\\s+)?(?:paste|send)\\s+it|send\\s+the\\s+(?:result|price|link|screenshot)\\s+to|then\\s+(?:send|paste|share)\\s+(?:it|that|them))",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val EXPLICIT_PARALLEL_MARKER_RE = Regex(
+        "(同时|同步|并行|一起|一边.+一边|顺便|顺带|另外|分别|多线程|多屏|多任务|同时执行|同步执行|" +
+            "simultaneously|in\\s+parallel|at\\s+the\\s+same\\s+time|meanwhile|side\\s+by\\s+side|while\\s+\\w+ing|" +
+            "同時に|並行して|ながら|동시에|함께|병렬로|en\\s+parallèle|en\\s+même\\s+temps|gleichzeitig|al\\s+mismo\\s+tiempo)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val BOTH_APPS_SHARED_ACTION_RE = Regex(
+        """(?:同时|分别|并行|一起)?(?:帮我|请|去)?(?:在|用|打开)?([A-Za-z0-9\u4e00-\u9fa5]{2,8})(?:和|与|跟|及|、)([A-Za-z0-9\u4e00-\u9fa5]{2,8})(?:里|上|中)?(?:同时|分别|一起)?(搜|搜索|查|找|比价|看|逛|买|领|刷)(.{1,30})""",
+    )
+
+    private val EN_BOTH_APPS_SHARED_RE = Regex(
+        """(?i)(?:please\s+)?(?:search|check|find|compare|look\s+up|buy)\s+(.{2,36}?)\s+(?:on|in)\s+(?:both\s+)?([A-Za-z0-9]{2,14})\s+and\s+([A-Za-z0-9]{2,14})""",
+    )
+
+    private val YIBIAN_SPLIT_RE = Regex("""一边([^，,。；;\n]{2,48})[，,、\s]*一边([^，,。；;\n]{2,48})""")
+
+    private val CLAUSE_SPLIT_RE = Regex(
+        """(?:[；;。\n]+|[，,、]\s*(?=(?:再|并|并且|以及|同时|同步|顺便|另外|还有|然后)?(?:打开|去|帮我|用|在|查|搜|刷|玩|领|发|看|点|逛|打|启动))|\s+(?:and\s+also|and\s+then|and|while|meanwhile|,)\s+(?=(?:open|launch|search|check|play|run|go\s+to|browse|watch|send|message)\b)|[、,]\s*(?=(?:開いて|検索|起動|열고|열어|검색)))""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val CLAUSE_ACTION_START_RE = Regex(
+        """^(?:同时|同步|并行|顺便|另外|还有|并且|以及|再去|再|然后|接着|帮我|请帮我|请|also|then|meanwhile|please|simultaneously)?\s*(?:打开|启动|去|用|在|搜|搜索|查|刷|玩|打|领|领取|逛|看|听|买|发|给|做|清|点|run|open|launch|search|play|check|browse|watch|find|compare|go\s+to|開いて|起動|検索|열어|열고|검색|ouvrir|öffnen|abrir)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val STEER_OR_CONTROL_RE = Regex(
+        """^(?:停|停止|别动|取消|暂停|继续|恢复|接着|换一个|换个|点第|选第|往下|往上|返回|退出|算了|不对|不是这个|不要买|别买|确认|好的|行|可以|慢点|快点|等一下|stop|cancel|pause|resume|back|wait|hold\s+on|never\s+mind|don't|scroll\s+(?:up|down)|click\s+#?\d+|止めて|キャンセル|一時停止|멈춰|취소|arrête|stopp|detener)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Canonical known app keywords (China + Global) for distinct-app parallelism detection. */
+    private val KNOWN_APP_ALIASES: List<Pair<String, List<String>>> = listOf(
+        "taobao" to listOf("淘宝", "taobao"),
+        "jd" to listOf("京东", "jd"),
+        "pdd" to listOf("拼多多", "pdd", "temu"),
+        "alipay" to listOf("支付宝", "alipay"),
+        "wechat" to listOf("微信", "wechat"),
+        "douyin" to listOf("抖音", "douyin", "tiktok"),
+        "kuaishou" to listOf("快手", "kuaishou"),
+        "xhs" to listOf("小红书", "xiaohongshu", "rednote"),
+        "bilibili" to listOf("b站", "哔哩哔哩", "bilibili"),
+        "meituan" to listOf("美团", "meituan"),
+        "eleme" to listOf("饿了么", "淘宝闪购"),
+        "amap" to listOf("高德", "高德地图"),
+        "baidu_map" to listOf("百度地图"),
+        "didi" to listOf("滴滴", "uber", "grab"),
+        "qq" to listOf("qq"),
+        "weibo" to listOf("微博", "weibo"),
+        "zhihu" to listOf("知乎", "zhihu"),
+        "xianyu" to listOf("闲鱼"),
+        "ctrip" to listOf("携程", "trip.com", "booking"),
+        "12306" to listOf("12306"),
+        "qqmusic" to listOf("qq音乐"),
+        "netease_music" to listOf("网易云", "网易云音乐"),
+        "feishu" to listOf("飞书", "lark"),
+        "dingtalk" to listOf("钉钉", "dingtalk"),
+        "asktao" to listOf("问道"),
+        "hok" to listOf("王者荣耀", "王者", "honor of kings"),
+        "jcc" to listOf("金铲铲", "云顶", "tft"),
+        "hlddz" to listOf("斗地主", "欢乐斗地主"),
+        "genshin" to listOf("原神", "genshin"),
+        "settings" to listOf("设置", "系统设置", "settings"),
+        "browser" to listOf("浏览器", "chrome", "firefox", "safari"),
+        "amazon" to listOf("amazon", "アマゾン", "아마존"),
+        "ebay" to listOf("ebay"),
+        "shopee" to listOf("shopee", "lazada"),
+        "youtube" to listOf("youtube", "ユーチューブ", "유튜브"),
+        "instagram" to listOf("instagram", "ig"),
+        "whatsapp" to listOf("whatsapp"),
+        "telegram" to listOf("telegram"),
+        "spotify" to listOf("spotify"),
+        "gmail" to listOf("gmail", "outlook"),
+        "maps" to listOf("google maps", "maps", "マップ", "지도"),
+        "x_twitter" to listOf("twitter", "x.com"),
+        "reddit" to listOf("reddit"),
+        "notion" to listOf("notion"),
+        "slack" to listOf("slack"),
+        "discord" to listOf("discord"),
+        "line" to listOf("line", "ライン"),
+        "kakao" to listOf("kakaotalk", "카카오톡", "naver", "네이버"),
+        "netflix" to listOf("netflix"),
+    )
+
+    fun extractTargetAppKey(text: String): String? {
+        val lower = text.lowercase(Locale.ROOT)
+        for ((canonical, aliases) in KNOWN_APP_ALIASES) {
+            if (aliases.any { lower.contains(it) }) return canonical
+        }
+        return null
+    }
+
+    /**
+     * Splits a compound multi-task instruction into 2–4 independent parallel subtasks, or returns
+     * an empty list when the prompt is a single task or a sequential data-dependent workflow.
+     */
+    fun splitParallelTasks(rawInput: String, maxTasks: Int = 4): List<String> {
+        val text = rawInput.trim()
+        if (text.length < 6) return emptyList()
+        // Never parallelize sequential cross-app data-flow chains (e.g. "复制微信地址再导航")
+        if (SEQUENTIAL_DATA_DEPENDENCY_RE.containsMatchIn(text)) return emptyList()
+
+        // Pattern 1: "一边 A 一边 B" (classic Chinese true-parallel phrasing!)
+        YIBIAN_SPLIT_RE.find(text)?.let { m ->
+            val a = cleanSubtask(m.groupValues[1])
+            val b = cleanSubtask(m.groupValues[2])
+            if (a.length >= 2 && b.length >= 2) {
+                return listOf(a, b)
+            }
+        }
+
+        // Pattern 2: "分别在/同时在 淘宝和京东 搜5090" (shared action across 2 distinct apps — ONLY when not already multi-clause!)
+        val preClauses = CLAUSE_SPLIT_RE.split(text).map { cleanSubtask(it) }.filter { it.length >= 3 }
+        if (preClauses.size < 2) {
+            BOTH_APPS_SHARED_ACTION_RE.find(text)?.let { m ->
+                val app1 = m.groupValues[1].trim()
+                val app2 = m.groupValues[2].trim()
+                val verb = m.groupValues[3].trim()
+                val obj = m.groupValues[4].trim()
+                val k1 = extractTargetAppKey(app1)
+                val k2 = extractTargetAppKey(app2)
+                if (k1 != null && k2 != null && k1 != k2 && obj.isNotEmpty() && !app2.startsWith("打开")) {
+                    return listOf("打开${app1}${verb}${obj}", "打开${app2}${verb}${obj}")
+                }
+            }
+        }
+
+        // Pattern 2b: English "search X on Amazon and eBay" / "compare X in Taobao and JD"
+        if (preClauses.size < 2) {
+            EN_BOTH_APPS_SHARED_RE.find(text)?.let { m ->
+                val obj = m.groupValues[1].trim()
+                val app1 = m.groupValues[2].trim()
+                val app2 = m.groupValues[3].trim()
+                val k1 = extractTargetAppKey(app1)
+                val k2 = extractTargetAppKey(app2)
+                if (k1 != null && k2 != null && k1 != k2 && obj.isNotEmpty()) {
+                    return listOf("Open $app1 and search $obj", "Open $app2 and search $obj")
+                }
+            }
+        }
+
+        // Pattern 3: Numbered or clause-separated multi-task list (e.g. "1. ... 2. ..." or "同时打开淘宝搜耳机，打开京东搜耳机")
+        val numberedParts = Regex("""(?:^|[\n\s])[1-4][.、)）]\s*""").split(text)
+            .map { cleanSubtask(it) }
+            .filter { it.length >= 3 }
+        if (numberedParts.size in 2..maxTasks &&
+            (EXPLICIT_PARALLEL_MARKER_RE.containsMatchIn(text) || countDistinctApps(numberedParts) >= 2)
+        ) {
+            return numberedParts.take(maxTasks)
+        }
+
+        val rawClauses = CLAUSE_SPLIT_RE.split(text)
+            .map { cleanSubtask(it) }
+            .filter { it.length >= 3 }
+        if (rawClauses.size >= 2) {
+            val actionable = rawClauses.filter { CLAUSE_ACTION_START_RE.containsMatchIn(it) || extractTargetAppKey(it) != null }
+            val distinctApps = countDistinctApps(actionable)
+            val hasExplicitParallel = EXPLICIT_PARALLEL_MARKER_RE.containsMatchIn(text)
+            // Split into parallel tasks if:
+            //  - >= 2 distinct apps across actionable clauses (e.g. "打开淘宝搜5090，打开京东搜5090，再打开支付宝领积分"), OR
+            //  - explicit parallel keyword ("同时/并行/同步") + >= 2 independent actionable clauses!
+            if (actionable.size >= 2 && (distinctApps >= 2 || hasExplicitParallel)) {
+                return actionable.take(maxTasks)
+            }
+        }
+
+        return emptyList()
+    }
+
+    /**
+     * Decides whether a new user prompt submitted WHILE Task #1 is actively running should spawn
+     * concurrently on a parallel Virtual Screen (leaving Task #1 running uninterrupted!) rather
+     * than steering or cancelling Task #1.
+     */
+    fun shouldRunConcurrentlyWithActiveTask(
+        newInput: String,
+        activeIntent: String,
+        activeAppPkg: String = "",
+    ): Boolean {
+        val clean = newInput.trim()
+        if (clean.length < 4) return false
+        if (STEER_OR_CONTROL_RE.containsMatchIn(clean)) return false
+        if (SEQUENTIAL_DATA_DEPENDENCY_RE.containsMatchIn(clean)) return false
+
+        val hasExplicitAddOn = Regex(
+            "(同时|同步|顺便|顺带|另外|再开一个|后台再|并行|也帮我|同时帮我|再去打开|帮我再打开|" +
+                "also\\s+(?:open|check|search|run)|meanwhile|in\\s+parallel|at\\s+the\\s+same\\s+time|on\\s+another\\s+screen|同時に|동시에)",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(clean)
+        val newApp = extractTargetAppKey(clean)
+        val curApp = extractTargetAppKey(activeIntent) ?: extractTargetAppKey(activeAppPkg)
+
+        // If user explicitly requests another app while Task #1 is running in a DIFFERENT app -> run simultaneously!
+        if (newApp != null && curApp != null && newApp != curApp && CLAUSE_ACTION_START_RE.containsMatchIn(clean)) {
+            return true
+        }
+        // If user explicitly uses concurrent add-on phrasing ("顺便/另外/同时/后台再...") with an actionable task -> run simultaneously!
+        if (hasExplicitAddOn && (newApp != null || CLAUSE_ACTION_START_RE.containsMatchIn(clean))) {
+            return true
+        }
+        return false
+    }
+
+    private fun countDistinctApps(clauses: List<String>): Int =
+        clauses.mapNotNull { extractTargetAppKey(it) }.distinct().size
+
+    private fun cleanSubtask(raw: String): String =
+        raw.trim()
+            .replace(Regex("""^(?:同时|同步|并行|顺便|顺带|另外|还有|并且|以及|再去|再|然后|接着|帮我|请帮我|请)[，,、\s]*"""), "")
+            .trim(' ', '，', ',', '。', '；', ';', '、')
+}

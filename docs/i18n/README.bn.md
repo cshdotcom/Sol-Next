@@ -59,7 +59,7 @@ Sol Next পর্দা পড়ে আসল অ্যাপে কাজ ক
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, লাইভ</h3>
-      <p><sub> Warm Sakura হোম ও গোলাপি শিয়াল আইকন<br/>· Flash Mini-App Studio এক বাক্য থেকে স্বতন্ত্র অ্যাপ তৈরি ও চালায়<br/>· একসঙ্গে সর্বোচ্চ ৪টি ১০৮০p ভার্চুয়াল স্ক্রিন<br/>· অনুসন্ধানযোগ্য ৩৬ ভাষার নির্বাচক ও RTL মিররিং<br/>· WeChat / Feishu / Telegram / WhatsApp কানেক্টর<br/>· হোমে UNICEF প্রবেশ ও ¥5.00 কল্যাণ কোটা কেন্দ্র</sub></p>
+      <p><sub> Warm Sakura হোম ও গোলাপি শিয়াল আইকন<br/>· Flash Mini-App Studio এক বাক্য থেকে স্বতন্ত্র অ্যাপ তৈরি ও চালায়<br/>· একসঙ্গে সর্বোচ্চ ৪টি ১০৮০p ভার্চুয়াল স্ক্রিন<br/>· অনুসন্ধানযোগ্য ৩৬ ভাষার নির্বাচক ও RTL মিররিং<br/>· WeChat / Feishu / Telegram / WhatsApp কানেক্টর<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Sol Next পর্দা পড়ে আসল অ্যাপে কাজ ক
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>বাম: হোমে UNICEF শিশু-যত্ন প্রবেশ · মাঝ: ৩৬ ভাষার নির্বাচক ও RTL মিররিং · ডান: ¥5.00 শুরুর কোটা ও বিনামূল্যে কম্পিউট অনুদান।</sub></p>
+<p align="center"><sub>বাম: হোমে UNICEF শিশু-যত্ন প্রবেশ · মাঝ: ৩৬ ভাষার নির্বাচক ও RTL মিররিং</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next পৃথিবীর যেকোনো প্রান্তের �
 - দীর্ঘ পাঠের জন্য যাচাই করা Warm Sakura লাইট ও ডার্ক থিম, পণ্য-চিহ্ন হিসেবে গোলাপি শিয়াল।
 - অ্যাপে ৩৬ ভাষা, অনুসন্ধানযোগ্য পরিবর্তন, স্বয়ংক্রিয় RTL মিররিং ও ৩২টি দেশের ডায়াল কোড।
 - হোমে UNICEF শিশু-যত্ন প্রবেশ, কোনো ট্র্যাকিং ছাড়াই।
-- ঐচ্ছিক ¥5.00 জনকল্যাণমূলক ট্রায়াল ব্যালেন্সের হিসাব আপনার নিজস্ব API কী থেকে আলাদা।
 - অনুদান কেবল বিশ্বের সুবিধাবঞ্চিত ১৬ বছরের কম বয়সী শিশু, শিক্ষক ও শিক্ষার্থীদের জন্য। [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

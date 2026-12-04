@@ -124,6 +124,11 @@ class SolCarMediaBrowserService : MediaBrowserService() {
         if (isSystemApp && (pkg in TRUSTED_SYSTEM_AND_CAR_PACKAGES || pkg.startsWith("com.android.car.") || pkg.startsWith("com.google.android.car"))) {
             return true
         }
+        // Mainstream user-installed domestic car-link & head-unit voice bridges (Baidu CarLife+, CarbitLink/亿连, AutoKit, etc.)
+        // Still protected above by strict UID-to-package ownership verification (zero spoofing).
+        if (pkg in TRUSTED_DOMESTIC_CAR_LINK_PACKAGES || pkg.startsWith("com.baidu.carlife")) {
+            return true
+        }
         if (BuildConfig.DEBUG && pkg in DEBUG_ALLOWED_TEST_PACKAGES) {
             return true
         }
@@ -365,20 +370,8 @@ class SolCarMediaBrowserService : MediaBrowserService() {
                 return
             }
 
-            if (isAssistantVoiceQuery(q)) {
-                app.openMedia.pauseAudioIfPlaying()
-                SolCarReplyCache.update(query = q, reply = "正在思考回复…")
-                app.session.converse(
-                    text = q,
-                    speakReply = true,
-                    voiceMode = true,
-                    onToken = { partial ->
-                        if (partial.isNotBlank()) SolCarReplyCache.update(query = q, reply = partial)
-                    },
-                    onFinished = { reply, _ ->
-                        if (reply.isNotBlank()) SolCarReplyCache.update(query = q, reply = reply)
-                    },
-                )
+            if (isAssistantVoiceQuery(q) || SolCarAutoConnectEngine.isCarAutoConnectVoiceCommand(q)) {
+                SolCarAutoConnectEngine.dispatchCarVoiceCommand(app, q, source = "车机媒体语音")
                 return
             }
 
@@ -478,7 +471,13 @@ class SolCarMediaBrowserService : MediaBrowserService() {
         private val ASSISTANT_KEYWORDS = listOf(
             "sol",
             "阿比比",
+            "索尔",
             "帮我",
+            "打开",
+            "发送",
+            "发消息",
+            "发微信",
+            "打电话",
             "导航",
             "路线",
             "怎么走",
@@ -490,6 +489,19 @@ class SolCarMediaBrowserService : MediaBrowserService() {
             "几点",
             "总结",
             "问一下",
+            "查一下",
+            "搜索",
+            "投屏",
+            "carlife",
+            "hicar",
+            "carwith",
+            "ask ",
+            "open ",
+            "send ",
+            "weather",
+            "navigate",
+            "remind",
+            "call ",
         )
 
         private const val PERM_MEDIA_CONTENT_CONTROL = "android.permission.MEDIA_CONTENT_CONTROL"
@@ -504,15 +516,60 @@ class SolCarMediaBrowserService : MediaBrowserService() {
             "com.android.car",
             "com.android.car.media",
             "com.huawei.hicar",
+            "com.huawei.ohos.car",
             "com.hihonor.hicar",
+            "com.hihonor.carconnect",
+            "com.hihonor.magiccar",
             "com.huawei.hms.car",
+            "com.huawei.vassistant",
+            "com.hihonor.vassistant",
             "com.miui.carlink",
             "com.xiaomi.carwith",
+            "com.xiaomi.carlink",
+            "com.miui.voiceassist",
+            "com.xiaomi.voiceassistant",
             "com.oplus.carlink",
             "com.heytap.carlink",
+            "com.coloros.carlink",
+            "com.heytap.speechassist",
+            "com.oplus.speechassist",
+            "com.coloros.speechassist",
             "com.vivo.car.networking",
+            "com.vivo.carlauncher",
+            "com.vivo.joviincar",
+            "com.vivo.agent",
+            "com.vivo.aiengine",
             "com.flyme.auto.link",
+            "com.flyme.link",
+            "com.meizu.flymelink",
+            "com.meizu.voiceassistant",
+            "com.upuphone.star.launcher",
+            "com.samsung.android.bixby.agent",
             "com.iccoa.carlink",
+        )
+
+        /** Mainstream domestic car-link & head-unit voice apps that may be installed in user space. */
+        private val TRUSTED_DOMESTIC_CAR_LINK_PACKAGES = setOf(
+            "com.baidu.carlife",
+            "com.baidu.carlifevehicle",
+            "com.baidu.carlife.xiaomi",
+            "com.baidu.carlife.vivo",
+            "com.baidu.carlife.oppo",
+            "com.baidu.carlife.samsung",
+            "com.baidu.carlife.honor",
+            "com.baidu.carlife.meizu",
+            "com.baidu.carlife.oneplus",
+            "com.baidu.duer.auto",
+            "com.baidu.BaiduMap",
+            "net.easyconn",
+            "net.easyconn.carman",
+            "com.carbit.link",
+            "cn.manstep.phonemirrorBox",
+            "com.carlinkit.autokit",
+            "com.tencent.wecar",
+            "com.autonavi.amapauto",
+            "com.iflytek.autofly.voiceassist",
+            "com.aispeech.aios",
         )
 
         private val DEBUG_ALLOWED_TEST_PACKAGES = setOf(

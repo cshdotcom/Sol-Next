@@ -59,7 +59,7 @@ Sol Next läser skärmen och använder riktiga appar. Upp till fyra separata vir
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, live</h3>
-      <p><sub>· Warm Sakura Sol Next-hemskärm och rosa rävikon<br/>· Flash Mini-App Studio skapar och kör fristående appar<br/>· Upp till 4 virtuella 1080p-skärmar samtidigt<br/>· Sökbar 36-språkväljare med RTL-spegling<br/>· WeChat / Feishu / Telegram / WhatsApp-anslutningar<br/>· UNICEF-ingång på hemskärmen och ¥5.00 välfärdscentrum</sub></p>
+      <p><sub>· Warm Sakura Sol Next-hemskärm och rosa rävikon<br/>· Flash Mini-App Studio skapar och kör fristående appar<br/>· Upp till 4 virtuella 1080p-skärmar samtidigt<br/>· Sökbar 36-språkväljare med RTL-spegling<br/>· WeChat / Feishu / Telegram / WhatsApp-anslutningar<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Många telefonagenter imponerar i en demo och faller sedan inom en arbetsdag: l�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Vänster: UNICEF-ingång på hemskärmen · Mitten: 36-språkväljare med RTL-spegling · Höger: ¥5.00-startkvot och gratis beräkningsbidrag.</sub></p>
+<p align="center"><sub>Vänster: UNICEF-ingång på hemskärmen · Mitten: 36-språkväljare med RTL-spegling</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next är gjord för vanliga människor överallt, inte för en region eller 
 - Testade ljusa och mörka Warm Sakura-teman för lång läsning, med den rosa räven som produkttecken.
 - 36 språk i appen med sökbar växling, automatisk RTL-spegling och 32 landskoder.
 - UNICEF-barnomsorgsingång på hemskärmen, utan spårning.
-- Den valfria provkrediten på ¥5.00 har ett eget saldo som hålls skilt från din API-nyckel.
 - Bidragen är endast avsedda för ekonomiskt utsatta barn under 16 år samt lärare och elever eller studenter världen över. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

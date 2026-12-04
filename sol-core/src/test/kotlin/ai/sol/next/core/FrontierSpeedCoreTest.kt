@@ -937,4 +937,48 @@ class FrontierSpeedCoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun smartStreamIdleReadTimeoutPrevents65sTo140sSilentSocketFreezes() {
+        // Fast chat model on routine minimal/low step: caps per-read idle stall at 22s (instead of 65s!)
+        assertEquals(
+            22_000L,
+            SolMeshClient.computeSmartStreamIdleReadTimeoutMs(
+                configuredStreamReadTimeoutMs = 35_000L,
+                recommendedTimeoutMs = 65_000L,
+                effectiveLevel = "low",
+                modelName = "deepseek-chat",
+            ),
+        )
+        // Medium step on fast model: 32s (instead of 95s!)
+        assertEquals(
+            32_000L,
+            SolMeshClient.computeSmartStreamIdleReadTimeoutMs(
+                configuredStreamReadTimeoutMs = 35_000L,
+                recommendedTimeoutMs = 95_000L,
+                effectiveLevel = "medium",
+                modelName = "deepseek-chat",
+            ),
+        )
+        // High reasoning on reasoning-heavy model still preserves generous 75s pre-first-token silence window
+        assertEquals(
+            75_000L,
+            SolMeshClient.computeSmartStreamIdleReadTimeoutMs(
+                configuredStreamReadTimeoutMs = 35_000L,
+                recommendedTimeoutMs = 140_000L,
+                effectiveLevel = "high",
+                modelName = "deepseek-reasoner",
+            ),
+        )
+        // Explicit short test override is always respected
+        assertEquals(
+            1_200L,
+            SolMeshClient.computeSmartStreamIdleReadTimeoutMs(
+                configuredStreamReadTimeoutMs = 1_200L,
+                recommendedTimeoutMs = 65_000L,
+                effectiveLevel = "low",
+                modelName = "deepseek-chat",
+            ),
+        )
+    }
 }

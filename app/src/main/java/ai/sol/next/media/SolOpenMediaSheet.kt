@@ -11,16 +11,29 @@ import ai.sol.next.canvas.orbit.rememberOrbitPalette
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolSwitch
 import ai.sol.next.ui.theme.SolType
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RenderEffect
+import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
+import android.os.Build
 import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.MediaController
-import android.widget.VideoView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -147,12 +160,15 @@ fun SolOpenMediaSheet(
 ) {
     val palette = rememberOrbitPalette(isDark)
     val engine = remember(app) { SolOpenMediaEngine.get(app) }
+    val magnetEngine = remember(app) { SolMagnetTorrentEngine.get(app) }
     val state by engine.state.collectAsState()
+    val magnetState by magnetEngine.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     // Tab 2 sub-toggle: 0 = 本机音乐, 1 = 视频与链接
     var librarySection by remember(initialTab) { mutableIntStateOf(if (initialTab == 2) 1 else 0) }
+    var fullscreenVideo by remember { mutableStateOf<OpenMediaItem?>(null) }
 
     // Inline collapsible URL forms
     var showAddAudioUrl by remember { mutableStateOf(false) }
@@ -186,6 +202,15 @@ fun SolOpenMediaSheet(
             engine.selectVideo(item)
             activeTab = 2
             librarySection = 1
+        }
+    }
+
+    val pickLocalTorrent = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch { magnetEngine.importLocalTorrentUri(uri) }
+            activeTab = 3
         }
     }
 
@@ -268,10 +293,10 @@ fun SolOpenMediaSheet(
                 }
             }
 
-            // 2. Clean 3-Tab Segmented Navigation
+            // 2. Clean 4-Tab Segmented Navigation (Play · Mastering · Library/Video · Magnet/Torrent)
             AudiophileSegmentedBar(
                 palette = palette,
-                labels = listOf("正在播放", "64-bit 调音台", "曲库与发现"),
+                labels = listOf("播放", "母带调音", "影音库", "磁力种子"),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
             )
@@ -324,23 +349,37 @@ fun SolOpenMediaSheet(
 
             // 3. Active Tab Body
             when (activeTab) {
-                0 -> NowPlayingStageTab(
-                    palette = palette,
-                    state = state,
-                    onTogglePlayPause = { engine.togglePlayPause() },
-                    onPrev = { engine.prevAudio() },
-                    onNext = { engine.nextAudio() },
-                    onSeek = { engine.seekAudio(it) },
-                    onCycleRepeat = { engine.cycleRepeatMode() },
-                    onSelectSpeed = { engine.setPlaybackSpeed(it) },
-                    onStartSleepTimer = { engine.startSleepTimer(it) },
-                    onCancelSleepTimer = { engine.cancelSleepTimer() },
-                    onScanLocal = triggerLocalMediaScan,
-                    onOpenLibrary = {
-                        librarySection = 0
-                        activeTab = 2
-                    },
-                )
+                0 -> {
+                    val activeVideo = state.currentVideo
+                    if (activeVideo != null) {
+                        EmbeddedVideoPlayerCard(
+                            palette = palette,
+                            engine = engine,
+                            video = activeVideo,
+                            pictureMode = state.videoPictureMode,
+                            onSelectPictureMode = { engine.setVideoPictureMode(it) },
+                            onEnterFullscreen = { fullscreenVideo = activeVideo },
+                            onClose = { engine.selectVideo(null) },
+                        )
+                    }
+                    NowPlayingStageTab(
+                        palette = palette,
+                        state = state,
+                        onTogglePlayPause = { engine.togglePlayPause() },
+                        onPrev = { engine.prevAudio() },
+                        onNext = { engine.nextAudio() },
+                        onSeek = { engine.seekAudio(it) },
+                        onCycleRepeat = { engine.cycleRepeatMode() },
+                        onSelectSpeed = { engine.setPlaybackSpeed(it) },
+                        onStartSleepTimer = { engine.startSleepTimer(it) },
+                        onCancelSleepTimer = { engine.cancelSleepTimer() },
+                        onScanLocal = triggerLocalMediaScan,
+                        onOpenLibrary = {
+                            librarySection = 0
+                            activeTab = 2
+                        },
+                    )
+                }
 
                 1 -> MasteringConsoleTab(
                     palette = palette,
@@ -348,6 +387,10 @@ fun SolOpenMediaSheet(
                     onApplyPreset = { engine.applyEqPreset(it) },
                     onBandGainChange = { idx, db -> engine.setEqBandGain(idx, db) },
                     onResetDsp = { engine.resetDspToReference() },
+                    onAdaptiveToggle = { engine.setAdaptiveAutoTune(it) },
+                    onDolbyToggle = { engine.setDolbySpatialEnabled(it) },
+                    onHifiToggle = { engine.setHifiPureEnabled(it) },
+                    onUltraMasterToggle = { engine.setUltraMasterEnabled(it) },
                     onCrossfeedChange = { engine.setBs2bCrossfeed(it) },
                     onStereoWidthChange = { engine.setStereoWidth(it) },
                     onBalanceChange = { engine.setStereoBalance(it) },
@@ -357,8 +400,9 @@ fun SolOpenMediaSheet(
                     onRefreshDac = { engine.refreshAudioOutputDevice() },
                 )
 
-                else -> LibraryAndDiscoveryTab(
+                2 -> LibraryAndDiscoveryTab(
                     palette = palette,
+                    engine = engine,
                     state = state,
                     section = librarySection,
                     onSelectSection = { librarySection = it },
@@ -425,6 +469,8 @@ fun SolOpenMediaSheet(
                     onSelectVideo = { engine.selectVideo(it) },
                     onCloseVideo = { engine.selectVideo(null) },
                     onRemoveVideo = { engine.removeItem(it.id, MediaKind.VIDEO) },
+                    onSelectPictureMode = { engine.setVideoPictureMode(it) },
+                    onEnterFullscreenVideo = { fullscreenVideo = it },
                     onSearchMusic = { q ->
                         searchQuery = q
                         scope.launch { engine.searchOpenMusic(q) }
@@ -448,10 +494,62 @@ fun SolOpenMediaSheet(
                         }
                     },
                 )
+
+                else -> MagnetTorrentHubTab(
+                    app = app,
+                    palette = palette,
+                    magnetState = magnetState,
+                    onImportMagnet = { raw -> magnetEngine.importMagnetOrHash(raw, boostTrackers = true) },
+                    onPickTorrentFile = { pickLocalTorrent.launch(arrayOf("application/x-bittorrent", "application/octet-stream", "*/*")) },
+                    onSearchMagnets = { q, cat -> scope.launch { magnetEngine.searchOpenMagnets(q, cat) } },
+                    onProbeHealth = { item -> scope.launch { magnetEngine.probeTrackerHealth(item) } },
+                    onBoostTrackers = { item -> magnetEngine.boostTrackersFor(item) },
+                    onSaveItem = { item -> magnetEngine.saveOrUpdateItem(item) },
+                    onRemoveItem = { hash -> magnetEngine.removeItem(hash) },
+                    onOpenExternal = { magnetUri ->
+                        val ok = magnetEngine.openInExternalDownloader(app, magnetUri)
+                        if (!ok) {
+                            copyClipboardText(app, magnetUri)
+                            android.widget.Toast.makeText(app, "未检测到外部磁力下载器，已自动复制磁力链接", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCopyMagnet = { magnetUri ->
+                        copyClipboardText(app, magnetUri)
+                        android.widget.Toast.makeText(app, "✓ 已复制优化后的磁力链接", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    onDirectPlayMedia = { item ->
+                        val mediaUrl = item.playableMediaUrl ?: return@MagnetTorrentHubTab
+                        val kind = if (item.isPlayableVideo) MediaKind.VIDEO else MediaKind.AUDIO
+                        val added = engine.addDirectUrl(mediaUrl, item.title, kind, source = "磁力直链")
+                        if (added != null) {
+                            if (kind == MediaKind.VIDEO) {
+                                engine.selectVideo(added)
+                                activeTab = 2
+                                librarySection = 1
+                            } else {
+                                engine.playAudio(added)
+                                activeTab = 0
+                            }
+                        }
+                    },
+                    onSaveCustomIndexer = { url -> magnetEngine.setCustomIndexerUrl(url) },
+                )
             }
 
             Spacer(Modifier.height(14.dp))
         }
+    }
+
+    val fsVideo = fullscreenVideo
+    if (fsVideo != null) {
+        FullscreenVideoDialog(
+            palette = palette,
+            engine = engine,
+            video = fsVideo,
+            pictureMode = state.videoPictureMode,
+            onSelectPictureMode = { engine.setVideoPictureMode(it) },
+            onDismiss = { fullscreenVideo = null },
+        )
     }
 }
 
@@ -510,9 +608,9 @@ private fun NowPlayingStageTab(
         )
 
         val signalPathCaption = if (current != null) {
-            state.hiResSpec.outputPipelineLabel
+            "${state.activeMasteringSummary} · ${state.hiResSpec.sampleRateShort}"
         } else {
-            "32-bit Float · Rust 64-bit DSP · ${state.usbDacStatus}"
+            "${state.activeMasteringSummary} · ${state.usbDacStatus}"
         }
         Text(
             text = signalPathCaption,
@@ -1093,6 +1191,10 @@ private fun MasteringConsoleTab(
     onApplyPreset: (String) -> Unit,
     onBandGainChange: (Int, Float) -> Unit,
     onResetDsp: () -> Unit,
+    onAdaptiveToggle: (Boolean) -> Unit,
+    onDolbyToggle: (Boolean) -> Unit,
+    onHifiToggle: (Boolean) -> Unit,
+    onUltraMasterToggle: (Boolean) -> Unit,
     onCrossfeedChange: (Float) -> Unit,
     onStereoWidthChange: (Float) -> Unit,
     onBalanceChange: (Float) -> Unit,
@@ -1103,6 +1205,73 @@ private fun MasteringConsoleTab(
 ) {
     val cfg = state.dspConfig
     val telemetry = state.dspTelemetry
+
+    // 0. Adaptive Speaker/Headphone Acoustic & Open-Source Target Status + 4 Core Master Switches
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = palette.surface,
+        border = BorderStroke(0.75.dp, palette.blue.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "智能自适应母带与扬声器声学引擎",
+                    style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
+                    color = palette.ink,
+                )
+                Text(
+                    text = "输出校准：${state.outputAcousticLabel}",
+                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontFamily = FontFamily.Monospace),
+                    color = palette.blue,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "当前调声：${state.activeMasteringSummary}",
+                    style = SolType.Micro.copy(fontSize = 11.5.sp),
+                    color = palette.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            ConsoleHairline(palette)
+            AudiophileSwitchRow(
+                palette = palette,
+                title = "开源参数自适应调声（含所有上传音乐与视频）",
+                subtitle = "按手机扬声器/耳机/DAC 与曲风动态匹配最佳调音",
+                checked = cfg.adaptiveAutoTune,
+                onCheckedChange = onAdaptiveToggle,
+            )
+            ConsoleHairline(palette)
+            AudiophileSwitchRow(
+                palette = palette,
+                title = "杜比全景空间音效",
+                subtitle = "三维环绕声场展宽与沉浸空间定位",
+                checked = cfg.dolbySpatialEnabled,
+                onCheckedChange = onDolbyToggle,
+            )
+            ConsoleHairline(palette)
+            AudiophileSwitchRow(
+                palette = palette,
+                title = "Hi-Fi 高解析调音",
+                subtitle = "高解析参考监听曲线、低失真顺滑高音",
+                checked = cfg.hifiPureEnabled,
+                onCheckedChange = onHifiToggle,
+            )
+            ConsoleHairline(palette)
+            AudiophileSwitchRow(
+                palette = palette,
+                title = "精强母带优化",
+                subtitle = "多段动态压缩、响度平衡、真峰值防破音保护",
+                checked = cfg.ultraMasterEnabled,
+                onCheckedChange = onUltraMasterToggle,
+            )
+        }
+    }
 
     // 1. Clean Preset Pills Row + Quiet Reset
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1835,6 +2004,7 @@ private fun ConsoleHairline(palette: OrbitPalette) {
 @Composable
 private fun LibraryAndDiscoveryTab(
     palette: OrbitPalette,
+    engine: SolOpenMediaEngine,
     state: OpenMediaState,
     section: Int,
     onSelectSection: (Int) -> Unit,
@@ -1867,6 +2037,8 @@ private fun LibraryAndDiscoveryTab(
     onSelectVideo: (OpenMediaItem) -> Unit,
     onCloseVideo: () -> Unit,
     onRemoveVideo: (OpenMediaItem) -> Unit,
+    onSelectPictureMode: (VideoPictureMode) -> Unit,
+    onEnterFullscreenVideo: (OpenMediaItem) -> Unit,
     onSearchMusic: (String) -> Unit,
     onSearchVideo: (String) -> Unit,
     onCrawlUrl: (String) -> Unit,
@@ -1989,7 +2161,11 @@ private fun LibraryAndDiscoveryTab(
         if (activeVideo != null) {
             EmbeddedVideoPlayerCard(
                 palette = palette,
+                engine = engine,
                 video = activeVideo,
+                pictureMode = state.videoPictureMode,
+                onSelectPictureMode = onSelectPictureMode,
+                onEnterFullscreen = { onEnterFullscreenVideo(activeVideo) },
                 onClose = onCloseVideo,
             )
         }
@@ -2346,288 +2522,7 @@ private fun CleanMediaRow(
     }
 }
 
-// ==================== Embedded Native Video Player ====================
-
-@Composable
-private fun EmbeddedVideoPlayerCard(
-    palette: OrbitPalette,
-    video: OpenMediaItem,
-    onClose: () -> Unit,
-) {
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var loadedUri by remember { mutableStateOf<String?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var posMs by remember { mutableLongStateOf(0L) }
-    var durMs by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(video.uri, isPlaying) {
-        while (isPlaying) {
-            val vv = videoViewRef
-            if (vv != null) {
-                runCatching {
-                    posMs = vv.currentPosition.toLong().coerceAtLeast(0L)
-                    val d = vv.duration.toLong()
-                    if (d > 0L) durMs = d
-                }
-            }
-            delay(500L)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-            videoViewRef = null
-            mediaPlayerRef = null
-            loadedUri = null
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = palette.surface,
-        border = BorderStroke(0.75.dp, palette.blue.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center,
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        val container = FrameLayout(ctx).apply {
-                            setBackgroundColor(AndroidColor.BLACK)
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                            )
-                        }
-                        val vv = VideoView(ctx).apply {
-                            layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                Gravity.CENTER,
-                            )
-                            setZOrderMediaOverlay(true)
-                            val controller = MediaController(ctx)
-                            controller.setAnchorView(container)
-                            setMediaController(controller)
-
-                            setOnPreparedListener { mp ->
-                                mediaPlayerRef = mp
-                                isBuffering = false
-                                errorMsg = null
-                                durMs = runCatching { mp.duration.toLong() }.getOrDefault(0L).coerceAtLeast(0L)
-                                val vol = if (isMuted) 0f else 1f
-                                runCatching { mp.setVolume(vol, vol) }
-                                start()
-                                isPlaying = true
-                            }
-                            setOnCompletionListener {
-                                isPlaying = false
-                            }
-                            setOnErrorListener { _, what, extra ->
-                                isBuffering = false
-                                isPlaying = false
-                                val curUri = loadedUri ?: video.uri
-                                errorMsg = if (curUri.startsWith("http://", ignoreCase = true)) {
-                                    "无法播放明文 HTTP 视频（系统安全策略要求 HTTPS，code=$what/$extra）"
-                                } else {
-                                    "视频解码或加载失败（code=$what/$extra），可尝试切换其他片源"
-                                }
-                                true
-                            }
-                        }
-                        container.addView(vv)
-                        videoViewRef = vv
-                        container
-                    },
-                    update = { container ->
-                        val vv = container.getChildAt(0) as? VideoView ?: return@AndroidView
-                        videoViewRef = vv
-                        if (loadedUri != video.uri) {
-                            loadedUri = video.uri
-                            mediaPlayerRef = null
-                            isBuffering = true
-                            isPlaying = false
-                            errorMsg = null
-                            posMs = 0L
-                            durMs = 0L
-                            runCatching {
-                                vv.stopPlayback()
-                                val parsed = Uri.parse(video.uri)
-                                if (video.isLocal || video.uri.startsWith("content://", ignoreCase = true)) {
-                                    vv.setVideoURI(parsed)
-                                } else {
-                                    vv.setVideoURI(parsed, mapOf("User-Agent" to SolOpenMediaEngine.MEDIA_USER_AGENT))
-                                }
-                                vv.requestFocus()
-                            }.onFailure { err ->
-                                isBuffering = false
-                                errorMsg = "无法打开视频地址：${err.message?.take(48) ?: "格式不受支持"}"
-                            }
-                        }
-                    },
-                )
-
-                if (isBuffering && errorMsg == null) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(28.dp),
-                        strokeWidth = 2.5.dp,
-                        color = Color.White,
-                    )
-                }
-
-                if (!errorMsg.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color.Black.copy(alpha = 0.78f),
-                        modifier = Modifier.padding(14.dp),
-                    ) {
-                        Text(
-                            text = errorMsg!!,
-                            style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                            color = Color(0xFFFFB4AB),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = video.title,
-                            style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
-                            color = palette.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${video.artistOrSource} · ${formatDurationMs(posMs)} / ${if (durMs > 0L) formatDurationMs(durMs) else "流媒体"}",
-                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontFamily = FontFamily.Monospace),
-                            color = palette.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            runCatching { videoViewRef?.stopPlayback() }
-                            isPlaying = false
-                            onClose()
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text("关闭", fontSize = 12.sp, color = palette.red)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val vv = videoViewRef ?: return@OutlinedButton
-                            runCatching {
-                                val target = (vv.currentPosition - 10_000).coerceAtLeast(0)
-                                vv.seekTo(target)
-                                posMs = target.toLong()
-                            }
-                        },
-                        shape = SolShapes.Pill,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) { Text("-10s", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-
-                    Button(
-                        onClick = {
-                            val vv = videoViewRef ?: return@Button
-                            runCatching {
-                                if (vv.isPlaying) {
-                                    vv.pause()
-                                    isPlaying = false
-                                } else {
-                                    vv.start()
-                                    isPlaying = true
-                                }
-                            }
-                        },
-                        shape = SolShapes.Pill,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.blue,
-                            contentColor = palette.onBlue,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = if (isPlaying) "暂停" else "播放",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val vv = videoViewRef ?: return@OutlinedButton
-                            runCatching {
-                                val maxDur = vv.duration
-                                val rawTarget = vv.currentPosition + 10_000
-                                val target = if (maxDur > 0) rawTarget.coerceAtMost(maxDur) else rawTarget
-                                vv.seekTo(target)
-                                posMs = target.toLong()
-                            }
-                        },
-                        shape = SolShapes.Pill,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) { Text("+10s", fontSize = 12.sp, maxLines = 1, softWrap = false) }
-
-                    OutlinedButton(
-                        onClick = {
-                            val nextMute = !isMuted
-                            isMuted = nextMute
-                            val vol = if (nextMute) 0f else 1f
-                            runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-                        },
-                        shape = SolShapes.Pill,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = if (isMuted) "已静音" else "有声",
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
+// EmbeddedVideoPlayerCard, FullscreenVideoDialog & MagnetTorrentHubTab live in SolAdaptiveVideoAndMagnetUi.kt
 
 // ==================== Shared Refined Audiophile UI Primitives ====================
 

@@ -69,7 +69,7 @@ App 與登入狀態留在本機，免雲手機月租，模型也可自行選擇�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0 實機畫面</h3>
-      <p><sub>暖櫻首頁與粉色靈狐圖示<br/>· 閃應用工坊一句話生成並執行獨立小應用<br/>· 最多 4 個 1080p 並行虛擬螢幕<br/>· 36 種語言搜尋切換與 RTL 鏡像<br/>· 微信 / 飛書 / Telegram / WhatsApp 四通道連接<br/>· 首頁 UNICEF 入口與 ¥5.00 公益額度中心</sub></p>
+      <p><sub>暖櫻首頁與粉色靈狐圖示<br/>· 閃應用工坊一句話生成並執行獨立小應用<br/>· 最多 4 個 1080p 並行虛擬螢幕<br/>· 36 種語言搜尋切換與 RTL 鏡像<br/>· 微信 / 飛書 / Telegram / WhatsApp 四通道連接<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -106,7 +106,7 @@ App 與登入狀態留在本機，免雲手機月租，模型也可自行選擇�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>左：首頁 UNICEF 兒童關懷入口 · 中：36 種語言搜尋與 RTL 鏡像 · 右：¥5.00 公益體驗額度與免費算力申請。</sub></p>
+<p align="center"><sub>左：首頁 UNICEF 兒童關懷入口 · 中：36 種語言搜尋與 RTL 鏡像</sub></p>
 
 <br/>
 
@@ -137,7 +137,6 @@ Sol Next 面向世界各地的普通人，而不是某一個地區、某一種�
 - 暖櫻淺色與深色主題，通過長時間閱讀驗證，並以粉色靈狐作為產品標誌。
 - 應用程式內建 36 種語言、可搜尋切換、自動 RTL 鏡像與 32 個國家區號。
 - 首頁內建聯合國兒童基金會（UNICEF）兒童關懷入口，不附帶任何追蹤。
-- 可選擇 ¥5.00 公益體驗額度，餘額與個人 API 金鑰分開計算。
 - 專屬算力補助僅面向全球經濟弱勢的未滿 16 歲兒童，以及全球教師和學生。 [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

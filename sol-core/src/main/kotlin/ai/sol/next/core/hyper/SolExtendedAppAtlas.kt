@@ -401,8 +401,12 @@ object SolExtendedAppAtlas {
             "首页点「图片美化/导入」选照片调滤镜/裁切/人像/文字后保存导出；关闭 VIP 付费弹窗。"),
         app("camscanner_baimiao", "扫描全能王 / 白描", ExtCat.GOV_UTIL, listOf("com.intsig.camscanner", "com.uzero.baimiao"), listOf("扫描全能王", "白描", "文档扫描"),
             "选拍照扫描或相册导入，自动切边增强转 PDF/OCR 文字提取；关闭试用付费弹窗。"),
-        app("weather_todo_tools", "墨迹天气 / 彩云天气 / 滴答清单 / 番茄ToDo / Forest", ExtCat.GOV_UTIL, listOf("com.moji.mjweather", "com.nowcasting.activity", "com.ticktick.task", "com.plan.kot32.tomatotime", "cc.forestapp"), listOf("墨迹天气", "彩云天气", "滴答清单", "ticktick", "番茄todo", "forest"),
-            "天气类直看分钟级降水/24h温度/空气质量；待办类顶栏搜任务、新建待办或开启专注计时。"),
+        app("weather_todo_tools", "墨迹天气 / 彩云天气 / 滴答清单 / 番茄ToDo / Forest / ToDesk", ExtCat.GOV_UTIL, listOf("com.moji.mjweather", "com.icoolme.android.weather", "com.nowcasting.activity", "com.ticktick.task", "com.plan.kot32.tomatotime", "cc.forestapp", "youqu.android.todesk"), listOf("墨迹天气", "彩云天气", "滴答清单", "ticktick", "番茄todo", "forest", "todesk", "远程桌面"),
+            "天气类直看分钟级降水/24h温度/空气质量并跳过广告；待办类顶栏搜任务、新建待办或开启专注计时；ToDesk 查设备列表并按需发起远控（输入远控密码/隐私确认交由用户）。"),
+        app("smart_home_iot", "米家 / 华为智慧生活 / 小度 / 天猫精灵", ExtCat.GOV_UTIL, listOf("com.xiaomi.smarthome", "com.huawei.smarthome", "com.baidu.duer.superapp", "com.alibaba.ailabs.tg"), listOf("米家", "小米米家", "智能家居", "智慧生活", "小度", "天猫精灵"),
+            "首页按房间/设备卡片直看温湿度、开关与电量，支持开关灯/空调/扫地机/场景模式；门锁开锁或安防撤防前必须由用户确认。"),
+        app("coin_rebate_apps", "淘特 / 返利 / 红果免费短剧 / 番茄小说 / 翼支付", ExtCat.ECOMMERCE, listOf("com.taobao.litetao", "com.fanli.android.fans", "com.phoenix.read", "com.dragon.read", "com.chinatelecom.bestpayclient"), listOf("淘特", "返利", "返利网", "红果短剧", "红果免费短剧", "番茄小说", "翼支付"),
+            "撸金币/领福利/签到/看短剧/领券任务：进底栏「福利/赚钱/我的」按序完成签到、开宝箱、浏览与看广告倒计时任务（遇倒计时耐心等待完成后点×关闭，广告跳出外部 App 立即返回）；返利/淘特比价先关红包弹窗；翼支付查账单余额可直接读，付款转账前严格确认。"),
         app("password_managers", "1Password / Bitwarden / Authenticator", ExtCat.GOV_UTIL, listOf("com.onepassword.android", "com.x8bit.bitwarden", "com.google.android.apps.authenticator2"), listOf("1password", "bitwarden", "身份验证器", "authenticator"),
             "【极高敏密码库】严禁读取、截屏回传或外发任何密码/2FA 密钥，立即暂停交由用户亲自查看与填充！"),
 
@@ -425,8 +429,8 @@ object SolExtendedAppAtlas {
             "顶栏搜小区/地铁站，切「二手房/租房/新房」按总价/租金/户型/朝向筛选并对比挂牌价；留手机号预约看房前必须确认。"),
         app("auto_media_cn", "懂车帝 / 汽车之家 / 易车 / 瓜子二手车", ExtCat.CAREER_AUTO, listOf("com.ss.android.auto", "com.cubic.autohome", "com.yiche.autoeasy", "com.ganji.android.haoche_c"), listOf("懂车帝", "汽车之家", "易车", "瓜子二手车"),
             "顶栏搜车型查配置参数、真实车主口碑、实测续航与落地成交价对比；切勿自动填手机号留资或预约试驾（需用户确认）。"),
-        app("ev_apps_cn_ext", "小鹏汽车 / 鸿蒙智行(AITO问界) / 极氪 / 吉利银河 / 领克 / 深蓝 / 零跑 / 智己 / 阿维塔 / 乐道 / 腾势 / 方程豹", ExtCat.CAREER_AUTO, listOf("com.xiaopeng.mycarinfo", "com.huawei.hms.car", "com.zeekrlife.mobile", "com.geely.galaxy", "com.lynkco.app", "com.deepal.app", "com.leapmotor.app", "com.im.app", "com.avatr.app", "com.onvo.app", "com.denza.app"), listOf("小鹏", "小鹏汽车", "问界", "鸿蒙智行", "极氪", "zeekr", "吉利银河", "领克", "深蓝汽车", "零跑", "智己", "阿维塔", "乐道", "腾势", "方程豹"),
-            "「爱车」页直看电量/续航/胎压/定位与充电进度；远程开空调可按指令操作，解锁车门/开后备箱/远程控车/订车前必须经用户确认！"),
+        app("ev_apps_cn_ext", "小米汽车 / 小鹏汽车 / 鸿蒙智行(AITO问界) / 极氪 / 吉利银河 / 领克 / 深蓝 / 零跑 / 智己 / 阿维塔 / 乐道 / 腾势 / 方程豹", ExtCat.CAREER_AUTO, listOf("com.mi.car.mobile", "com.xiaopeng.mycarinfo", "com.huawei.hms.car", "com.zeekrlife.mobile", "com.geely.galaxy", "com.lynkco.app", "com.deepal.app", "com.leapmotor.app", "com.im.app", "com.avatr.app", "com.onvo.app", "com.denza.app"), listOf("小米汽车", "su7", "yu7", "小鹏", "小鹏汽车", "问界", "鸿蒙智行", "极氪", "zeekr", "吉利银河", "领克", "深蓝汽车", "零跑", "智己", "阿维塔", "乐道", "腾势", "方程豹"),
+            "「爱车/车控」页直看电量/续航/胎压/定位与充电进度；远程开空调可按指令操作，解锁车门/开后备箱/远程控车/订车前必须经用户确认！"),
         app("bba_car_apps", "My BMW / Mercedes me / 一汽奥迪 / 大众超级App", ExtCat.CAREER_AUTO, listOf("de.bmw.connected.mobile20.cn", "com.daimler.ris.mercedesme.cn.android", "com.fawvw.audi"), listOf("my bmw", "宝马app", "奔驰app", "mercedes me", "奥迪app"),
             "查车辆续航、保养与位置；远程解锁与启动前必须由用户确认。"),
 
@@ -445,17 +449,19 @@ object SolExtendedAppAtlas {
             "横屏动作/射击游戏：优先结合 OCR 按钮坐标 + 游戏热区坐标点击进入对局/领日常，对局中用 realtime_play(genre=\"moba_arpg\" 或 \"fps\") 或多指触控操控；严禁触碰商城充值/抽卡付费！"),
         app("games_casual_board", "开心消消乐 / 地铁跑酷 / 植物大战僵尸2 / 我的世界 / 迷你世界 / 第五人格 / 光遇 / 元梦之星", ExtCat.SYSTEM_GAME, listOf("com.happyelements.AndroidAnimal", "com.kiloo.subwaysurf", "com.ea.game.pvz2_row", "com.mojang.minecraftpe", "com.miniworld.game", "com.netease.dwrg", "com.netease.sky", "com.tencent.letsgo"), listOf("开心消消乐", "消消乐", "地铁跑酷", "植物大战僵尸", "我的世界", "minecraft", "迷你世界", "第五人格", "光遇", "元梦之星"),
             "休闲/益智/跑酷：结合画面空间热区与 OCR 按钮，消消乐用 ui_gesture(drag) 交换相邻色块，跑酷用 realtime_play(genre=\"arcade_runner\")；严禁触碰内购充值。"),
-        app("games_rpg_slg_card", "明日方舟 / 阴阳师 / 梦幻西游 / 三国志战略版 / 率土之滨 / 逆水寒手游 / 恋与深空 / 闪耀暖暖", ExtCat.SYSTEM_GAME, listOf("com.hypergryph.arknights", "com.netease.onmyoji", "com.netease.my", "com.aligames.sgzzlb", "com.netease.stzb", "com.netease.nshm", "com.papegames.lysk.cn", "com.papegames.nn4.cn"), listOf("明日方舟", "阴阳师", "梦幻西游", "三国志战略版", "率土之滨", "逆水寒", "恋与深空", "闪耀暖暖"),
-            "回合/策略/养成：结合 OCR 坐标清日常、领邮件、收菜与自动战斗；严禁触碰充值、抽卡消耗珍稀货币或分解高星装备！"),
+        app("games_rpg_slg_card", "问道手游 / 明日方舟 / 阴阳师 / 梦幻西游 / 三国志战略版 / 率土之滨 / 逆水寒手游 / 恋与深空 / 闪耀暖暖", ExtCat.SYSTEM_GAME, listOf("com.gbits.atm", "com.gbits.atm.samsung", "com.hypergryph.arknights", "com.netease.onmyoji", "com.netease.my", "com.aligames.sgzzlb", "com.netease.stzb", "com.netease.nshm", "com.papegames.lysk.cn", "com.papegames.nn4.cn"), listOf("问道", "问道手游", "明日方舟", "阴阳师", "梦幻西游", "三国志战略版", "率土之滨", "逆水寒", "恋与深空", "闪耀暖暖"),
+            "回合/策略/养成：结合 OCR 坐标与游戏热区清日常、自动寻路、领邮件、收菜与自动战斗；严禁触碰首充/商城充值、抽卡消耗珍稀货币或分解高星装备！"),
         app("games_card_mahjong", "腾讯欢乐麻将 / JJ斗地主 / 微乐麻将 / 弈客围棋 / 部落冲突 / 皇室战争 / 荒野乱斗 / Roblox", ExtCat.SYSTEM_GAME, listOf("com.tencent.tmgp.mahjong", "cn.jj", "com.weile.mahjong", "com.yikeweiqi.yike", "com.supercell.clashofclans", "com.supercell.clashroyale", "com.supercell.brawlstars", "com.roblox.client"), listOf("欢乐麻将", "jj斗地主", "微乐麻将", "弈客围棋", "部落冲突", "皇室战争", "荒野乱斗", "roblox"),
             "棋牌/卡牌：结合 OCR 牌面坐标与 ui_tap_sequence 快速选牌出牌/碰杠胡；策略游戏读顶栏资源并收菜/布阵；严禁购买钻石筹码！"),
+        app("ai_assistants_ext", "Grok / Gemini / ChatGPT / DeepSeek / Kimi / 豆包", ExtCat.WORK, listOf("ai.x.grok", "com.google.android.apps.bard", "com.openai.chatgpt", "com.deepseek.chat", "com.moonshot.kimichat", "com.larus.nova"), listOf("grok", "gemini", "chatgpt", "deepseek", "kimi", "豆包"),
+            "首页底部输入框直接输入问题发送，等待流式输出完成后读取完整回答；支持新建对话与切换历史会话。"),
 
         // =========================================================================
         // 14. 系统内置核心应用 (10 Apps)
         // =========================================================================
         app("android_settings_ext", "系统设置", ExtCat.SYSTEM_GAME, listOf("com.android.settings", "com.miui.securitycenter", "com.coloros.safecenter"), listOf("系统设置", "手机设置", "设置", "settings"),
             "优先用顶部搜索框直搜目标开关（如「无障碍/通知/应用管理/热点/护眼/字体」），省去逐层翻找；修改锁屏密码/恢复出厂/格式化前严禁自动执行。"),
-        app("android_gallery_camera", "系统相册 / 相机 / 文件管理 / 备忘录 / 日历 / 时钟 / 录音机", ExtCat.SYSTEM_GAME, listOf("com.miui.gallery", "com.google.android.apps.photos", "com.sec.android.gallery3d", "com.coloros.gallery3d", "com.huawei.photos", "com.android.deskclock", "com.android.calendar", "com.android.fileexplorer"), listOf("相册", "图库", "google photos", "相机", "时钟", "日历", "备忘录", "文件管理", "录音机"),
+        app("android_gallery_camera", "系统相册 / 相机 / 文件管理 / 三星笔记 / 备忘录 / 日历 / 时钟 / 计算器 / 录音机", ExtCat.SYSTEM_GAME, listOf("com.miui.gallery", "com.google.android.apps.photos", "com.sec.android.gallery3d", "com.coloros.gallery3d", "com.huawei.photos", "com.android.deskclock", "com.sec.android.app.clockpackage", "com.android.calendar", "com.samsung.android.calendar", "com.samsung.android.app.notes", "com.sec.android.app.popupcalculator", "com.android.fileexplorer"), listOf("相册", "图库", "google photos", "相机", "时钟", "三星时钟", "日历", "三星日历", "备忘录", "三星笔记", "计算器", "三星计算器", "文件管理", "录音机"),
             "查闹钟/日程优先 sys_action 直达；相册与文件管理善用顶部搜索/分类相册；批量删除照片或清空回收站前必须确认。"),
     )
 
@@ -564,6 +570,25 @@ object SolExtendedAppAtlas {
         "com.ss.android.auto" to "懂车帝",
         "com.xiaopeng.mycarinfo" to "小鹏汽车",
         "com.zeekrlife.mobile" to "极氪",
+        "com.mi.car.mobile" to "小米汽车",
+        "com.daimler.ris.mercedesme.cn.android" to "Mercedes me",
+        "com.xiaomi.smarthome" to "米家",
+        "com.taobao.litetao" to "淘特",
+        "com.fanli.android.fans" to "返利",
+        "com.chinatelecom.bestpayclient" to "翼支付",
+        "com.hunantv.imgo.samsung" to "芒果TV",
+        "com.baidu.netdisk.samsung" to "百度网盘",
+        "com.icoolme.android.weather" to "墨迹天气",
+        "youqu.android.todesk" to "ToDesk",
+        "ai.x.grok" to "Grok",
+        "com.google.android.apps.bard" to "Gemini",
+        "com.gbits.atm" to "问道手游",
+        "com.gbits.atm.samsung" to "问道手游",
+        "com.samsung.android.app.notes" to "三星笔记",
+        "com.samsung.android.calendar" to "三星日历",
+        "com.sec.android.app.clockpackage" to "三星时钟",
+        "com.sec.android.app.popupcalculator" to "三星计算器",
+        "com.sec.android.app.shealth" to "三星健康",
         "com.miHoYo.Nap".lowercase() to "绝区零",
         "com.kurogame.mingchao" to "鸣潮",
         "com.tencent.mf.uam" to "暗区突围",
@@ -623,6 +648,24 @@ object SolExtendedAppAtlas {
                 "smzdm://search?keyword=$enc"
             key.contains("ctrip") || key.contains("携程") ->
                 "ctrip://wireless/h5?type=5&url=https%3A%2F%2Fm.ctrip.com%2Fwebapp%2Fyou%2Fsearch%2F%3Fkeyword%3D$enc"
+            key.contains("gifmaker") || key.contains("快手") ->
+                "kwai://search?keyword=$enc"
+            key.contains("pinduoduo") || key.contains("拼多多") ->
+                "pinduoduo://com.xunmeng.pinduoduo/search_result.html?search_key=$enc"
+            key.contains("qiyi") || key.contains("爱奇艺") ->
+                "iqiyi://mobile/search?key=$enc"
+            key.contains("qqlive") || key.contains("腾讯视频") ->
+                "tenvideo2://?action=7&search_key=$enc"
+            key.contains("imgo") || key.contains("芒果") ->
+                "imgotv://search?keyword=$enc"
+            key.contains("ximalaya") || key.contains("喜马拉雅") ->
+                "iting://open?msg_type=13&keyword=$enc"
+            key.contains("quark") || key.contains("夸克") ->
+                "quark://search?q=$enc"
+            key.contains("searchbox") || key.contains("百度") ->
+                "baiduboxapp://v1/easybrowse/open?url=https%3A%2F%2Fwww.baidu.com%2Fs%3Fwd%3D$enc"
+            key.contains("github") ->
+                "https://github.com/search?q=$enc"
             else -> null
         }
     }

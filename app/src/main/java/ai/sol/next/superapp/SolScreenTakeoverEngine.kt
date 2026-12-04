@@ -477,11 +477,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 ),
                 reasoningEffort = "minimal",
             )
-            val text = comp.text
-            val s = text.indexOf('{')
-            val e = text.lastIndexOf('}')
-            if (s < 0 || e <= s) return@runCatching null
-            val obj = json.parseToJsonElement(text.substring(s, e + 1)).jsonObject
+            val cleaned = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(comp.text)
+            val slice = ai.sol.next.core.net.SolUniversalModelAdapter.extractFirstJsonObject(cleaned)
+                ?: return@runCatching null
+            val obj = json.parseToJsonElement(slice).jsonObject
             val arr = obj["box"]?.jsonArray ?: return@runCatching null
             if (arr.size < 4) return@runCatching null
             val x1 = arr[0].jsonPrimitive.intOrNull ?: return@runCatching null
@@ -513,14 +512,14 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             sys = "",
             user = prompt,
             imageJpegB64 = jpegB64,
-            maxTokens = 120,
+            maxTokens = 512,
             temperature = 0.1,
         ) ?: return null
         return runCatching {
-            val s = text.indexOf('{')
-            val e = text.lastIndexOf('}')
-            if (s < 0 || e <= s) return@runCatching null
-            val obj = json.parseToJsonElement(text.substring(s, e + 1)).jsonObject
+            val cleaned = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(text)
+            val slice = ai.sol.next.core.net.SolUniversalModelAdapter.extractFirstJsonObject(cleaned)
+                ?: return@runCatching null
+            val obj = json.parseToJsonElement(slice).jsonObject
             val arr = obj["box"]?.jsonArray ?: return@runCatching null
             if (arr.size < 4) return@runCatching null
             val x1 = arr[0].jsonPrimitive.intOrNull ?: return@runCatching null
@@ -740,7 +739,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                         snapExtract.bullets.forEach { append("- $it\n") }
                     }
                 } else {
-                    "已连接当前屏幕（`${pkg.ifBlank { "Android" }}`）。单步指令（如「点一下 xxx」「输入 xxx」「往下滑」「返回」）可零密钥直接执行；多步自主接管与游戏代玩请先在「设置 → ¥5.00 公益体验额度」免费领取或配置任意模型。"
+                    "已连接当前屏幕（`${pkg.ifBlank { "Android" }}`）。单步指令（如「点一下 xxx」「输入 xxx」「往下滑」「返回」）可零密钥直接执行；多步自主接管与游戏代玩请先在「设置 → 模型与多路路由中心」配置任意模型。"
                 }
                 controller.finish(if (hasOfflineExtract) "done" else "need_user", LocalizedText.literal(msg))
                 return@withContext true
@@ -2052,25 +2051,8 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         return null
     }
 
-    private fun isLikelyTextOnlyModel(model: String): Boolean {
-        val m = model.trim().lowercase()
-        if (m.isEmpty()) return false
-        if (m.contains("vl") || m.contains("vision") || m.contains("omni") ||
-            m.contains("4o") || m.contains("4.1") || m.contains("gpt-5") ||
-            m.contains("gemini") || m.contains("claude") || m.contains("4v") ||
-            m.contains("4.5v") || m.contains("4.6v") || m.contains("llava") ||
-            m.contains("minicpm-v") || m.contains("doubao-seed")
-        ) {
-            return false
-        }
-        return m.contains("deepseek-chat") || m.contains("deepseek-reasoner") ||
-            m.contains("deepseek-v3") || m.contains("deepseek-r1") ||
-            m.startsWith("qwen-max") || m.startsWith("qwen-plus") || m.startsWith("qwen-turbo") ||
-            m.startsWith("qwen-long") || m.startsWith("qwen2.5-") || m.startsWith("qwen3-") ||
-            m.startsWith("glm-4-plus") || m.startsWith("glm-4-air") || m.startsWith("glm-4-flash") ||
-            m.startsWith("moonshot-v1") || m.startsWith("kimi-k2") ||
-            m.contains("llama") || m.contains("mistral") || m.startsWith("yi-")
-    }
+    private fun isLikelyTextOnlyModel(model: String, baseUrl: String = ""): Boolean =
+        ai.sol.next.core.v2.SolAnyModelMasterEngine.isKnownTextOnlyModel(model, baseUrl)
 
     private fun extractInstructionRedlines(goal: String, liveSteers: List<String>): String {
         val combined = buildList {
@@ -2242,6 +2224,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     imageBase64 = distillSourceB64,
                     mime = "image/jpeg",
                     userQuestion = "$goal | pkg=$pkg",
+                    allowCloudSidecar = false,
                 )
             }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault("")
             return if (dossier.isNotBlank()) {
@@ -2258,7 +2241,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
 
         // Fallback via Private Edition / Built-in `app.mesh` when no BYOK profile is set!
         if (llm == null && useMeshFallback) {
-            val meshVisionOk = app.mesh.isVisionSupported()
+            val meshVisionOk = app.mesh.isNativeVisionSupported(ai.sol.next.core.net.SolMeshClient.DEFAULT_MODEL)
             val effectiveUser = if (!meshVisionOk) buildTextEnrichedUser() else visionUser
             val effectiveImg = if (meshVisionOk) gridJpegB64 else null
             return runCatching {
@@ -2280,7 +2263,8 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         }
         val activeLlm = llm ?: return null
 
-        val modelSupportsVision = !isLikelyTextOnlyModel(activeLlm.model) && app.mesh.isVisionSupported(activeLlm.model)
+        val modelSupportsVision = !isLikelyTextOnlyModel(activeLlm.model, activeLlm.baseUrl) &&
+            app.mesh.isNativeVisionSupported(activeLlm.model, activeLlm.baseUrl)
         val tryWithImage = gridJpegB64 != null && modelSupportsVision
         if (tryWithImage) {
             val visionPlan = postChatForPlan(activeLlm, sys, visionUser, gridJpegB64)
@@ -2303,7 +2287,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             sys = sys,
             user = user,
             imageJpegB64 = imageJpegB64,
-            maxTokens = 640,
+            maxTokens = 1024,
             temperature = 0.12,
         ) ?: return null
         return parseTakeoverPlanJson(content)
@@ -2347,6 +2331,23 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
     ): String? {
         val protoLow = llm.protocol.trim().lowercase()
         val urlLow = llm.baseUrl.trim().lowercase()
+        val mLower = llm.model.trim().lowercase()
+        val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+            baseUrl = llm.baseUrl,
+            model = llm.model,
+            userThinkingIntensity = "minimal",
+            protocol = llm.protocol,
+        )
+        val isOpenAiReasoning = wireThinking.useMaxCompletionTokens ||
+            mLower.startsWith("o1") || mLower.startsWith("o3") || mLower.startsWith("o4") ||
+            mLower.contains("/o1") || mLower.contains("/o3") || mLower.contains("/o4") ||
+            mLower.contains("gpt-5")
+        val isReasoningModel = isOpenAiReasoning ||
+            wireThinking.family == ai.sol.next.core.v2.SolAnyModelMasterEngine.ModelFamily.OPENAI_RESPONSES ||
+            mLower.contains("reasoner") || mLower.contains("deepseek-r1") ||
+            mLower.contains("qwq") || mLower.contains("thinking") || mLower.contains("z1")
+        val effectiveMaxTokens = if (isReasoningModel) maxTokens.coerceAtLeast(2048) else maxTokens.coerceAtLeast(512)
+
         val isGeminiNative = (protoLow == "gemini" ||
             (urlLow.contains("generativelanguage.googleapis.com") && !urlLow.contains("/openai")))
         if (isGeminiNative) {
@@ -2378,7 +2379,15 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", temperature)
-                    put("maxOutputTokens", maxTokens)
+                    put("maxOutputTokens", effectiveMaxTokens)
+                    val isGeminiThinkingCapable = !mLower.contains("gemini-1.") &&
+                        !mLower.contains("gemini-2.0-flash-lite") &&
+                        (mLower.contains("gemini-2.5") || mLower.contains("gemini-3") ||
+                            mLower.contains("flash") || mLower.contains("pro") || mLower.contains("thinking"))
+                    if (isGeminiThinkingCapable) {
+                        val budget = if (mLower.contains("pro") && !mLower.contains("flash")) 128 else 0
+                        put("thinkingConfig", buildJsonObject { put("thinkingBudget", budget) })
+                    }
                 })
             }
             val reqBuilder = Request.Builder()
@@ -2392,6 +2401,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     ?.firstOrNull()?.jsonObject?.get("content")?.jsonObject?.get("parts")?.jsonArray
                 parts?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
                     ?.joinToString("")
+                    ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it) }
                     ?.takeIf { it.isNotBlank() }
             }.getOrNull()
         }
@@ -2403,8 +2413,8 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             val endpoint = "$normBase/messages"
             val body = buildJsonObject {
                 put("model", llm.model)
-                put("max_tokens", maxTokens)
-                put("temperature", temperature)
+                put("max_tokens", effectiveMaxTokens)
+                if (wireThinking.allowTemperature) put("temperature", temperature)
                 if (sys.isNotBlank()) put("system", sys)
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
@@ -2432,12 +2442,18 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 .header("anthropic-version", "2023-06-01")
                 .header("Content-Type", "application/json")
                 .post(body.toString().toRequestBody(JSON_MEDIA))
-            if (llm.apiKey.isNotBlank()) reqBuilder.header("x-api-key", llm.apiKey)
+            if (llm.apiKey.isNotBlank()) {
+                reqBuilder.header("x-api-key", llm.apiKey)
+                if (!normBase.contains("api.anthropic.com", ignoreCase = true)) {
+                    reqBuilder.header("Authorization", "Bearer ${llm.apiKey}")
+                }
+            }
             val raw = executeCancellableRequest(reqBuilder.build()) ?: return null
             return runCatching {
                 val blocks = json.parseToJsonElement(raw).jsonObject["content"]?.jsonArray
                 blocks?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
                     ?.joinToString("")
+                    ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it) }
                     ?.takeIf { it.isNotBlank() }
             }.getOrNull()
         }
@@ -2447,7 +2463,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             val body = buildJsonObject {
                 put("model", llm.model)
                 if (sys.isNotBlank()) put("instructions", sys)
-                put("max_output_tokens", maxTokens)
+                put("max_output_tokens", effectiveMaxTokens)
+                if (isReasoningModel) {
+                    put("reasoning", buildJsonObject { put("effort", "low") })
+                }
                 put("input", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "user")
@@ -2472,36 +2491,27 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             return runCatching {
                 val obj = json.parseToJsonElement(raw).jsonObject
                 val direct = obj["output_text"]?.jsonPrimitive?.contentOrNull
+                    ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it) }
                 if (!direct.isNullOrBlank()) return@runCatching direct
                 obj["output"]?.jsonArray?.flatMap { item ->
                     item.jsonObject["content"]?.jsonArray.orEmpty()
                 }?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
                     ?.joinToString("")
+                    ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it) }
                     ?.takeIf { it.isNotBlank() }
             }.getOrNull()
         }
 
         val url = "$normBase/chat/completions"
-        // v9.5.5: Force lowest thinking intensity during task execution across all OpenAI-compatible models
-        val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
-            baseUrl = normBase,
-            model = llm.model,
-            userThinkingIntensity = "minimal",
-        )
-        val mLower = llm.model.trim().lowercase()
-        val isOpenAiReasoning = wireThinking.useMaxCompletionTokens ||
-            mLower.startsWith("o1") || mLower.startsWith("o3") || mLower.startsWith("o4") ||
-            mLower.contains("/o1") || mLower.contains("/o3") || mLower.contains("/o4") ||
-            mLower.contains("gpt-5")
         val body = buildJsonObject {
             put("model", llm.model)
             if (!isOpenAiReasoning && wireThinking.allowTemperature) {
                 put("temperature", temperature)
             }
             if (isOpenAiReasoning) {
-                put("max_completion_tokens", maxTokens.coerceAtLeast(1024))
+                put("max_completion_tokens", effectiveMaxTokens)
             } else {
-                put("max_tokens", maxTokens)
+                put("max_tokens", effectiveMaxTokens)
             }
             wireThinking.openAiReasoningEffort?.let { put("reasoning_effort", it) }
             wireThinking.qwenEnableThinking?.let { put("enable_thinking", it) }
@@ -2548,16 +2558,16 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             }
             root["choices"]?.jsonArray
                 ?.firstOrNull()?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+                ?.let { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it) }
                 ?.takeIf { it.isNotBlank() }
         }.getOrNull()
     }
 
     private fun parseTakeoverPlanJson(content: String): TakeoverPlan? {
-        val cleanJson = content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        val start = cleanJson.indexOf('{')
-        val end = cleanJson.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return runCatching { json.decodeFromString<TakeoverPlan>(cleanJson.substring(start, end + 1)) }.getOrNull()
+        val stripped = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(content)
+        val cleanJson = stripped.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val slice = ai.sol.next.core.net.SolUniversalModelAdapter.extractFirstJsonObject(cleanJson) ?: return null
+        return runCatching { json.decodeFromString<TakeoverPlan>(slice) }.getOrNull()
     }
 
     private fun shortPkg(pkg: String): String =

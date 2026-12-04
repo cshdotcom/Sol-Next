@@ -18,13 +18,16 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Android 14–17 Foreground Service keep-alive & Live Updates promoted chip for Sol Next tasks.
@@ -42,19 +45,15 @@ import java.lang.reflect.Method
  *    so CPU + TCP/HTTP2 streams stay alive across backgrounding and screen-off.
  */
 class SolBgTaskService : Service() {
+    private val lockOpsLock = Any()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var lockRenewalFuture: ScheduledFuture<*>? = null
     private var foregroundStarted = false
     private var stepCounter = 0
-
-    // Lightweight 15-minute renewal heartbeat so 2h+ background games & multi-screen sessions
-    // never silently expire the 30-minute PARTIAL_WAKE_LOCK timeout.
-    private val lockRenewalHandler = Handler(Looper.getMainLooper())
-    private val lockRenewalRunnable = object : Runnable {
-        override fun run() {
-            renewServiceLocks()
-        }
-    }
+    private var lastNotifyAtMs = 0L
+    private var pendingNotifPayload: TokenState? = null
+    private var pendingNotifFuture: ScheduledFuture<*>? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -89,8 +88,11 @@ class SolBgTaskService : Service() {
                 tokenStates.clear()
                 if (activeInstance === this) activeInstance = null
                 foregroundStarted = false
-                releaseLocks()
+                pendingNotifPayload = null
+                pendingNotifFuture?.cancel(false)
+                pendingNotifFuture = null
             }
+            bgExecutor.execute { releaseLocks() }
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
             stopSelf(startId)
@@ -114,14 +116,18 @@ class SolBgTaskService : Service() {
                 synchronized(tokenLock) {
                     if (activeInstance === this) activeInstance = null
                     foregroundStarted = false
-                    releaseLocks()
+                    pendingNotifPayload = null
+                    pendingNotifFuture?.cancel(false)
+                    pendingNotifFuture = null
                 }
+                bgExecutor.execute { releaseLocks() }
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
             synchronized(tokenLock) {
                 activeInstance = this
                 foregroundStarted = true
+                lastNotifyAtMs = SystemClock.uptimeMillis()
             }
             promotedNow = true
         }
@@ -140,14 +146,20 @@ class SolBgTaskService : Service() {
                 }
             }
         }
-        if (activeDisplay != null) {
-            updateLiveNotification(
-                title = activeDisplay.title,
-                status = activeDisplay.status,
-                currentStep = activeDisplay.currentStep,
-                totalSteps = activeDisplay.totalSteps,
-                incrementStep = !promotedNow,
-            )
+        if (promotedNow) {
+            bgExecutor.execute { acquireLocks() }
+        }
+        if (activeDisplay != null && (!promotedNow || activeDisplay.title != title || activeDisplay.status != status)) {
+            bgExecutor.execute {
+                updateLiveNotification(
+                    title = activeDisplay.title,
+                    status = activeDisplay.status,
+                    currentStep = activeDisplay.currentStep,
+                    totalSteps = activeDisplay.totalSteps,
+                    incrementStep = !promotedNow,
+                    ensureLocks = false,
+                )
+            }
         }
         return START_STICKY
     }
@@ -200,8 +212,11 @@ class SolBgTaskService : Service() {
         synchronized(tokenLock) {
             if (activeInstance === this) activeInstance = null
             foregroundStarted = false
-            releaseLocks()
+            pendingNotifPayload = null
+            pendingNotifFuture?.cancel(false)
+            pendingNotifFuture = null
         }
+        releaseLocks()
         super.onDestroy()
     }
 
@@ -211,48 +226,117 @@ class SolBgTaskService : Service() {
         currentStep: Int? = null,
         totalSteps: Int? = null,
         incrementStep: Boolean = true,
-    ): Boolean = synchronized(tokenLock) {
-        if (activeInstance !== this || !foregroundStarted || activeTokens.isEmpty()) return@synchronized false
-        acquireLocks()
-        if (incrementStep) {
-            stepCounter = (stepCounter + 1).coerceAtMost(99)
+        ensureLocks: Boolean = false,
+    ): Boolean {
+        var shouldPostNow = false
+        var notifStep = 1
+        val active = synchronized(tokenLock) {
+            if (activeInstance !== this || !foregroundStarted || activeTokens.isEmpty()) return@synchronized false
+            if (incrementStep) {
+                stepCounter = (stepCounter + 1).coerceAtMost(99)
+            }
+            notifStep = stepCounter.coerceAtLeast(1)
+            val nowMs = SystemClock.uptimeMillis()
+            val elapsed = nowMs - lastNotifyAtMs
+            if (lastNotifyAtMs > 0L && elapsed in 0L until NOTIF_THROTTLE_MS) {
+                // Coalesce burst updates and flush the latest status once the 250ms throttle window elapses.
+                pendingNotifPayload = TokenState(title, status, currentStep, totalSteps)
+                val remainingMs = (NOTIF_THROTTLE_MS - elapsed).coerceAtLeast(1L)
+                if (pendingNotifFuture == null || pendingNotifFuture?.isDone == true) {
+                    pendingNotifFuture = bgExecutor.schedule(
+                        { flushPendingNotification() },
+                        remainingMs,
+                        TimeUnit.MILLISECONDS,
+                    )
+                }
+            } else {
+                lastNotifyAtMs = nowMs
+                pendingNotifPayload = null
+                pendingNotifFuture?.cancel(false)
+                pendingNotifFuture = null
+                shouldPostNow = true
+            }
+            true
         }
+        if (!active) return false
+        if (ensureLocks) {
+            acquireLocks()
+        }
+        if (shouldPostNow) {
+            postNotificationNow(title, status, notifStep, currentStep, totalSteps)
+        }
+        return true
+    }
+
+    private fun flushPendingNotification() {
+        val (payload, step) = synchronized(tokenLock) {
+            pendingNotifFuture = null
+            if (activeInstance !== this || !foregroundStarted || activeTokens.isEmpty()) {
+                pendingNotifPayload = null
+                return
+            }
+            val p = pendingNotifPayload ?: return
+            pendingNotifPayload = null
+            lastNotifyAtMs = SystemClock.uptimeMillis()
+            p to stepCounter.coerceAtLeast(1)
+        }
+        postNotificationNow(payload.title, payload.status, step, payload.currentStep, payload.totalSteps)
+    }
+
+    private fun postNotificationNow(
+        title: String,
+        status: String,
+        step: Int,
+        currentStep: Int?,
+        totalSteps: Int?,
+    ) {
         runCatching {
             val nm = getSystemService(NotificationManager::class.java) ?: return@runCatching
             if (!nm.areNotificationsEnabled()) return@runCatching
-            nm.notify(NOTIF_ID, buildNotification(title, status, stepCounter.coerceAtLeast(1), currentStep, totalSteps))
+            nm.notify(NOTIF_ID, buildNotification(title, status, step, currentStep, totalSteps))
         }
-        true
     }
 
     internal fun renewServiceLocks() {
-        synchronized(tokenLock) {
-            if (activeInstance !== this || !foregroundStarted || activeTokens.isEmpty()) return
+        val active = synchronized(tokenLock) {
+            activeInstance === this && foregroundStarted && activeTokens.isNotEmpty()
+        }
+        if (active) {
             acquireLocks()
         }
     }
 
-    private fun finishIfIdle(): Boolean = synchronized(tokenLock) {
-        if (activeInstance !== this || activeTokens.isNotEmpty() || !foregroundStarted) return@synchronized false
-        activeInstance = null
-        foregroundStarted = false
+    private fun finishIfIdle(): Boolean {
+        val shouldFinish = synchronized(tokenLock) {
+            if (activeInstance !== this || activeTokens.isNotEmpty() || !foregroundStarted) return@synchronized false
+            activeInstance = null
+            foregroundStarted = false
+            pendingNotifPayload = null
+            pendingNotifFuture?.cancel(false)
+            pendingNotifFuture = null
+            true
+        }
+        if (!shouldFinish) return false
         releaseLocks()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
         stopSelf()
-        true
+        return true
     }
 
     private fun acquireLocks() {
-        synchronized(tokenLock) {
-            if (activeInstance !== this || !foregroundStarted || activeTokens.isEmpty()) return
+        val active = synchronized(tokenLock) {
+            activeInstance === this && foregroundStarted && activeTokens.isNotEmpty()
+        }
+        if (!active) return
+        synchronized(lockOpsLock) {
             runCatching {
                 val pm = getSystemService(PowerManager::class.java) ?: return@runCatching
                 val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolNext:BgTaskKeepAlive").apply {
                     setReferenceCounted(false)
                     wakeLock = this
                 }
-                // Refresh 30-minute lease on every task step and 15-minute heartbeat so long multi-screen / game runs never lose wake lock.
+                // Refresh 30-minute lease on 0 -> 1 start and 15-minute heartbeat so long multi-screen / game runs never lose wake lock.
                 wl.acquire(WAKE_LOCK_LEASE_MS)
             }
             runCatching {
@@ -273,14 +357,19 @@ class SolBgTaskService : Service() {
                     wfl.acquire()
                 }
             }
-            lockRenewalHandler.removeCallbacks(lockRenewalRunnable)
-            lockRenewalHandler.postDelayed(lockRenewalRunnable, WAKE_LOCK_RENEW_INTERVAL_MS)
+            lockRenewalFuture?.cancel(false)
+            lockRenewalFuture = bgExecutor.schedule(
+                { renewServiceLocks() },
+                WAKE_LOCK_RENEW_INTERVAL_MS,
+                TimeUnit.MILLISECONDS,
+            )
         }
     }
 
     private fun releaseLocks() {
-        synchronized(tokenLock) {
-            lockRenewalHandler.removeCallbacks(lockRenewalRunnable)
+        synchronized(lockOpsLock) {
+            lockRenewalFuture?.cancel(false)
+            lockRenewalFuture = null
             runCatching {
                 if (wakeLock?.isHeld == true) wakeLock?.release()
             }
@@ -442,6 +531,13 @@ class SolBgTaskService : Service() {
         private const val REPORT_NOTIF_ID = 9104
         internal const val WAKE_LOCK_LEASE_MS = 30 * 60_000L
         internal const val WAKE_LOCK_RENEW_INTERVAL_MS = 15 * 60_000L
+        internal const val NOTIF_THROTTLE_MS = 250L
+        private val bgExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "sol-bg-task-worker").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
+        }
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_STATUS = "status"
         private const val EXTRA_TOKEN = "token"
@@ -644,14 +740,29 @@ class SolBgTaskService : Service() {
         ) {
             val safeTitle = title.take(48).ifBlank { "Sol Next 任务执行中" }
             val safeStatus = status.take(96).ifBlank { "正在稳定保活运行…" }
+            var becameActiveFromZero = false
             val (running, count) = synchronized(tokenLock) {
+                becameActiveFromZero = activeTokens.isEmpty()
                 activeTokens.add(token)
                 tokenStates[token] = TokenState(safeTitle, safeStatus, currentStep, totalSteps)
                 activeInstance to activeTokens.size
             }
             val displayTitle = formatNotificationTitle(safeTitle, count)
             if (running != null) {
-                if (running.updateLiveNotification(displayTitle, safeStatus, currentStep, totalSteps)) {
+                val canUpdate = synchronized(tokenLock) {
+                    activeInstance === running && running.foregroundStarted && activeTokens.isNotEmpty()
+                }
+                if (canUpdate) {
+                    val acquireNow = becameActiveFromZero
+                    bgExecutor.execute {
+                        running.updateLiveNotification(
+                            title = displayTitle,
+                            status = safeStatus,
+                            currentStep = currentStep,
+                            totalSteps = totalSteps,
+                            ensureLocks = acquireNow,
+                        )
+                    }
                     return
                 }
                 val stillStartingOrEmpty = synchronized(tokenLock) { activeInstance != null || activeTokens.isEmpty() }
@@ -689,7 +800,15 @@ class SolBgTaskService : Service() {
             }
             val displayTitle = formatNotificationTitle(safeTitle, count)
             if (running != null) {
-                running.updateLiveNotification(displayTitle, safeStatus, currentStep, totalSteps)
+                bgExecutor.execute {
+                    running.updateLiveNotification(
+                        title = displayTitle,
+                        status = safeStatus,
+                        currentStep = currentStep,
+                        totalSteps = totalSteps,
+                        ensureLocks = false,
+                    )
+                }
                 return
             }
             // Only attempt foreground service start if we don't yet have a live instance and are permitted.
@@ -722,7 +841,9 @@ class SolBgTaskService : Service() {
                 if (token !in activeTokens) return
                 activeInstance
             }
-            running?.renewServiceLocks()
+            if (running != null) {
+                bgExecutor.execute { running.renewServiceLocks() }
+            }
         }
 
         fun startOrUpdate(context: Context, title: String, status: String) {
@@ -756,16 +877,17 @@ class SolBgTaskService : Service() {
             }
             if (running != null) {
                 if (shouldStop) {
-                    context.mainExecutor.execute { running.finishIfIdle() }
+                    bgExecutor.execute { running.finishIfIdle() }
                 } else {
                     val st = remainingDisplay ?: return
-                    context.mainExecutor.execute {
+                    bgExecutor.execute {
                         running.updateLiveNotification(
                             title = st.title,
                             status = st.status,
                             currentStep = st.currentStep,
                             totalSteps = st.totalSteps,
                             incrementStep = false,
+                            ensureLocks = false,
                         )
                     }
                 }

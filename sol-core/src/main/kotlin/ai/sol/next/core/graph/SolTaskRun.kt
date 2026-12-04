@@ -18,70 +18,118 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
     companion object Key : CoroutineContext.Key<SolTaskRun> {
         private val quoted = Regex("""「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"""")
         private val clauses = Regex(
-            """[，,；;。\n]+|然后|接着|之后|随后|(?<=.{2})(?:和|与|以及|跟|对比|比价|转给|发给|复制到)(?=.{2})|(?:并且|同时|顺便|再)(?=打开|在|去|用|进入|切到|切换到|发|定|设)""",
+            """[，,；;。\n]+|然后|接着|之后|随后|(?<=.{2})(?:和|与|以及|跟|对比|比价|转给|发给|复制到)(?=.{2})|(?:并且|同时|顺便|再)(?=打开|在|去|用|进入|切到|切换到|发|定|设)|\b(?:and\s+then|then|after\s+that|also)\b""",
+            RegexOption.IGNORE_CASE,
         )
         private val messageBody = Regex("""(?:消息内容|正文|文案|文字)(?:为|是|写|[:：])|(?<=(?:发送|回复|发消息|写入|输入))[^：:。，\n]{0,12}(?:[:：]|内容为)|(?<=发消息)说""")
-        private val switchClause = Regex("""^(?:请|帮我)?(?:改成|改为|接下来)?(?:切换到|换到|打开|进入|启动|用|在|去)""")
-        private val navigation = Regex("""(?:打开|启动|进入|切到|切换到|访问|查|浏览|播放|输入|写入|填写|发送|发消息|发给|回复|搜索|搜|点击|长按|拖动|缩放|多指|设置|定|保存|删除|下载|分享|排序|筛选|下单|预约|挂号|加购|添加|收藏|点赞|关注|拨打|调整|关闭)""")
-        private val submit = Regex("""(?:发送|发消息|发(?:个|条)?(?:微信|消息)|发给|回复|回一条|评论)""")
-        private val type = Regex("""(?:输入|写入|填写|输入框填)""")
-        private val search = Regex("""(?<!清空)(?<!取消)(?:搜索一下|搜索|搜一下|搜一搜|查找|搜)\s*(?!框|栏|按钮|设置|并|然后)([^，,。；;\n]+)""")
-        private val searchFollowup = Regex("""然后|接着|并且|并(?=搜|看|点|按|长按|拖|发|保存|排序|筛选|对比|比价|整理|汇总|总结|进入)|再(?=搜|看|点|按|长按|拖|发|保存)|告诉我|推荐给我|整理成|对比|比价|汇总""")
-        private val knownSettingsPage = Regex("""^(?:去|进(?:入)?|打开|查看)?(?:关于手机|关于设备)(?:查看|看一下|查|$)""")
-        private val effectLabels = Regex("""已保存|保存成功|已收藏|已添加|已加入购物车|加入购物车成功|已删除|已分享|已下载|下载完成|设置成功|已设置|已调整|筛选成功|已筛选|销量优先|价格从低到高|好评优先|操作成功|已开启|已关闭|已切换|已点赞|已赞|取消点赞|已关注|互相关注|下单成功|预约成功|已预约|挂号成功|已拨打|AlarmClock|已创建.*闹钟|\[ON\]|\[OFF\]""")
+        private val switchClause = Regex(
+            """^(?:请|帮我)?(?:改成|改为|接下来)?(?:切换到|换到|打开|进入|启动|用|在|去|\b(?:open|launch|start|switch\s+to|go\s+to|use|in|on)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val navigation = Regex(
+            """(?:打开|启动|进入|切到|切换到|访问|查|浏览|播放|输入|写入|填写|发送|发消息|发给|回复|搜索|搜|点击|长按|拖动|缩放|多指|设置|定|保存|删除|下载|分享|排序|筛选|下单|预约|挂号|加购|添加|收藏|点赞|关注|拨打|调整|关闭|\b(?:open|launch|start|switch|visit|browse|go\s+to|check|watch|search|find|look\s+up|click|tap|press|hold|drag|swipe|scroll|type|enter|fill|send|reply|message|email|call|dial|set|toggle|turn\s+on|turn\s+off|enable|disable|save|delete|remove|download|share|sort|filter|order|book|reserve|add|bookmark|like|follow|subscribe|adjust|close|install|uninstall)\b|開いて|開く|検索|送信|返信|再生|設定|열어|검색|보내|답장|재생|설정|abrir|buscar|enviar|reproducir|ouvrir|chercher|envoyer|öffnen|suchen|senden)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val submit = Regex(
+            """(?:发送|发消息|发(?:个|条)?(?:微信|消息)|发给|回复|回一条|评论|\b(?:send|reply|post|comment|message|email|text)\b|送信|返信|보내|답장|enviar|envoyer|senden)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val type = Regex(
+            """(?:输入|写入|填写|输入框填|\b(?:type|enter|input|fill\s+in|fill\s+out|write\s+in)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val search = Regex(
+            """(?<!清空)(?<!取消)(?:搜索一下|搜索|搜一下|搜一搜|查找|搜|\bsearch(?:\s+for)?\b|\bfind\b)\s*(?!框|栏|按钮|设置|并|然后)([^，,。；;\n]+)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val searchFollowup = Regex(
+            """然后|接着|并且|并(?=搜|看|点|按|长按|拖|发|保存|排序|筛选|对比|比价|整理|汇总|总结|进入)|再(?=搜|看|点|按|长按|拖|发|保存)|告诉我|推荐给我|整理成|对比|比价|汇总|\b(?:and\s+then|then|tell\s+me|compare|summarize|sort|filter|open\s+the)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val knownSettingsPage = Regex("""^(?:去|进(?:入)?|打开|查看)?(?:关于手机|关于设备|about\s+phone|about\s+device)(?:查看|看一下|查|$)""", RegexOption.IGNORE_CASE)
+        private val effectLabels = Regex(
+            """已保存|保存成功|已收藏|已添加|已加入购物车|加入购物车成功|已删除|已分享|已下载|下载完成|设置成功|已设置|已调整|筛选成功|已筛选|销量优先|价格从低到高|好评优先|操作成功|已开启|已关闭|已切换|已点赞|已赞|取消点赞|已关注|互相关注|下单成功|预约成功|已预约|挂号成功|已拨打|AlarmClock|已创建.*闹钟|\[ON\]|\[OFF\]|\b(?:saved|added|added\s+to\s+cart|deleted|removed|shared|downloaded|sent|replied|enabled|disabled|turned\s+on|turned\s+off|liked|followed|subscribed|booked|ordered|alarm\s+set|done|completed)\b""",
+            RegexOption.IGNORE_CASE,
+        )
         private val screenPackage = Regex("""(?:^|\s)pkg=([a-zA-Z0-9_.]+)""")
-        private val completionWrite = Regex("""(?:保存|删除|下载|分享|排序|筛选|下单|预约|挂号|加购|添加|收藏|点赞|关注|拨打|调整|关闭|设置为)""")
-        // Strip explicit negative constraints ("不要下单付款", "先别发送", "无需保存", "查看已收藏/我的关注")
+        private val completionWrite = Regex(
+            """(?:保存|删除|下载|分享|排序|筛选|下单|预约|挂号|加购|添加|收藏|点赞|关注|拨打|调整|关闭|设置为|\b(?:save|delete|download|share|sort|filter|order|book|add|like|follow|subscribe|call|set|toggle|enable|disable)\b)""",
+            RegexOption.IGNORE_CASE,
+        )
+        // Strip explicit negative constraints ("不要下单付款", "先别发送", "don't send/pay")
         // so prohibitions or read-only views never trigger false-positive missing-evidence loops!
-        private val negatedActionClause = Regex("""[（(]?\s*(?:不要|请勿|切勿|无需|不用|暂不|先不|千万别|别|不可|不得|不进行|仅查看不|只看不)\s*[^，,。；;\n）)]*[）)]?""")
+        private val negatedActionClause = Regex(
+            """[（(]?\s*(?:不要|请勿|切勿|无需|不用|暂不|先不|千万别|别|不可|不得|不进行|仅查看不|只看不|\b(?:do\s+not|don't|never|without)\b)\s*[^，,。；;\n）)]*[）)]?""",
+            RegexOption.IGNORE_CASE,
+        )
         private val readonlyLookupPhrase = Regex("""(?:查看|查询|看看|统计|翻阅|核对|整理)(?:一下|全部|所有|我的|已)?(?:收藏|关注|下载记录|订单|预约|分享记录)""")
         private val popupDismissPhrase = Regex("""(?:关闭|跳过|清理)(?:烦人|开屏|广告|意外)?弹窗""")
 
-        /** Mid-clause explicit app aliases so multi-app tasks ("在京东和拼多多比价", "发给微信里的张三") never get falsely blocked. */
+        /** Mid-clause explicit app aliases so multi-app tasks ("在京东和拼多多比价", "Compare Amazon and eBay", "Send via WhatsApp") never get falsely blocked. */
         private val MID_CLAUSE_APP_ALIASES: List<Pair<Regex, String>> = listOf(
             Regex("""微信|wechat""", RegexOption.IGNORE_CASE) to "微信",
             Regex("""企业微信|wework""", RegexOption.IGNORE_CASE) to "企业微信",
             Regex("""钉钉|dingtalk""", RegexOption.IGNORE_CASE) to "钉钉",
-            Regex("""飞书|lark""", RegexOption.IGNORE_CASE) to "飞书",
+            Regex("""飞书|lark|feishu""", RegexOption.IGNORE_CASE) to "飞书",
             Regex("""(?<![a-z])qq(?![a-z])""", RegexOption.IGNORE_CASE) to "QQ",
-            Regex("""淘宝|手机淘宝""") to "淘宝",
-            Regex("""天猫""") to "天猫",
-            Regex("""京东""") to "京东",
-            Regex("""拼多多|拼夕夕|(?<![a-z])pdd(?![a-z])""", RegexOption.IGNORE_CASE) to "拼多多",
+            Regex("""淘宝|手机淘宝|taobao""", RegexOption.IGNORE_CASE) to "淘宝",
+            Regex("""天猫|tmall""", RegexOption.IGNORE_CASE) to "天猫",
+            Regex("""京东|\bjd\b""", RegexOption.IGNORE_CASE) to "京东",
+            Regex("""拼多多|拼夕夕|(?<![a-z])pdd(?![a-z])|pinduoduo""", RegexOption.IGNORE_CASE) to "拼多多",
             Regex("""美团外卖""") to "美团外卖",
-            Regex("""美团""") to "美团",
-            Regex("""饿了么""") to "饿了么",
-            Regex("""大众点评""") to "大众点评",
+            Regex("""美团|meituan""", RegexOption.IGNORE_CASE) to "美团",
+            Regex("""饿了么|eleme""", RegexOption.IGNORE_CASE) to "饿了么",
+            Regex("""大众点评|dianping""", RegexOption.IGNORE_CASE) to "大众点评",
             Regex("""盒马(?:鲜生)?""") to "盒马",
-            Regex("""小红书|(?<![a-z])xhs(?![a-z])""", RegexOption.IGNORE_CASE) to "小红书",
-            Regex("""抖音""") to "抖音",
-            Regex("""快手""") to "快手",
+            Regex("""小红书|(?<![a-z])xhs(?![a-z])|rednote""", RegexOption.IGNORE_CASE) to "小红书",
+            Regex("""抖音|douyin""", RegexOption.IGNORE_CASE) to "抖音",
+            Regex("""快手|kuaishou""", RegexOption.IGNORE_CASE) to "快手",
             Regex("""哔哩哔哩|bilibili|(?<![a-z])b站""", RegexOption.IGNORE_CASE) to "哔哩哔哩",
-            Regex("""知乎""") to "知乎",
-            Regex("""微博""") to "微博",
+            Regex("""知乎|zhihu""", RegexOption.IGNORE_CASE) to "知乎",
+            Regex("""微博|weibo""", RegexOption.IGNORE_CASE) to "微博",
             Regex("""支付宝|alipay""", RegexOption.IGNORE_CASE) to "支付宝",
-            Regex("""高德(?:地图)?""") to "高德地图",
-            Regex("""百度地图""") to "百度地图",
+            Regex("""高德(?:地图)?|amap""", RegexOption.IGNORE_CASE) to "高德地图",
+            Regex("""百度地图|baidu\s*maps?""", RegexOption.IGNORE_CASE) to "百度地图",
             Regex("""腾讯地图""") to "腾讯地图",
             Regex("""网易云(?:音乐)?""") to "网易云音乐",
             Regex("""QQ音乐""", RegexOption.IGNORE_CASE) to "QQ音乐",
-            Regex("""携程""") to "携程旅行",
+            Regex("""携程|ctrip|trip\.com""", RegexOption.IGNORE_CASE) to "携程旅行",
             Regex("""去哪儿""") to "去哪儿旅行",
             Regex("""12306""") to "铁路12306",
-            Regex("""滴滴""") to "滴滴出行",
+            Regex("""滴滴|didi""", RegexOption.IGNORE_CASE) to "滴滴出行",
             Regex("""闲鱼""") to "闲鱼",
             Regex("""得物""") to "得物",
             Regex("""1688""") to "1688",
             Regex("""苏宁(?:易购)?""") to "苏宁易购",
             Regex("""问道(?:手游)?""") to "问道",
             Regex("""金铲铲""") to "金铲铲之战",
-            Regex("""王者荣耀""") to "王者荣耀",
-            Regex("""和平精英""") to "和平精英",
-            Regex("""原神""") to "原神",
+            Regex("""王者荣耀|honor\s+of\s+kings""", RegexOption.IGNORE_CASE) to "王者荣耀",
+            Regex("""和平精英|pubg""", RegexOption.IGNORE_CASE) to "和平精英",
+            Regex("""原神|genshin""", RegexOption.IGNORE_CASE) to "原神",
             Regex("""欢乐斗地主|斗地主""") to "欢乐斗地主",
-            Regex("""系统设置""") to "系统设置",
-            Regex("""计算器""") to "计算器",
-            Regex("""通讯录""") to "通讯录",
+            Regex("""\byoutube\b""", RegexOption.IGNORE_CASE) to "YouTube",
+            Regex("""\bgmail\b""", RegexOption.IGNORE_CASE) to "Gmail",
+            Regex("""\bchrome\b""", RegexOption.IGNORE_CASE) to "Chrome",
+            Regex("""\bwhatsapp\b""", RegexOption.IGNORE_CASE) to "WhatsApp",
+            Regex("""\btelegram\b""", RegexOption.IGNORE_CASE) to "Telegram",
+            Regex("""\bspotify\b""", RegexOption.IGNORE_CASE) to "Spotify",
+            Regex("""\binstagram\b""", RegexOption.IGNORE_CASE) to "Instagram",
+            Regex("""\btwitter\b""", RegexOption.IGNORE_CASE) to "X",
+            Regex("""\bdiscord\b""", RegexOption.IGNORE_CASE) to "Discord",
+            Regex("""\breddit\b""", RegexOption.IGNORE_CASE) to "Reddit",
+            Regex("""\btiktok\b""", RegexOption.IGNORE_CASE) to "TikTok",
+            Regex("""\bamazon\b""", RegexOption.IGNORE_CASE) to "Amazon",
+            Regex("""\buber\b""", RegexOption.IGNORE_CASE) to "Uber",
+            Regex("""\bgoogle\s+maps\b""", RegexOption.IGNORE_CASE) to "Google Maps",
+            Regex("""\bnetflix\b""", RegexOption.IGNORE_CASE) to "Netflix",
+            Regex("""\bslack\b""", RegexOption.IGNORE_CASE) to "Slack",
+            Regex("""\bnotion\b""", RegexOption.IGNORE_CASE) to "Notion",
+            Regex("""\bbooking(?:\.com)?\b""", RegexOption.IGNORE_CASE) to "Booking",
+            Regex("""系统设置|\bsettings\b""", RegexOption.IGNORE_CASE) to "系统设置",
+            Regex("""计算器|\bcalculator\b""", RegexOption.IGNORE_CASE) to "计算器",
+            Regex("""通讯录|\bcontacts\b""", RegexOption.IGNORE_CASE) to "通讯录",
+            Regex("""\bcalendar\b""", RegexOption.IGNORE_CASE) to "日历",
+            Regex("""\bclock\b|\balarm\b""", RegexOption.IGNORE_CASE) to "时钟",
         )
 
         private val EXTRA_APP_ENTRIES: Map<String, SolInstantIntentLauncher.AppEntry> = mapOf(
@@ -379,7 +427,10 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
     fun actionIntent(): Boolean {
         val goal = cleanIntent()
         return (navigation.containsMatchIn(goal) || submit.containsMatchIn(goal)) &&
-            !Regex("""^(?:请|帮我|给我|麻烦)*(?:什么是|为什么|怎么|如何|能不能|解释|讲讲|告诉我怎么|写一段|翻译|不要|不用|请勿)""").containsMatchIn(goal.trim())
+            !Regex(
+                """^(?:请|帮我|给我|麻烦)*(?:什么是|为什么|怎么|如何|能不能|解释|讲讲|告诉我怎么|写一段|翻译|不要|不用|请勿|\b(?:what\s+is|what's|why\s+is|why\s+do|how\s+do|how\s+to|explain|describe|translate|write\s+a|don't|do\s+not)\b)""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(goal.trim())
     }
 
     private fun cleanIntent(keepQuotes: Boolean = false): String = instructions(intent, keepQuotes)
@@ -584,9 +635,10 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
 
     private suspend fun writeGrounded(
         sensitive: Boolean = false,
+        skipForegroundScopeCheck: Boolean = false,
         action: suspend () -> ai.sol.next.core.agent.GroundedActionResult,
     ): ai.sol.next.core.agent.GroundedActionResult = guarded { scope ->
-        if (scope?.hasAppScope() == true) {
+        if (!skipForegroundScopeCheck && scope?.hasAppScope() == true) {
             var foreground = delegate.currentForegroundPackage()
             if (!scope.acceptsForeground(foreground) && (scope.justLaunchedApp() || foreground.isBlank() || foreground == "com.android.systemui")) {
                 withTimeoutOrNull(1_500L) {
@@ -603,7 +655,7 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
         }
         if (sensitive && scope?.expectsSend() == true) scope.noteOutcomeSensitiveDispatch()
         val result = action()
-        if (scope?.hasAppScope() == true) {
+        if (!skipForegroundScopeCheck && scope?.hasAppScope() == true) {
             var foreground = delegate.currentForegroundPackage()
             if (!scope.acceptsForeground(foreground) && (foreground.isBlank() || foreground == "com.android.systemui")) {
                 withTimeoutOrNull(450L) {
@@ -670,26 +722,32 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
         delegate.groundedScroll(direction = direction, id = id, findText = findText, maxPages = maxPages)
     }
 
-    override suspend fun groundedNavigate(action: String): ai.sol.next.core.agent.GroundedActionResult = writeGrounded {
-        val scope = currentCoroutineContext()[SolTaskRun]
+    override suspend fun groundedNavigate(action: String): ai.sol.next.core.agent.GroundedActionResult {
         val low = action.trim().lowercase()
-        if (scope?.hasAppScope() == true && low !in setOf("back", "wait")) {
-            ai.sol.next.core.agent.GroundedActionResult(ok = false, summary = scope.block(action), method = "scope_blocked")
-        } else {
-            delegate.groundedNavigate(action)
+        val isEscapeOrWait = low in setOf("back", "wait")
+        return writeGrounded(skipForegroundScopeCheck = isEscapeOrWait) {
+            val scope = currentCoroutineContext()[SolTaskRun]
+            if (scope?.hasAppScope() == true && !isEscapeOrWait) {
+                ai.sol.next.core.agent.GroundedActionResult(ok = false, summary = scope.block(action), method = "scope_blocked")
+            } else {
+                delegate.groundedNavigate(action)
+            }
         }
     }
 
     override suspend fun groundedNavigate(
         action: String,
         durationMs: Long,
-    ): ai.sol.next.core.agent.GroundedActionResult = writeGrounded {
-        val scope = currentCoroutineContext()[SolTaskRun]
+    ): ai.sol.next.core.agent.GroundedActionResult {
         val low = action.trim().lowercase()
-        if (scope?.hasAppScope() == true && low !in setOf("back", "wait")) {
-            ai.sol.next.core.agent.GroundedActionResult(ok = false, summary = scope.block(action), method = "scope_blocked")
-        } else {
-            delegate.groundedNavigate(action, durationMs)
+        val isEscapeOrWait = low in setOf("back", "wait")
+        return writeGrounded(skipForegroundScopeCheck = isEscapeOrWait) {
+            val scope = currentCoroutineContext()[SolTaskRun]
+            if (scope?.hasAppScope() == true && !isEscapeOrWait) {
+                ai.sol.next.core.agent.GroundedActionResult(ok = false, summary = scope.block(action), method = "scope_blocked")
+            } else {
+                delegate.groundedNavigate(action, durationMs)
+            }
         }
     }
 

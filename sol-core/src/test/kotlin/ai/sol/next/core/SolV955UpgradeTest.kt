@@ -186,10 +186,26 @@ class SolV955UpgradeTest {
 
         val dir = Files.createTempDirectory("sol_learned_atlas").toFile()
         try {
-            val store = SolLearnedAppPlaybookStore(File(dir, "learned.json"))
-            store.recordSuccessTip(packageName = "com.demo.app", appName = "示例App", tip = "搜索后点击销量排序再进入详情页")
-            val prompt = store.formatLearnedTipsFor("com.demo.app")
-            assertTrue(prompt.contains("搜索后点击销量排序"))
+            val file = File(dir, "learned.json")
+            val store = SolLearnedAppPlaybookStore(file)
+            store.recordSuccessTip(packageName = "com.sankuai.meituan", appName = "美团", tip = "先关神券弹窗再点顶栏搜索")
+            store.recordPitfall(packageName = "com.sankuai.meituan", appName = "美团", pitfall = "避开空白容器盲点 → 改用OCR坐标")
+            val reloaded = SolLearnedAppPlaybookStore(file)
+            val prompt = reloaded.formatLearnedTipsFor("com.sankuai.meituan")
+            assertTrue("Expected persisted winning tip: $prompt", prompt.contains("先关神券弹窗"))
+            assertTrue("Expected persisted pitfall warning: $prompt", prompt.contains("避坑：避开空白容器盲点"))
+
+            // Turn-0 skill book invoked from Sol Next Home (`ai.sol.next`) MUST still resolve Meituan's learned memory!
+            val sb = ai.sol.next.core.hyper.SolSkillBookEngine(backingFile = File(dir, "custom_skills.json"))
+            sb.learnedAppPlaybooks.recordSuccessTip("com.sankuai.meituan", "顶栏直搜附近咖啡", "美团")
+            sb.learnedAppPlaybooks.recordPitfall("com.sankuai.meituan", "避开红包遮挡 → 先点右上角×", "美团")
+            val turn0 = sb.formatMatchedPlaybookBlock(intent = "打开美团帮我找附近咖啡", currentPkg = "ai.sol.next")
+            assertTrue("Expected Turn-0 target-app learned tip from Sol Home: $turn0", turn0.contains("顶栏直搜附近咖啡"))
+            assertTrue("Expected Turn-0 target-app pitfall from Sol Home: $turn0", turn0.contains("避坑：避开红包遮挡"))
+
+            // Coin-farming / reward routine skill activates automatically
+            val coinSkills = sb.matchSkillsForIntent("去抖音极速版撸金币看广告签到")
+            assertTrue("Expected reward_coin_routine skill activated", coinSkills.any { it.id == "reward_coin_routine" })
         } finally {
             dir.deleteRecursively()
         }

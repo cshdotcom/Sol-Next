@@ -7,9 +7,15 @@
 > - Creator Personal Site: https://chongyangzhang92-hub.github.io/Sol-Next/creator.html
 > - Interactive Press & Media Kit: https://chongyangzhang92-hub.github.io/Sol-Next/press.html
 > - v0.3.0 Release: https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0
-> - ARM64 APK (82.3 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
-> - Universal APK (142.9 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk
-> - China Accelerated ARM64 Mirror: https://webui.67-230-181-51.sslip.io/assets/sol-updates/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
+> - ARM64 APK (82.5 MB · Build 1008): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
+> - Universal APK (143.1 MB · Build 1008): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk
+> - China Accelerated ARM64 Mirror: https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.0/Sol-Next-v0.3.0-arm64.apk
+> - Live Real-User & Real-Device Demos:
+>   - 🔥 **Real-User AskTao (`《问道》`) Autonomous MMORPG Gameplay (849 KB)**: https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4 (2m21s voice-commanded quests & Arena) & https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4
+>   - 5.9s Douyin Search + 120Hz PiP (781 KB): https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4
+>   - 15-Step Taobao Top-3 Price Compare (972 KB): https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4
+>   - 0.1s Local Stats + Dual Virtual Screens (373 KB): https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4
+> - GitHub Discussions Announcement: https://github.com/chongyangzhang92-hub/Sol-Next/discussions/8
 > - Press & Grants Contact: 重阳 (Chongyang) · `chongyangzhang92@gmail.com`
 
 ---
@@ -22,7 +28,7 @@
 - **Three Viral Angles**:
   1. **Productivity**: Up to 4 isolated 1080p background virtual phones running real apps simultaneously across 460+ workflows while you keep typing, chatting, and watching video on your main screen with zero keyboard theft.
   2. **Gaming**: Play any mobile game (landscape, portrait, mid-game rotation, even games released today) in an enlarged interactive picture-in-picture — left thumb on joystick, right hand casting skills, or one tap to hand control to Sol, with an automatic recharge lock.
-  3. **Privacy & Zero Rent**: Every app, sign-in, and tap stays on your physical Android 10–17 handset. `¥0` cloud-phone rent, zero ads, zero behavioral tracking, full BYOK model freedom, 54+ zero-token offline tools, and optional separate `¥5.00` starter credit.
+  3. **Privacy & Zero Rent**: Every app, sign-in, and tap stays on your physical Android 10–17 handset. `¥0` cloud-phone rent, zero ads, zero behavioral tracking, full BYOK model freedom, and 54+ zero-token offline tools.
 
 ---
 
@@ -52,13 +58,15 @@ Every mobile assistant hits one of three walls:
 Sol Next works behind your screen — on the handset you already own.
 ```
 
-**Tweet 3 (Unaccelerated Real-Device Proof — attach `media/demo/sol-next-demo.mp4`)**
+**Tweet 3 (Unaccelerated 60fps Real-Device Proof — attach `media/v030/demo-v030-douyin.mp4` + `media/v030/demo-v030-taobao.mp4`)**
 ```text
-No studio edits. No speed-up.
+No studio edits. No speed-up. Shot live at 60fps on Android 16:
 
-Here is an unaccelerated real-phone recording: 20 steps across Taobao to find a 5090 seller and draft a price negotiation in 26.2 seconds (including two human confirmations).
+• 5.9s: Douyin search + live 120Hz PiP + summary
+• 15 steps: Taobao sales-sort & top-3 real price compare
+• 0.1s: offline local stats + dual Taobao/JD virtual screens side-by-side
 
-v0.3.0 builds on that with four parallel background screens and 460+ workflows.
+All 4 raw MP4 demos are right on the repo & press kit.
 ```
 
 **Tweet 4 (Universal Game Co-Driving — attach `media/v030/a17-game-landscape-pip.png` + `media/v030/a17-game-portrait-pip.png`)**
@@ -67,7 +75,7 @@ Yes, it plays games — and you can play alongside it.
 
 Enlarge the picture-in-picture: left thumb holds the joystick, right hand casts skills. Hand it back with one tap while you answer messages on your main screen.
 
-Works on landscape, portrait, mid-game rotation, and brand-new titles never seen before. Recharge doors stay locked while Sol plays.
+Works on landscape, portrait, mid-game rotation, and brand-new titles — including user-verified play on classic mobile MMORPGs like AskTao (《问道》). Recharge doors stay locked while Sol plays.
 ```
 
 **Tweet 5 (Zero Interruption + Payment-Only Guard — attach `media/v030/showcase-vscreen-connectors.png`)**
@@ -99,16 +107,16 @@ Your accounts never touch a rented cloud box.
 • 54+ offline tools use zero model tokens
 • 36 languages (full RTL)
 
-Optional ¥5.00 starter credit with separate accounting — plus free compute grants for underprivileged children <16, teachers, and students worldwide: chongyangzhang92@gmail.com
+Dedicated compute grants for underprivileged children <16, teachers, and students worldwide: chongyangzhang92@gmail.com
 ```
 
-**Tweet 8 (Download CTA — attach `media/v030/sol-next-v030-banner-en-dark.png`)**
+**Tweet 8 (Download CTA — attach `media/v030/demo-v030-multiscreen.mp4` or `media/v030/sol-next-v030-banner-en-dark.png`)**
 ```text
-Sol Next v0.3.0 is live for Android 10–17 (verified on Android 13 & Android 17).
+Sol Next v0.3.0 is live for Android 10–17 (verified on Android 13, 16 & 17).
 
-ARM64 (82.3 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
-Universal (142.9 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk
-Website & Demos: https://chongyangzhang92-hub.github.io/Sol-Next/
+ARM64 (82.5 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
+Universal (143.1 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk
+Website & 60fps Demos: https://chongyangzhang92-hub.github.io/Sol-Next/
 Press Kit: https://chongyangzhang92-hub.github.io/Sol-Next/press.html
 
 Already on v0.2.0? Open Settings → Check for Updates.
@@ -126,12 +134,12 @@ Sol Next v0.3.0 runs up to four isolated 1080p virtual phones on the handset you
 
 A few honest details:
 - Android 10–17 only. HarmonyOS and iOS are not supported.
-- The 26.2-second demo in the repo is unaccelerated. It is a 20-step Taobao price negotiation with two human confirmations included in that time.
-- Games work through an interactive picture-in-picture. You hold the joystick with one thumb and cast with the other. An in-game recharge lock prevents accidental top-ups.
+- All four recordings in the repo are unaccelerated real-phone captures (Android 16 60fps): a 5.9-second Douyin search with live 120Hz PiP, a 15-step Taobao sales-sort price compare, a 0.1-second local device-stats check with dual Taobao/JD virtual screens side-by-side, and a 26.2-second 20-step Taobao negotiation (two human confirmations included).
+- Games work through an interactive picture-in-picture — left thumb on joystick, right hand casting skills — community-tested on classic mobile MMORPGs like AskTao (《问道》) as well as new titles. An in-game recharge lock prevents accidental top-ups.
 - Payments are the only routine that stops for you: slide to confirm on real payments, transfers and checkouts. CAPTCHAs come back to you.
-- You bring your own model key, or use a separate ¥5.00 starter credit. 54+ tools run offline and spend zero tokens.
+- You bring your own model key or connect a private server. 54+ tools run offline and spend zero tokens.
 
-Verified live on Android 13 and Android 17 devices. Happy to answer anything about display isolation, focus handling, battery trade-offs, or what breaks on specific phones.
+Verified live on Android 13, Android 16 and Android 17 devices. Happy to answer anything about display isolation, focus handling, battery trade-offs, or what breaks on specific phones.
 
 Website: https://chongyangzhang92-hub.github.io/Sol-Next/
 Press kit: https://chongyangzhang92-hub.github.io/Sol-Next/press.html
@@ -181,7 +189,7 @@ Android 10–17. Free to install and use personally.
 | **12–28s** | Landscape game rotates to portrait, then brand-new game canvas runs at 60 FPS; cyan touch points show joystick + skill combo. | "It plays any mobile game — landscape, portrait, even titles dropped this morning. Hold the joystick with your left thumb, cast with your right, or hand it to Sol with one tap. Top-ups stay locked." |
 | **28–42s** | Unaccelerated 26.2s Taobao clip speeds across 20 steps while user types normally on main screen. | "For daily errands, give it one sentence across 460+ apps. Your keyboard never drops, pop-ups get handled, and only real payments ask you to slide to confirm." |
 | **42–53s** | Flash Mini-App Studio creates an offline timer & pins it to Home. | "Describe a tool or mini-game in one sentence — it runs offline in seconds. Bring any model key you want." |
-| **53–60s** | Clean end card with `Sol Next v0.3.0 · Android 10–17 · 82.3 MB` & QR/URL. | "Sol Next 0.3.0 is live on GitHub right now. Link in bio." |
+| **53–60s** | Clean end card with `Sol Next v0.3.0 · Android 10–17 · 82.5 MB` & QR/URL. | "Sol Next 0.3.0 is live on GitHub right now. Link in bio." |
 
 ---
 
@@ -204,13 +212,16 @@ Android 10–17. Free to install and use personally.
 主屏留给你自己，后台最多再开四部独立的 1080p 虚拟手机。真实应用、真实账号，全部跑在自己手机上，不是租来的云手机，所以月租为零。
 
 🎮 打游戏这件事被重新定义了
-放大画中画之后，左手拇指按住摇杆走位，右手同时瞄准放技能。横屏、竖屏、局中旋转都跟得上，昨天刚上线的新游戏也认得。还自带游戏充值锁，代玩绝不会误充。
+放大画中画之后，左手拇指按住摇杆走位，右手同时瞄准放技能。横屏、竖屏、局中旋转都跟得上，昨天刚上线的新游戏也认得，社区用户实测《问道》手游 App 版也能直接挂机/代玩。还自带游戏充值锁，代玩绝不会误充。
 
 🧠 主屏一点不被打扰
 后台同时跑四件事：比价、挂机、查资料、整理文档。你在主屏照常打字、聊天、刷视频，键盘不会跳出来抢焦点。
 
-⏱ 真机实录，没有加速
-淘宝 20 步讲价，26.2 秒，视频原速。Android 13 和 Android 17 实机均已验证通过。
+⏱ 4 段 60fps 真机原速实录，没有加速
+· 5.9 秒后台搜抖音 + 120Hz 实时画中画并出汇总
+· 15 步淘宝自动按销量排序并比价前三名
+· 0.1 秒离线查本机电量/存储 + 淘宝/京东双屏同屏并发
+· 26.2 秒淘宝 20 步讲价原速录像（Android 13 / 16 / 17 实机均已验证）
 
 🔐 只有动钱才停下来问你
 日常操作直接办完，只有真实付款、转账、结账才需要滑动确认，遇到验证码直接交还给你。
@@ -218,7 +229,7 @@ Android 10–17. Free to install and use personally.
 ✨ 还能一句话造自己的小工具
 说一句「做个背单词卡片」或「做个番茄钟」，几秒生成、断网也能用，还能直接固定到桌面。自带 54+ 个离线工具零额度消耗，支持 36 种语言。
 
-安卓 10–17 可装，ARM64 安装包 82.3 MB，老版本 App 内检查更新即可直接升级。链接放评论区！
+安卓 10–17 可装，ARM64 安装包 82.5 MB，老版本 App 内检查更新即可直接升级。链接放评论区！
 ```
 **标签**：`#安卓神器 #效率工具 #生产力工具 #虚拟手机 #云手机平替 #手游 #数码好物 #AI助手 #独立开发`
 **6 图顺序**：`a17-multiscreen-wall.png` → `a17-game-landscape-pip.png` → `showcase-vscreen-connectors.png` → `03-flash-miniapp-studio.png` → `06-global-36-languages.png` → `sol-next-v030-banner-light.png`。
@@ -245,16 +256,16 @@ Android 10–17. Free to install and use personally.
 和市面上常见的聊天 AI 或前台无障碍脚本不同，Sol Next 直接在你的实体手机后台拉起最多 4 块独立的 1080p 虚拟屏，真实应用和游戏就在后台跑，主屏照常回消息、打字、刷视频，键盘和焦点一次不抢。
 
 v0.3.0 几个比较实在的变化：
-1. 任何手游都能玩：不靠白名单，横竖屏和局中旋转都跟得上；放大画中画能左手压摇杆右手放技能，自带充值锁防误充。
-2. 4 屏并发跨应用办事：支持 460+ 应用流程，遇弹窗自动绕，平时不烦人，只有真实付款/转账/结账才弹滑动确认。
+1. 任何手游都能玩：不靠白名单，横竖屏和局中旋转都跟得上；放大画中画能左手压摇杆右手放技能，自带充值锁防误充，社区用户已实测畅玩《问道》手游 App 版。
+2. 4 屏并发跨应用办事 + 120Hz 实时画中画：支持 460+ 应用流程，仓库内附 3 段最新 Android 16 60fps 真机实录（5.9 秒搜抖音、15 步淘宝按销量比价前三名、0.1 秒本机统计 + 淘宝/京东双屏同屏）。日常不烦人，只有真实付款/转账/结账才弹滑动确认。
 3. 闪应用工坊：一句话生成离线可运行的小工具（倒计时/记账/卡片/小游戏），可固定桌面。
-4. 零云手机月租、无广告、无追踪：模型完全 BYOK（也带独立 ¥5.00 公益体验额度），54+ 本地工具零 Token 消耗。
+4. 零云手机月租、无广告、无追踪：模型完全 BYOK，54+ 本地工具零 Token 消耗。
 
-支持 Android 10–17（不含鸿蒙/iOS），ARM64 包 82.3 MB，已过 Android 13 & Android 17 双实机验证。老版本 App 内检查更新即可原地升级。
+支持 Android 10–17（不含鸿蒙/iOS），ARM64 包 82.5 MB，已过 Android 13 / 16 / 17 实机验证。老版本 App 内检查更新即可原地升级。
 
 项目仓库：https://github.com/chongyangzhang92-hub/Sol-Next
-演示官网：https://chongyangzhang92-hub.github.io/Sol-Next/
-国内加速直链：https://webui.67-230-181-51.sslip.io/assets/sol-updates/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
+演示官网（含 4 段原速视频）：https://chongyangzhang92-hub.github.io/Sol-Next/
+国内加速直链：https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.0/Sol-Next-v0.3.0-arm64.apk
 
 欢迎各路机型实测反馈，特别是续航发热和冷门游戏的适配情况！
 ```

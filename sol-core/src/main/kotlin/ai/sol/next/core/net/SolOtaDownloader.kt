@@ -203,6 +203,7 @@ object SolOtaDownloader {
 
         // Step 2: Fast 256 KB-buffered resumable single-stream fallback across ordered mirrors
         var lastError = "下载失败"
+        var sawCorruption = false
         for (url in orderedFallbackUrls) {
             val expectedTotal = probeByUrl[url]?.totalBytes ?: -1L
             val singleRes = runCatching {
@@ -225,15 +226,18 @@ object SolOtaDownloader {
                     return@withContext singleRes
                 }
                 // Mirror delivered corrupted bytes (bad SHA-256) -> wipe partial file and fail over!
+                sawCorruption = true
                 runCatching { if (partFile.exists()) partFile.delete() }
                 lastError = "更新包 SHA-256 校验失败，已清理损坏文件"
                 continue
             }
             lastError = singleRes.error ?: lastError
         }
-        // Clean up any leftover corrupted/incomplete file after exhausting all mirrors
+        // Preserve valid partial `.part` files on transient network interruptions when `resumeExisting == true`
+        // so Wi-Fi ↔ 5G handoffs resume instantly from byte N! Always wipe corrupted or 0-byte files.
         runCatching {
-            if (partFile.exists() && (cleanSha.isNotEmpty() || partFile.length() < minBytes)) {
+            val shouldDelete = sawCorruption || !resumeExisting || partFile.length() <= 0L
+            if (partFile.exists() && shouldDelete) {
                 partFile.delete()
             }
         }
@@ -413,6 +417,11 @@ object SolOtaDownloader {
             )
         }
 
+        // Tight 25s per-chunk read timeout so stalled 4G/5G NAT sockets fail over swiftly to backup mirrors!
+        val chunkClient = client.newBuilder()
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
+
         // ZERO-STRAGGLER SCHEDULING: ALL streams start on urls[0] (the #1 throughput winner!).
         // Secondary mirrors are ONLY engaged if a chunk errors/stalls, eliminating slow-proxy stalls!
         val chunkJobs = ranges.map { (rangeStart, rangeEnd) ->
@@ -424,7 +433,7 @@ object SolOtaDownloader {
                     rangeEnd = rangeEnd,
                     totalBytes = totalBytes,
                     partFile = partFile,
-                    client = client,
+                    client = chunkClient,
                     totalDownloaded = totalDownloaded,
                     onTick = { emitProgress(force = false) },
                 )

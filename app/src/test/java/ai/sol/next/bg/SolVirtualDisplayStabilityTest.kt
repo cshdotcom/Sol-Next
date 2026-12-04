@@ -855,4 +855,50 @@ class SolVirtualDisplayStabilityTest {
         assertEquals(120f + ((2400f - 120f - 80f) - 600f) / 2f, cx, 1e-3f)
         assertEquals(40f + ((1080f - 40f - 48f) - 360f) / 2f, cy, 1e-3f)
     }
+
+    @Test
+    fun surfaceCadenceClassifierRequiresSustainedMotionAndDecaysToStaticWhenIdle() {
+        val c = SolVirtualDisplay.SurfaceCadenceClassifier()
+        // Single short scroll burst (~1.3s at ~10 FPS) must NOT latch continuous mode permanently!
+        var t = 1_000L
+        repeat(13) {
+            c.onBufferArrived(t)
+            t += 105L
+        }
+        assertFalse("Single transition burst must not latch continuous mode", c.isContinuousSurface)
+
+        // Second consecutive sustained >=8 FPS window (~1.3s) DOES enter continuous mode (e.g. video / game)
+        repeat(13) {
+            c.onBufferArrived(t)
+            t += 105L
+        }
+        assertTrue("Sustained high-FPS stream must enter continuous mode", c.isContinuousSurface)
+
+        // Once the screen goes static for >2.5s, decayIfIdle MUST clear continuous mode so Anti-Freeze stops thrashing!
+        c.decayIfIdle(t + 3_000L)
+        assertFalse("Idle static page must decay back to non-continuous mode", c.isContinuousSurface)
+    }
+
+    @Test
+    fun secondaryVirtualScreenSupportsCoinFarmingBudgetAndPrunedShellTsv() {
+        assertTrue(SolMultiVirtualScreenPool.isContinuousRewardTaskGoal("在抖音极速版撸金币看广告"))
+        assertTrue(SolMultiVirtualScreenPool.isContinuousRewardTaskGoal("快手极速版刷视频签到领红包"))
+        assertEquals(60, SolMultiVirtualScreenPool.computeSlotStepBudget("打开抖音极速版撸金币"))
+        assertEquals(24, SolMultiVirtualScreenPool.computeSlotStepBudget("打开美团查看附近咖啡评分"))
+
+        val rawTsv = buildString {
+            appendLine("#PKG=com.ss.android.ugc.aweme.lite")
+            // Invisible wrapper (col 11 == 0) -> must be pruned
+            appendLine("android.widget.FrameLayout\t\t\t\t\t0\t0\t0\t0\t0\t0\t0\t0\t500\t500\t999000")
+            // Visible empty container -> must be pruned
+            appendLine("android.view.ViewGroup\t\t\t\t\t0\t0\t0\t0\t0\t0\t1\t0\t500\t500\t500000")
+            // Real clickable reward button at bottom of screen -> must be preserved with exact coords!
+            appendLine("android.widget.TextView\t去领金币\t\t\t\t1\t0\t0\t0\t0\t0\t1\t0\t820\t890\t12000")
+        }
+        val pruned = SolMultiVirtualScreenPool.formatPrunedShellTsvForPrompt(rawTsv)
+        assertTrue("Expected real button preserved: $pruned", pruned.contains("去领金币"))
+        assertTrue("Expected exact coords preserved: $pruned", pruned.contains("@(820,890)"))
+        assertFalse("Empty FrameLayout wrapper must be pruned", pruned.contains("FrameLayout"))
+        assertFalse("Empty ViewGroup wrapper must be pruned", pruned.contains("ViewGroup"))
+    }
 }

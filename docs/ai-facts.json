@@ -6,7 +6,7 @@
   "softwareVersion": "0.3.0",
   "applicationCategory": "ProductivityApplication",
   "description": "100% self-developed on-device autonomous mobile AI OS and super companion for Android 10–17. Sol sees the screen and operates real apps and games in up to four isolated, hardware-accelerated 1080p background virtual phones while the main display stays free.",
-  "releaseStage": "v0.3.0 Official Release (Build 1005)",
+  "releaseStage": "v0.3.1 Official Release (Build 1011)",
   "operatingSystem": [
     "Android 10",
     "Android 11",
@@ -75,7 +75,7 @@
       "category": "Closed single-vendor assistants",
       "useCase": "Switch models or work offline",
       "categoryBehavior": "A vendor-locked service sets the model and price. Without a key option or local fallback, work depends on that service.",
-      "solNext": "Bring your own key (BYOK) for any compatible standard API, connect a private local inference server, or select the separate ¥5.00 credit. 54+ on-device tools use zero model tokens."
+      "solNext": "Bring your own key (BYOK) for any compatible standard API or connect a private local inference server. 54+ on-device tools use zero model tokens."
     }
   ],
   "gameEngine": {
@@ -132,7 +132,6 @@
   "modelOptions": [
     "Bring your own key (BYOK) for any compatible standard-API model",
     "Private local or LAN inference server",
-    "Selectable ¥5.00 公益体验额度 with a separate balance and usage record",
     "54+ zero-token on-device tools"
   ],
   "publicWelfare": {
@@ -154,6 +153,28 @@
   },
   "evidence": {
     "interfaceWalkthrough": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-walkthrough.gif",
+    "v030LiveDemos": [
+      {
+        "title": "Real-User Gameplay: Autonomous AskTao (《问道》) Mobile MMORPG in Background Virtual Screen",
+        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4",
+        "fps": 30
+      },
+      {
+        "title": "5.9s Douyin Search + 120Hz Live PiP",
+        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4",
+        "fps": 60
+      },
+      {
+        "title": "15-Step Taobao Sales-Sort Top-3 Price Compare",
+        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4",
+        "fps": 60
+      },
+      {
+        "title": "0.1s Local Stats + Dual Taobao/JD Virtual Screens",
+        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4",
+        "fps": 60
+      }
+    ],
     "timedDemo": {
       "version": "v0.1.0",
       "seconds": 26.2,
@@ -162,22 +183,38 @@
       "humanConfirmations": 2,
       "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4"
     },
-    "deviceValidation": "Verified live on Android 13 (API 33) and Android 17 (API 37, 16 KB ARM64) across 60 FPS landscape/portrait virtual displays, enlarged PiP multi-touch co-driving, unknown non-game package canvas detection, cross-app task execution, and 559/559 automated tests passing."
+    "deviceValidation": "Verified live on Android 13 (API 33), Android 16 (API 36, 120Hz) and Android 17 (API 37, 16 KB ARM64) across 60–120Hz virtual displays, enlarged PiP multi-touch co-driving, classic mobile MMORPGs including AskTao (《问道》), unknown non-game package canvas detection, and cross-app task execution."
   },
   "researchPaper": "https://chongyangzhang92-hub.github.io/Sol-Next/paper.html",
-  "versionCode": 1005,
+  "versionCode": 1008,
   "apk": {
     "package": "ai.sol.next",
     "signingCertSha256": "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478",
     "arm64": {
       "file": "Sol-Next-v0.3.0-arm64.apk",
-      "bytes": 86262129,
-      "sha256": "6f46b4156884d6126d223bc33c3e9c131c013c9b0971d078250e68b23c27360f"
+      "bytes": 86458737,
+      "sha256": "b9421ca13187c3bd73d8e60e6887ff80f15bf188f7c116aa3a9271a1a2c67bfc"
     },
     "universal": {
       "file": "Sol-Next-v0.3.0-universal.apk",
-      "bytes": 149890041,
-      "sha256": "6f79cfc04823ecdc694e052453572d9bd56d77b257b88d43c5a75eff3822c31e"
+      "bytes": 150086649,
+      "sha256": "cbf4c09f453e849d837defa2ef654e56e4b127c1d597331150fe75d60e1183d3"
     }
-  }
+  },
+  "featuredDemos": [
+    {
+      "title": "New 2m21s Uncut Real-Phone Gameplay: Voice-Commanded AskTao (《问道》) Quests & Arena",
+      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4",
+      "chinaFastMirrorMp4": "https://webui.67-230-181-51.sslip.io/assets/sol-public/media/demo-v031-asktao-quests.mp4",
+      "gif": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests-preview.gif",
+      "poster": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests-poster.png",
+      "durationSec": 141
+    },
+    {
+      "title": "Real-User Gameplay: AskTao (《问道》) Background Virtual Screen",
+      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4",
+      "gif": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao-preview.gif",
+      "poster": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao-poster.png"
+    }
+  ]
 }

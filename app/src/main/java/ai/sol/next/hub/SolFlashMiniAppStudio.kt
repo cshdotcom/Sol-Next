@@ -544,7 +544,7 @@ internal fun SolFlashMiniAppSheet(
         val clean = prompt.trim()
         if (clean.isBlank() || building) return
         if (!app.hasConfiguredModelApi()) {
-            statusText = "请先领取 ¥5.00 公益额度或配置任意模型后再生成闪应用"
+            statusText = "请先在顶部模型菜单或设置中配置任意模型后再生成闪应用"
             return
         }
         building = true

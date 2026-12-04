@@ -67,11 +67,14 @@ object SolHumanStepNarrator {
 
         val lower = cleaned.lowercase()
         val parallelHit = lower.contains("parallel_subagents") ||
+            lower.contains("swarm_parallel") ||
+            WORKER_TAG_REGEX.containsMatchIn(cleaned) ||
             cleaned.contains("多智能体") ||
             cleaned.contains("蜂群") ||
-            cleaned.contains("分身") ||
-            cleaned.contains("并发") ||
-            cleaned.contains("并行")
+            cleaned.contains("位分身") ||
+            cleaned.contains("多分身") ||
+            cleaned.contains("同步并行") ||
+            cleaned.contains("多屏并行")
 
         val (stage, text) = when {
             parallelHit -> "并行协作" to stripCodeNoise(
@@ -188,6 +191,8 @@ object SolHumanStepNarrator {
         return HumanStep(stageTag = stage, headline = finalHeadline, isParallel = parallelHit)
     }
 
+    private val OBFUSCATED_VIEW_ID_TAIL_REGEX = Regex("""(轻点|点击)\s*[「『]?([a-z][a-z0-9_]{1,4})[」』]?\s*$""")
+
     private fun stripCodeNoise(input: String): String {
         var s = input
         s = JSON_COMPLETE_REGEX.replace(s, "")
@@ -197,6 +202,7 @@ object SolHumanStepNarrator {
         s = MULTI_SEP_REGEX.replace(s, " · ")
         s = MULTI_SPACE_REGEX.replace(s, " ")
         s = LEADING_GLYPH_REGEX.replace(s, "").trim().trimEnd('·', ':', '：', '-', ',')
+        s = OBFUSCATED_VIEW_ID_TAIL_REGEX.replace(s, "$1页面目标")
         return s.trim()
     }
 }

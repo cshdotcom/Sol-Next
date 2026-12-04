@@ -173,6 +173,10 @@ internal fun OrbitEqualityHarmonyCard(
                 color = palette.ink2,
             )
             if (onApplyWelfareEmail != null) {
+                val chevron = if (activeLang.isRtl) "‹" else "›"
+                val useFullWidthParens = activeLang == SolLanguage.ZH_CN || activeLang == SolLanguage.ZH_TW || activeLang == SolLanguage.JA
+                val openParen = if (useFullWidthParens) "（" else " ("
+                val closeParen = if (useFullWidthParens) "）" else ")"
                 Surface(
                     onClick = onApplyWelfareEmail,
                     shape = SolShapes.Pill,
@@ -181,7 +185,7 @@ internal fun OrbitEqualityHarmonyCard(
                     modifier = Modifier.testTag("orbit-login-welfare-apply-pill"),
                 ) {
                     Text(
-                        text = "✉ ${globalCopy.grantTitle}（${globalCopy.grantGroupChild} · ${globalCopy.grantGroupTeacher} · ${globalCopy.grantGroupStudent}）›",
+                        text = "✉ ${globalCopy.grantTitle}$openParen${globalCopy.grantGroupChild} · ${globalCopy.grantGroupTeacher} · ${globalCopy.grantGroupStudent}$closeParen $chevron",
                         style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                         color = palette.blue,
                         maxLines = 1,
@@ -206,6 +210,8 @@ internal fun OrbitUnicefChildCareCard(
     onOpenWelfareQuota: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val activeLang = LocalSolLanguage.current
+    val chevron = if (activeLang.isRtl) "‹" else "›"
     val unicefCyan = if (palette.isDark) Color(0xFF5FD0FF) else Color(0xFF006EA3)
     val unicefOnCyan = if (palette.isDark) Color(0xFF041B29) else Color.White
     val unicefSoft = if (palette.isDark) Color(0xFF173342) else Color(0xFFE7F7FD)
@@ -266,7 +272,7 @@ internal fun OrbitUnicefChildCareCard(
                         .testTag("orbit-home-unicef-btn"),
                 ) {
                     Text(
-                        text = "${globalCopy.unicefCta} ›",
+                        text = "${globalCopy.unicefCta} $chevron",
                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = unicefOnCyan,
                         maxLines = 1,
@@ -287,7 +293,7 @@ internal fun OrbitUnicefChildCareCard(
                         .testTag("orbit-home-welfare-btn"),
                 ) {
                     Text(
-                        text = "${globalCopy.grantTitle} ›",
+                        text = "${globalCopy.grantTitle} $chevron",
                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.onBlueContainer,
                         maxLines = 1,
@@ -378,7 +384,6 @@ internal fun OrbitGlobalLanguagePickerDialog(
                         val subtitleParts = buildList {
                             add(lang.englishName)
                             if (lang.isRtl) add("RTL")
-                            if (!SolGlobalEqualityCopy.hasNativeEqualityCopy(lang)) add("EN fallback")
                         }
                         LanguageOptionRow(
                             palette = palette,

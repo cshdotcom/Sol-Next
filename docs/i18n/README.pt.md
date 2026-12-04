@@ -59,7 +59,7 @@ O Sol Next lê a tela e opera aplicativos reais. Até quatro celulares virtuais 
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, ao vivo</h3>
-      <p><sub>· Início Warm Sakura Sol Next e o ícone da raposa rosa<br/>· Flash Mini-App Studio gerando e executando um app independente<br/>· Até 4 telas virtuais 1080p simultâneas<br/>· Seletor de 36 idiomas com busca e espelhamento RTL<br/>· Conectores WeChat / Feishu / Telegram / WhatsApp<br/>· Entrada do UNICEF na tela inicial e central de cota social de ¥5.00</sub></p>
+      <p><sub>· Início Warm Sakura Sol Next e o ícone da raposa rosa<br/>· Flash Mini-App Studio gerando e executando um app independente<br/>· Até 4 telas virtuais 1080p simultâneas<br/>· Seletor de 36 idiomas com busca e espelhamento RTL<br/>· Conectores WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Muitos agentes de celular impressionam na demo e desmoronam em um dia de trabalh
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Esquerda: entrada do UNICEF na tela inicial · Centro: seletor de 36 idiomas com espelhamento RTL · Direita: cota inicial de ¥5.00 e bolsas de computação gratuitas.</sub></p>
+<p align="center"><sub>Esquerda: entrada do UNICEF na tela inicial · Centro: seletor de 36 idiomas com espelhamento RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ O Sol Next é feito para pessoas comuns em todo o mundo, não para uma região o
 - Temas Warm Sakura claro e escuro, validados para leitura longa, com a raposa rosa como marca do produto.
 - 36 idiomas no app com troca por busca, espelhamento RTL automático e 32 códigos de país.
 - Entrada integrada do UNICEF para cuidado infantil na tela inicial, sem qualquer rastreamento.
-- O crédito social de teste de ¥5.00 é opcional e tem saldo separado da sua chave de API.
 - As bolsas destinam-se exclusivamente a crianças em situação de vulnerabilidade com menos de 16 anos, professores e estudantes do mundo inteiro. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

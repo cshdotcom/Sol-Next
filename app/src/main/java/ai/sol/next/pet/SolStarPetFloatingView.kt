@@ -135,7 +135,44 @@ class SolStarPetFloatingView(context: Context) : View(context) {
     private var cachedTailShader: LinearGradient? = null
     private var cachedShadowShader: RadialGradient? = null
 
-    private var animator: ValueAnimator? = null
+    private var activeMotion: Boolean = false
+    private var pulseScheduled: Boolean = false
+    private var lastTickUptimeMs: Long = 0L
+
+    private val pulseTicker = object : Runnable {
+        override fun run() {
+            pulseScheduled = false
+            if (!shouldRunPulseLoop()) {
+                if (phase != 0f) {
+                    phase = 0f
+                    invalidate()
+                }
+                return
+            }
+            val now = runCatching { SystemClock.uptimeMillis() }.getOrDefault(0L)
+            val dtMs = if (lastTickUptimeMs > 0L) (now - lastTickUptimeMs).coerceIn(16L, 120L) else FRAME_THROTTLE_MS
+            lastTickUptimeMs = now
+            phase = (phase + dtMs.toFloat() / PULSE_PERIOD_MS.toFloat()) % 1f
+            invalidate()
+            if (shouldRunPulseLoop()) {
+                pulseScheduled = true
+                postDelayed(this, FRAME_THROTTLE_MS)
+            } else if (phase != 0f) {
+                phase = 0f
+                invalidate()
+            }
+        }
+    }
+
+    /**
+     * Enables smooth breathing animation only while Sol is actively working, listening, or expanded.
+     * When idle on the screen edge, drops to 0 FPS / 0 Choreographer wakeups / 0% RenderThread CPU.
+     */
+    fun setActiveMotion(active: Boolean) {
+        if (activeMotion == active) return
+        activeMotion = active
+        syncPulseState()
+    }
 
     fun bind(state: StarPetState) {
         val prev = petState
@@ -151,6 +188,7 @@ class SolStarPetFloatingView(context: Context) : View(context) {
             lastInvalidateUptimeMs = 0L
             invalidate()
         }
+        syncPulseState()
     }
 
     private fun resolveCachedBitmap(@DrawableRes resId: Int): Bitmap? {
@@ -187,38 +225,50 @@ class SolStarPetFloatingView(context: Context) : View(context) {
         syncPulseState()
     }
 
+    private fun isBounceActive(): Boolean {
+        val start = bounceStartUptimeMs
+        if (start <= 0L) return false
+        val elapsed = runCatching { SystemClock.uptimeMillis() - start }.getOrDefault(BOUNCE_DURATION_MS + 1L)
+        if (elapsed in 0L..BOUNCE_DURATION_MS) return true
+        bounceStartUptimeMs = 0L
+        return false
+    }
+
+    private fun shouldRunPulseLoop(): Boolean {
+        if (!isAttachedToWindow || !isShown || visibility != VISIBLE || windowVisibility != VISIBLE) {
+            return false
+        }
+        if (activeMotion || isBounceActive()) return true
+        val mood = petState.mood
+        return petState.voiceAmplitude > 0.04f ||
+            mood == StarPetMood.WORKING ||
+            mood == StarPetMood.LISTENING ||
+            mood == StarPetMood.CELEBRATING ||
+            petState.runningGoalsCount > 0 ||
+            petState.isFocusing(System.currentTimeMillis())
+    }
+
     private fun syncPulseState() {
-        val shouldAnimate = isAttachedToWindow &&
-            isShown &&
-            visibility == VISIBLE &&
-            windowVisibility == VISIBLE
-        if (shouldAnimate) startPulseIfNeeded() else stopPulse()
+        if (shouldRunPulseLoop()) startPulseIfNeeded() else stopPulse()
     }
 
     private fun startPulseIfNeeded() {
-        if (animator?.isRunning == true) return
-        animator?.cancel()
-        lastInvalidateUptimeMs = 0L
-        animator = ValueAnimator.ofFloat(phase, phase + 1f).apply {
-            duration = 3_400L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            addUpdateListener { anim ->
-                val now = SystemClock.uptimeMillis()
-                if (now - lastInvalidateUptimeMs >= FRAME_THROTTLE_MS) {
-                    lastInvalidateUptimeMs = now
-                    val raw = anim.animatedValue as Float
-                    phase = raw - raw.toInt().toFloat()
-                    invalidate()
-                }
-            }
-            start()
-        }
+        if (pulseScheduled) return
+        lastTickUptimeMs = runCatching { SystemClock.uptimeMillis() }.getOrDefault(0L)
+        pulseScheduled = true
+        postDelayed(pulseTicker, FRAME_THROTTLE_MS)
     }
 
     private fun stopPulse() {
-        animator?.cancel()
-        animator = null
+        if (pulseScheduled) {
+            removeCallbacks(pulseTicker)
+            pulseScheduled = false
+        }
+        lastTickUptimeMs = 0L
+        if (phase != 0f && !isBounceActive()) {
+            phase = 0f
+            invalidate()
+        }
     }
 
     private fun ensureShaderCache(w: Int, h: Int, skin: StarPetSkin, isNight: Boolean) {
@@ -694,6 +744,7 @@ class SolStarPetFloatingView(context: Context) : View(context) {
 
     private companion object {
         const val FRAME_THROTTLE_MS = 33L
+        const val PULSE_PERIOD_MS = 3_400L
         const val BOUNCE_DURATION_MS = 520L
         const val TWO_PI = 2.0 * PI
 

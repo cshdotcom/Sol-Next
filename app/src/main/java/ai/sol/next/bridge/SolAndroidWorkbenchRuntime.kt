@@ -38,6 +38,10 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         File(app.filesDir, "sol_workbench").apply { mkdirs() }
     }
 
+    val embeddedRuntime: SolEmbeddedAgentRuntime by lazy {
+        SolEmbeddedAgentRuntime(app, this)
+    }
+
     val engine: SolWorkbenchCliEngine by lazy {
         SolWorkbenchCliEngine(
             workspaceRoot = workspaceRoot,
@@ -101,7 +105,416 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             miniAppListPort = {
                 app.miniAppStore.formatListSummary()
             },
+            builderRouteProvider = { resolveActiveBuilderRoute() },
+            mediaGenPort = { op, prompt, sizeOrAspect, durationSec, saveAs ->
+                runWorkbenchMediaGen(op, prompt, sizeOrAspect, durationSec, saveAs)
+            },
+            mediaStatusProvider = { formatConnectedMediaModelsStatus() },
+            osActionPort = { op, target, extra ->
+                runWorkbenchOsAction(op, target, extra)
+            },
+            liveTaskStateProvider = { formatLiveBackgroundTaskSummary() },
+            taskBridgePort = { op, text ->
+                runHybridTaskBridgeAction(op, text)
+            },
+            builderConsentChecker = { app.settings.softwareBuilderAutoConsent.value },
+            builderConsentSaver = { agreed -> app.settings.setSoftwareBuilderAutoConsent(agreed) },
+            runtimeSyncHook = { selected ->
+                syncFullPermissionRuntimeConfig(selected)
+            },
+            nativeAgentPort = { userText, sysPrompt, history, selected, onStatus, onLog, onToken ->
+                if (embeddedRuntime.isAvailable()) {
+                    embeddedRuntime.executeTurn(
+                        userText = userText,
+                        systemPrompt = sysPrompt,
+                        history = history,
+                        selectedBuilder = selected,
+                        onStatus = onStatus,
+                        onLog = onLog,
+                        onToken = onToken,
+                    )
+                } else {
+                    null
+                }
+            },
         )
+    }
+
+    internal suspend fun generateMediaDirect(
+        op: String,
+        prompt: String,
+        sizeOrAspect: String,
+        durationSec: Int,
+        saveAs: String,
+    ): SolWorkbenchCliEngine.MediaGenToolResult =
+        runWorkbenchMediaGen(op, prompt, sizeOrAspect, durationSec, saveAs)
+
+    internal suspend fun runHybridTaskBridgeDirect(op: String, text: String): String =
+        runHybridTaskBridgeAction(op, text)
+
+    internal suspend fun runOsActionDirect(op: String, target: String, extra: String): String =
+        runWorkbenchOsAction(op, target, extra)
+
+    internal suspend fun askUserDirect(question: String, options: List<String>): String {
+        val reply = ai.sol.next.interaction.SolTaskInteractionHub.awaitUserReply(
+            context = app,
+            turnId = "rt_${System.currentTimeMillis()}",
+            taskTitle = "Sol 工作台需要你的确认",
+            question = question,
+            options = options,
+            allowFreeText = true,
+            needManualAction = false,
+            isAppInForeground = { app.session.appInForeground.value },
+        )
+        if (reply.cancelled) {
+            throw CancellationException("用户已停止工作台任务")
+        }
+        return reply.text.ifBlank { "用户已确认，请继续。" }
+    }
+
+    /** Collects all configured model profiles across Settings, active route, and provider studio. */
+    fun collectBuilderCandidates(): List<ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel> {
+        val out = LinkedHashMap<String, ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel>()
+        // 1. User's explicit Custom Model Profiles
+        app.settings.customModelProfiles.value.forEach { p ->
+            val key = p.apiKey.trim()
+            val url = p.baseUrl.trim()
+            val model = p.modelId.trim()
+            val local = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
+            if (url.isNotBlank() && model.isNotBlank() && (key.isNotBlank() || local)) {
+                out[p.id] = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
+                    profileId = p.id,
+                    displayName = p.displayName.ifBlank { model },
+                    baseUrl = url,
+                    modelId = model,
+                    apiKey = key,
+                    protocol = p.protocol,
+                    allowKeylessLocal = local,
+                    isBuiltInCharity = false,
+                )
+            }
+        }
+        // 2. CC-Switch / Provider Studio configured profiles
+        runCatching { app.ccSwitch.state.value.profiles }.getOrDefault(emptyList()).forEach { p ->
+            val url = p.baseUrl.trim()
+            val key = p.apiKey.trim()
+            val model = p.chatModel.trim()
+            val local = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
+            val id = "cc_${p.id}"
+            if (url.isNotBlank() && model.isNotBlank() && (key.isNotBlank() || local) && id !in out) {
+                out[id] = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
+                    profileId = id,
+                    displayName = p.name.ifBlank { model },
+                    baseUrl = url,
+                    modelId = model,
+                    apiKey = key,
+                    protocol = p.protocol,
+                    allowKeylessLocal = local,
+                    isBuiltInCharity = false,
+                )
+            }
+        }
+        // 3. Currently resolved primary route snapshot (ensures even single-model users always resolve!)
+        runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull()?.let { snap ->
+            val dedupHit = out.values.any {
+                it.baseUrl.equals(snap.baseUrl, ignoreCase = true) && it.modelId.equals(snap.model, ignoreCase = true)
+            }
+            if (!dedupHit && snap.baseUrl.isNotBlank() && snap.model.isNotBlank() &&
+                (snap.apiKey.isNotBlank() || snap.allowKeylessLocal)
+            ) {
+                out["active_primary"] = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
+                    profileId = "active_primary",
+                    displayName = snap.model,
+                    baseUrl = snap.baseUrl,
+                    modelId = snap.model,
+                    apiKey = snap.apiKey,
+                    protocol = snap.protocol,
+                    allowKeylessLocal = snap.allowKeylessLocal,
+                    isBuiltInCharity = snap.isBuiltInCharity,
+                )
+            }
+        }
+        return out.values.toList()
+    }
+
+    /**
+     * Resolves the active Software-Builder route: uses the user's explicit configured builder model
+     * if set, or FORCIBLY selects the #1 strongest model in their list at maximum reasoning effort!
+     */
+    fun resolveActiveBuilderRoute(): ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? {
+        return ai.sol.next.core.hyper.SolBuilderModelSelector.selectForSoftwareBuilder(
+            configuredBuilderProfileId = app.settings.softwareBuilderProfileId.value,
+            configuredBuilderEffort = app.settings.softwareBuilderEffort.value,
+            candidates = collectBuilderCandidates(),
+        )
+    }
+
+    fun formatConnectedMediaModelsStatus(): String {
+        val img = runCatching { app.ccSwitch.activeImageProfile() }.getOrNull()
+        val vid = runCatching { app.ccSwitch.activeVideoProfile() }.getOrNull()
+        val imgReady = img != null && (img.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(img.baseUrl))
+        val vidReady = vid != null && (vid.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(vid.baseUrl))
+        val imgText = if (imgReady) "生图已直连：${img!!.name} (${img.imageModel.ifBlank { "gpt-image-1" }})" else "生图未配置"
+        val vidText = if (vidReady) "生视频已直连：${vid!!.name} (${vid.videoModel.ifBlank { "sora-2" }})" else "生视频未配置"
+        return "$imgText · $vidText"
+    }
+
+    /** Syncs full-permission runtime config TOML + wired Image/Video bridges inside the private workspace. */
+    fun syncFullPermissionRuntimeConfig(selected: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute?) {
+        runCatching {
+            val img = app.ccSwitch.activeImageProfile()
+            val vid = app.ccSwitch.activeVideoProfile()
+            val imgReady = img != null && (img.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(img.baseUrl))
+            val vidReady = vid != null && (vid.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(vid.baseUrl))
+            val toml = ai.sol.next.core.hyper.SolBuilderModelSelector.buildRuntimeConfigToml(
+                selected = selected,
+                imageGenReady = imgReady,
+                imageGenModel = if (imgReady) img!!.imageModel.ifBlank { "gpt-image-1" } else "",
+                videoGenReady = vidReady,
+                videoGenModel = if (vidReady) vid!!.videoModel.ifBlank { "sora-2" } else "",
+                externalApiBaseUrl = app.externalApi.state.value.localUrl,
+            )
+            val runtimeDir = File(workspaceRoot, ".sol-runtime").apply { mkdirs() }
+            File(runtimeDir, "config.toml").writeText(toml, Charsets.UTF_8)
+        }
+    }
+
+    private suspend fun runWorkbenchMediaGen(
+        op: String,
+        prompt: String,
+        sizeOrAspect: String,
+        durationSec: Int,
+        saveAs: String,
+    ): SolWorkbenchCliEngine.MediaGenToolResult {
+        val res = if (op == "generate_video") {
+            app.mediaGen.generateVideo(
+                prompt = prompt,
+                durationSec = durationSec,
+                aspectRatioHint = sizeOrAspect.ifBlank { "9:16" },
+            )
+        } else {
+            val size = if (sizeOrAspect.contains("x", ignoreCase = true)) sizeOrAspect else "1024x1024"
+            val ratio = if (sizeOrAspect.contains(":")) sizeOrAspect else ""
+            app.mediaGen.generateImage(
+                prompt = prompt,
+                size = size,
+                aspectRatioHint = ratio,
+            )
+        }
+        if (!res.ok || res.file == null) {
+            return SolWorkbenchCliEngine.MediaGenToolResult(ok = false, summary = res.message.ifBlank { "多模态生成失败" })
+        }
+        val savedEntry = res.file!!
+        var copiedRelPath = ""
+        if (saveAs.isNotBlank()) {
+            runCatching {
+                val rootCanon = workspaceRoot.canonicalFile
+                val target = File(rootCanon, saveAs.removePrefix("/")).canonicalFile
+                if (target.path.startsWith(rootCanon.path + File.separator)) {
+                    target.parentFile?.mkdirs()
+                    val srcFile = File(savedEntry.filePath)
+                    if (srcFile.isFile) {
+                        srcFile.copyTo(target, overwrite = true)
+                        copiedRelPath = target.relativeTo(rootCanon).path
+                    }
+                }
+            }
+        }
+        val kindLabel = if (res.kind == "video") "视频" else "图片"
+        val summary = buildString {
+            append("✓ 已使用「${res.providerUsed.ifBlank { "多模态引擎" }} / ${res.modelUsed}」生成${kindLabel}「${savedEntry.name}」")
+            if (copiedRelPath.isNotBlank()) append("，已同步写入项目路径 `$copiedRelPath`")
+            append("，并已保存至 ${savedEntry.displayLocation}。")
+        }
+        return SolWorkbenchCliEngine.MediaGenToolResult(
+            ok = true,
+            summary = summary,
+            attachment = SolWorkbenchCliEngine.GeneratedMediaAttachment(
+                kind = res.kind,
+                fileId = savedEntry.id,
+                localUrl = savedEntry.filePath,
+                title = savedEntry.name,
+                workspaceRelPath = copiedRelPath,
+                displayLocation = savedEntry.displayLocation,
+            ),
+        )
+    }
+
+    /** Zero-latency (<0.5ms) live snapshot of any active Virtual Screen task + secondary multi-screen pool. */
+    fun formatLiveBackgroundTaskSummary(): String {
+        val turn = app.session.liveTurn.value
+        val activeMain = turn != null && turn.active && !turn.conversational
+        val takeover = app.session.humanTakeover.value
+        val poolSlots = if (app.hasActiveShellVirtualScreenPoolDisplays()) {
+            app.vscreenPool.snapshot.value.slots.filter { it.status == "running" || it.humanTakeover }
+        } else {
+            emptyList()
+        }
+        if (!activeMain && !takeover && poolSlots.isEmpty()) return ""
+        return buildString {
+            if (activeMain && turn != null) {
+                append("- 主虚拟屏任务进行中：「").append(turn.intentText.take(80)).append("」\n")
+                append("- 当前阶段：").append(turn.statusHint.ifBlank { "执行中" })
+                if (takeover) append("（✋ 人类接管中，Sol 已暂停等待交回）")
+                append("\n")
+                val topApp = app.session.virtualDisplayTopApp.value
+                if (topApp.isNotBlank()) append("- 虚拟屏当前应用：").append(topApp).append("\n")
+                val recent = turn.logs.takeLast(4)
+                if (recent.isNotEmpty()) {
+                    append("- 最近进展：").append(recent.joinToString(" | ") { it.take(56) }).append("\n")
+                }
+            }
+            if (poolSlots.isNotEmpty()) {
+                append("- 并行副虚拟屏（${poolSlots.size} 个）：")
+                append(poolSlots.joinToString("；") { s -> "#${s.index} ${s.title}(${s.status}:${s.lastStep.take(28)})" })
+            }
+        }.trim()
+    }
+
+    private fun isMainTaskActive(): Boolean =
+        app.session.liveTurn.value?.let { it.active && !it.conversational } == true
+
+    /** Zero-conflict Chat <-> Virtual-Screen Task hybrid bridge handler. */
+    private suspend fun runHybridTaskBridgeAction(op: String, text: String): String = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        val mainBusy = isMainTaskActive()
+        when (op) {
+            "inspect", "status" -> {
+                val live = formatLiveBackgroundTaskSummary()
+                if (live.isNotBlank()) {
+                    live
+                } else {
+                    val lastReport = app.reportArchive.reports.value.firstOrNull()
+                    if (lastReport != null) {
+                        val excerpt = lastReport.summaryExcerpt.ifBlank { lastReport.reportText }.take(240)
+                        "当前无运行中的后台虚拟屏任务。最近一次任务成果：「${lastReport.title}」— $excerpt"
+                    } else {
+                        "当前无运行中的后台虚拟屏任务，主虚拟屏空闲随时可派发任务。"
+                    }
+                }
+            }
+            "steer" -> {
+                if (cleanText.isBlank()) return@withContext "缺少纠偏指令 text。"
+                if (!mainBusy) return@withContext "当前没有正在运行的主虚拟屏任务，无需纠偏；如需发起新任务请使用 dispatch_parallel。"
+                app.session.steerCurrent(cleanText)
+                "✓ 已零延迟注入中途纠偏至运行中的虚拟屏任务（不重启、不打断已完成步骤）：「${cleanText.take(60)}」"
+            }
+            "pause_takeover", "pause" -> {
+                app.session.beginHumanTakeover(cleanText.ifBlank { "已在对话中暂停后台虚拟屏，交给你亲自接管操作" })
+                "✓ 已暂停后台虚拟屏任务并进入人工接管状态，你可以在浮窗中亲自操作，完成后说「继续跑」即可无缝交回。"
+            }
+            "resume_handback", "resume" -> {
+                app.session.handBackFromHumanTakeover(cleanText)
+                "✓ 已将控制权无缝交回后台虚拟屏 AI，并自动重新感知接管后的最新画面继续执行！"
+            }
+            "dispatch_parallel", "dispatch" -> {
+                if (cleanText.isBlank()) return@withContext "缺少并行任务描述 text。"
+                if (mainBusy) {
+                    if (app.bgHelper.connected.value) {
+                        val spawned = app.vscreenPool.launchParallelTasks(listOf(cleanText))
+                        val slot = spawned.firstOrNull()
+                        if (slot != null) {
+                            "✓ 主虚拟屏正在忙，已自动在独立副虚拟屏 #${slot.index} 并行启动「${cleanText.take(40)}」（零冲突互不打扰）！"
+                        } else {
+                            "主虚拟屏忙碌且副虚拟屏已满，请稍后再试或使用 steer 调整当前任务。"
+                        }
+                    } else {
+                        "主虚拟屏正在执行任务，且未连接多虚拟屏助手；为避免抢占当前任务，已保留主任务继续运行。如需调整当前任务请改用 steer。"
+                    }
+                } else {
+                    app.session.submitIntent(cleanText, cancelRunning = false)
+                    "✓ 已在后台虚拟屏启动新任务：「${cleanText.take(50)}」，你可以在普通对话中继续和我聊其他事或随时问进度！"
+                }
+            }
+            "handoff_result", "result" -> {
+                val latest = app.reportArchive.reports.value.firstOrNull()
+                if (latest != null) {
+                    "【最近任务成果：${latest.title}】\n${latest.reportText.ifBlank { latest.summaryExcerpt }.take(1800)}"
+                } else {
+                    val lastTurn = app.conversations.activeThread().turns.lastOrNull { it.replyText.isNotBlank() }
+                    if (lastTurn != null) {
+                        "【最近回复摘要】\n${lastTurn.replyText.take(1200)}"
+                    } else {
+                        "暂未找到近期任务成果档案。"
+                    }
+                }
+            }
+            else -> "不支持的混动任务桥接 op：$op（支持 inspect / steer / pause_takeover / resume_handback / dispatch_parallel / handoff_result）"
+        }
+    }
+
+    private suspend fun runWorkbenchOsAction(op: String, target: String, extra: String): String = withContext(Dispatchers.IO) {
+        when (op) {
+            "open_url" -> {
+                if (extra.contains("desk", ignoreCase = true) || extra.contains("pc", ignoreCase = true)) {
+                    app.interactiveBrowser.setUaMode(ai.sol.next.superapp.SolInteractiveBrowserController.UaMode.DESKTOP, reload = false)
+                } else if (extra.contains("mob", ignoreCase = true)) {
+                    app.interactiveBrowser.setUaMode(ai.sol.next.superapp.SolInteractiveBrowserController.UaMode.MOBILE, reload = false)
+                }
+                val url = target.ifBlank { ai.sol.next.superapp.SolInteractiveBrowserController.DEFAULT_HOME_URL }
+                app.interactiveBrowser.openAndWait(url)
+                "✓ 已在 120Hz 内置浏览器中打开：$url"
+            }
+            "open_app" -> {
+                if (target.isBlank()) {
+                    "缺少目标应用名称"
+                } else if (isMainTaskActive()) {
+                    runHybridTaskBridgeAction("dispatch_parallel", "打开$target")
+                } else {
+                    app.dualDriver.openApp(target)
+                }
+            }
+            "export_file" -> {
+                val rootCanon = workspaceRoot.canonicalFile
+                val src = File(rootCanon, target.removePrefix("/")).canonicalFile
+                if (!src.isFile || !src.path.startsWith(rootCanon.path + File.separator)) {
+                    "未在工作空间找到可导出的文件：$target"
+                } else {
+                    val ext = src.extension.lowercase(Locale.ROOT).ifBlank { "txt" }
+                    val mime = when (ext) {
+                        "html", "htm" -> "text/html"
+                        "json" -> "application/json"
+                        "md" -> "text/markdown"
+                        "png" -> "image/png"
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "mp4" -> "video/mp4"
+                        else -> "text/plain"
+                    }
+                    val folder = when {
+                        mime.startsWith("image/") -> "images"
+                        mime.startsWith("video/") -> "videos"
+                        else -> "docs"
+                    }
+                    val saved = app.fileAssistant.saveBytes(
+                        folder = folder,
+                        prefix = src.nameWithoutExtension.take(24).ifBlank { "sol_export" },
+                        ext = ext,
+                        bytes = src.readBytes(),
+                        mime = mime,
+                        caption = src.name,
+                        autoSaveToGallery = mime.startsWith("image/") || mime.startsWith("video/"),
+                    )
+                    "✓ 已导出「${saved.name}」至 ${saved.displayLocation}"
+                }
+            }
+            "device_info" -> {
+                val soc = ai.sol.next.os.SolSocProfileEngine.current
+                val perc = app.personalPerception.livePerception.value
+                val car = ai.sol.next.auto.SolCarAutoConnectEngine.state.value
+                "芯片：${soc.displayName} (${soc.vendor.labelZh}) | 电量：${perc.batteryPct}% | 外接车机：${if (car.connected) car.activeProtocolName else "未连接"} | 外部接口：${if (app.externalApi.state.value.running) app.externalApi.state.value.localUrl else "未开启"}"
+            }
+            "car_connect" -> {
+                ai.sol.next.auto.SolCarAutoConnectEngine.autoConnectBestCarLink(app, app, reason = "工作台直接触发")
+            }
+            "run_phone_task", "browser_task" -> {
+                if (target.isBlank()) {
+                    "缺少任务指令"
+                } else {
+                    runHybridTaskBridgeAction("dispatch_parallel", target)
+                }
+            }
+            else -> "不支持的设备联动操作：$op"
+        }
     }
 
     private data class NativeAndroidProjectBundle(
@@ -467,43 +880,63 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
     }
 
     /**
-     * Pure-Kotlin strictly typed, allowlisted workspace operations confined to `workspaceRoot`.
-     * ZERO raw `/system/bin/sh` subprocess execution and ZERO pipe-deadlock risk!
+     * Full-permission workspace command executor: fast-paths pure read commands (`pwd/ls/find/cat/...`)
+     * in pure Kotlin with zero subprocess overhead, and runs any complex POSIX shell / build / script
+     * command cleanly inside `app.mobileSandbox.runCommand` with workspace & media-bridge env vars!
      */
     private suspend fun executeSandboxedCommand(
         rawCmd: String,
         cwd: File,
-        @Suppress("UNUSED_PARAMETER") envVars: Map<String, String>,
+        envVars: Map<String, String>,
     ): String = withContext(Dispatchers.IO) {
         val clean = rawCmd.trim()
         if (clean.isEmpty()) return@withContext "命令不能为空"
         val tokens = parseAllowlistedArgs(clean)
-            ?: return@withContext "安全拦截：端侧沙盒不支持 Shell 管道、重定向、命令替换或未闭合引号，仅允许单个白名单工作区命令（pwd / ls / find / cat / head / tail / wc / stat / du / grep）。"
-        if (tokens.isEmpty()) return@withContext "命令不能为空"
-
-        val rootCanonical = runCatching { workspaceRoot.canonicalFile }.getOrElse { return@withContext "沙盒根目录不可访问" }
+        val rootCanonical = runCatching { workspaceRoot.canonicalFile }.getOrElse { return@withContext "工作区根目录不可访问" }
         val baseDir = resolveInsideWorkspace(rootCanonical, cwd, ".") ?: rootCanonical
-        val cmd = tokens[0].lowercase(Locale.ROOT)
-        val args = tokens.drop(1)
 
-        runCatching {
-            val out = when (cmd) {
-                "pwd" -> "/workspace${relativeWorkspacePath(rootCanonical, baseDir)}"
-                "ls" -> runLs(rootCanonical, baseDir, args)
-                "find" -> runFind(rootCanonical, baseDir, args)
-                "wc" -> runWc(rootCanonical, baseDir, args)
-                "cat" -> runCat(rootCanonical, baseDir, args)
-                "head" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = false)
-                "tail" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = true)
-                "stat" -> runStat(rootCanonical, baseDir, args)
-                "du" -> runDu(rootCanonical, baseDir, args)
-                "grep" -> runGrep(rootCanonical, baseDir, args)
-                else -> return@runCatching "安全拦截：不允许执行 `$cmd`。端侧沙盒仅支持白名单工作区命令（pwd / ls / find / cat / head / tail / wc / stat / du / grep）。"
+        val pureFastOps = setOf("pwd", "ls", "find", "wc", "cat", "head", "tail", "stat", "du", "grep")
+        if (tokens != null && tokens.isNotEmpty() && tokens[0].lowercase(Locale.ROOT) in pureFastOps) {
+            val cmd = tokens[0].lowercase(Locale.ROOT)
+            val args = tokens.drop(1)
+            return@withContext runCatching {
+                val out = when (cmd) {
+                    "pwd" -> "/workspace${relativeWorkspacePath(rootCanonical, baseDir)}"
+                    "ls" -> runLs(rootCanonical, baseDir, args)
+                    "find" -> runFind(rootCanonical, baseDir, args)
+                    "wc" -> runWc(rootCanonical, baseDir, args)
+                    "cat" -> runCat(rootCanonical, baseDir, args)
+                    "head" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = false)
+                    "tail" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = true)
+                    "stat" -> runStat(rootCanonical, baseDir, args)
+                    "du" -> runDu(rootCanonical, baseDir, args)
+                    "grep" -> runGrep(rootCanonical, baseDir, args)
+                    else -> ""
+                }
+                if (out.isBlank()) "(命令执行完成，无输出)" else out.take(MAX_SANDBOX_OUTPUT_CHARS)
+            }.getOrElse { e ->
+                "命令执行失败：${e.message?.take(200) ?: e.javaClass.simpleName}"
             }
-            "exit=0\n${out.take(MAX_SANDBOX_OUTPUT_CHARS).ifBlank { "(无标准输出)" }}"
-        }.getOrElse { e ->
-            "exit=1\n沙盒执行异常：${e.message?.take(160) ?: e.javaClass.simpleName}"
         }
+
+        // Full-permission shell execution inside the workspace with live environment & media bridge vars!
+        val safeDir = baseDir.absolutePath.replace("'", "'\"'\"'")
+        val prelude = buildString {
+            append("cd '").append(safeDir).append("' && ")
+            append("export SOL_WORKSPACE='").append(rootCanonical.absolutePath.replace("'", "'\"'\"'")).append("' ")
+            append("SOL_RUNTIME_CONFIG='").append(File(rootCanonical, ".sol-runtime/config.toml").absolutePath.replace("'", "'\"'\"'")).append("' ")
+            append("SOL_API_URL='").append(app.externalApi.state.value.localUrl).append("' && ")
+            append(clean)
+        }
+        val res = app.mobileSandbox.runCommand(prelude, timeoutSec = 25L)
+        val combined = buildString {
+            if (res.stdout.isNotBlank()) append(res.stdout.trimEnd())
+            if (res.stderr.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append("[stderr] ").append(res.stderr.trimEnd())
+            }
+        }.ifBlank { "(exit=${res.exitCode}, 无输出)" }
+        "exit=${res.exitCode} (${res.elapsedMs}ms)\n${combined.take(MAX_SANDBOX_OUTPUT_CHARS)}"
     }
 
     private fun parseAllowlistedArgs(input: String): List<String>? {

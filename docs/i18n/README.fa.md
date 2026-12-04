@@ -59,7 +59,7 @@ Sol Next صفحه را می‌خواند و در برنامه‌های واقع�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0، زنده</h3>
-      <p><sub>· صفحه اصلی Warm Sakura Sol Next و نماد روباه صورتی<br/>· Flash Mini-App Studio برنامه مستقل می‌سازد و اجرا می‌کند<br/>· حداکثر ۴ صفحه مجازی ۱۰۸۰p هم‌زمان<br/>· انتخابگر ۳۶ زبانه با جست‌وجو و آینه RTL<br/>· اتصال‌دهنده‌های WeChat / Feishu / Telegram / WhatsApp<br/>· ورودی UNICEF در صفحه اصلی و مرکز سهمیه رفاهی ¥5.00</sub></p>
+      <p><sub>· صفحه اصلی Warm Sakura Sol Next و نماد روباه صورتی<br/>· Flash Mini-App Studio برنامه مستقل می‌سازد و اجرا می‌کند<br/>· حداکثر ۴ صفحه مجازی ۱۰۸۰p هم‌زمان<br/>· انتخابگر ۳۶ زبانه با جست‌وجو و آینه RTL<br/>· اتصال‌دهنده‌های WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Sol Next صفحه را می‌خواند و در برنامه‌های واقع�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>چپ: ورودی UNICEF در صفحه اصلی · میانه: انتخابگر ۳۶ زبانه با آینه RTL · راست: سهمیه شروع ¥5.00 و کمک‌هزینه محاسباتی رایگان.</sub></p>
+<p align="center"><sub>چپ: ورودی UNICEF در صفحه اصلی · میانه: انتخابگر ۳۶ زبانه با آینه RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next برای مردم عادی همه‌جا ساخته شده، نه بر�
 - تم روشن و تاریک Warm Sakura آزموده برای خواندن طولانی، با روباه صورتی به‌عنوان نشان محصول.
 - ۳۶ زبان در برنامه با تغییر جست‌وجوشدنی، آینه خودکار RTL و ۳۲ کد کشور.
 - ورودی مراقبت از کودکان UNICEF روی صفحه اصلی، بدون هیچ ردیابی.
-- اعتبار آزمایشی اختیاری ¥5.00 جدا از کلید API شخصی شما محاسبه می‌شود.
 - کمک‌هزینه فقط برای کودکان کم‌برخوردار زیر ۱۶ سال و نیز معلمان و دانش‌آموزان و دانشجویان سراسر جهان است. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

@@ -59,7 +59,7 @@ Sol Next czyta ekran i obsługuje prawdziwe aplikacje. W tle działają maksymal
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, na żywo</h3>
-      <p><sub>· Ekran główny Warm Sakura Sol Next i różowa ikona lisa<br/>· Flash Mini-App Studio tworzy i uruchamia samodzielne aplikacje<br/>· Do 4 ekranów wirtualnych 1080p jednocześnie<br/>· Przeszukiwalny wybór 36 języków z lustrem RTL<br/>· Konektory WeChat / Feishu / Telegram / WhatsApp<br/>· Wejście UNICEF na ekranie głównym i centrum kwoty ¥5.00</sub></p>
+      <p><sub>· Ekran główny Warm Sakura Sol Next i różowa ikona lisa<br/>· Flash Mini-App Studio tworzy i uruchamia samodzielne aplikacje<br/>· Do 4 ekranów wirtualnych 1080p jednocześnie<br/>· Przeszukiwalny wybór 36 języków z lustrem RTL<br/>· Konektory WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Wiele agentów telefonicznych robi wrażenie w demo, a potem rozpada się w dniu
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Lewo: wejście UNICEF na ekranie głównym · Środek: wybór 36 języków z lustrem RTL · Prawo: kwota startowa ¥5.00 i bezpłatne granty obliczeniowe.</sub></p>
+<p align="center"><sub>Lewo: wejście UNICEF na ekranie głównym · Środek: wybór 36 języków z lustrem RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next powstał dla zwykłych ludzi wszędzie, nie dla jednego regionu czy eko
 - Przetestowane jasne i ciemne motywy Warm Sakura do długiego czytania, z różowym lisem jako znakiem produktu.
 - 36 języków w aplikacji z przeszukiwalnym przełączaniem, automatycznym lustrem RTL i 32 kodami krajów.
 - Wejście opieki nad dziećmi UNICEF na ekranie głównym, bez śledzenia.
-- Opcjonalny kredyt próbny ¥5.00 ma osobne saldo i jest rozliczany niezależnie od Twojego klucza API.
 - Granty są przeznaczone wyłącznie dla dzieci poniżej 16 lat w trudnej sytuacji, a także dla nauczycieli, uczniów i studentów na całym świecie. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

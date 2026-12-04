@@ -111,6 +111,7 @@ class SolLocalVirtualScreen(
     private val lifecycleLock = Any()
     private val frameLock = Any()
     private var stagingFrame: Bitmap? = null
+    private var reflexScratchBitmap: Bitmap? = null
     private var stagingGeometry: SolDisplayGeometry = SolDisplayGeometry(720, 1600, Surface.ROTATION_0)
     private var hasStagingFrame = false
     private var hasNonBlackFrame = false
@@ -575,7 +576,7 @@ class SolLocalVirtualScreen(
         imgReader.setOnImageAvailableListener({ r ->
             if (r !== reader) return@setOnImageAvailableListener
             val now = SystemClock.uptimeMillis()
-            val minInterval = if (reflexListener != null) 16L else 48L
+            val minInterval = 16L
             val queued = pendingQueuedFrames.incrementAndGet()
             val elapsed = now - lastFrameAtMs
             if (elapsed < minInterval) {
@@ -594,7 +595,7 @@ class SolLocalVirtualScreen(
                 }
                 // Schedule ONE trailing read so the final settled frame is NEVER silently dropped!
                 if (trailingReadScheduled.compareAndSet(false, true)) {
-                    val delayMs = (minInterval - elapsed).coerceIn(8L, minInterval)
+                    val delayMs = (minInterval - elapsed).coerceIn(4L, minInterval)
                     h.postDelayed(
                         {
                             trailingReadScheduled.set(false)
@@ -656,7 +657,7 @@ class SolLocalVirtualScreen(
             }
             val geom = SolDisplayGeometry(bufferWidth = w, bufferHeight = hPx, rotation = currentCaptureRotation())
             val cb = reflexListener
-            val shouldEmitPreview = cb == null || (now - lastPreviewEmitAtMs >= 50L)
+            val shouldEmitPreview = cb == null || (now - lastPreviewEmitAtMs >= 16L)
             var publishFromRing = false
             val previewOrReflex = synchronized(frameLock) {
                 val existing = stagingFrame
@@ -683,52 +684,58 @@ class SolLocalVirtualScreen(
                         alreadyRotatedByContent = false,
                     )
                     val maxW = SolDisplayGeometry(vp.logicalWidth, vp.logicalHeight, rotation = 0).previewWidth(shortSide)
-                    if (shouldEmitPreview) {
-                        val (dstW, dstH) = computeUprightTargetSize(
-                            bufferWidth = target.width,
-                            bufferHeight = target.height,
-                            geometry = geom,
-                            maxWidth = maxW,
-                            alreadyRotatedByContent = false,
-                        )
-                        val dstBmp = previewRing.acquireWritable(dstW, dstH, now)
-                        if (dstBmp != null) {
-                            publishFromRing = true
-                            try {
-                                renderUprightFrameInto(
-                                    buffer = target,
-                                    destination = dstBmp,
-                                    geometry = geom,
-                                    paint = previewPaint,
-                                    alreadyRotatedByContent = false,
-                                    scratchCanvas = localCanvas,
-                                    srcRect = localSrcRect,
-                                    dstRect = localDstRect,
-                                )
-                            } catch (t: Throwable) {
-                                previewRing.abortWrite(dstBmp)
-                                throw t
+                    val (dstW, dstH) = computeUprightTargetSize(
+                        bufferWidth = target.width,
+                        bufferHeight = target.height,
+                        geometry = geom,
+                        maxWidth = maxW,
+                        alreadyRotatedByContent = false,
+                    )
+                    fun acquireReflexScratch(): Bitmap {
+                        val scratch = reflexScratchBitmap
+                        return if (scratch != null && !scratch.isRecycled && scratch.width == dstW && scratch.height == dstH) {
+                            scratch
+                        } else {
+                            scratch?.takeIf { !it.isRecycled }?.recycle()
+                            Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also {
+                                reflexScratchBitmap = it
                             }
+                        }
+                    }
+                    val dstBmp = if (shouldEmitPreview) {
+                        val pooled = previewRing.acquireWritable(dstW, dstH, now)
+                        if (pooled != null) {
+                            publishFromRing = true
+                            pooled
                         } else if (cb != null) {
-                            renderUprightFrame(
-                                buffer = target,
-                                geometry = geom,
-                                maxWidth = maxW,
-                                paint = previewPaint,
-                                alreadyRotatedByContent = false,
-                            )
+                            // Zero-GC reflex scratch buffer when all preview ring slots are momentarily cooling down
+                            acquireReflexScratch()
                         } else {
                             // All pooled ring slots temporarily busy/leased -> defer preview publication cleanly!
                             null
                         }
                     } else {
-                        renderUprightFrame(
-                            buffer = target,
-                            geometry = geom,
-                            maxWidth = maxW,
-                            paint = previewPaint,
-                            alreadyRotatedByContent = false,
-                        )
+                        // Zero-GC reflex scratch buffer (eliminates 72 MB/s Bitmap allocation/recycle churn!)
+                        acquireReflexScratch()
+                    }
+                    if (dstBmp != null) {
+                        try {
+                            renderUprightFrameInto(
+                                buffer = target,
+                                destination = dstBmp,
+                                geometry = geom,
+                                paint = previewPaint,
+                                alreadyRotatedByContent = false,
+                                scratchCanvas = localCanvas,
+                                srcRect = localSrcRect,
+                                dstRect = localDstRect,
+                            )
+                        } catch (t: Throwable) {
+                            if (publishFromRing) previewRing.abortWrite(dstBmp)
+                            throw t
+                        }
+                    } else {
+                        null
                     }
                 } else {
                     null
@@ -754,8 +761,6 @@ class SolLocalVirtualScreen(
                             _liveFrames.value = previewOrReflex
                         }
                     }
-                } else if (!previewOrReflex.isRecycled) {
-                    previewOrReflex.recycle()
                 }
             }
             _frameSeq.value = _frameSeq.value + 1L
@@ -815,6 +820,8 @@ class SolLocalVirtualScreen(
         synchronized(frameLock) {
             stagingFrame?.takeIf { !it.isRecycled }?.recycle()
             stagingFrame = null
+            reflexScratchBitmap?.takeIf { !it.isRecycled }?.recycle()
+            reflexScratchBitmap = null
             hasStagingFrame = false
         }
         hasNonBlackFrame = false

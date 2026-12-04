@@ -136,8 +136,11 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
     private val gesturePassThroughDepth = java.util.concurrent.atomic.AtomicInteger(0)
     private val captureHideDepth = java.util.concurrent.atomic.AtomicInteger(0)
     private val visibilityTransitionMutex = Mutex()
+    private var lastCardFocusable: Boolean? = null
+    private var idleDimAppliedOrPending: Boolean = false
     private val idleDimRunnable = Runnable {
         if (!expanded && app.session.liveTurn.value?.active != true && !app.screenTakeover.takeoverState.value.active) {
+            idleDimAppliedOrPending = true
             orbPill?.animate()?.alpha(0.80f)?.setDuration(320L)?.start()
         }
     }
@@ -314,11 +317,11 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                 if (expanded) {
                     if (vdOn && valid != null) {
                         runCatching { cardVirtualImg?.setImageBitmap(valid) }
-                        cardVirtualInfo?.text = "虚拟屏实时画面 · ${friendlyShortPkg(app.session.virtualDisplayTopApp.value)}\n不打扰你当前的屏幕"
+                        setCardVirtualInfoTextIfChanged("虚拟屏实时画面 · ${friendlyShortPkg(app.session.virtualDisplayTopApp.value)}\n不打扰你当前的屏幕")
                     } else {
                         cardVirtualImg?.setImageDrawable(null)
                         if (vdOn) {
-                            cardVirtualInfo?.text = formatVirtualDisplayCardStatus(app.session.virtualDisplayTopApp.value)
+                            setCardVirtualInfoTextIfChanged(formatVirtualDisplayCardStatus(app.session.virtualDisplayTopApp.value))
                         }
                     }
                 } else {
@@ -336,6 +339,13 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                     }
                 }
             }
+        }
+    }
+
+    private fun setCardVirtualInfoTextIfChanged(text: String) {
+        val tv = cardVirtualInfo ?: return
+        if (tv.text?.toString() != text) {
+            tv.text = text
         }
     }
 
@@ -436,21 +446,31 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                 val maxX = (sb.width - sb.right - root.width.coerceAtLeast(dp(60)) - margin).coerceAtLeast(minX)
                 val minY = maxOf(sb.top + dp(8), dp(42))
                 val maxY = (sb.height - sb.bottom - root.height.coerceAtLeast(dp(56)) - dp(12)).coerceAtLeast(minY)
-                p.x = if (dockedRight) maxX else minX
-                p.y = (sb.height * dockYFraction).roundToInt().coerceIn(minY, maxY)
-                runCatching { wm.updateViewLayout(root, p) }
+                val nextX = if (dockedRight) maxX else minX
+                val nextY = (sb.height * dockYFraction).roundToInt().coerceIn(minY, maxY)
+                if (p.x != nextX || p.y != nextY) {
+                    p.x = nextX
+                    p.y = nextY
+                    runCatching { wm.updateViewLayout(root, p) }
+                }
             }
             cardRoot?.let { root ->
                 val p = cardParams ?: return@let
                 val safeW = (sb.width - sb.left - sb.right - dp(28)).coerceAtLeast(dp(240))
-                p.width = safeW.coerceAtMost(dp(360))
-                runCatching { wm.updateViewLayout(root, p) }
+                val nextW = safeW.coerceAtMost(dp(360))
+                if (p.width != nextW) {
+                    p.width = nextW
+                    runCatching { wm.updateViewLayout(root, p) }
+                }
             }
             reportRoot?.let { root ->
                 val p = reportParams ?: return@let
                 val safeW = (sb.width - sb.left - sb.right - dp(28)).coerceAtLeast(dp(240))
-                p.width = safeW.coerceAtMost(dp(368))
-                runCatching { wm.updateViewLayout(root, p) }
+                val nextW = safeW.coerceAtMost(dp(368))
+                if (p.width != nextW) {
+                    p.width = nextW
+                    runCatching { wm.updateViewLayout(root, p) }
+                }
             }
         }
     }
@@ -473,9 +493,13 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                 val ins = metrics.windowInsets.getInsetsIgnoringVisibility(
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
                 )
+                // Use currentWindowMetrics.bounds directly so fold/unfold transitions on foldables
+                // (e.g. 1968x2184 inner <-> 1080x2520 cover) NEVER inherit stale larger displayMetrics!
+                val w = if (b.width() > 0) b.width() else dm.widthPixels
+                val h = if (b.height() > 0) b.height() else dm.heightPixels
                 return SafeDisplayBounds(
-                    width = b.width().coerceAtLeast(dm.widthPixels),
-                    height = b.height().coerceAtLeast(dm.heightPixels),
+                    width = w,
+                    height = h,
                     left = ins.left.coerceAtLeast(0),
                     top = ins.top.coerceAtLeast(0),
                     right = ins.right.coerceAtLeast(0),
@@ -782,15 +806,26 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         }
     }
 
-    private fun scheduleIdleOrbDim() {
-        mainHandler.removeCallbacks(idleDimRunnable)
-        orbPill?.animate()?.alpha(1f)?.setDuration(120L)?.start()
+    private fun scheduleIdleOrbDim(forceBrighten: Boolean = false) {
         val busy = app.session.liveTurn.value?.active == true ||
             app.screenTakeover.takeoverState.value.active ||
             ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.value != null
-        if (!busy && !expanded) {
-            mainHandler.postDelayed(idleDimRunnable, 4_200L)
+        if (busy || expanded) {
+            idleDimAppliedOrPending = false
+            mainHandler.removeCallbacks(idleDimRunnable)
+            if ((orbPill?.alpha ?: 1f) < 0.99f) {
+                orbPill?.animate()?.alpha(1f)?.setDuration(120L)?.start()
+            }
+            return
         }
+        // Avoid pulsing alpha 0.80 -> 1.0 -> 0.80 on every background render() when already idle!
+        if (!forceBrighten && idleDimAppliedOrPending) return
+        idleDimAppliedOrPending = true
+        mainHandler.removeCallbacks(idleDimRunnable)
+        if ((orbPill?.alpha ?: 1f) < 0.99f) {
+            orbPill?.animate()?.alpha(1f)?.setDuration(120L)?.start()
+        }
+        mainHandler.postDelayed(idleDimRunnable, 4_200L)
     }
 
     private data class BaseUiState(
@@ -843,17 +878,18 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
 
         orbPetView?.let { pv ->
             pv.bind(pet)
-            pv.visibility = if (showPet) View.VISIBLE else View.GONE
-            pv.invalidate()
+            val wantVis = if (showPet) View.VISIBLE else View.GONE
+            if (pv.visibility != wantVis) pv.visibility = wantVis
         }
-        orbGlyphIcon?.visibility = if (showPet) View.GONE else View.VISIBLE
+        val glyphVis = if (showPet) View.GONE else View.VISIBLE
+        if (orbGlyphIcon?.visibility != glyphVis) orbGlyphIcon?.visibility = glyphVis
 
         cardHeaderPetView?.let { cpv ->
             cpv.bind(pet)
-            cpv.visibility = if (showPet) View.VISIBLE else View.GONE
-            cpv.invalidate()
+            val wantVis = if (showPet) View.VISIBLE else View.GONE
+            if (cpv.visibility != wantVis) cpv.visibility = wantVis
         }
-        cardHeaderGlyph?.visibility = if (showPet) View.GONE else View.VISIBLE
+        if (cardHeaderGlyph?.visibility != glyphVis) cardHeaderGlyph?.visibility = glyphVis
 
         cardWaterChip?.text = if (pet.waterCupsToday > 0) "喝水+1 (${pet.waterCupsToday}/8)" else "喝水+1"
         cardFocusChip?.text = if (pet.isFocusActive) "结束专注" else "25分专注"
@@ -894,21 +930,26 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
             (state.pet.floatingPetEnabled || hasActiveTask)
         if (!shouldShow) {
             expanded = false
+            orbPetView?.setActiveMotion(false)
+            cardHeaderPetView?.setActiveMotion(false)
             syncCardFocusability(focusable = false)
-            orbRoot?.visibility = View.GONE
-            cardRoot?.visibility = View.GONE
+            if (orbRoot?.visibility != View.GONE) orbRoot?.visibility = View.GONE
+            if (cardRoot?.visibility != View.GONE) cardRoot?.visibility = View.GONE
             return
         }
 
         if (expanded) {
-            orbRoot?.visibility = View.GONE
+            orbPetView?.setActiveMotion(false)
+            cardHeaderPetView?.setActiveMotion(true)
+            if (orbRoot?.visibility != View.GONE) orbRoot?.visibility = View.GONE
             syncCardFocusability(focusable = true)
-            cardRoot?.visibility = View.VISIBLE
+            if (cardRoot?.visibility != View.VISIBLE) cardRoot?.visibility = View.VISIBLE
             updateCardContent(state)
         } else {
+            cardHeaderPetView?.setActiveMotion(false)
             syncCardFocusability(focusable = false)
-            cardRoot?.visibility = View.GONE
-            orbRoot?.visibility = View.VISIBLE
+            if (cardRoot?.visibility != View.GONE) cardRoot?.visibility = View.GONE
+            if (orbRoot?.visibility != View.VISIBLE) orbRoot?.visibility = View.VISIBLE
             updateOrbContent(state, active)
         }
     }
@@ -955,9 +996,11 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         val phaseLabel = progress?.phaseLabel?.ifBlank { "执行中" } ?: "执行中"
         val swarmBadge = ai.sol.next.core.hyper.SolSwarmCoreEngine.telemetry().summaryBadge
         val activeStyle = active || state.vDisplayActive || activePrompt != null || takeover.active
+        orbPetView?.setActiveMotion(activeStyle)
         if (activeStyle) {
+            idleDimAppliedOrPending = false
             mainHandler.removeCallbacks(idleDimRunnable)
-            orbPill?.alpha = 1f
+            if ((orbPill?.alpha ?: 1f) < 0.99f) orbPill?.alpha = 1f
             label.visibility = View.VISIBLE
             label.text = when {
                 activePrompt != null -> "💬 等你回复 · 点此处理"
@@ -1043,11 +1086,11 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                         img.layoutParams = lp
                     }
                 }
-                cardVirtualInfo?.text = "虚拟屏实时画面 · ${friendlyShortPkg(state.vTopApp)}\n不打扰你当前的屏幕"
+                setCardVirtualInfoTextIfChanged("虚拟屏实时画面 · ${friendlyShortPkg(state.vTopApp)}\n不打扰你当前的屏幕")
                 runCatching { cardVirtualImg?.setImageBitmap(liveFrame) }
             } else {
                 cardVirtualImg?.setImageDrawable(null)
-                cardVirtualInfo?.text = formatVirtualDisplayCardStatus(state.vTopApp)
+                setCardVirtualInfoTextIfChanged(formatVirtualDisplayCardStatus(state.vTopApp))
             }
         } else {
             cardVirtualRow?.visibility = View.GONE
@@ -2155,12 +2198,20 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
     private fun syncCardFocusability(focusable: Boolean) {
         val root = cardRoot ?: return
         val params = cardParams ?: return
+        val prevFocusable = lastCardFocusable
+        if (prevFocusable == focusable && cardInput?.hasFocus() != true) {
+            return
+        }
+        lastCardFocusable = focusable
         if (!focusable) {
             cardInput?.let { inp ->
-                if (inp.hasFocus()) inp.clearFocus()
-                runCatching {
-                    val imm = service.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                    imm?.hideSoftInputFromWindow(inp.windowToken, 0)
+                val hadFocus = inp.hasFocus()
+                if (hadFocus) inp.clearFocus()
+                if (prevFocusable == true || hadFocus) {
+                    runCatching {
+                        val imm = service.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        imm?.hideSoftInputFromWindow(inp.windowToken, 0)
+                    }
                 }
             }
         }
@@ -2330,7 +2381,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         expanded = false
         syncCardFocusability(focusable = false)
         render(currentUiBundle())
-        scheduleIdleOrbDim()
+        scheduleIdleOrbDim(forceBrighten = true)
     }
 
     private fun stopLiveScreenSharingAndClearStaged() {

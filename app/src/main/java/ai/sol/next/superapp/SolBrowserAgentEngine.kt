@@ -41,16 +41,17 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * **Antigravity-Speed Autonomous Built-in Browser Agent Engine**:
- * - Extracts ultra-compact structured DOM `[1]..[60]` ref trees + clean text excerpts in <25ms (NO slow screenshot OCR!).
- * - Executes multi-action JSON batches (`open`, `type`, `click`, `click_text`, `scroll`, `back`, `screenshot`, `extract`)
- *   in a single turn right on the visible built-in WebView with glowing Vermilion element badges and a live
- *   Black-Lacquer + Gilt HUD pill (`接管` 1-tap user takeover).
- * - Dual-lane speed:
- *   1. **Full LLM Autonomous Batch Ref-Loop** whenever any CC-Switch / New API / Sub2API / OpenAI / Anthropic / Gemini
- *      key is configured — up to 6 multi-action rounds with real-time mid-flight voice/text steering!
- *   2. **Zero-Key Instant Fast Path (<1.5s)** for direct browse / search / click-first / click-[ref] / scroll /
- *      screenshot / summarize commands — works out of the box with ZERO API keys!
+ * **Mature 120Hz Autonomous Built-in Browser Agent Engine**:
+ * - Extracts structured DOM `[1]..[90]` ref trees (including `contenteditable`, ARIA roles, and open Shadow DOM) +
+ *   clean text excerpts in <25ms.
+ * - Executes multi-action JSON batches (`open`, `type`, `click`, `click_text`, `select`, `press_key`, `hover`,
+ *   `scroll`, `wait`, `back`, `forward`, `set_ua`, `new_tab`, `switch_tab`, `screenshot`, `extract`, `extract_links`,
+ *   `extract_tables`, `pause_for_human`) with seamless AI ↔ Human alternating takeover!
+ * - True AI ↔ Human alternating handoff: touching the page or encountering CAPTCHA/login pauses the live loop cleanly
+ *   WITHOUT destroying the WebView or killing the task; tapping `▶ 交回 AI 续跑` immediately resumes with fresh
+ *   post-human DOM, URL, and cookies!
+ * - Dual-lane speed: up to 14 multi-action LLM rounds with 3-turn anti-loop guard, plus <1.5s Zero-Key Instant Fast Path
+ *   with full multilingual (Chinese / English / Japanese / Korean / European) parity.
  */
 class SolBrowserAgentEngine(private val app: SolNextApp) {
 
@@ -62,6 +63,9 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         val text: String = "",
         val submit: Boolean = false,
         val dy: Int = 620,
+        val key: String = "",
+        val tabId: String = "",
+        val ms: Long = 1200L,
     )
 
     @Serializable
@@ -108,19 +112,25 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
 
     private val knownSites = mapOf(
         "github" to "https://github.com",
+        "google" to "https://www.google.com",
+        "谷歌" to "https://www.google.com",
         "bing" to "https://www.bing.com",
         "必应" to "https://www.bing.com",
         "百度" to "https://www.baidu.com",
         "baidu" to "https://www.baidu.com",
         "知乎" to "https://www.zhihu.com",
         "zhihu" to "https://www.zhihu.com",
-        "b站" to "https://m.bilibili.com",
-        "bilibili" to "https://m.bilibili.com",
+        "b站" to "https://www.bilibili.com",
+        "bilibili" to "https://www.bilibili.com",
+        "youtube" to "https://www.youtube.com",
         "小红书" to "https://www.xiaohongshu.com",
         "维基百科" to "https://zh.wikipedia.org",
         "wikipedia" to "https://en.wikipedia.org",
+        "reddit" to "https://www.reddit.com",
         "hacker news" to "https://news.ycombinator.com",
         "hn" to "https://news.ycombinator.com",
+        "amazon" to "https://www.amazon.com",
+        "stackoverflow" to "https://stackoverflow.com",
     )
 
     fun isBrowserTask(task: String): Boolean {
@@ -129,25 +139,31 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         if (t.isEmpty()) return false
         val hasUrl = Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE).containsMatchIn(t)
         if (hasUrl) return true
-        // Never hijack conceptual / explanatory Q&A such as "浏览器渲染原理", "网页布局机制", "浏览器缓存区别"!
+        // Never hijack conceptual / explanatory Q&A such as "浏览器渲染原理", "how does browser rendering work"!
         val isConceptualQuestion = Regex(
-            """(原理|机制|架构|流程|区别|对比|教程|概念|怎么工作|什么是|为什么|如何实现|面试|底层|内核|渲染|引擎|缓存策略|how\s+does|what\s+is|explain)""",
+            """(原理|机制|架构|流程|区别|对比|教程|概念|怎么工作|什么是|为什么|如何实现|面试|底层|内核|渲染|引擎|缓存策略|how\s+does|what\s+is|why\s+does|explain\s+(?:how|what)|difference\s+between|architecture\s+of)""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(low)
         val hasBrowserActionVerb = Regex(
-            """(用内置浏览器|用浏览器|打开浏览器|在浏览器里?|访问|打开|浏览|进入|跳转|去|帮我搜|帮我查|点开|open|visit|go\s+to|browse|navigate)""",
+            """(用内置浏览器|用浏览器|打开浏览器|在浏览器里?|访问|打开|浏览|进入|跳转|去|帮我搜|帮我查|点开|切换电脑版|切换手机版|桌面版|open|visit|go\s+to|browse|navigate|load|search\s+on|look\s+up\s+on|desktop\s+(?:mode|site|version)|mobile\s+(?:mode|site|version)|開いて|検索|열어|검색|abrir|buscar|ouvrir|chercher|öffnen|suchen)""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(low)
         val hasExplicitBrowserNoun = low.contains("内置浏览器") || low.contains("浏览器") || low.contains("browser") ||
-            low.contains("网页") || low.contains("网站") || low.contains("当前页面") || low.contains("当前网页")
+            low.contains("网页") || low.contains("网站") || low.contains("当前页面") || low.contains("当前网页") ||
+            low.contains("webpage") || low.contains("website") || low.contains("web page") || low.contains("this page") ||
+            low.contains("current page") || low.contains("电脑版网页") || low.contains("桌面版网页") ||
+            low.contains("ブラウザ") || low.contains("브라우저") || low.contains("navegador") || low.contains("navigateur")
         if (hasExplicitBrowserNoun && hasBrowserActionVerb && !isConceptualQuestion) return true
-        val hasDomain = Regex("""\b[a-z0-9-]+\.(com|cn|org|net|io|ai|dev|edu|gov)\b""", RegexOption.IGNORE_CASE).containsMatchIn(low)
+        val hasDomain = Regex("""\b[a-z0-9-]+\.(com|cn|org|net|io|ai|dev|edu|gov|co|uk|jp|kr|de|fr)\b""", RegexOption.IGNORE_CASE).containsMatchIn(low)
         if (hasDomain && hasBrowserActionVerb && !isConceptualQuestion) {
             return true
         }
         // If browser is currently visible on screen, short page-operation commands steer it directly!
         if (app.interactiveBrowser.state.value.visible && !isConceptualQuestion) {
-            val isPageOp = Regex("""(点|点击|打开第|输入|搜|往下|往上|滚动|翻页|截图|截屏|总结|提取|分析|返回|click|type|scroll|screenshot|summarize|extract|back)""", RegexOption.IGNORE_CASE).containsMatchIn(t)
+            val isPageOp = Regex(
+                """(点|点击|打开第|输入|搜|往下|往上|滚动|翻页|截图|截屏|总结|提取|分析|返回|前进|刷新|新建标签|新标签|切换标签|电脑版|桌面版|手机版|click|tap|type|fill|select|press|hover|scroll|screenshot|summarize|extract|links|tables|back|forward|reload|refresh|new\s+tab|switch\s+tab|desktop|mobile|continue|resume|继续)""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(t)
             if (isPageOp) return true
         }
         return false
@@ -335,39 +351,76 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         var stepIdx = startStepIndex
         val historyNotes = mutableListOf<String>()
         var latestSteering = ""
+        var lastPageSignature = ""
+        var noProgressRounds = 0
 
-        for (round in 1..6) {
-            if (!isRunCurrent()) {
-                return BrowserLoopOutcome("cancelled", "已按你的点击交还浏览器控制权。")
+        suspend fun syncHumanTakeoverGate(): Boolean {
+            if (!browser.awaitIfHumanTakeover(runGen)) return false
+            browser.consumeHandoffDelta()?.takeIf { it.isNotBlank() }?.let { delta ->
+                historyNotes.add(delta)
+                latestSteering = delta
+                noProgressRounds = 0
+                lastPageSignature = ""
+                controller.updateStep(
+                    RunStepView(
+                        index = stepIdx++,
+                        state = "ok",
+                        op = "human_handoff",
+                        target = "▶ 人工接管完成，已同步接管后实时页面与登录状态",
+                        durationMs = 1L,
+                    ),
+                )
+            }
+            return isRunCurrent()
+        }
+
+        for (round in 1..14) {
+            if (!syncHumanTakeoverGate()) {
+                return BrowserLoopOutcome("cancelled", "已停止自动操控，浏览器控制权已交还给你。")
             }
             consumeSteering()?.takeIf { it.isNotBlank() }?.let { st ->
                 latestSteering = st
                 historyNotes.add("用户最新实时要求：$st")
+                noProgressRounds = 0
             }
 
-            browser.setAgentHud(true, "⚡ Sol 极速操作浏览器 · 第 $round 轮", "正在秒级解析 DOM 元素编号…")
+            browser.setAgentHud(true, "⚡ Sol 操控浏览器 · 第 $round 轮", "秒级解析 DOM 元素编号…")
             val dom = browser.captureFastDomContext(showVisualBadges = true)
-            if (!isRunCurrent()) {
-                return BrowserLoopOutcome("cancelled", "已按你的点击交还浏览器控制权。")
+            if (!syncHumanTakeoverGate()) {
+                return BrowserLoopOutcome("cancelled", "已停止自动操控，浏览器控制权已交还给你。")
             }
 
-            // Fail-closed CAPTCHA / human-verification handoff before planning or acting!
+            val pageSig = "${dom.url}|${dom.items.size}|${dom.excerpt.take(120)}"
+            if (pageSig == lastPageSignature && round > 1) {
+                noProgressRounds++
+            } else {
+                lastPageSignature = pageSig
+                noProgressRounds = 0
+            }
+            if (noProgressRounds >= 3) {
+                historyNotes.add("⚠️ 连续 3 轮页面内容无明显变化，请换思路（如滚动、切换电脑版/手机版 UA、换点击目标或直接总结当前页）。")
+            }
+
+            // Fail-closed CAPTCHA / human-verification live pause-and-resume handoff!
             val pageBlocker = SolBrowserSafetyGuard.inspectPageContent(dom.url, dom.title, dom.excerpt)
             if (pageBlocker?.kind == "CAPTCHA_DETECTED") {
-                browser.setAgentHud(true, "🛡️ 检测到人机验证", "请点击「接管」亲自完成验证")
                 controller.updateStep(
                     RunStepView(
                         index = stepIdx++,
                         state = "ok",
                         op = "captcha_handoff",
-                        target = "🛡️ 检测到人机验证/滑块门禁，已暂停交由用户接管",
+                        target = "🛡️ 检测到人机验证，已自动暂停等待你完成后点「交回 AI 续跑」",
                         durationMs = 1L,
                     ),
                 )
-                return BrowserLoopOutcome(
-                    status = "need_user",
-                    summary = "🛡️ 检测到当前页面出现人机验证（${pageBlocker.reason}），已为你停在 **${dom.title.ifBlank { dom.url }}**。请直接点「接管」亲自完成验证后告诉我继续。",
-                )
+                browser.pauseForHumanTakeover("检测到人机验证（${pageBlocker.reason}），请完成验证后点「▶ 交回 AI 续跑」")
+                if (!syncHumanTakeoverGate()) {
+                    return BrowserLoopOutcome(
+                        status = "need_user",
+                        summary = "🛡️ 检测到人机验证（${pageBlocker.reason}），已停在 **${dom.title.ifBlank { dom.url }}**。完成验证后点顶部「▶ 交回 AI」或发消息让我继续。",
+                    )
+                }
+                continue
             }
 
             val plan = requestBatchPlan(
@@ -377,9 +430,9 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 history = historyNotes,
                 route = route,
             )
-            // Recheck generation IMMEDIATELY after network call so user takeover blocks stale in-flight actions!
-            if (!isRunCurrent()) {
-                return BrowserLoopOutcome("cancelled", "已按你的点击交还浏览器控制权。")
+            // Recheck generation & human takeover IMMEDIATELY after network call so user touch blocks stale actions!
+            if (!syncHumanTakeoverGate()) {
+                return BrowserLoopOutcome("cancelled", "已停止自动操控，浏览器控制权已交还给你。")
             }
             if (plan == null) {
                 return if (round == 1 && historyNotes.isEmpty()) {
@@ -398,8 +451,16 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 return BrowserLoopOutcome(finalStatus, sum)
             }
 
-            // Execute entire action batch in ONE turn at Antigravity speed!
+            // Execute action batch with live human-touch pause check before every action!
+            var humanPausedMidBatch = false
             for (act in plan.actions) {
+                if (browser.state.value.humanTakeover) {
+                    humanPausedMidBatch = true
+                    if (!syncHumanTakeoverGate()) {
+                        return BrowserLoopOutcome("cancelled", "已交还浏览器控制权。")
+                    }
+                    break
+                }
                 if (!isRunCurrent()) {
                     return BrowserLoopOutcome("cancelled", "已交还浏览器控制权。")
                 }
@@ -410,6 +471,20 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 val s0 = System.nanoTime()
                 val op = act.op.lowercase().trim()
                 val desc = describeAction(act)
+
+                // Explicit AI-requested pause for human login / SMS code / manual decision!
+                if (op == "pause_for_human" || op == "human_takeover" || op == "wait_human") {
+                    val reason = act.text.ifBlank { "需要你亲自登录或完成页面确认，完成后点「▶ 交回 AI 续跑」" }
+                    controller.updateStep(
+                        RunStepView(index = stepIdx++, state = "ok", op = "human_handoff", target = "✋ $reason", durationMs = 1L),
+                    )
+                    browser.pauseForHumanTakeover(reason)
+                    humanPausedMidBatch = true
+                    if (!syncHumanTakeoverGate()) {
+                        return BrowserLoopOutcome("need_user", "✋ 已暂停交给你操作：$reason")
+                    }
+                    break
+                }
 
                 // Payment / transfer confirmation gate for clicks and form submissions!
                 val needsPaymentCheck = op == "click" || op == "click_text" ||
@@ -450,7 +525,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                     }
                 }
 
-                browser.setAgentHud(true, "⚡ Sol 极速操作浏览器 · 第 $round 轮", desc)
+                browser.setAgentHud(true, "⚡ Sol 操控浏览器 · 第 $round 轮", desc)
                 controller.updateStep(
                     RunStepView(index = stepIdx, state = "active", op = op.ifBlank { "browser" }, target = desc),
                     totalEstimate = stepIdx + 2,
@@ -485,9 +560,57 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                             if (ok && isRunCurrent()) browser.waitForPageSettle()
                         } else ok = false
                     }
+                    "select" -> {
+                        if (act.ref > 0 && isRunCurrent()) {
+                            ok = browser.selectRef(act.ref, act.text)
+                            if (ok && isRunCurrent()) browser.waitForPageSettle()
+                        } else ok = false
+                    }
+                    "press_key", "key" -> {
+                        if (isRunCurrent()) {
+                            val keyName = act.key.ifBlank { act.text }.ifBlank { "Enter" }
+                            ok = browser.pressKey(keyName)
+                            if (ok && isRunCurrent()) browser.waitForPageSettle()
+                        } else ok = false
+                    }
+                    "hover" -> {
+                        ok = act.ref > 0 && isRunCurrent() && browser.hoverRef(act.ref)
+                    }
+                    "wait" -> {
+                        val waitMs = act.ms.coerceIn(250L, 6000L)
+                        kotlinx.coroutines.delay(waitMs)
+                        ok = isRunCurrent()
+                    }
+                    "set_ua", "switch_ua" -> {
+                        val wantDesktop = act.text.contains("desk", ignoreCase = true) ||
+                            act.text.contains("pc", ignoreCase = true) ||
+                            act.text.contains("电脑") || act.text.contains("桌面")
+                        val targetMode = if (wantDesktop) {
+                            SolInteractiveBrowserController.UaMode.DESKTOP
+                        } else {
+                            SolInteractiveBrowserController.UaMode.MOBILE
+                        }
+                        browser.setUaMode(targetMode, reload = true)
+                        browser.waitForPageSettle(1500L)
+                        historyNotes.add("已切换浏览器标识为${targetMode.displayLabel}")
+                    }
+                    "new_tab" -> {
+                        val cleanUrl = sanitizeAndValidateHttpUrl(act.url) ?: SolInteractiveBrowserController.DEFAULT_HOME_URL
+                        val newId = browser.openNewTab(cleanUrl)
+                        browser.waitForPageSettle(1600L)
+                        historyNotes.add("已新建标签页 $newId 并打开 $cleanUrl")
+                    }
+                    "switch_tab" -> {
+                        val targetTabId = act.tabId.ifBlank { act.text }
+                        ok = targetTabId.isNotBlank() && browser.switchTab(targetTabId)
+                    }
                     "scroll" -> if (isRunCurrent()) browser.scrollBy(act.dy) else ok = false
                     "back" -> if (isRunCurrent()) browser.goBack() else ok = false
                     "forward" -> if (isRunCurrent()) browser.goForward() else ok = false
+                    "reload", "refresh" -> if (isRunCurrent()) {
+                        browser.reload()
+                        browser.waitForPageSettle(1200L)
+                    } else ok = false
                     "screenshot" -> {
                         val entry = if (isRunCurrent()) browser.captureScreenshotToFiles(app.fileAssistant) else null
                         if (entry != null) {
@@ -505,8 +628,16 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                         } else ok = false
                     }
                     "extract" -> {
-                        val txt = browser.extractReadableText(2400)
-                        historyNotes.add("已提取正文(${txt.length}字)：${txt.take(260)}")
+                        val txt = browser.extractReadableText(2800)
+                        historyNotes.add("已提取正文(${txt.length}字)：${txt.take(360)}")
+                    }
+                    "extract_links" -> {
+                        val links = browser.extractLinks(30)
+                        historyNotes.add("已提取链接：\n${links.take(700)}")
+                    }
+                    "extract_tables" -> {
+                        val tables = browser.extractTables(2200)
+                        historyNotes.add("已提取表格：\n${tables.take(700)}")
                     }
                 }
                 val dur = ((System.nanoTime() - s0) / 1_000_000L).coerceAtLeast(1L)
@@ -523,17 +654,22 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 stepIdx++
             }
 
-            if (!isRunCurrent()) {
+            if (humanPausedMidBatch) continue
+            if (!syncHumanTakeoverGate()) {
                 return BrowserLoopOutcome("cancelled", "已交还浏览器控制权。")
             }
             if (plan.done) {
                 val finalDom = browser.captureFastDomContext(showVisualBadges = true)
                 val postBlocker = SolBrowserSafetyGuard.inspectPageContent(finalDom.url, finalDom.title, finalDom.excerpt)
                 if (postBlocker?.kind == "CAPTCHA_DETECTED") {
-                    return BrowserLoopOutcome(
-                        status = "need_user",
-                        summary = "🛡️ 页面跳转后出现人机验证（${postBlocker.reason}），请点「接管」亲自完成验证后告诉我继续。",
-                    )
+                    browser.pauseForHumanTakeover("页面跳转后出现人机验证（${postBlocker.reason}），请完成后点「▶ 交回 AI 续跑」")
+                    if (!syncHumanTakeoverGate()) {
+                        return BrowserLoopOutcome(
+                            status = "need_user",
+                            summary = "🛡️ 页面跳转后出现人机验证（${postBlocker.reason}），请完成验证后点「▶ 交回 AI」继续。",
+                        )
+                    }
+                    continue
                 }
                 val doneSum = plan.summary.ifBlank { buildCleanDigest(finalDom, browser.extractReadableText()) }
                 return BrowserLoopOutcome("done", doneSum)
@@ -546,7 +682,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         val endDom = browser.captureFastDomContext(showVisualBadges = true)
         return BrowserLoopOutcome(
             status = "incomplete",
-            summary = buildIncompleteDigest(endDom, browser.extractReadableText(), "已执行完 6 轮浏览器规划，但目标尚未确认完全达成。"),
+            summary = buildIncompleteDigest(endDom, browser.extractReadableText(), "已执行完 14 轮浏览器规划，但目标尚未确认完全达成。"),
         )
     }
 
@@ -590,6 +726,19 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 status = "need_user",
                 summary = "🛡️ 检测到当前页面出现人机验证（${initialBlocker.reason}），已为你停在 **${dom.title.ifBlank { dom.url }}**。请直接点「接管」亲自完成验证后告诉我继续。",
             )
+        }
+
+        // 0. Instant Desktop / Mobile UA mode switch in Zero-Key fast path!
+        if (Regex("""(切换电脑版|电脑版|桌面版|desktop\s*(?:mode|site|version)|pc\s*mode)""", RegexOption.IGNORE_CASE).containsMatchIn(task)) {
+            browser.setUaMode(SolInteractiveBrowserController.UaMode.DESKTOP, reload = true)
+            browser.waitForPageSettle(1500L)
+            controller.updateStep(RunStepView(index = stepIdx++, state = "ok", op = "set_ua", target = "已切换为电脑版网页", durationMs = 150L))
+            dom = browser.captureFastDomContext(showVisualBadges = true)
+        } else if (Regex("""(切换手机版|手机版|移动版|mobile\s*(?:mode|site|version))""", RegexOption.IGNORE_CASE).containsMatchIn(task)) {
+            browser.setUaMode(SolInteractiveBrowserController.UaMode.MOBILE, reload = true)
+            browser.waitForPageSettle(1500L)
+            controller.updateStep(RunStepView(index = stepIdx++, state = "ok", op = "set_ua", target = "已切换为手机版网页", durationMs = 150L))
+            dom = browser.captureFastDomContext(showVisualBadges = true)
         }
 
         // 1. Direct numbered ref click: "点击 3" / "点[4]" / "click 5"
@@ -836,25 +985,33 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         }
 
         val low = task.lowercase()
-        // Browser search shortcut: "用浏览器搜索 xxx" -> direct Bing search URL (saves 1 full LLM round!)
+        // Browser search shortcut: "用浏览器搜索 xxx" / "search for xxx on bing/google" -> direct search URL (saves 1 full LLM round!)
         val searchInBrowser = Regex(
-            """(?:用内置浏览器|用浏览器|打开浏览器|在浏览器里?|browser)\s*(?:帮我)?(?:搜索|搜一下|搜|查一下|查|search(?:\s+for)?)\s*[:：]?\s*(.+?)(?:并.*|然后.*|$)""",
+            """(?:用内置浏览器|用浏览器|打开浏览器|在浏览器里?|in\s+(?:the\s+)?browser|browser)\s*(?:帮我)?(?:搜索|搜一下|搜|查一下|查|search(?:\s+for)?|look\s+up)\s*[:：]?\s*(.+?)(?:并.*|然后.*|\s+and\s+.*|$)""",
+            RegexOption.IGNORE_CASE,
+        ).find(task) ?: Regex(
+            """^(?:search(?:\s+for)?|google|bing)\s+(.+?)\s+(?:in\s+(?:the\s+)?browser|on\s+(?:google|bing|the\s+web))$""",
             RegexOption.IGNORE_CASE,
         ).find(task)
         if (searchInBrowser != null) {
             val q = searchInBrowser.groupValues[1].trim()
             if (q.isNotBlank()) {
-                return "https://www.bing.com/search?q=" + URLEncoder.encode(q, "UTF-8")
+                val engineBase = if (low.contains("google") || low.contains("谷歌")) {
+                    "https://www.google.com/search?q="
+                } else {
+                    "https://www.bing.com/search?q="
+                }
+                return engineBase + URLEncoder.encode(q, "UTF-8")
             }
         }
 
-        val domainMatch = Regex("""\b([a-z0-9-]+\.(?:com|cn|org|net|io|ai|dev|edu|gov)(?:/[^\s]*)?)\b""", RegexOption.IGNORE_CASE).find(low)
+        val domainMatch = Regex("""\b([a-z0-9-]+\.(?:com|cn|org|net|io|ai|dev|edu|gov|co|uk|jp|kr|de|fr)(?:/[^\s]*)?)\b""", RegexOption.IGNORE_CASE).find(low)
         if (domainMatch != null) {
             sanitizeAndValidateHttpUrl("https://" + domainMatch.groupValues[1])?.let { return it }
         }
 
         for ((k, u) in knownSites) {
-            if (low.contains(k) && (low.contains("打开") || low.contains("访问") || low.contains("去") || low.contains("open") || low.contains("browser") || low.contains("浏览器"))) {
+            if (low.contains(k) && (low.contains("打开") || low.contains("访问") || low.contains("去") || low.contains("open") || low.contains("visit") || low.contains("go to") || low.contains("browse") || low.contains("browser") || low.contains("浏览器"))) {
                 return u
             }
         }
@@ -868,7 +1025,8 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         history: List<String>,
         route: BrowserLlmRoute,
     ): BrowserBatchPlan? = withContext(Dispatchers.IO) {
-        val elemLines = dom.items.take(45).joinToString("\n") { it ->
+        val browserState = app.interactiveBrowser.state.value
+        val elemLines = dom.items.take(70).joinToString("\n") { it ->
             val extra = buildString {
                 if (it.type.isNotBlank()) append(" type=${it.type}")
                 if (it.value.isNotBlank()) append(" val=\"${it.value}\"")
@@ -876,23 +1034,31 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
             }
             "[${it.ref}] <${it.tag}$extra> ${it.label}"
         }
+        val tabLines = browserState.tabs.joinToString(", ") { t ->
+            val mark = if (t.id == browserState.activeTabId) "*" else ""
+            "$mark${t.id}:${t.title.take(18)}"
+        }
         val sysPrompt = """
-            You are Sol's Antigravity-speed autonomous mobile browser operator.
-            Given the live page's numbered interactive DOM elements [1]..[N] and visible text, output a SINGLE compact JSON object ONLY (no markdown fences) with a batch of fast actions to accomplish the user's goal in minimal rounds.
+            You are Sol's mature autonomous built-in browser operator with seamless AI <-> Human alternating takeover.
+            Given the live page's numbered interactive DOM elements [1]..[N] (including ARIA/contenteditable/Shadow DOM) and visible text, output a SINGLE compact JSON object ONLY (no markdown fences).
             Schema:
-            {"thought":"brief plan","done":false,"summary":"Markdown answer when done=true","actions":[{"op":"open|type|click|click_text|scroll|back|screenshot|extract","url":"","ref":0,"text":"","submit":false,"dy":620}]}
+            {"thought":"brief plan","done":false,"summary":"Markdown answer in the user's language when done=true","actions":[{"op":"open|type|click|click_text|select|press_key|hover|scroll|wait|back|forward|reload|set_ua|new_tab|switch_tab|screenshot|extract|extract_links|extract_tables|pause_for_human","url":"","ref":0,"text":"","submit":false,"dy":620,"key":"","tabId":"","ms":1200}]}
             Rules:
-            - Batch multiple deterministic steps together (e.g. type with submit=true, or scroll + screenshot) for maximum speed.
-            - If the user's goal is already answered by the visible page text, set "done":true, "actions":[], and provide a concise helpful Markdown "summary" in the user's language.
+            - Match the user's language in "summary" (English for English prompts, Chinese for Chinese prompts, Japanese/Korean/etc. accordingly).
+            - Batch deterministic steps together (e.g. type with submit=true, or scroll + extract) for speed.
+            - Use "set_ua" with text="desktop" (or "mobile") if a site blocks mobile view or needs full desktop UI/tables.
+            - Use "pause_for_human" with a clear reason in "text" whenever a login, 2FA/SMS code, CAPTCHA, or human choice is required — the user will complete it and hand back to you seamlessly!
+            - If history shows the user just handed back after human takeover, NEVER redo steps the user already completed; inspect the fresh DOM and continue from the new state!
             - Never click payment/purchase buttons automatically.
         """.trimIndent()
         val userPrompt = buildString {
             append("Goal: $task\n")
-            if (steering.isNotBlank()) append("LATEST USER STEERING (HIGHEST PRIORITY): $steering\n")
+            if (steering.isNotBlank()) append("LATEST USER STEERING / HANDOFF (HIGHEST PRIORITY): $steering\n")
             append("Current URL: ${dom.url}\nTitle: ${dom.title}\n")
-            if (history.isNotEmpty()) append("Executed so far:\n${history.takeLast(8).joinToString("\n")}\n")
-            append("Interactive elements:\n$elemLines\n")
-            if (dom.excerpt.isNotBlank()) append("Visible text excerpt:\n${dom.excerpt.take(1800)}")
+            append("UA Mode: ${browserState.uaMode.name} | Tabs: [$tabLines] | Scroll: ${dom.scrollY}/${dom.scrollHeight} (vh=${dom.viewportHeight})\n")
+            if (history.isNotEmpty()) append("Executed so far:\n${history.takeLast(10).joinToString("\n")}\n")
+            append("Interactive elements (${dom.items.size} total):\n$elemLines\n")
+            if (dom.excerpt.isNotBlank()) append("Visible text excerpt:\n${dom.excerpt.take(2200)}")
         }
 
         if (route.useMesh) {
@@ -918,12 +1084,28 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
 
         try {
             val isAnthropic = proto == SolProviderGateway.PROTO_ANTHROPIC || normBase.contains("anthropic.com", ignoreCase = true)
+            val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
+                baseUrl = normBase,
+                model = modelId,
+                userThinkingIntensity = "minimal",
+                protocol = proto,
+            )
+            val mLower = modelId.trim().lowercase()
+            val isOpenAiReasoning = wireThinking.useMaxCompletionTokens ||
+                mLower.startsWith("o1") || mLower.startsWith("o3") || mLower.startsWith("o4") ||
+                mLower.contains("/o1") || mLower.contains("/o3") || mLower.contains("/o4") ||
+                mLower.contains("gpt-5")
+            val isReasoningModel = isOpenAiReasoning ||
+                wireThinking.family == ai.sol.next.core.v2.SolAnyModelMasterEngine.ModelFamily.OPENAI_RESPONSES ||
+                mLower.contains("reasoner") || mLower.contains("deepseek-r1") ||
+                mLower.contains("qwq") || mLower.contains("thinking") || mLower.contains("z1")
+            val effectiveMaxTokens = if (isReasoningModel) 2048 else 1024
             val endpoint = if (isAnthropic) "$normBase/messages" else "$normBase/chat/completions"
             val bodyObj = if (isAnthropic) {
                 JsonObject(
                     mapOf(
                         "model" to JsonPrimitive(modelId),
-                        "max_tokens" to JsonPrimitive(700),
+                        "max_tokens" to JsonPrimitive(effectiveMaxTokens),
                         "system" to JsonPrimitive(sysPrompt),
                         "messages" to JsonArray(
                             listOf(
@@ -934,17 +1116,32 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 )
             } else {
                 JsonObject(
-                    mapOf(
-                        "model" to JsonPrimitive(modelId),
-                        "temperature" to JsonPrimitive(0.1),
-                        "max_tokens" to JsonPrimitive(700),
-                        "messages" to JsonArray(
-                            listOf(
-                                JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(sysPrompt))),
-                                JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(userPrompt))),
+                    buildMap {
+                        put("model", JsonPrimitive(modelId))
+                        if (!isOpenAiReasoning && wireThinking.allowTemperature) {
+                            put("temperature", JsonPrimitive(0.1))
+                        }
+                        if (isOpenAiReasoning) {
+                            put("max_completion_tokens", JsonPrimitive(effectiveMaxTokens))
+                        } else {
+                            put("max_tokens", JsonPrimitive(effectiveMaxTokens))
+                        }
+                        wireThinking.openAiReasoningEffort?.let { put("reasoning_effort", JsonPrimitive(it)) }
+                        wireThinking.qwenEnableThinking?.let { put("enable_thinking", JsonPrimitive(it)) }
+                        wireThinking.ollamaThink?.let { put("think", JsonPrimitive(it)) }
+                        wireThinking.vendorThinkingType?.let { t ->
+                            put("thinking", JsonObject(mapOf("type" to JsonPrimitive(t))))
+                        }
+                        put(
+                            "messages",
+                            JsonArray(
+                                listOf(
+                                    JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(sysPrompt))),
+                                    JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(userPrompt))),
+                                ),
                             ),
-                        ),
-                    ),
+                        )
+                    },
                 )
             }
             val req = Request.Builder()
@@ -968,7 +1165,9 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 val raw = resp.body?.string().orEmpty()
                 val root = json.parseToJsonElement(raw).jsonObject
                 val content = if (isAnthropic) {
-                    root["content"]?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    root["content"]?.jsonArray
+                        ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                        ?.joinToString("").orEmpty()
                 } else {
                     root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
                 }
@@ -991,10 +1190,8 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
     }
 
     private fun parsePlanFromText(raw: String): BrowserBatchPlan? {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        val slice = raw.substring(start, end + 1)
+        val cleaned = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(raw)
+        val slice = ai.sol.next.core.net.SolUniversalModelAdapter.extractFirstJsonObject(cleaned) ?: return null
         return runCatching { json.decodeFromString(BrowserBatchPlan.serializer(), slice) }.getOrNull()
     }
 
@@ -1003,11 +1200,22 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         "type", "input", "fill" -> "在 [${a.ref}] 输入「${a.text.take(24)}」${if (a.submit) "并回车" else ""}"
         "click" -> "点击元素 [${a.ref}]"
         "click_text" -> "点击「${a.text.ifBlank { "首条结果" }.take(24)}」"
+        "select" -> "选择 [${a.ref}] 选项「${a.text.take(20)}」"
+        "press_key", "key" -> "按键 ${a.key.ifBlank { a.text }.ifBlank { "Enter" }}"
+        "hover" -> "悬停元素 [${a.ref}]"
+        "wait" -> "等待页面加载 ${(a.ms.coerceIn(250L, 6000L))}ms"
+        "set_ua", "switch_ua" -> if (a.text.contains("desk", ignoreCase = true) || a.text.contains("电脑")) "切换电脑版网页" else "切换手机版网页"
+        "new_tab" -> "新建标签页 ${a.url.take(36)}"
+        "switch_tab" -> "切换标签页 ${a.tabId.ifBlank { a.text }}"
         "scroll" -> if (a.dy >= 0) "向下滚动页面" else "向上滚动页面"
         "back" -> "返回上一页"
         "forward" -> "前进下一页"
+        "reload", "refresh" -> "刷新当前页面"
         "screenshot" -> "截取当前网页存入 Sol 文件助手"
         "extract" -> "提取页面正文重点"
+        "extract_links" -> "提取页面链接列表"
+        "extract_tables" -> "提取页面结构化表格"
+        "pause_for_human", "human_takeover", "wait_human" -> "暂停等待人工接管"
         else -> "执行浏览器动作 ${a.op}"
     }
 

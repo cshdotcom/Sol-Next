@@ -522,7 +522,7 @@ internal fun OrbitLoginBottomSheet(
                             ) {
                                 OrbitIcon(OrbitIconKind.CHECK, palette.green, 14.dp)
                                 Text(
-                                    text = "✓ 已登录 · 可选 ¥5.00 公益体验额度或切换自有模型",
+                                    text = "已登录 · 可在模型设置中自由接入自有模型或本地模型",
                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.green,
                                 )
@@ -1180,8 +1180,8 @@ private fun OrbitPasswordAuthForm(
         }
         Text(
             text = when {
-                isZhTw -> "未註冊帳號通過驗證碼驗證後將自動建立，後續可按需啟用公益體驗額度或自有模型"
-                isZh -> "未注册账号通过验证码验证后将自动创建，后续可按需启用公益体验额度或自有模型"
+                isZhTw -> "未註冊帳號通過驗證碼驗證後將自動建立，後續可在設定中接入自有模型或本地模型"
+                isZh -> "未注册账号通过验证码验证后将自动创建，后续可在设置中接入自有模型或本地模型"
                 else -> "New accounts are created automatically upon verification; enable public-welfare quota or BYOK models anytime"
             },
             style = SolType.Micro.copy(fontSize = 11.5.sp),
@@ -1701,8 +1701,8 @@ private fun LegalDocumentDialog(
         1. 您可使用本人合法持有的手机号码、电子邮箱或系统授权的 Google 账号完成注册与登录。
         2. 请妥善保管您的账号密码。云端仅保存加盐 PBKDF2-HMAC-SHA256 密码摘要，任何工作人员均无法获知您的明文密码。
 
-        二、公益体验额度与自有模型服务
-        1. 登录后，您可按需选择启用 ¥5.00 公益体验额度（官方 DeepSeek 通道，用完为止），也可随时在模型设置中切换或配置您自己的第三方 API Key 或本地模型。
+        二、自有模型与自动化服务
+        1. 您可在模型设置中自由接入第三方大模型 API Key、套餐服务或本地模型，随时切换与管理。
         2. 跨应用自动化、AI 电话代接与定时任务功能均在您明确下达指令或手动开启开关后执行，涉及支付、转账、删除等敏感动作默认受安全护盾保护并需您本人确认。
 
         三、合规使用承诺

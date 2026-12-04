@@ -69,7 +69,7 @@ Sol Next v0.3.0 は、Android 10–17 向けに100%自社開発した端末内�
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0 の実機画面</h3>
-      <p><sub> の暖かな桜のホームとピンクのキツネアイコン<br/>· Flash ミニアプリ工房で一文から独立アプリを生成・実行<br/>· 最大 4 つの 1080p 仮想画面を同時稼働<br/>· 36 言語の検索切替と RTL ミラーリング<br/>· WeChat / Feishu / Telegram / WhatsApp の 4 チャネル接続<br/>· ホームの UNICEF 入口と ¥5.00 公的支援クォータ</sub></p>
+      <p><sub> の暖かな桜のホームとピンクのキツネアイコン<br/>· Flash ミニアプリ工房で一文から独立アプリを生成・実行<br/>· 最大 4 つの 1080p 仮想画面を同時稼働<br/>· 36 言語の検索切替と RTL ミラーリング<br/>· WeChat / Feishu / Telegram / WhatsApp の 4 チャネル接続<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -106,7 +106,7 @@ Sol Next v0.3.0 は、Android 10–17 向けに100%自社開発した端末内�
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>左：ホームの UNICEF 子ども支援入口 · 中：36 言語検索と RTL ミラーリング · 右：¥5.00 支援クォータと無償算力申請。</sub></p>
+<p align="center"><sub>左：ホームの UNICEF 子ども支援入口 · 中：36 言語検索と RTL ミラーリング</sub></p>
 
 <br/>
 
@@ -137,7 +137,6 @@ Sol Next は、特定の地域や生態系ではなく、世界中の普通の�
 - 長時間の読書に耐える暖かな桜のライト／ダークテーマと、ピンクのキツネの製品マーク。
 - アプリ内 36 言語、検索切替、自動 RTL ミラーリング、32 の国番号に対応。
 - ホームに UNICEF の子ども支援入口を内蔵し、追跡は一切ありません。
-- 任意で選べる ¥5.00 の公益体験枠は、自分のAPIキーとは別会計です。
 - 公益助成の対象は、世界各地の経済的に恵まれない16歳未満の子ども、ならびに教員・学生に限られます。 [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

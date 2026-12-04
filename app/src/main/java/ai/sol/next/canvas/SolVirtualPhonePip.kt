@@ -28,11 +28,11 @@ import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
@@ -76,7 +76,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,12 +87,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -126,6 +124,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -196,13 +197,11 @@ private data class TouchFeedback(
 )
 
 @Immutable
-private data class LiveFrameSnapshot(
+private data class PipFrameGeometry(
     val width: Int = 0,
     val height: Int = 0,
-    val image: ImageBitmap? = null,
-) {
-    val hasImage: Boolean get() = image != null && width > 0 && height > 0
-}
+    val hasImage: Boolean = false,
+)
 
 private val CollapsedWidth = 96.dp
 private val ExpandedWidth = 284.dp
@@ -276,23 +275,20 @@ internal fun computeImeSafePipLayout(
 }
 
 /**
- * Collects 15–30 FPS [StateFlow] frames strictly inside a leaf-scoped state holder so parent
- * [SolCanvasRoot] and outer PiP chrome never recompose on frame updates.
- * Clears cached frames immediately on [SolVirtualDisplay.DisplayContentState.TASK_MOVED_OR_EMPTY]
- * or [SolVirtualDisplay.DisplayContentState.SECURE_CONTENT], holding `lastValidFrame` ONLY across
- * transient capture gaps.
+ * Zero-sibling leaf Composable that collects 60 FPS [frameFlow] updates ONLY inside itself so the
+ * outer 700-line [FloatingVirtualPhonePip], [PipLiveFrameViewport], and [SolCanvasRoot] NEVER
+ * recompose on video frames! Uses [androidx.compose.ui.graphics.FilterQuality.Low] for low-latency
+ * GPU bilinear sampling while holding `lastValidFrame` strictly across transient null gaps.
  */
 @Composable
-private fun rememberLiveFrameSnapshot(
+private fun PipLiveFrameSurface(
     frameFlow: StateFlow<Bitmap?>,
-    active: Boolean,
-    displayContentState: SolVirtualDisplay.DisplayContentState,
-): State<LiveFrameSnapshot> {
+    mustClearFrame: Boolean,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
     val rawFrame by frameFlow.collectAsState()
     var lastValidFrame by remember { mutableStateOf<Bitmap?>(null) }
-    val mustClearFrame = !active ||
-        displayContentState == SolVirtualDisplay.DisplayContentState.TASK_MOVED_OR_EMPTY ||
-        displayContentState == SolVirtualDisplay.DisplayContentState.SECURE_CONTENT
     LaunchedEffect(mustClearFrame) {
         if (mustClearFrame) lastValidFrame = null
     }
@@ -309,16 +305,19 @@ private fun rememberLiveFrameSnapshot(
     } else {
         incoming ?: lastValidFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     }
-    val snapshot = remember(valid) {
-        if (valid == null) {
-            LiveFrameSnapshot()
-        } else {
-            val img = runCatching { valid.asImageBitmap() }.getOrNull()
-            if (img != null) LiveFrameSnapshot(width = valid.width, height = valid.height, image = img)
-            else LiveFrameSnapshot()
-        }
+    val image = remember(valid) {
+        valid?.let { runCatching { it.asImageBitmap() }.getOrNull() }
     }
-    return rememberUpdatedState(snapshot)
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = contentDescription,
+            alignment = Alignment.Center,
+            contentScale = ContentScale.Fit,
+            filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
@@ -351,16 +350,36 @@ fun SolVirtualPhoneOverlay(
     val topApp by app.session.virtualDisplayTopApp.collectAsState()
     val expanded by app.session.virtualPhonePipExpanded.collectAsState()
     val hidden by app.session.virtualPhonePipHidden.collectAsState()
-    val liveTurn by app.session.liveTurn.collectAsState()
+    val turnFlags by remember(app) {
+        app.session.liveTurn
+            .map { t ->
+                val running = t?.active == true && t.conversational != true
+                val hintAttention = t?.statusHint?.let {
+                    it.contains("验证") || it.contains("登录") || it.contains("确认") || it.contains("人工") || it.contains("接管")
+                } == true
+                running to hintAttention
+            }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = app.session.liveTurn.value.let { t ->
+            val running = t?.active == true && t.conversational != true
+            val hintAttention = t?.statusHint?.let {
+                it.contains("验证") || it.contains("登录") || it.contains("确认") || it.contains("人工") || it.contains("接管")
+            } == true
+            running to hintAttention
+        },
+    )
     val pendingConfirmation by app.session.pendingConfirmation.collectAsState()
     val localScreenState by app.localVirtualScreen.state.collectAsState()
     val dualMind by SolDualMindTelemetry.global.snapshot.collectAsState()
     val vdStateFlow = remember { app.dualDriver.activeVirtualDisplayStateFlow() }
     val vdContentState by vdStateFlow.collectAsState()
     val virtualAudioMuted by app.dualDriver.virtualAudioMuted.collectAsState()
+    val isPausedForTakeover by app.session.paused.collectAsState()
 
     val reduceMotion = SolTheme.reduceMotion
-    val isTaskRunning = liveTurn?.active == true && liveTurn?.conversational != true
+    val isTaskRunning = turnFlags.first
+    val isHumanTakeover = isTaskRunning && isPausedForTakeover
     val hasLiveDisplay = active || expanded
     val isConcurrent = dualMind.concurrentOverlapActive || (isTaskRunning && active)
     val hasShellVd = remember(active, topApp, localScreenState.mode) { app.dualDriver.hasShellVirtualDisplay() }
@@ -378,15 +397,20 @@ fun SolVirtualPhoneOverlay(
     // Wire real human-attention signal (confirmation prompts, FLAG_SECURE OTP/payment, login/verification hints)
     val needsAttention = pendingConfirmation != null ||
         isSecureProtected ||
-        (liveTurn?.statusHint?.let {
-            it.contains("验证") || it.contains("登录") || it.contains("确认") || it.contains("人工") || it.contains("接管")
-        } == true)
+        turnFlags.second
 
     val emitToast: (String) -> Unit = remember(onToast, context) {
         onToast ?: { msg ->
             if (msg.isNotBlank()) {
                 runCatching { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
             }
+        }
+    }
+
+    val autoTakeoverOnHumanTouch: () -> Unit = {
+        if (isTaskRunning && !app.session.paused.value) {
+            app.session.beginHumanTakeover()
+            emitToast("✋ 已自动暂停 Sol 由你接管，操作完点「交回 AI」无缝续跑")
         }
     }
 
@@ -502,16 +526,17 @@ fun SolVirtualPhoneOverlay(
             enter = fadeIn(fade),
             exit = fadeOut(fade),
         ) {
-            val frameState = rememberLiveFrameSnapshot(app.session.virtualPhoneFrames, active, vdContentState)
             FloatingVirtualPhonePip(
                 colors = c,
-                frameState = frameState,
+                frameFlow = app.session.virtualPhoneFrames,
+                displayContentState = vdContentState,
                 active = active,
                 topApp = topApp,
                 specProvider = { app.dualDriver.activeVirtualDisplaySpec() },
                 expanded = expanded,
                 imeOpen = imeOpen,
                 isTaskRunning = isTaskRunning,
+                isHumanTakeover = isHumanTakeover,
                 isConcurrent = isConcurrent,
                 needsAttention = needsAttention,
                 isTouchInteractive = isTouchInteractive,
@@ -541,9 +566,19 @@ fun SolVirtualPhoneOverlay(
                 },
                 onBack = {
                     if (isTouchInteractive) {
+                        autoTakeoverOnHumanTouch()
                         app.session.backVirtualPhone()
                     } else {
                         emitToast("免ADB只读镜像不支持跨屏返回，请连接无线调试")
+                    }
+                },
+                onToggleHumanTakeover = {
+                    if (isHumanTakeover) {
+                        app.session.handBackFromHumanTakeover()
+                        emitToast("▶ 已交回 Sol，基于最新画面无缝续跑")
+                    } else if (isTaskRunning) {
+                        app.session.beginHumanTakeover()
+                        emitToast("✋ 已接管虚拟屏，Sol 已暂停")
                     }
                 },
                 onRefreshFrame = { app.session.refreshVirtualPhoneFrame() },
@@ -573,21 +608,39 @@ fun SolVirtualPhoneOverlay(
                         app.session.closeVirtualDisplay()
                     }
                 },
-                onTapNorm = { x, y -> if (isTouchInteractive) app.session.tapVirtualPhone(x, y) },
-                onLongPressNorm = { x, y, ms -> if (isTouchInteractive) app.session.longPressVirtualPhone(x, y, ms) },
-                onSwipeNorm = { x1, y1, x2, y2, ms -> if (isTouchInteractive) app.session.swipeVirtualPhone(x1, y1, x2, y2, ms) },
+                onTapNorm = { x, y ->
+                    if (isTouchInteractive) {
+                        autoTakeoverOnHumanTouch()
+                        app.session.tapVirtualPhone(x, y)
+                    }
+                },
+                onLongPressNorm = { x, y, ms ->
+                    if (isTouchInteractive) {
+                        autoTakeoverOnHumanTouch()
+                        app.session.longPressVirtualPhone(x, y, ms)
+                    }
+                },
+                onSwipeNorm = { x1, y1, x2, y2, ms ->
+                    if (isTouchInteractive) {
+                        autoTakeoverOnHumanTouch()
+                        app.session.swipeVirtualPhone(x1, y1, x2, y2, ms)
+                    }
+                },
                 onDragNorm = { x1, y1, x2, y2, holdMs, moveMs ->
                     if (isTouchInteractive) {
+                        autoTakeoverOnHumanTouch()
                         app.session.dragVirtualPhone(x1, y1, x2, y2, holdMs, moveMs, settleMs = 120L)
                     }
                 },
                 onLiveTouchFrame = { down, x, y ->
                     if (isTouchInteractive && hasShellVd) {
+                        if (down) autoTakeoverOnHumanTouch()
                         app.dualDriver.commitVirtualPhoneLiveTouch(down, x, y)
                     }
                 },
                 onMultiTouchFrame = { ids, xFracs, yFracs, states, count ->
                     if (isTouchInteractive && hasShellVd) {
+                        if (count > 0) autoTakeoverOnHumanTouch()
                         app.dualDriver.commitVirtualPhoneMultiTouch(ids, xFracs, yFracs, states, count)
                     }
                 },
@@ -597,7 +650,14 @@ fun SolVirtualPhoneOverlay(
                 onReadOnlyTapNotice = {
                     emitToast("当前为免ADB只读镜像，连接无线调试后可直接触控后台虚拟屏")
                 },
-                onAttachDirectSurface = { surf -> app.session.attachVirtualDirectSurface(surf) },
+                onAttachDirectSurface = { surf, w, h ->
+                    val vd = app.dualDriver.activeVirtualDisplay()
+                    if (vd != null) vd.attachDirectSurface(surf, w, h)
+                    else app.session.attachVirtualDirectSurface(surf)
+                },
+                onResizeDirectSurface = { w, h ->
+                    app.dualDriver.activeVirtualDisplay()?.resizeDirectSurface(w, h)
+                },
                 onDetachDirectSurface = { surf -> app.session.detachVirtualDirectSurface(surf) },
             )
         }
@@ -660,13 +720,15 @@ private fun HiddenPipPill(
 @Composable
 private fun FloatingVirtualPhonePip(
     colors: PipColors,
-    frameState: State<LiveFrameSnapshot>,
+    frameFlow: StateFlow<Bitmap?>,
+    displayContentState: SolVirtualDisplay.DisplayContentState,
     active: Boolean,
     topApp: String,
     specProvider: () -> String,
     expanded: Boolean,
     imeOpen: Boolean,
     isTaskRunning: Boolean,
+    isHumanTakeover: Boolean,
     isConcurrent: Boolean,
     needsAttention: Boolean,
     isTouchInteractive: Boolean,
@@ -690,6 +752,7 @@ private fun FloatingVirtualPhonePip(
     onHide: () -> Unit,
     onToggleMute: () -> Unit,
     onBack: () -> Unit,
+    onToggleHumanTakeover: () -> Unit,
     onRefreshFrame: () -> Unit,
     onTestLaunch: () -> Unit,
     onBringToFront: () -> Unit,
@@ -702,23 +765,46 @@ private fun FloatingVirtualPhonePip(
     onMultiTouchFrame: (IntArray, FloatArray, FloatArray, IntArray, Int) -> Unit,
     onReleaseLiveTouch: () -> Unit,
     onReadOnlyTapNotice: () -> Unit,
-    onAttachDirectSurface: (Surface) -> Boolean,
-    onDetachDirectSurface: (Surface?) -> Unit,
+    onAttachDirectSurface: ((Surface, Int, Int) -> Boolean)? = null,
+    onResizeDirectSurface: ((Int, Int) -> Unit)? = null,
+    onDetachDirectSurface: ((Surface?) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Read ONLY geometry ints here via derivedStateOf so 30 FPS Bitmap swaps NEVER recompose outer PiP chrome!
-    val frameGeom by remember(frameState) {
-        derivedStateOf {
-            val snap = frameState.value
-            Triple(snap.width, snap.height, snap.hasImage)
+    val mustClearFrame = !active ||
+        displayContentState == SolVirtualDisplay.DisplayContentState.TASK_MOVED_OR_EMPTY ||
+        displayContentState == SolVirtualDisplay.DisplayContentState.SECURE_CONTENT
+
+    // Collect ONLY geometry/aspect-ratio changes via distinctUntilChanged() so 60 FPS video frames
+    // NEVER recompose this 700-line FloatingVirtualPhonePip chrome (0 recompositions/sec during playback!).
+    val initialGeom = remember(frameFlow, mustClearFrame) {
+        if (mustClearFrame) {
+            PipFrameGeometry()
+        } else {
+            val cur = frameFlow.value?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            if (cur != null) PipFrameGeometry(cur.width, cur.height, true) else PipFrameGeometry()
         }
     }
-    val frameW = frameGeom.first
-    val frameH = frameGeom.second
-    val hasFrameImage = frameGeom.third
+    val frameGeom by remember(frameFlow, mustClearFrame) {
+        frameFlow
+            .map { bmp ->
+                if (mustClearFrame) {
+                    PipFrameGeometry()
+                } else {
+                    val valid = bmp?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                    if (valid != null) PipFrameGeometry(valid.width, valid.height, true) else null
+                }
+            }
+            .runningFold(initialGeom) { prev, next ->
+                if (mustClearFrame) PipFrameGeometry() else (next ?: prev)
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = initialGeom)
+    val frameW = frameGeom.width
+    val frameH = frameGeom.height
+    val hasFrameImage = frameGeom.hasImage
 
     val screenAspect = remember(areaWidth, areaHeight) { mainScreenAspect(context) }
     val hostLandscape = areaWidth > areaHeight
@@ -736,18 +822,7 @@ private fun FloatingVirtualPhonePip(
 
     var expandedScale by rememberSaveable { mutableStateOf(1f) }
     var resizingCorner by remember { mutableStateOf(false) }
-    var draggingExpandedHeader by remember { mutableStateOf(false) }
-    var expandedManualPos by remember { mutableStateOf<Offset?>(null) }
     var scaleBadgeText by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(expanded, areaWidth, areaHeight, frameKind) {
-        if (!expanded) {
-            expandedManualPos = null
-            draggingExpandedHeader = false
-            resizingCorner = false
-            scaleBadgeText = null
-        }
-    }
 
     LaunchedEffect(scaleBadgeText) {
         if (scaleBadgeText != null) {
@@ -867,15 +942,43 @@ private fun FloatingVirtualPhonePip(
     // Default resting anchor is strictly BottomEnd (73px above composer/mode bar); only changes on explicit user drag!
     var corner by rememberSaveable { mutableStateOf(SolPipPhysics.DEFAULT_CORNER) }
     var userPinnedCorner by rememberSaveable { mutableStateOf(false) }
-    var free by remember { mutableStateOf<Offset?>(null) }
+    // Keep rapidly-changing drag/spring/position states UNREAD in composition (read ONLY in Layout Modifier.offset { ... }!)
+    val freeState = remember { mutableStateOf<Offset?>(null) }
+    val expandedManualPosState = remember { mutableStateOf<Offset?>(null) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
+
+    val activeCorner = if (userPinnedCorner) corner else SolPipPhysics.DEFAULT_CORNER
+    val restingTargetPos = run {
+        val (cx, cy) = if (expanded) bounds.centeredPosition() else bounds.position(activeCorner)
+        Offset(cx, cy)
+    }
+    val posX = remember { Animatable(restingTargetPos.x) }
+    val posY = remember { Animatable(restingTargetPos.y) }
+
+    fun readCurrentVisualPos(): Offset {
+        val b = currentBounds
+        val f = freeState.value
+        if (f != null) {
+            val (cx, cy) = b.clamp(f.x, f.y)
+            return Offset(cx, cy)
+        }
+        if (expandedNow) {
+            val manual = expandedManualPosState.value
+            if (manual != null) {
+                val (cx, cy) = b.clamp(manual.x, manual.y)
+                return Offset(cx, cy)
+            }
+        }
+        return Offset(posX.value, posY.value)
+    }
 
     // Reset to non-intrusive BottomEnd default anchor whenever a virtual display session closes and reopens fresh!
     LaunchedEffect(active) {
         if (!active) {
             settleJob?.cancel()
             settleJob = null
-            free = null
+            freeState.value = null
+            expandedManualPosState.value = null
             corner = SolPipPhysics.DEFAULT_CORNER
             userPinnedCorner = false
         } else if (!userPinnedCorner) {
@@ -886,7 +989,7 @@ private fun FloatingVirtualPhonePip(
     // Keep expandedManualPos smoothly clamped whenever zoom (+/−/pinch), orientation, or safe insets change!
     LaunchedEffect(expanded, expandedScale, targetWPx, targetHPx, restTop, restBottom) {
         if (expanded) {
-            expandedManualPos = expandedManualPos?.let { pos ->
+            expandedManualPosState.value = expandedManualPosState.value?.let { pos ->
                 val (cx, cy) = currentBounds.clamp(pos.x, pos.y)
                 Offset(cx, cy)
             }
@@ -897,13 +1000,48 @@ private fun FloatingVirtualPhonePip(
     LaunchedEffect(areaWidth, areaHeight, frameKind) {
         settleJob?.cancel()
         settleJob = null
-        free = null
+        freeState.value = null
         if (!userPinnedCorner) {
             corner = SolPipPhysics.DEFAULT_CORNER
         }
-        expandedManualPos = expandedManualPos?.let { pos ->
+        expandedManualPosState.value = expandedManualPosState.value?.let { pos ->
             val (cx, cy) = currentBounds.clamp(pos.x, pos.y)
             Offset(cx, cy)
+        }
+    }
+
+    // Layout-phase position animator (0 recompositions/sec during expand/collapse morphs, drags, and springs!)
+    LaunchedEffect(expanded, restingTargetPos, reduceMotion, resizingCorner) {
+        if (!expanded) {
+            resizingCorner = false
+            scaleBadgeText = null
+            val prevManual = expandedManualPosState.value
+            if (prevManual != null) {
+                val (mx, my) = currentBounds.clamp(prevManual.x, prevManual.y)
+                posX.snapTo(mx)
+                posY.snapTo(my)
+                expandedManualPosState.value = null
+            }
+        } else {
+            val prevFree = freeState.value
+            if (prevFree != null) {
+                settleJob?.cancel()
+                settleJob = null
+                val (fx, fy) = currentBounds.clamp(prevFree.x, prevFree.y)
+                posX.snapTo(fx)
+                posY.snapTo(fy)
+                freeState.value = null
+            }
+        }
+        if (freeState.value != null) return@LaunchedEffect
+        if (expanded && expandedManualPosState.value != null) return@LaunchedEffect
+        if (reduceMotion || resizingCorner) {
+            posX.snapTo(restingTargetPos.x)
+            posY.snapTo(restingTargetPos.y)
+        } else {
+            val spec = tween<Float>(PipMorphDurationMs, easing = PipMorphEase)
+            launch { posX.animateTo(restingTargetPos.x, spec) }
+            launch { posY.animateTo(restingTargetPos.y, spec) }
         }
     }
 
@@ -914,7 +1052,12 @@ private fun FloatingVirtualPhonePip(
             userPinnedCorner = targetCorner != SolPipPhysics.DEFAULT_CORNER
         }
         if (motionOff) {
-            free = null
+            val (tx, ty) = currentBounds.position(targetCorner)
+            scope.launch {
+                posX.snapTo(tx)
+                posY.snapTo(ty)
+                freeState.value = null
+            }
             return
         }
         val (clampedStartX, clampedStartY) = currentBounds.clamp(start.x, start.y)
@@ -932,34 +1075,16 @@ private fun FloatingVirtualPhonePip(
                 val (tx, ty) = currentBounds.position(targetCorner)
                 mx = spring.step(mx, tx, dt)
                 my = spring.step(my, ty, dt)
-                free = Offset(mx.position, my.position)
+                freeState.value = Offset(mx.position, my.position)
                 if (spring.settled(mx, tx) && spring.settled(my, ty)) break
             }
-            free = null
+            val (finalTx, finalTy) = currentBounds.position(targetCorner)
+            posX.snapTo(finalTx)
+            posY.snapTo(finalTy)
+            freeState.value = null
         }
     }
 
-    val activeCorner = if (userPinnedCorner) corner else SolPipPhysics.DEFAULT_CORNER
-    val targetPos = run {
-        val (cx, cy) = when {
-            free != null -> bounds.clamp(free!!.x, free!!.y)
-            expanded -> {
-                val manual = expandedManualPos
-                if (manual != null) bounds.clamp(manual.x, manual.y) else bounds.centeredPosition()
-            }
-            else -> bounds.position(activeCorner)
-        }
-        Offset(cx, cy)
-    }
-    val posSpec = if (reduceMotion || resizingCorner || free != null || (expanded && draggingExpandedHeader)) {
-        snap<Float>()
-    } else {
-        tween(PipMorphDurationMs, easing = PipMorphEase)
-    }
-    val animX by animateFloatAsState(targetPos.x, posSpec, label = "sol-pip-x")
-    val animY by animateFloatAsState(targetPos.y, posSpec, label = "sol-pip-y")
-    val clampedPos = Offset(animX, animY)
-    val currentClampedPos by rememberUpdatedState(clampedPos)
     val outer = RoundedCornerShape(outerCornerDp)
     val inner = RoundedCornerShape(if (expanded) SolRadius.Chip else 11.dp)
 
@@ -977,15 +1102,36 @@ private fun FloatingVirtualPhonePip(
 
     val tapTolerancePx = with(density) { 12.dp.toPx() }
 
-    Box(Modifier.offset { IntOffset(clampedPos.x.roundToInt(), clampedPos.y.roundToInt()) }) {
+    Box(
+        Modifier.offset {
+            val b = currentBounds
+            val f = freeState.value
+            val manual = if (expandedNow) expandedManualPosState.value else null
+            val (ox, oy) = when {
+                f != null -> b.clamp(f.x, f.y)
+                manual != null -> b.clamp(manual.x, manual.y)
+                else -> posX.value to posY.value
+            }
+            IntOffset(ox.roundToInt(), oy.roundToInt())
+        },
+    ) {
         if (needsAttention) {
             Box(
                 Modifier
-                    .offset((-5).dp, (-5).dp)
-                    .size(w + 10.dp, h + 10.dp)
+                    .offset((-4).dp, (-4).dp)
+                    .size(w + 8.dp, h + 8.dp)
                     .graphicsLayer { alpha = breathState?.value ?: 1f }
-                    .blur(10.dp)
-                    .background(colors.warnSolid.copy(alpha = 0.55f), outer),
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                colors.warnSolid.copy(alpha = 0.34f),
+                                colors.warnSolid.copy(alpha = 0.14f),
+                                Color.Transparent,
+                            ),
+                        ),
+                        shape = outer,
+                    )
+                    .border(1.5.dp, colors.warnSolid.copy(alpha = 0.48f), outer),
             )
         }
 
@@ -1008,7 +1154,7 @@ private fun FloatingVirtualPhonePip(
                             val tracker = VelocityTracker()
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                val (ox, oy) = free?.let { currentBounds.clamp(it.x, it.y) }
+                                val (ox, oy) = freeState.value?.let { currentBounds.clamp(it.x, it.y) }
                                     ?: currentBounds.position(if (userPinnedCorner) corner else SolPipPhysics.DEFAULT_CORNER)
                                 val origin = Offset(ox, oy)
                                 var total = Offset.Zero
@@ -1037,18 +1183,17 @@ private fun FloatingVirtualPhonePip(
                                     if (dragging) {
                                         change.consume()
                                         val (nx, ny) = currentBounds.clamp(origin.x + total.x, origin.y + total.y)
-                                        free = Offset(nx, ny)
+                                        freeState.value = Offset(nx, ny)
                                         tracker.addPosition(change.uptimeMillis, origin + down.position + total)
                                     }
                                 }
                                 if (dragging) {
                                     val v = tracker.calculateVelocity()
-                                    val start = free ?: currentClampedPos
+                                    val start = freeState.value ?: readCurrentVisualPos()
                                     val targetCorner = SolPipPhysics.snapCorner(start.x, start.y, v.x, v.y, currentBounds)
                                     springTo(targetCorner, start, v.x, v.y, byUserDrag = true)
                                 } else if (liftedCleanly && !multiTouch && !expandedNow) {
                                     settleJob?.cancel()
-                                    free = null
                                     expandAction()
                                 }
                             }
@@ -1067,32 +1212,27 @@ private fun FloatingVirtualPhonePip(
                             .pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
-                                    val (ox, oy) = (expandedManualPos ?: currentClampedPos).let {
+                                    val (ox, oy) = (expandedManualPosState.value ?: readCurrentVisualPos()).let {
                                         currentBounds.clamp(it.x, it.y)
                                     }
                                     val origin = Offset(ox, oy)
                                     var total = Offset.Zero
                                     var dragging = false
-                                    try {
-                                        while (true) {
-                                            val ev = awaitPointerEvent()
-                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                            if (!ch.pressed) break
-                                            total += ch.positionChange()
-                                            if (!dragging && total.getDistance() > viewConfiguration.touchSlop) {
-                                                dragging = true
-                                                draggingExpandedHeader = true
-                                                settleJob?.cancel()
-                                                free = null
-                                            }
-                                            if (dragging) {
-                                                ch.consume()
-                                                val (cx, cy) = currentBounds.clamp(origin.x + total.x, origin.y + total.y)
-                                                expandedManualPos = Offset(cx, cy)
-                                            }
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) break
+                                        total += ch.positionChange()
+                                        if (!dragging && total.getDistance() > viewConfiguration.touchSlop) {
+                                            dragging = true
+                                            settleJob?.cancel()
+                                            freeState.value = null
                                         }
-                                    } finally {
-                                        draggingExpandedHeader = false
+                                        if (dragging) {
+                                            ch.consume()
+                                            val (cx, cy) = currentBounds.clamp(origin.x + total.x, origin.y + total.y)
+                                            expandedManualPosState.value = Offset(cx, cy)
+                                        }
                                     }
                                 }
                             }
@@ -1166,10 +1306,9 @@ private fun FloatingVirtualPhonePip(
                         .background(colors.well),
                     contentAlignment = Alignment.Center,
                 ) {
-                    // Always render from the crisp, rotation-accurate 60 FPS native-1080p ImageReader stream
-                    // (FilterQuality.High) instead of hijacking VirtualDisplay's surface with a TextureView,
-                    // eliminating frozen static frames, landscape distortion, resize glitches, and detach blacks!
-                    val useDirectGpu = false
+                    // Zero-copy 120Hz EGL GPU Tee direct preview when expanded on a live Shell VirtualDisplay
+                    // (falls back seamlessly to the 60 FPS ImageReader leaf surface whenever attach returns false!).
+                    val useDirectGpu = expanded && hasShellVd && hasFrameImage && !mustClearFrame && onAttachDirectSurface != null
                     when {
                         isSecureProtected -> {
                             Column(
@@ -1206,7 +1345,10 @@ private fun FloatingVirtualPhonePip(
                         hasFrameImage || useDirectGpu -> {
                             PipLiveFrameViewport(
                                 colors = colors,
-                                frameState = frameState,
+                                frameFlow = frameFlow,
+                                frameWidth = frameW,
+                                frameHeight = frameH,
+                                mustClearFrame = mustClearFrame,
                                 expanded = expanded,
                                 isTouchInteractive = isTouchInteractive,
                                 hasShellVd = hasShellVd,
@@ -1222,6 +1364,7 @@ private fun FloatingVirtualPhonePip(
                                 onReleaseLiveTouch = onReleaseLiveTouch,
                                 onReadOnlyTapNotice = onReadOnlyTapNotice,
                                 onAttachDirectSurface = onAttachDirectSurface,
+                                onResizeDirectSurface = onResizeDirectSurface,
                                 onDetachDirectSurface = onDetachDirectSurface,
                             )
                         }
@@ -1272,6 +1415,38 @@ private fun FloatingVirtualPhonePip(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // High-contrast Human Takeover floating pill inside expanded Virtual Phone frame
+                    if (expanded && isHumanTakeover) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp, start = 8.dp, end = 8.dp)
+                                .clip(SolShapes.Pill)
+                                .background(Color(0xEE111827))
+                                .border(1.dp, Color(0xFFF59E0B), SolShapes.Pill)
+                                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "✋ 人工接管中 · Sol 已暂停",
+                                style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFFDE68A),
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = "▶ 交回 AI",
+                                style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                color = Color(0xFF111827),
+                                modifier = Modifier
+                                    .clip(SolShapes.Pill)
+                                    .background(Color(0xFFF59E0B))
+                                    .clickable(role = Role.Button, onClick = onToggleHumanTakeover)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
                         }
                     }
 
@@ -1356,6 +1531,17 @@ private fun FloatingVirtualPhonePip(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                         ) {
+                            // Seamless AI <-> Human Takeover 1-tap toggle right in expanded dock!
+                            if (isTaskRunning) {
+                                PipActionChip(
+                                    colors = colors,
+                                    icon = if (isHumanTakeover) SolIcons.Spark else SolIcons.Phone,
+                                    label = if (isHumanTakeover) "交回 AI" else "接管",
+                                    tag = "sol-pip-takeover",
+                                    onClick = onToggleHumanTakeover,
+                                    highlighted = isHumanTakeover,
+                                )
+                            }
                             // Hide inapplicable Display-0-breaking buttons cleanly in no-ADB read-only mode
                             if (isTouchInteractive) {
                                 PipActionChip(colors, SolIcons.Back, "返回", "sol-pip-back", onBack)
@@ -1422,7 +1608,24 @@ private fun FloatingVirtualPhonePip(
                             PipResizeButton(colors, "↺", "重置大小", "sol-pip-reset", sizeDp = 28.dp) {
                                 val resetScale = 1f.coerceAtMost(effectiveMaxScale)
                                 expandedScale = resetScale
-                                expandedManualPos = null
+                                val prevManual = expandedManualPosState.value
+                                if (prevManual != null) {
+                                    scope.launch {
+                                        val (mx, my) = currentBounds.clamp(prevManual.x, prevManual.y)
+                                        posX.snapTo(mx)
+                                        posY.snapTo(my)
+                                        expandedManualPosState.value = null
+                                        val (cx, cy) = currentBounds.centeredPosition()
+                                        if (motionOff) {
+                                            posX.snapTo(cx)
+                                            posY.snapTo(cy)
+                                        } else {
+                                            val spec = tween<Float>(PipMorphDurationMs, easing = PipMorphEase)
+                                            launch { posX.animateTo(cx, spec) }
+                                            launch { posY.animateTo(cy, spec) }
+                                        }
+                                    }
+                                }
                                 scaleBadgeText = "${(resetScale * 100f).roundToInt()}%"
                             }
                         }
@@ -1548,13 +1751,17 @@ private fun FloatingVirtualPhonePip(
 }
 
 /**
- * Leaf viewport that reads [frameState] at 15–30 FPS and maps 1:1 sub-pixel touches strictly
- * inside the exact fitted `fitW x fitH` frame box (zero letterbox coordinate skew, zero parent recomposition).
+ * Viewport that maps 1:1 sub-pixel touches strictly inside the exact fitted `fitW x fitH` frame box
+ * (zero letterbox coordinate skew) while delegating 60 FPS [frameFlow] collection to the 0-sibling
+ * leaf [PipLiveFrameSurface] (zero viewport/gesture/chrome recomposition during video streaming!).
  */
 @Composable
 private fun PipLiveFrameViewport(
     colors: PipColors,
-    frameState: State<LiveFrameSnapshot>,
+    frameFlow: StateFlow<Bitmap?>,
+    frameWidth: Int,
+    frameHeight: Int,
+    mustClearFrame: Boolean,
     expanded: Boolean,
     isTouchInteractive: Boolean,
     hasShellVd: Boolean,
@@ -1569,18 +1776,18 @@ private fun PipLiveFrameViewport(
     onMultiTouchFrame: (IntArray, FloatArray, FloatArray, IntArray, Int) -> Unit,
     onReleaseLiveTouch: () -> Unit,
     onReadOnlyTapNotice: () -> Unit,
-    onAttachDirectSurface: (Surface) -> Boolean,
-    onDetachDirectSurface: (Surface?) -> Unit,
+    onAttachDirectSurface: ((Surface, Int, Int) -> Boolean)? = null,
+    onResizeDirectSurface: ((Int, Int) -> Unit)? = null,
+    onDetachDirectSurface: ((Surface?) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val snap = frameState.value
-    val image = snap.image
-    if (image == null && !useDirectGpuSurface) return
+    if ((frameWidth <= 0 || frameHeight <= 0 || mustClearFrame) && !useDirectGpuSurface) return
 
     var touchFeedback by remember { mutableStateOf<TouchFeedback?>(null) }
     val multiTouchFeedback = remember { SolMultiTouchFeedbackState() }
     var gpuDirectReady by remember(useDirectGpuSurface) { mutableStateOf(false) }
+    var gpuDirectFramePainted by remember(useDirectGpuSurface) { mutableStateOf(false) }
     var directSurfaceRef by remember { mutableStateOf<Surface?>(null) }
 
     val interactiveNow by rememberUpdatedState(isTouchInteractive)
@@ -1594,6 +1801,7 @@ private fun PipLiveFrameViewport(
     val releaseLiveTouchAction by rememberUpdatedState(onReleaseLiveTouch)
     val readOnlyNoticeAction by rememberUpdatedState(onReadOnlyTapNotice)
     val attachAction by rememberUpdatedState(onAttachDirectSurface)
+    val resizeAction by rememberUpdatedState(onResizeDirectSurface)
     val detachAction by rememberUpdatedState(onDetachDirectSurface)
     val minMovePx by rememberUpdatedState(with(density) { 10.dp.toPx() })
 
@@ -1609,14 +1817,15 @@ private fun PipLiveFrameViewport(
             val prev = directSurfaceRef
             directSurfaceRef = null
             gpuDirectReady = false
+            gpuDirectFramePainted = false
             if (prev != null) {
-                detachAction(prev)
+                detachAction?.invoke(prev)
                 runCatching { prev.release() }
             }
         }
     }
 
-    LaunchedEffect(expanded, snap.width, snap.height) {
+    LaunchedEffect(expanded, frameWidth, frameHeight) {
         touchFeedback = null
         multiTouchFeedback.clearAll()
     }
@@ -1628,8 +1837,8 @@ private fun PipLiveFrameViewport(
         }
     }
 
-    val effectiveW = snap.width.takeIf { it > 0 } ?: 720
-    val effectiveH = snap.height.takeIf { it > 0 } ?: 1600
+    val effectiveW = frameWidth.takeIf { it > 0 } ?: 720
+    val effectiveH = frameHeight.takeIf { it > 0 } ?: 1600
     val effectiveWNow by rememberUpdatedState(effectiveW)
     val effectiveHNow by rememberUpdatedState(effectiveH)
     val useNativeMultiTouch = expanded && isTouchInteractive && hasShellVd
@@ -1819,19 +2028,17 @@ private fun PipLiveFrameViewport(
                     },
                 ),
         ) {
-            // 1. Software Image fallback (collapsed PiP, local virtual screen, or while GPU TextureView initializes)
-            if (image != null && (!useDirectGpuSurface || !gpuDirectReady)) {
-                Image(
-                    bitmap = image,
+            // 1. 0-sibling leaf 60 FPS Image surface (stays visible until first real GPU frame paints — 0ms black flash!)
+            if (!useDirectGpuSurface || !gpuDirectFramePainted) {
+                PipLiveFrameSurface(
+                    frameFlow = frameFlow,
+                    mustClearFrame = mustClearFrame,
                     contentDescription = "后台虚拟手机实时画面",
-                    alignment = Alignment.Center,
-                    contentScale = ContentScale.Fit,
-                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
 
-            // 2. Native 60–120 FPS Zero-Copy GPU TextureView Direct Surface when explicitly opted in
+            // 2. Native 60–120 FPS Zero-Copy EGL GPU Tee TextureView Direct Surface
             if (useDirectGpuSurface) {
                 AndroidView(
                     factory = { ctx ->
@@ -1839,31 +2046,48 @@ private fun PipLiveFrameViewport(
                             isOpaque = false
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    val old = directSurfaceRef
+                                    if (old != null) {
+                                        directSurfaceRef = null
+                                        detachAction?.invoke(old)
+                                        runCatching { old.release() }
+                                    }
                                     val surf = Surface(st)
-                                    val ok = attachAction(surf)
-                                    if (ok) {
+                                    val attached = attachAction?.invoke(surf, width, height) == true
+                                    if (attached) {
                                         directSurfaceRef = surf
                                         gpuDirectReady = true
                                     } else {
                                         runCatching { surf.release() }
+                                        directSurfaceRef = null
                                         gpuDirectReady = false
+                                        gpuDirectFramePainted = false
                                     }
                                 }
 
-                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                    if (gpuDirectReady && width > 0 && height > 0) {
+                                        resizeAction?.invoke(width, height)
+                                    }
+                                }
 
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     val prev = directSurfaceRef
                                     directSurfaceRef = null
                                     gpuDirectReady = false
+                                    gpuDirectFramePainted = false
                                     if (prev != null) {
-                                        detachAction(prev)
+                                        detachAction?.invoke(prev)
                                         runCatching { prev.release() }
                                     }
                                     return true
                                 }
 
-                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                    if (gpuDirectReady && !gpuDirectFramePainted) {
+                                        gpuDirectFramePainted = true
+                                    }
+                                }
                             }
                         }
                     },

@@ -20,8 +20,8 @@ android {
         applicationId = if (solPublicEdition) "ai.sol.next" else "ai.sol.next.dev"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1005
-        versionName = "0.3.0"
+        versionCode = 1012
+        versionName = "0.3.1"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -111,8 +111,9 @@ android {
 
     packaging {
         jniLibs {
-            // Uncompressed 16KB page-aligned .so packaging required for native mmap on Android 15/16.
-            useLegacyPackaging = false
+            // Legacy extraction guarantees executable nativeLibraryDir binaries across Android 10-17 W^X
+            // while keeping 64KB/16KB-aligned ELF LOAD segments and compact Deflate APK size.
+            useLegacyPackaging = true
             excludes += listOf("**/armeabi-v7a/**", "**/x86/**")
         }
     }
@@ -133,6 +134,7 @@ android {
     }
 
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/solKernelJni"))
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/solAgentRtJni"))
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -240,8 +242,22 @@ val buildRustSolKernel by tasks.registering(Exec::class) {
     }
     commandLine(cmd)
 }
+val solAgentRtCacheDir: File = providers.gradleProperty("solAgentRtDir")
+    .orElse(providers.environmentVariable("SOL_AGENT_RT_DIR"))
+    .orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { file(it) }
+    ?: File(System.getProperty("user.home"), ".cache/sol-agent-rt")
+val generatedSolAgentRtJniDir = layout.buildDirectory.dir("generated/solAgentRtJni")
+val stageSolAgentRuntime by tasks.registering(Copy::class) {
+    into(generatedSolAgentRtJniDir)
+    if (solAgentRtCacheDir.isDirectory) {
+        from(solAgentRtCacheDir) {
+            include("arm64-v8a/libsol_agent_rt.so")
+        }
+    }
+}
 tasks.named("preBuild").configure {
     dependsOn(buildRustSolKernel)
+    dependsOn(stageSolAgentRuntime)
     if (solDistributionAssetsDir != null) {
         dependsOn(copySolDistributionAssets)
     }

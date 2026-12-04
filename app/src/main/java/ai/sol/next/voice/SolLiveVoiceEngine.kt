@@ -314,7 +314,13 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     private var chatJob: Job? = null
     private var ttsPulseJob: Job? = null
     private var tier3TimerJob: Job? = null
+    private var tier3ReadyWatchdogJob: Job? = null
     private var fallbackRecognizer: SpeechRecognizer? = null
+
+    private data class OpenedRecorder(
+        val record: AudioRecord,
+        val sampleRate: Int,
+    )
 
     /** Incremented on every tier start / re-arm / stop; async callbacks only act while their token is current. */
     private val runToken = AtomicInteger(0)
@@ -582,6 +588,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         }
 
         stop()
+        runCatching { app.wakeWord.releaseMicImmediatelyForLiveVoice() }
         SolLocalNeuralTts.stopActivePreview()
         _micMuted.value = false
         app.voiceSpeaker.stop()
@@ -1138,12 +1145,17 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 _speakerOn.value = route == "speaker" || route == "speaker_legacy"
                 Log.i(TAG, "Realtime voice audio route: $route")
 
-                // 1. Hardware-DSP 16 kHz PCM16 mono capture with source fallback.
-                recorder = openRecorder(
+                // 1. Hardware-DSP 16 kHz (with automatic 48k/44.1k HAL fallback + resampling) mono capture.
+                // Only pin Bluetooth SCO input when communication mode actually routed to a BT/headset path!
+                val allowBtScoInput = route.startsWith("headset") || route.startsWith("bt_sco")
+                val opened = openRecorder(
                     VolcRealtimeProtocol.INPUT_RATE,
                     VolcRealtimeProtocol.CHUNK_BYTES * 6,
                     listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC),
+                    allowBluetoothScoInput = allowBtScoInput,
                 )
+                recorder = opened.record
+                val captureSampleRate = opened.sampleRate
                 activeAudioRecord.set(recorder)
                 val recSessionId = recorder.audioSessionId
                 if (AcousticEchoCanceler.isAvailable()) aec = runCatching { AcousticEchoCanceler.create(recSessionId)?.apply { enabled = true } }.getOrNull()
@@ -1223,21 +1235,16 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 val micJob = launch(Dispatchers.IO) {
                     try {
                         val frame = ByteArray(VolcRealtimeProtocol.CHUNK_BYTES)
+                        val frameShorts = ShortArray(VolcRealtimeProtocol.CHUNK_BYTES / 2)
                         var smoothedMic = 0f
                         var zeroFrames = 0
                         var warnedSilent = false
                         while (isActive) {
-                            var off = 0
-                            while (off < frame.size && isActive) {
-                                val n = liveRec.read(frame, off, frame.size - off)
-                                if (n < 0) throw MicUnavailableException("麦克风音频流中断 ($n)")
-                                if (n == 0) {
-                                    delay(4L)
-                                    continue
-                                }
-                                off += n
-                            }
+                            val samplesRead = readNormalized16kShorts(liveRec, captureSampleRate, frameShorts) { isActive }
+                            if (samplesRead < 0) throw MicUnavailableException("麦克风音频流中断 ($samplesRead)")
                             if (!isActive) break
+                            val off = samplesRead * 2
+                            shortsToLittleEndianBytes(frameShorts, samplesRead, frame)
                             if (_micMuted.value) {
                                 frame.fill(0, 0, off)
                                 smoothedMic = 0f
@@ -1625,17 +1632,33 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             if (paired != null && paired.state == AudioTrack.STATE_INITIALIZED) return paired
             runCatching { paired?.release() }
         }
-        val fallback = AudioTrack.Builder()
-            .setAudioAttributes(attrs)
-            .setAudioFormat(fmt)
-            .setBufferSizeInBytes(minPlay * 2)
-            .setTransferMode(AudioTrack.MODE_STREAM)
+        val fallback = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(minPlay * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull()
+        if (fallback != null && fallback.state == AudioTrack.STATE_INITIALIZED) return fallback
+        runCatching { fallback?.release() }
+
+        // OEM fallback #3: some HarmonyOS / OriginOS HALs reject 24kHz USAGE_VOICE_COMMUNICATION -> use USAGE_MEDIA!
+        val mediaAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
-        if (fallback.state != AudioTrack.STATE_INITIALIZED) {
-            runCatching { fallback.release() }
-            throw IllegalStateException("扬声器初始化失败")
-        }
-        return fallback
+        val mediaTrack = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(mediaAttrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(minPlay * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull()
+        if (mediaTrack != null && mediaTrack.state == AudioTrack.STATE_INITIALIZED) return mediaTrack
+        runCatching { mediaTrack?.release() }
+        throw IllegalStateException("扬声器初始化失败")
     }
 
     private fun bargeIn() {
@@ -1734,11 +1757,15 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 if (!isActive || token != runToken.get()) return@launch
                 audioRouter.acquireFocus()
                 focusAcquired = true
-                recorder = openRecorder(
+                // Never force Bluetooth SCO input on Tier 2 (non-SCO mode) — avoids 100% silent zeros on earbuds!
+                val opened = openRecorder(
                     VolcRealtimeProtocol.INPUT_RATE,
                     FRAME_BYTES * 8,
                     listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_COMMUNICATION),
+                    allowBluetoothScoInput = false,
                 )
+                recorder = opened.record
+                var captureSampleRate = opened.sampleRate
                 activeAudioRecord.set(recorder)
                 val recSessionId = recorder.audioSessionId
                 if (NoiseSuppressor.isAvailable()) ns = runCatching { NoiseSuppressor.create(recSessionId)?.apply { enabled = true } }.getOrNull()
@@ -1758,35 +1785,27 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 val frameShorts = ShortArray(FRAME_BYTES / 2)
                 var smoothed = 0f
                 var zeroFrames = 0
+                var recoveredZeroMic = false
                 var lastSecs = -1
                 var announcedSpeech = false
                 var announcedAudioReady = false
                 var sawSpeech = false
                 var speechStartFrame = 0
                 var committedByVad = false
-                val hwNsEnabled = ns != null
+                var hwNsEnabled = ns != null
 
                 while (isActive && token == runToken.get()) {
-                    var off = 0
-                    while (off < frame.size && isActive) {
-                        val n = recorder.read(frame, off, frame.size - off)
-                        if (n < 0) throw MicUnavailableException("麦克风音频流中断 ($n)")
-                        if (n == 0) {
-                            delay(4L)
-                            continue
-                        }
-                        off += n
-                    }
+                    val activeRec = recorder ?: break
+                    val samplesRead = readNormalized16kShorts(activeRec, captureSampleRate, frameShorts) { isActive }
+                    if (samplesRead < 0) throw MicUnavailableException("麦克风音频流中断 ($samplesRead)")
                     if (!isActive) break
                     if (_micMuted.value) {
                         publishMicAmplitude(0f)
                         continue
                     }
 
-                    val samplesRead = off / 2
-                    for (i in 0 until samplesRead) {
-                        frameShorts[i] = ((frame[i * 2 + 1].toInt() shl 8) or (frame[i * 2].toInt() and 0xFF)).toShort()
-                    }
+                    val off = samplesRead * 2
+                    shortsToLittleEndianBytes(frameShorts, samplesRead, frame)
                     val activeShorts = if (hwNsEnabled) frameShorts else acousticVad.denoisePcm16(frameShorts, samplesRead)
                     if (activeShorts === frameShorts) {
                         pcm.write(frame, 0, off)
@@ -1800,6 +1819,31 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
                     val vadRes = acousticVad.processFrame(activeShorts, samplesRead)
                     if (vadRes.rawRms == 0f) zeroFrames++ else zeroFrames = 0
+                    // OEM silent-zero auto-recovery: if VOICE_RECOGNITION or HW NS/AGC yields 2s of zeros,
+                    // switch ONCE to raw AudioSource.MIC with no preferred device and no HW DSP!
+                    if (!sawSpeech && zeroFrames >= 100 && !recoveredZeroMic) {
+                        recoveredZeroMic = true
+                        zeroFrames = 0
+                        runCatching { ns?.release() }; ns = null
+                        runCatching { agc?.release() }; agc = null
+                        hwNsEnabled = false
+                        activeAudioRecord.compareAndSet(recorder, null)
+                        runCatching { recorder?.stop() }
+                        runCatching { recorder?.release() }
+                        val rawOpened = openRecorder(
+                            VolcRealtimeProtocol.INPUT_RATE,
+                            FRAME_BYTES * 8,
+                            listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT),
+                            allowBluetoothScoInput = false,
+                            pinPreferredDevice = false,
+                        )
+                        recorder = rawOpened.record
+                        captureSampleRate = rawOpened.sampleRate
+                        activeAudioRecord.set(recorder)
+                        recorder.startRecording()
+                        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw MicUnavailableException("麦克风被占用")
+                        continue
+                    }
                     smoothed = smoothed * 0.55f + vadRes.normalizedRms * 0.45f
                     publishMicAmplitude(smoothed)
 
@@ -2038,11 +2082,15 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 if (!isActive || token != runToken.get()) return@launch
                 audioRouter.acquireFocus()
                 focusAcquired = true
-                recorder = openRecorder(
+                // Never force Bluetooth SCO input on Tier 3 (non-SCO mode) — avoids 100% silent zeros on earbuds!
+                val opened = openRecorder(
                     VolcRealtimeProtocol.INPUT_RATE,
                     FRAME_BYTES * 16,
                     listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_COMMUNICATION),
+                    allowBluetoothScoInput = false,
                 )
+                recorder = opened.record
+                var captureSampleRate = opened.sampleRate
                 activeAudioRecord.set(recorder)
                 val recSessionId = recorder.audioSessionId
                 if (NoiseSuppressor.isAvailable()) ns = runCatching { NoiseSuppressor.create(recSessionId)?.apply { enabled = true } }.getOrNull()
@@ -2059,39 +2107,28 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 )
                 var pcmBuf = ShortArray(VolcRealtimeProtocol.INPUT_RATE * 6)
                 var pcmCount = 0
-                val frame = ByteArray(FRAME_BYTES)
                 val frameShorts = ShortArray(FRAME_SAMPLES)
                 var smoothed = 0f
                 var zeroFrames = 0
+                var recoveredZeroMic = false
                 var lastSecs = -1
                 var announcedSpeech = false
                 var announcedAudioReady = false
                 var sawSpeech = false
                 var speechStartFrame = 0
                 var committedByVad = false
-                val hwNsEnabled = ns != null
+                var hwNsEnabled = ns != null
 
                 while (isActive && token == runToken.get()) {
-                    var off = 0
-                    while (off < frame.size && isActive) {
-                        val n = recorder.read(frame, off, frame.size - off)
-                        if (n < 0) throw MicUnavailableException("麦克风音频流中断 ($n)")
-                        if (n == 0) {
-                            delay(4L)
-                            continue
-                        }
-                        off += n
-                    }
+                    val activeRec = recorder ?: break
+                    val samplesRead = readNormalized16kShorts(activeRec, captureSampleRate, frameShorts) { isActive }
+                    if (samplesRead < 0) throw MicUnavailableException("麦克风音频流中断 ($samplesRead)")
                     if (!isActive) break
                     if (_micMuted.value) {
                         publishMicAmplitude(0f)
                         continue
                     }
 
-                    val samplesRead = off / 2
-                    for (i in 0 until samplesRead) {
-                        frameShorts[i] = ((frame[i * 2 + 1].toInt() shl 8) or (frame[i * 2].toInt() and 0xFF)).toShort()
-                    }
                     val activeShorts = if (hwNsEnabled) frameShorts else acousticVad.denoisePcm16(frameShorts, samplesRead)
                     val remainingCap = MAX_RECORD_SAMPLES - pcmCount
                     if (remainingCap > 0) {
@@ -2110,6 +2147,31 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
                     val vadRes = acousticVad.processFrame(activeShorts, samplesRead)
                     if (vadRes.rawRms == 0f) zeroFrames++ else zeroFrames = 0
+                    // OEM silent-zero auto-recovery: if VOICE_RECOGNITION or HW NS/AGC yields 2s of zeros,
+                    // switch ONCE to raw AudioSource.MIC with no preferred device and no HW DSP!
+                    if (!sawSpeech && zeroFrames >= 100 && !recoveredZeroMic) {
+                        recoveredZeroMic = true
+                        zeroFrames = 0
+                        runCatching { ns?.release() }; ns = null
+                        runCatching { agc?.release() }; agc = null
+                        hwNsEnabled = false
+                        activeAudioRecord.compareAndSet(recorder, null)
+                        runCatching { recorder?.stop() }
+                        runCatching { recorder?.release() }
+                        val rawOpened = openRecorder(
+                            VolcRealtimeProtocol.INPUT_RATE,
+                            FRAME_BYTES * 16,
+                            listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT),
+                            allowBluetoothScoInput = false,
+                            pinPreferredDevice = false,
+                        )
+                        recorder = rawOpened.record
+                        captureSampleRate = rawOpened.sampleRate
+                        activeAudioRecord.set(recorder)
+                        recorder.startRecording()
+                        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw MicUnavailableException("麦克风被占用")
+                        continue
+                    }
                     smoothed = smoothed * 0.55f + vadRes.normalizedRms * 0.45f
                     publishMicAmplitude(smoothed)
 
@@ -2753,6 +2815,9 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         val expectedToken = runToken.get()
         if (!_state.value.active) return
         currentTier = SolVoiceTier.SYSTEM_RECOGNIZER
+        // Release any leftover MODE_IN_COMMUNICATION / SCO lock before binding OEM SpeechRecognizer
+        // (prevents ERROR_AUDIO=3 on Samsung/Xiaomi/Huawei/OPPO/vivo!)
+        runCatching { audioRouter.release() }
         if (_micMuted.value) {
             mainHandler.removeCallbacksAndMessages(recognizerCallbackToken)
             destroyRecognizer()
@@ -2884,12 +2949,16 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         }
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                tier3ReadyWatchdogJob?.cancel()
+                tier3ReadyWatchdogJob = null
                 if (token == runToken.get() && _state.value.active && !_micMuted.value) {
                     _state.update { if (it.active) it.copy(phase = VoicePhase.LISTENING, active = true) else it }
                     startTier3Timer(token)
                 }
             }
             override fun onBeginningOfSpeech() {
+                tier3ReadyWatchdogJob?.cancel()
+                tier3ReadyWatchdogJob = null
                 if (token == runToken.get() && !_micMuted.value) {
                     heardSpeechInTurn = true
                     _state.update { it.copy(hasCapturedAudio = true, statusPrompt = "正在聆听 · 说完稍停即可") }
@@ -2902,6 +2971,8 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
+                tier3ReadyWatchdogJob?.cancel()
+                tier3ReadyWatchdogJob = null
                 if (token == runToken.get()) {
                     tier3TimerJob?.cancel()
                     tier3TimerJob = null
@@ -2910,11 +2981,16 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 }
             }
             override fun onError(error: Int) {
+                tier3ReadyWatchdogJob?.cancel()
+                tier3ReadyWatchdogJob = null
                 if (token != runToken.get() || !_state.value.active || _micMuted.value) return
                 tier3TimerJob?.cancel()
                 tier3TimerJob = null
                 destroyRecognizer()
                 Log.w(TAG, "SpeechRecognizer($kind, locale=${localeTag ?: "default"}) error $error")
+                val isOnDeviceLocaleOrStubFail = kind == RecognizerKind.ON_DEVICE &&
+                    kindIndex + 1 < kinds.size &&
+                    (error == 14 || error == 11 || error == 9 || error == 4 || (SolVoiceTiers.isLocaleRecognizerError(error) && localeIndex >= 1))
                 when {
                     SolVoiceTiers.isBenignRecognizerError(error) -> {
                         // Ultra-fast resilience: never discard already-streamed partial words on timeout/no-match!
@@ -2931,16 +3007,20 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                         }
                         onNoSpeech(continuous, token)
                     }
+                    // On Chinese OEMs, if ON_DEVICE stub rejects Chinese or disconnects, switch straight to SYSTEM
+                    // instead of burning retries or degrading Chinese speech onto an en-US offline stub!
+                    isOnDeviceLocaleOrStubFail ->
+                        startRecognizerAttempt(kinds, kindIndex + 1, locales, 0, continuous, retriedBusy = false, expectedToken = token)
                     SolVoiceTiers.isLocaleRecognizerError(error) && localeIndex + 1 < locales.size ->
                         startRecognizerAttempt(kinds, kindIndex, locales, localeIndex + 1, continuous, retriedBusy = false, expectedToken = token)
-                    (error == 8 || error == 5 || error == 3 || error == 2 || error == 1) && !retriedBusy -> mainHandler.postAtTime(
+                    (error == 8 || error == 5 || error == 3 || error == 2 || error == 1 || error == 4 || error == 10 || error == 11) && !retriedBusy -> mainHandler.postAtTime(
                         {
                             if (token == runToken.get() && _state.value.active && !_micMuted.value) {
                                 startRecognizerAttempt(kinds, kindIndex, locales, localeIndex, continuous, retriedBusy = true, expectedToken = token)
                             }
                         },
                         recognizerCallbackToken,
-                        SystemClock.uptimeMillis() + 220L,
+                        SystemClock.uptimeMillis() + if (error == 10) 450L else 240L,
                     )
                     kindIndex + 1 < kinds.size ->
                         startRecognizerAttempt(kinds, kindIndex + 1, locales, 0, continuous, retriedBusy = false, expectedToken = token)
@@ -2952,6 +3032,8 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {
+                tier3ReadyWatchdogJob?.cancel()
+                tier3ReadyWatchdogJob = null
                 if (token != runToken.get() || _micMuted.value) return
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                 if (partial.isNotEmpty()) {
@@ -2960,6 +3042,8 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 }
             }
             override fun onResults(results: Bundle?) {
+                tier3ReadyWatchdogJob?.cancel()
+                tier3ReadyWatchdogJob = null
                 if (token != runToken.get() || _micMuted.value) return
                 tier3TimerJob?.cancel()
                 tier3TimerJob = null
@@ -2984,9 +3068,9 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            // Ultra-fast end-of-speech turn commit (~750ms faster voice response without cutting off natural pauses!)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+            // Balanced silence thresholds compatible with Xiaomi/OPPO/vivo/Honor/Samsung OEM recognizers
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
         }
         runCatching {
             if (token != runToken.get() || !_state.value.active) {
@@ -2995,6 +3079,29 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             }
             sr.startListening(req)
             startTier3Timer(token)
+            // Silent-hang watchdog: if an OEM stub SpeechRecognizer (e.g. blocked GMS on CN phones) never fires
+            // onReadyForSpeech or onError within 3.2s, advance cleanly to the next recognizer instead of hanging!
+            tier3ReadyWatchdogJob?.cancel()
+            tier3ReadyWatchdogJob = scope.launch {
+                delay(3_200L)
+                if (token != runToken.get() || !_state.value.active || _micMuted.value) return@launch
+                Log.w(TAG, "SpeechRecognizer($kind) ready watchdog timed out after 3.2s -> advancing")
+                mainHandler.postAtTime(
+                    {
+                        if (token != runToken.get() || !_state.value.active || _micMuted.value) return@postAtTime
+                        destroyRecognizer()
+                        if (kindIndex + 1 < kinds.size) {
+                            startRecognizerAttempt(kinds, kindIndex + 1, locales, 0, continuous, retriedBusy = false, expectedToken = token)
+                        } else {
+                            lastCascadeFailure = SolVoiceTiers.Failure.RECOGNIZER_ERROR
+                            lastCascadeDetail = "系统语音服务无响应（建议在设置中下载端侧离线语音模型或配置云端语音 Key）"
+                            requestVoiceSheetOrFail(continuous, token)
+                        }
+                    },
+                    recognizerCallbackToken,
+                    SystemClock.uptimeMillis(),
+                )
+            }
         }.onFailure {
             Log.w(TAG, "startListening($kind) failed: ${it.message}")
             if (token == runToken.get() && _state.value.active) {
@@ -3042,6 +3149,8 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     }
 
     private fun destroyRecognizer() {
+        tier3ReadyWatchdogJob?.cancel()
+        tier3ReadyWatchdogJob = null
         tier3TimerJob?.cancel()
         tier3TimerJob = null
         val sr = fallbackRecognizer ?: return
@@ -3058,36 +3167,124 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     // ---------------------------------------------------------------------------------------------
 
     @SuppressLint("MissingPermission")
-    private fun openRecorder(sampleRate: Int, minBytes: Int, sources: List<Int>): AudioRecord {
-        val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val size = if (minBuf > 0) minBuf.coerceAtLeast(minBytes) else minBytes
+    private fun openRecorder(
+        sampleRate: Int,
+        minBytes: Int,
+        sources: List<Int>,
+        allowBluetoothScoInput: Boolean = false,
+        pinPreferredDevice: Boolean = true,
+    ): OpenedRecorder {
+        val candidateRates = listOf(sampleRate, 48_000, 44_100).distinct()
         var lastError: Throwable? = null
-        val preferredInput = findPreferredHeadsetInput()
-        for (source in sources) {
-            val rec = runCatching {
-                AudioRecord(source, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
-            }.onFailure { lastError = it }.getOrNull() ?: continue
-            if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                if (preferredInput != null) {
-                    runCatching { rec.setPreferredDevice(preferredInput) }
+        val preferredInput = if (pinPreferredDevice) findPreferredHeadsetInput(allowBluetoothSco = allowBluetoothScoInput) else null
+        for (rate in candidateRates) {
+            val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            if (minBuf <= 0) continue
+            val scaledMin = ((minBytes.toLong() * rate) / sampleRate.coerceAtLeast(1)).toInt().coerceAtLeast(minBytes)
+            val size = minBuf.coerceAtLeast(scaledMin)
+            for (source in sources) {
+                val rec = runCatching {
+                    AudioRecord(source, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
+                }.onFailure { lastError = it }.getOrNull() ?: continue
+                if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                    if (preferredInput != null) {
+                        runCatching { rec.setPreferredDevice(preferredInput) }
+                    }
+                    if (rate != sampleRate) {
+                        Log.i(TAG, "AudioRecord fallback sampleRate=${rate}Hz (requested ${sampleRate}Hz, source=$source)")
+                    }
+                    return OpenedRecorder(rec, rate)
                 }
-                return rec
+                Log.w(TAG, "AudioRecord rate=$rate source=$source uninitialized, trying next")
+                runCatching { rec.release() }
             }
-            Log.w(TAG, "AudioRecord source $source uninitialized, trying next")
-            runCatching { rec.release() }
         }
         throw MicUnavailableException("麦克风初始化失败${lastError?.message?.let { "：$it" }.orEmpty()}")
     }
 
-    private fun findPreferredHeadsetInput(): AudioDeviceInfo? {
+    /**
+     * Reads exactly one 16 kHz mono PCM16 frame into [out16k] (downsampling cleanly on the fly if
+     * the OEM HAL fell back to 48 kHz or 44.1 kHz). Returns sample count read, or negative on error.
+     */
+    private suspend fun readNormalized16kShorts(
+        recorder: AudioRecord,
+        actualRate: Int,
+        out16k: ShortArray,
+        stillActive: () -> Boolean,
+    ): Int {
+        val targetSamples = out16k.size
+        if (actualRate == VolcRealtimeProtocol.INPUT_RATE) {
+            var readTotal = 0
+            while (readTotal < targetSamples && stillActive()) {
+                val n = recorder.read(out16k, readTotal, targetSamples - readTotal)
+                if (n < 0) return n
+                if (n == 0) {
+                    delay(4L)
+                    continue
+                }
+                readTotal += n
+            }
+            return readTotal
+        }
+        val ratio = actualRate.toDouble() / VolcRealtimeProtocol.INPUT_RATE.toDouble()
+        val srcNeed = (targetSamples * ratio).toInt().coerceAtLeast(targetSamples)
+        val srcBuf = ShortArray(srcNeed)
+        var readTotal = 0
+        while (readTotal < srcNeed && stillActive()) {
+            val n = recorder.read(srcBuf, readTotal, srcNeed - readTotal)
+            if (n < 0) return n
+            if (n == 0) {
+                delay(4L)
+                continue
+            }
+            readTotal += n
+        }
+        if (readTotal <= 0) return 0
+        if (actualRate == 48_000 && readTotal >= targetSamples * 3) {
+            for (i in 0 until targetSamples) {
+                val base = i * 3
+                out16k[i] = ((srcBuf[base].toInt() + srcBuf[base + 1].toInt() + srcBuf[base + 2].toInt()) / 3).toShort()
+            }
+        } else {
+            val step = (readTotal - 1).toDouble() / (targetSamples - 1).coerceAtLeast(1).toDouble()
+            for (i in 0 until targetSamples) {
+                val pos = i * step
+                val idx = pos.toInt().coerceIn(0, readTotal - 1)
+                val next = (idx + 1).coerceAtMost(readTotal - 1)
+                val frac = pos - idx
+                out16k[i] = (srcBuf[idx] * (1.0 - frac) + srcBuf[next] * frac).toInt().toShort()
+            }
+        }
+        return targetSamples
+    }
+
+    private fun shortsToLittleEndianBytes(shorts: ShortArray, count: Int, outBytes: ByteArray) {
+        val safe = minOf(count, shorts.size, outBytes.size / 2)
+        for (i in 0 until safe) {
+            val v = shorts[i].toInt()
+            outBytes[i * 2] = (v and 0xFF).toByte()
+            outBytes[i * 2 + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+    }
+
+    private fun findPreferredHeadsetInput(allowBluetoothSco: Boolean): AudioDeviceInfo? {
         val am = runCatching { app.getSystemService(AudioManager::class.java) }.getOrNull() ?: return null
         val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull() ?: return null
-        val priority = intArrayOf(
-            26, // AudioDeviceInfo.TYPE_BLE_HEADSET (API 31+)
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-        )
+        // CRITICAL: Never pin TYPE_BLUETOOTH_SCO / TYPE_BLE_HEADSET unless communication SCO mode is active;
+        // pinning idle Bluetooth HFP inputs causes AudioRecord.read() to return 100% zeros on AirPods/earbuds!
+        val priority = if (allowBluetoothSco) {
+            intArrayOf(
+                26, // AudioDeviceInfo.TYPE_BLE_HEADSET (API 31+)
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+            )
+        } else {
+            intArrayOf(
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+            )
+        }
         for (type in priority) {
             inputs.firstOrNull { it.type == type }?.let { return it }
         }

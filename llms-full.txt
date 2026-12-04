@@ -18,7 +18,7 @@ A rented handset adds a monthly bill and a network round trip for input. Signing
 
 ### Closed single-vendor assistants
 
-A vendor-locked service sets the model and price. Without a key option or local fallback, work depends on that service. Bring your own key (BYOK) for any compatible standard API, connect a private local inference server, or select the separate ¥5.00 credit. 54+ on-device tools use zero model tokens.
+A vendor-locked service sets the model and price. Without a key option or local fallback, work depends on that service. Bring your own key (BYOK) for any compatible standard API or connect a private local inference server. 54+ on-device tools use zero model tokens.
 
 ## Universal Any-Game Engine
 
@@ -61,7 +61,6 @@ The virtual phones run entirely on your physical handset. App sign-ins stay ther
 
 ## Community and grants
 
-Anyone can select the ¥5.00 public-welfare trial credit (公益体验额度). It has its own balance and accounting. Selecting it never charges your own API key, and switching to your key keeps the balances separate.
 
 Grant eligibility is limited to underprivileged children under 16, teachers, and students worldwide. Write in your own language and tell Chongyang what you want to learn or teach. [Email the author](mailto:chongyangzhang92@gmail.com)
 

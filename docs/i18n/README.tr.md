@@ -59,7 +59,7 @@ Sol Next ekranı okur ve gerçek uygulamaları kullanır. Siz ana ekranı kullan
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, canlı</h3>
-      <p><sub> Warm Sakura ana ekranı ve pembe tilki simgesi<br/>· Flash Mini-App Studio tek cümleden bağımsız uygulama üretir<br/>· Aynı anda 4 adede kadar 1080p sanal ekran<br/>· Aramalı 36 dil seçici ve RTL aynalama<br/>· WeChat / Feishu / Telegram / WhatsApp bağlayıcıları<br/>· Ana ekranda UNICEF girişi ve ¥5.00 refah kotası merkezi</sub></p>
+      <p><sub> Warm Sakura ana ekranı ve pembe tilki simgesi<br/>· Flash Mini-App Studio tek cümleden bağımsız uygulama üretir<br/>· Aynı anda 4 adede kadar 1080p sanal ekran<br/>· Aramalı 36 dil seçici ve RTL aynalama<br/>· WeChat / Feishu / Telegram / WhatsApp bağlayıcıları<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Sol Next ekranı okur ve gerçek uygulamaları kullanır. Siz ana ekranı kullan
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Sol: ana ekranda UNICEF girişi · Orta: 36 dil seçici ve RTL aynalama · Sağ: ¥5.00 başlangıç kotası ve ücretsiz hesaplama hibeleri.</sub></p>
+<p align="center"><sub>Sol: ana ekranda UNICEF girişi · Orta: 36 dil seçici ve RTL aynalama</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next tek bir bölge veya ekosistem için değil, her yerdeki sıradan insanl
 - Uzun okuma için doğrulanmış Warm Sakura açık ve koyu temalar, ürün işareti olarak pembe tilki.
 - Uygulamada 36 dil, aramalı geçiş, otomatik RTL aynalama ve 32 ülke kodu.
 - Ana ekranda izleme olmadan UNICEF çocuk bakımı girişi.
-- İsteğe bağlı ¥5.00 tutarındaki sosyal deneme kredisinin bakiyesi kişisel API anahtarınızdan ayrı tutulur.
 - Hibeler yalnızca dünya genelinde 16 yaşından küçük dezavantajlı çocuklar ile öğretmenler ve öğrenciler içindir. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

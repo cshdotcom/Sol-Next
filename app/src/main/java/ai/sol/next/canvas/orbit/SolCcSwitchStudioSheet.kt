@@ -233,50 +233,6 @@ internal fun SolCcSwitchStudioSheet(
             ) {
                 when (activeTab) {
                     0 -> {
-                        // ── ¥5.00 Official Charity Trial Quota Hero Banner ──
-                        Surface(
-                            onClick = { trialSheetOpen = true },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (trialState.signedIn) palette.greenSoft else palette.blueContainer,
-                            border = BorderStroke(0.8.dp, if (trialState.signedIn) palette.green.copy(alpha = 0.35f) else palette.blue.copy(alpha = 0.35f)),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = if (trialState.signedIn) {
-                                            "¥5.00 公益体验额度已激活 · 剩 ¥${trialState.remainingYuan}"
-                                        } else {
-                                            "新用户免费领 ¥5.00 公益体验额度"
-                                        },
-                                        style = SolType.BodyStrong.copy(fontSize = 14.sp),
-                                        color = if (trialState.signedIn) palette.green else palette.onBlueContainer,
-                                    )
-                                    Text(
-                                        text = "官方 DeepSeek 试用通道 · 硬件防刷认证 · 点击查看余额或领取",
-                                        style = SolType.Micro.copy(fontSize = 11.5.sp),
-                                        color = palette.ink2,
-                                    )
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (trialState.signedIn) palette.green else palette.blue,
-                                ) {
-                                    Text(
-                                        text = if (trialState.signedIn) "查看余额" else "立即领取",
-                                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    )
-                                }
-                            }
-                        }
-
                         // ── Routing Mode & Failover Controls ──
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -421,10 +377,16 @@ internal fun SolCcSwitchStudioSheet(
                                 },
                                 onTestSync = {
                                     scope.launch {
-                                        busyMessage = "正在测速并拉取「${pv.name}」模型列表…"
+                                        busyMessage = "正在测速、拉取模型并查询「${pv.name}」余额…"
                                         val (ok, msg) = app.ccSwitch.testAndSyncProfile(pv.id)
+                                        val bal = if (fullProfile != null && fullProfile.apiKey.isNotBlank() && !pv.isLocal) {
+                                            withContext(Dispatchers.IO) { probeGatewayBalanceSafely(fullProfile.baseUrl, fullProfile.apiKey) }
+                                        } else {
+                                            SolProviderGateway.BalanceProbeResult(false)
+                                        }
+                                        val fullMsg = if (bal.available && bal.summary.isNotBlank()) "$msg · ${bal.summary}" else msg
                                         busyMessage = ""
-                                        onToast(if (ok) "✓ $msg" else msg)
+                                        onToast(if (ok) "✓ $fullMsg" else fullMsg)
                                     }
                                 },
                                 onEdit = { if (fullProfile != null) editingProfile = fullProfile },
@@ -1067,6 +1029,11 @@ private fun CcSwitchProviderCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                SolServiceBrandBadge(
+                    brandId = inferProviderBrandId(pv.name, pv.baseUrl, pv.chatModel),
+                    size = 30.dp,
+                    isDark = palette.isDark,
+                )
                 Box(
                     modifier = Modifier
                         .size(8.dp)
@@ -1176,6 +1143,8 @@ private fun CcSwitchProfileEditorOverlay(
         Triple("OpenAI", "openai", "https://api.openai.com/v1"),
         Triple("Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
         Triple("通义万相", "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        Triple("火山 Coding Plan", "volc_coding", "https://ark.cn-beijing.volces.com/api/coding/v3"),
+        Triple("火山 Agent Plan", "volc_agent", "https://ark.cn-beijing.volces.com/api/plan/v3"),
         Triple("火山即梦", "doubao", "https://ark.cn-beijing.volces.com/api/v3"),
         Triple("硅基流动", "siliconflow", "https://api.siliconflow.cn/v1"),
         Triple("智谱清言", "zhipu", "https://open.bigmodel.cn/api/paas/v4"),
@@ -1242,6 +1211,8 @@ private fun CcSwitchProfileEditorOverlay(
                                     "gemini" -> "openai"
                                     else -> pKind.takeIf { it in setOf("newapi", "sub2api") } ?: "openai"
                                 }
+                                if (pKind == "volc_coding" && chatModel.isBlank()) chatModel = "ark-code-latest"
+                                if (pKind == "volc_agent" && chatModel.isBlank()) chatModel = "doubao-seed-2.1-pro"
                             },
                             shape = CircleShape,
                             color = if (sel) ed.obsidianBg else ed.segmentTrack,

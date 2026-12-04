@@ -65,6 +65,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -1125,6 +1126,104 @@ private fun MultiProtocolProjectionTab(
     }
     val secondaryReadyCount = remember(secondaryProtocols) {
         secondaryProtocols.count { it.available || it.activeNow }
+    }
+    val autoCarState by SolCarAutoConnectEngine.state.collectAsState()
+
+    // Card 0: Baidu CarLife+ & Domestic Car-Link Full Auto-Detect + Car Voice Assistant Hub
+    SolSpecularGlassCard(
+        containerColor = cardBg,
+        accentTint = if (autoCarState.connected) palette.green else palette.blue,
+        borderColor = if (autoCarState.connected) palette.green.copy(alpha = 0.65f) else palette.blue.copy(alpha = 0.45f),
+        borderWidth = 1.3.dp,
+        contentPadding = PaddingValues(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "百度 CarLife+ / 国产车联全自动投屏",
+                        style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                        color = palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "支持 CarLife+ · 华为 HiCar · 小米 CarWith · OPPO Car+ · Jovi InCar · Flyme Link · 亿连",
+                        style = SolType.Caption.copy(fontSize = 12.sp),
+                        color = palette.ink2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                CarLiveStatusBadge(
+                    label = if (autoCarState.connected) "已识别车机" else "自动待命",
+                    active = autoCarState.connected,
+                    palette = palette,
+                )
+            }
+
+            Text(
+                text = autoCarState.statusMessage,
+                style = SolType.Caption.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                color = palette.ink2,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("上车自动识别并连接投屏", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.ink)
+                    Text("连接车机蓝牙 / 插 USB 线自动启动 CarLife 或本机车联并辅助确认投屏", fontSize = 11.5.sp, color = palette.ink3)
+                }
+                Switch(
+                    checked = autoCarState.autoConnectEnabled,
+                    onCheckedChange = { SolCarAutoConnectEngine.setAutoConnectEnabled(context, it) },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = {
+                        val msg = SolCarAutoConnectEngine.autoConnectBestCarLink(context, app, reason = "驾驶舱一键全自动连接")
+                        onStatusTip(msg)
+                        onRefreshAll()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = Color.White),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp),
+                ) {
+                    Text("⚡ 全自动识别并连接投屏", fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Text(
+                text = "🎙️ 车机语音助手联动已就绪：对车机喊「小度/小爱/小艺/小布/Jovi，让 Sol 帮我…」或按方向盘语音键，即可直接执行任务并经车载音响播报结果。",
+                style = SolType.Caption.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                color = palette.blue,
+            )
+            if (autoCarState.lastVoiceCommand.isNotBlank()) {
+                Text(
+                    text = "最近车机语音调用：${autoCarState.lastVoiceCommand}",
+                    style = SolType.Caption.copy(fontSize = 11.5.sp),
+                    color = palette.green,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 
     // Card 1: Wireless All-Vehicle Projection (Port 18990 + Vector SolQrEngine QR + PIN)

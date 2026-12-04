@@ -4,6 +4,8 @@
 
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <!-- Core Network -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -13,6 +15,13 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+    <!-- Phone-to-Phone Tap-to-Befriend (NFC + Nearby BLE Handshake) -->
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
 
     <!-- Core Voice Interaction & Bluetooth Earbuds Wake-Word Routing -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -122,7 +131,34 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
+                    android:host="run"
+                    android:scheme="solnext" />
+                <data
+                    android:host="run"
+                    android:scheme="sol" />
+                <data
+                    android:host="car"
+                    android:scheme="solnext" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
                     android:host="auth"
+                    android:scheme="solnext" />
+                <data
+                    android:host="friend"
+                    android:scheme="solnext" />
+                <data
+                    android:host="plugin"
+                    android:scheme="solnext" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data
+                    android:host="friend"
                     android:scheme="solnext" />
             </intent-filter>
             <intent-filter>
@@ -286,6 +322,17 @@
             android:name=".os.SolBroadcastStopReceiver"
             android:exported="false" />
 
+        <!-- External Software / Scripts / Tasker / Car Head-Unit Automation Broadcast Receiver -->
+        <receiver
+            android:name=".bridge.SolExternalApiReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="ai.sol.next.ACTION_RUN" />
+                <action android:name="ai.sol.next.ACTION_STOP" />
+                <action android:name="ai.sol.next.ACTION_CAR_CONNECT" />
+            </intent-filter>
+        </receiver>
+
         <!-- Android 16/17 Background Shell Helper Binder Handoff Endpoint -->
         <provider
             android:name=".bg.SolHelperProvider"
@@ -294,7 +341,7 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- Android System Default Digital Assistant Trampoline & VoiceInteractionService -->
+        <!-- Android System Default Digital Assistant & Car Voice Assistant Trampoline -->
         <activity
             android:name=".os.SolAssistActivity"
             android:excludeFromRecents="true"
@@ -308,6 +355,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.VOICE_COMMAND" />
                 <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEARCH" />
+                <action android:name="com.google.android.gms.actions.SEARCH_ACTION" />
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <action android:name="com.baidu.carlife.action.VOICE_COMMAND" />
+                <action android:name="com.baidu.carlife.ACTION_START_VOICE" />
+                <action android:name="ai.sol.next.ACTION_CAR_VOICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.VOICE" />
             </intent-filter>
         </activity>
 

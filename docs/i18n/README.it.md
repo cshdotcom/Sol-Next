@@ -59,7 +59,7 @@ Sol Next legge lo schermo e usa le app sul tuo telefono. Fino a quattro telefoni
     <td width="48%" valign="top">
       <img src="../media/v030/demo-v030-walkthrough.gif" alt="Sol Next 0.3.0 live walkthrough" width="286" />
       <h3>Sol Next 0.3.0, dal vivo</h3>
-      <p><sub>· Home Warm Sakura Sol Next e icona della volpe rosa<br/>· Flash Mini-App Studio che genera ed esegue un'app autonoma<br/>· Fino a 4 schermi virtuali 1080p simultanei<br/>· Selettore di 36 lingue con ricerca e mirroring RTL<br/>· Connettori WeChat / Feishu / Telegram / WhatsApp<br/>· Ingresso UNICEF nella Home e centro quota solidale da ¥5.00</sub></p>
+      <p><sub>· Home Warm Sakura Sol Next e icona della volpe rosa<br/>· Flash Mini-App Studio che genera ed esegue un'app autonoma<br/>· Fino a 4 schermi virtuali 1080p simultanei<br/>· Selettore di 36 lingue con ricerca e mirroring RTL<br/>· Connettori WeChat / Feishu / Telegram / WhatsApp<br/></sub></p>
     </td>
   </tr>
 </table>
@@ -96,7 +96,7 @@ Molti agenti per telefono impressionano nella demo e crollano in una giornata di
 <p align="center">
   <img src="../media/v030/showcase-game-multiscreen.png" alt="Sol Next 0.3.0 UNICEF entry, 36-language picker, and welfare quota" width="100%" />
 </p>
-<p align="center"><sub>Sinistra: ingresso UNICEF nella Home · Centro: selettore di 36 lingue con mirroring RTL · Destra: quota iniziale di ¥5.00 e borse di calcolo gratuite.</sub></p>
+<p align="center"><sub>Sinistra: ingresso UNICEF nella Home · Centro: selettore di 36 lingue con mirroring RTL</sub></p>
 
 <br/>
 
@@ -127,7 +127,6 @@ Sol Next è fatto per le persone comuni di tutto il mondo, non per una regione o
 - Temi Warm Sakura chiaro e scuro, verificati per la lettura prolungata, con la volpe rosa come marchio del prodotto.
 - 36 lingue nell'app con cambio tramite ricerca, mirroring RTL automatico e 32 prefissi nazionali.
 - Ingresso UNICEF dedicato all'infanzia nella Home, senza alcun tracciamento.
-- Il credito solidale opzionale di ¥5.00 ha un saldo indipendente dalla tua chiave API.
 - Le borse di calcolo sono riservate ai minori svantaggiati sotto i 16 anni, agli insegnanti e agli studenti di tutto il mondo. [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 
 <br/>

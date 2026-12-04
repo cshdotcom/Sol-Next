@@ -98,15 +98,12 @@ class SolGoalGraphEngine(
                         currentPkg.equals(m.targetPkg, ignoreCase = true) ||
                         actionAndDeltaProof.contains(m.targetApp.lowercase(Locale.ROOT)) ||
                         actionAndDeltaProof.contains(m.targetPkg.lowercase(Locale.ROOT))
-                    // For UI-mutation actions (`ui_click`/`ui_type`/`ui_scroll`...), require EITHER an actual
-                    // post-action UI diff (`diffChanged`) OR explicit keyword match in action/delta/notes —
-                    // never accept a zero-change tap merely because static background `screenText` mentions a keyword!
+                    // For UI-mutation actions (`ui_click`/`ui_type`/`ui_scroll`...), require an actual
+                    // post-action UI diff (`diffChanged`) so zero-change taps never falsely complete milestones;
+                    // once `diffChanged == true`, include visible/added `screenText` in `proofSource` so
+                    // achieved milestones reliably transition to `DONE` instead of triggering bogus rejections!
                     val proofSource = if (isUiMutationTool && !diffChanged) {
                         ""
-                    } else if (isUiMutationTool && (diffAddedLabels.isNotEmpty() || diffStateChanges.isNotEmpty())) {
-                        actionAndDeltaProof
-                    } else if (isUiMutationTool) {
-                        actionAndDeltaProof
                     } else {
                         fullCombined
                     }

@@ -4,9 +4,12 @@
 
 package ai.sol.next.core.hyper
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -27,6 +30,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *    subagent split (up to 6 concurrent workers) + zero-code natural-language progress narration.
  */
 object SolAutoSwarmDirector {
+    // Non-blocking daemon scope for connection pre-warming so `coroutineScope` in `runZeroWaitPreSwarm`
+    // NEVER blocks up to 1,200ms waiting on TLS/socket warmup after speculative actions finish!
+    private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     enum class SwarmArchetype(val labelZh: String) {
         TRIVIAL_DIRECT("直达模式"),
@@ -93,7 +99,7 @@ object SolAutoSwarmDirector {
                 workerRolesZh = listOf("无头速读分身 × $count", "要点核验分身", "结论汇总分身"),
                 parallelSubgoals = routePlan.extractedUrls.map { "提取并核验网页核心数据：$it" },
                 liveHeadline = "⚡ 蜂群已同步出动（$count 路网页无头并发速读中）",
-                plannerDirective = "[⚡ Sol 全自动蜂群] 已在 t=0ms 并发预读网页正文；若还需深挖多页链接，直接用 `parallel_subagents`（最多 6 路并发）同步抓取并一步汇总交付！",
+                plannerDirective = "[⚡ Sol 全自动蜂群] 已在 t=0ms 并发预读网页正文；优先直接基于已预读正文提炼并一步汇总交付，仅当当前工具列表提供网页/并发检索工具且确需深挖未读链接时再补充抓取！",
             )
         }
 
@@ -116,7 +122,7 @@ object SolAutoSwarmDirector {
                     "准备简短诚恳的高成交讲价或筛选话术",
                 ),
                 liveHeadline = "⚡ 蜂群同步出动（${roles.joinToString(" · ")}）",
-                plannerDirective = "[⚡ Sol 购物与讲价蜂群指令] 你拥有极速行动与多路情报协同能力：1) 若行动分身已 0ms 直达搜索结果页，直接跳过推广广告选高评分靠谱店铺，用 `ui_action_chain` 1 轮连招点进店铺并直达「客服」；2) 若需跨平台查行情底价，立即用 `parallel_subagents` 并行调研；3) 讲价话术简短直击底价（诚心要、问现货实付最低价、合适即拍），涉及最终改价支付必须由用户确认。",
+                plannerDirective = "[⚡ Sol 购物与讲价蜂群指令] 你拥有极速行动与多路情报协同能力：1) 若行动分身已 0ms 直达搜索结果页，直接跳过推广广告选高评分靠谱店铺，用 `ui_action_chain`（若当前工具列表可用）1 轮连招点进店铺并直达「客服」；2) 若需跨平台查行情底价且当前工具列表已启用并发调研工具，可并行调研，否则直接使用当前可用工具高效完成；3) 讲价话术简短直击底价（诚心要、问现货实付最低价、合适即拍），涉及最终改价支付必须由用户确认。",
             )
         }
 
@@ -131,7 +137,7 @@ object SolAutoSwarmDirector {
                 workerRolesZh = roles,
                 parallelSubgoals = listOf("核心事实与最新动态", "多方案/价格横向对比", "真实口碑与避坑要点", "一步可执行清单"),
                 liveHeadline = "⚡ 多分身并行攻坚中（${roles.joinToString(" · ")}）",
-                plannerDirective = "[⚡ Sol 复杂任务蜂群强制指令] 检测到复杂多维度问题！不要单打独斗一步步慢查——优先在首轮调用 `parallel_subagents` 将任务拆成 2～6 个独立子维度同步并发执行（browser/research/analyst 混编），耗时压缩至最慢单路，最后用自然清晰的结构化结论一步交付！",
+                plannerDirective = "[⚡ Sol 复杂任务蜂群指令] 检测到复杂多维度问题！仅当当前工具列表已启用多智能体并发工具时再并发拆分提速；若当前工具列表未提供该工具，则直接用当前可用工具围绕核心维度高效完成并结构化交付，严禁调用未提供的工具！",
             )
         }
 
@@ -143,7 +149,7 @@ object SolAutoSwarmDirector {
                 shouldActivateSwarm = true,
                 workerRolesZh = roles,
                 liveHeadline = "⚡ 极速协同启动（${roles.joinToString(" · ")}）",
-                plannerDirective = "[⚡ Sol 极速直达指令] 已同步启动 0ms 直达与专家图谱：优先用 `ui_action_chain` 或 `ui_compound_action` 将连续确定性点击合并为 1 轮，绝不逐个回合慢点！",
+                plannerDirective = "[⚡ Sol 极速直达指令] 已同步启动 0ms 直达与专家图谱：优先用当前工具列表中的 `ui_action_chain`（或 `app_open` / `ui_click` + `ui_type`）将连续确定性操作合并推进，绝不调用当前工具列表之外的工具！",
             )
         }
 
@@ -165,12 +171,14 @@ object SolAutoSwarmDirector {
         connectionWarmWorker: suspend () -> Unit,
     ): PreSwarmBriefing {
         val t0 = System.nanoTime()
+        // Launch TLS/socket pre-warm OUTSIDE the structured `coroutineScope` so startup returns
+        // immediately once `actionWorker` + local recall + web prefetch complete (ZERO 1,200ms warmup stall!).
+        warmScope.launch {
+            withTimeoutOrNull(1_200L) { runCatching { connectionWarmWorker() } }
+        }
         return coroutineScope {
             val actionDeferred = async(Dispatchers.IO) {
                 runCatching { actionWorker() }.getOrDefault("")
-            }
-            val warmDeferred = async(Dispatchers.IO) {
-                withTimeoutOrNull(1_200L) { runCatching { connectionWarmWorker() } }
             }
             val recallDeferred = async(Dispatchers.Default) {
                 runCatching { buildLocalRecallDigest(superHub, queryForLocalRecall) }.getOrDefault("")
@@ -204,8 +212,6 @@ object SolAutoSwarmDirector {
             val actionOut = actionDeferred.await()
             val recallOut = recallDeferred.await()
             val webOut = webDeferred?.await().orEmpty()
-            // Never block waiting for slow warmup if action already finished!
-            if (warmDeferred.isCompleted) warmDeferred.await()
 
             val elapsed = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             PreSwarmBriefing(
