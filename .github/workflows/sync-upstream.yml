@@ -32,7 +32,8 @@ jobs:
       - name: Sync from upstream
         run: |
           git remote add upstream https://github.com/chongyangzhang92-hub/Sol-Next.git
-          git fetch upstream main --tags
+          # --force：发行 job 经 API 建的 tag 与上游 tag 对象可能暂时不一致，避免 fetch 报 would clobber existing tag
+          git fetch upstream main --tags --force
           # GITHUB_TOKEN 无法推送包含 .github/workflows/ 变更的 ref（github-actions[bot] 无 workflows 权限），
           # 个别老 tag 被拒绝属预期；最新版本的 tag 由下方 ota-release job 经 Releases API 创建。
           git push origin --tags || echo 'tag 转发跳过（同名冲突或含 workflow 变更的老 tag，详见上方日志）'
