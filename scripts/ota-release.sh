@@ -343,6 +343,17 @@ upload_asset "$REL_ID" "release-cache.json"         || ASSETS_FAIL=1
 upload_asset "$REL_ID" "manifest.txt"               || ASSETS_FAIL=1
 [ "$ASSETS_FAIL" = 0 ] || die "部分资产上传失败（已重试 ${MAX_RETRY} 次），本地已保留全部文件，Release ${REL_ID} 可能不完整"
 
+# 对齐 fork tag 到上游 tag 指向的提交（release 建立时若 sync 推送失败，tag 可能落在 fork HEAD；
+# sync 恢复、上游提交进入 fork 后此步自动纠正；仍失败则下次运行自愈）
+if [ -n "$TARGET_SHA" ]; then
+  acode=$(gh_code PATCH "/repos/${FORK_REPO}/git/refs/tags/${TAG}" tag_align.json "{\"sha\":\"${TARGET_SHA}\",\"force\":true}")
+  if [ "$acode" = 200 ]; then
+    say "tag ${TAG} 已对齐上游指向的提交 ${TARGET_SHA:0:12}"
+  else
+    say "提示：tag ${TAG} 暂未对齐上游提交（HTTP $acode，上游对象尚未进入 fork；待 sync 正常后下次运行自愈）"
+  fi
+fi
+
 REL_URL="https://github.com/${FORK_REPO}/releases/tag/${TAG}"
 say ""
 say "==================== 发行完成 ===================="
