@@ -29,31 +29,34 @@ class SolGoogleRsi3UpgradeTest {
         try {
             val rsi = RsiSkillCompiler(File(dir, "sim.json"))
 
-            // 1. Cycle elimination: H1 -> H2 -> H1 -> H3 collapses detour [1..2] cleanly to [H1, H3]
+            // 1. Pre-state cycle elimination: S0(H0)->S1(H1: wrong detour)->S2(H2: back)->S3(H1: winning exit)->S4(H3)
+            //    collapses detour [S1, S2] cleanly to [S0(H0), S3(H1), S4(H3)] (physically consistent with pre-state hashes!)
             val detourSteps = listOf(
-                SkillStep("os_open_app", """{"app":"设置"}""", expectedHierarchyHash = "H1"),
-                SkillStep("os_click_text", """{"query":"声音与振动"}""", expectedHierarchyHash = "H2"),
-                SkillStep("os_global_action", """{"action":"back"}""", expectedHierarchyHash = "H1"),
-                SkillStep("os_click_text", """{"query":"电池"}""", expectedHierarchyHash = "H3"),
+                SkillStep("os_open_app", """{"app":"设置"}""", expectedHierarchyHash = "H0"),
+                SkillStep("os_click_text", """{"query":"声音与振动"}""", expectedHierarchyHash = "H1"),
+                SkillStep("os_global_action", """{"action":"back"}""", expectedHierarchyHash = "H2"),
+                SkillStep("os_click_text", """{"query":"电池"}""", expectedHierarchyHash = "H1"),
             )
             val compressedDetour = rsi.compressTrajectoryDreamRsi(detourSteps)
-            assertEquals("Detour H1->H2->H1->H3 must collapse to 2-step shortest path", 2, compressedDetour.size)
+            assertEquals("Pre-state detour H0->H1->H2->H1 must collapse to 2-step shortest path", 2, compressedDetour.size)
             assertEquals("os_open_app", compressedDetour[0].tool)
-            assertEquals("H1", compressedDetour[0].expectedHierarchyHash)
+            assertEquals("H0", compressedDetour[0].expectedHierarchyHash)
             assertEquals("os_click_text", compressedDetour[1].tool)
-            assertEquals("H3", compressedDetour[1].expectedHierarchyHash)
+            assertTrue("Winning exit transition '电池' must be preserved", compressedDetour[1].argsJson.contains("电池"))
+            assertEquals("H1", compressedDetour[1].expectedHierarchyHash)
 
-            // 2. Parameter-carrying input step inside a cycle MUST be preserved while redundant back is pruned
+            // 2. Parameter-carrying input step inside a pre-state cycle MUST be preserved while redundant back is pruned
             val cycleWithInput = listOf(
-                SkillStep("os_open_app", """{"app":"登记表"}""", expectedHierarchyHash = "H1"),
-                SkillStep("os_type_text", """{"text":"张重阳"}""", expectedHierarchyHash = "H2"),
-                SkillStep("os_global_action", """{"action":"back"}""", expectedHierarchyHash = "H1"),
-                SkillStep("os_click_text", """{"query":"提交"}""", expectedHierarchyHash = "H3"),
+                SkillStep("os_open_app", """{"app":"登记表"}""", expectedHierarchyHash = "H0"),
+                SkillStep("os_type_text", """{"text":"张重阳"}""", expectedHierarchyHash = "H1"),
+                SkillStep("os_global_action", """{"action":"back"}""", expectedHierarchyHash = "H2"),
+                SkillStep("os_click_text", """{"query":"提交"}""", expectedHierarchyHash = "H1"),
             )
             val preservedInput = rsi.compressTrajectoryDreamRsi(cycleWithInput)
             assertEquals(3, preservedInput.size)
             assertEquals("os_type_text", preservedInput[1].tool)
             assertTrue(preservedInput[1].argsJson.contains("张重阳"))
+            assertTrue(preservedInput[2].argsJson.contains("提交"))
 
             // 3. Legitimate adjacent same-screen steps (type + send on ChattingUI hashA) MUST NOT be collapsed
             val sameScreenChat = listOf(
@@ -65,12 +68,12 @@ class SolGoogleRsi3UpgradeTest {
             // 4. Meaningless wait/inspect/observe stripping + duplicate consecutive action collapsing
             val noisySteps = listOf(
                 SkillStep("ui_inspect", "{}"),
-                SkillStep("os_open_app", """{"app":"设置"}""", expectedHierarchyHash = "H1"),
+                SkillStep("os_open_app", """{"app":"设置"}""", expectedHierarchyHash = "H0"),
                 SkillStep("ui_wait", """{"ms":500}"""),
                 SkillStep("os_wait", """{"ms":300}"""),
                 SkillStep("os_observe", "{}"),
-                SkillStep("os_click_text", """{"query":"电池"}""", expectedHierarchyHash = "H3"),
-                SkillStep("os_click_text", """{"query":"电池"}""", expectedHierarchyHash = "H3"),
+                SkillStep("os_click_text", """{"query":"电池"}""", expectedHierarchyHash = "H1"),
+                SkillStep("os_click_text", """{"query":"电池"}""", expectedHierarchyHash = "H1"),
                 SkillStep("ui_inspect", "{}"),
             )
             val cleaned = rsi.compressTrajectoryDreamRsi(noisySteps)

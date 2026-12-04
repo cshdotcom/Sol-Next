@@ -7,8 +7,12 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolBgShellService
+import ai.sol.next.ui.theme.SolTheme
 import ai.sol.next.ui.theme.keepsKeyboard
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -43,21 +47,27 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.util.WeakHashMap
 
 /**
  * Universal Display-0 IME Focus & Third-Party Chinese IME Compatibility Helper.
  *
  * Engineered specifically for **Doubao IME (豆包输入法)**, **iFlytek IME (讯飞输入法)**,
  * WeType, Sogou, Baidu, Samsung Honeyboard, and Gboard while 1–4 Android VirtualDisplays run:
- *  1. Asynchronously restores `mTopFocusedDisplayId = 0` via `SolBgShellService.__sol_focus_display0__`
+ *  1. Deduplicates back-to-back `onFocusChange` + `onClick` invocations via per-view timestamps.
+ *  2. Asynchronously restores `mTopFocusedDisplayId = 0` via `SolBgShellService.__sol_focus_display0__`
  *     so IMMS NEVER silently drops `showSoftInput` onto a `DISPLAY_IME_POLICY_HIDE` VirtualDisplay.
- *  2. Yields any active in-app `SolLiveVoiceEngine` mic hold when the user focuses a text input so
+ *  3. Yields any active in-app `SolLiveVoiceEngine` mic hold when the user focuses a text input so
  *     Doubao IME & iFlytek IME voice-dictation buttons grab the microphone with zero AudioRecord conflict.
- *  3. Performs a single bounded 95ms `restartInput + showSoftInput` verification pass if the IME window
- *     did not yet become visible — eliminating the need to switch apps in Recents to summon the keyboard.
+ *  4. Schedules a single bounded 220ms `restartInput + showSoftInput` verification pass, cleanly cancelled
+ *     on view detach so no leaked Runnables or stale IME restarts ever fire.
  */
 internal object SolImeFocusHelper {
     private val lastFocusSnapMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lock = Any()
+    private val lastEnsureMsByView = WeakHashMap<EditText, Long>()
+    private val pendingFallbackByView = WeakHashMap<EditText, Runnable>()
+    private val detachListenerAttached = WeakHashMap<EditText, Boolean>()
 
     fun ensureDisplay0ImeReady(
         app: SolNextApp?,
@@ -65,6 +75,15 @@ internal object SolImeFocusHelper {
         forceShowIme: Boolean = true,
     ) {
         if (!editText.isAttachedToWindow) return
+
+        val nowMs = SystemClock.uptimeMillis()
+        synchronized(lock) {
+            val prevTrigger = lastEnsureMsByView[editText] ?: 0L
+            if (forceShowIme && nowMs - prevTrigger < 180L) {
+                return
+            }
+            lastEnsureMsByView[editText] = nowMs
+        }
 
         // 1. Yield Sol's own mic listener when the user taps a text field so Doubao / iFlytek voice typing never conflicts.
         runCatching {
@@ -75,9 +94,8 @@ internal object SolImeFocusHelper {
 
         // 2. Restore Display 0 top focus asynchronously off Main if shell virtual screens are connected.
         if (app != null && app.bgHelper.connected.value) {
-            val now = android.os.SystemClock.uptimeMillis()
             val prev = lastFocusSnapMs.get()
-            if (now - prev >= 120L && lastFocusSnapMs.compareAndSet(prev, now)) {
+            if (nowMs - prev >= 150L && lastFocusSnapMs.compareAndSet(prev, nowMs)) {
                 app.appScope.launch(Dispatchers.IO) {
                     runCatching { app.bgHelper.runShellCommand(SolBgShellService.INTERNAL_FOCUS_DISPLAY0_CMD) }
                 }
@@ -92,32 +110,85 @@ internal object SolImeFocusHelper {
         }
         imm.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
 
-        // 3. Single bounded fallback if Display 0 focus snapback just completed asynchronously (fixes Doubao/iFlytek cold pop).
-        editText.postDelayed(
-            {
-                if (!editText.isAttachedToWindow || !editText.hasFocus()) return@postDelayed
-                val imeVisible = runCatching {
-                    ViewCompat.getRootWindowInsets(editText)?.isVisible(WindowInsetsCompat.Type.ime()) == true
-                }.getOrDefault(false)
-                if (!imeVisible) {
-                    runCatching {
-                        imm.restartInput(editText)
-                        imm.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
-                    }
+        // 3. Single bounded 220ms fallback (cancelling any prior pending runnable & detaching cleanly on view detach).
+        val fallback = Runnable {
+            synchronized(lock) { pendingFallbackByView.remove(editText) }
+            if (!editText.isAttachedToWindow || !editText.hasFocus()) return@Runnable
+            val imeVisible = runCatching {
+                ViewCompat.getRootWindowInsets(editText)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }.getOrDefault(false)
+            if (!imeVisible) {
+                runCatching {
+                    imm.restartInput(editText)
+                    imm.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
                 }
-            },
-            95L,
-        )
+            }
+        }
+        synchronized(lock) {
+            pendingFallbackByView.remove(editText)?.let { editText.removeCallbacks(it) }
+            pendingFallbackByView[editText] = fallback
+            if (detachListenerAttached[editText] != true) {
+                detachListenerAttached[editText] = true
+                editText.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) = Unit
+                    override fun onViewDetachedFromWindow(v: View) {
+                        synchronized(lock) {
+                            pendingFallbackByView.remove(editText)?.let { editText.removeCallbacks(it) }
+                        }
+                    }
+                })
+            }
+        }
+        editText.postDelayed(fallback, 220L)
+    }
+
+    /** Applies a crisp theme-accent cursor drawable & selection highlight visible in both light & dark modes. */
+    fun applyCursorAndHighlightColor(editText: EditText, accentArgb: Int) {
+        editText.highlightColor = (accentArgb and 0x00FFFFFF) or 0x44000000
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val widthPx = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    2f,
+                    editText.resources.displayMetrics,
+                ).toInt().coerceAtLeast(2)
+                val drawable = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setSize(widthPx, -1)
+                    setColor(accentArgb)
+                }
+                editText.textCursorDrawable = drawable
+            }
+        }
+    }
+
+    /** Clears an EditText cleanly, calling `imm.restartInput()` ONLY if an active CJK composing span was cleared. */
+    fun clearEditTextSafely(editText: EditText) {
+        val editable = editText.text
+        val hadComposing = editable != null && BaseInputConnection.getComposingSpanStart(editable) != -1
+        editable?.clear()
+        editText.scrollTo(0, 0)
+        if (hadComposing && editText.isAttachedToWindow) {
+            val imm = editText.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            runCatching { imm?.restartInput(editText) }
+        }
     }
 }
+
+private class NativeImeSyncState(
+    var lastDispatchedText: String = "",
+    var lastCursorArgb: Int = 0,
+    var suppressingWatcher: Boolean = false,
+)
 
 /**
  * Native Android `EditText` composable optimized for **Doubao IME (豆包输入法)**, **iFlytek IME (讯飞输入法)**,
  * Sogou, WeType, Baidu, and Gboard:
- * - Preserves live IME composing spans (`BaseInputConnection.getComposingSpanStart`) during recomposition
- *   so Pinyin candidate underlines and streaming voice dictation NEVER lose characters or jump cursors.
- * - Clears `IME_FLAG_NO_ENTER_ACTION` + enables `IME_FLAG_NO_EXTRACT_UI` so Send & Voice toolbars stay intact.
- * - Automatically wraps itself in `.keepsKeyboard()` and invokes [SolImeFocusHelper.ensureDisplay0ImeReady].
+ * - Sets `inputType` FIRST and then `isSingleLine`/`minLines`/`maxLines`/`movementMethod`/`imeOptions` AFTER
+ *   so AOSP `TextView.setInputType()` never resets multiline constraints.
+ * - Preserves live IME composing spans during recomposition and tracks `lastDispatchedText` so rapid keystrokes
+ *   are never overwritten, while programmatic clears (`value.isEmpty()`) always flush active Pinyin composition.
+ * - Never hijacks soft-keyboard Enter newlines on multiline inputs (`singleLine = false`).
  */
 @Composable
 internal fun SolNativeImeEditText(
@@ -135,12 +206,17 @@ internal fun SolNativeImeEditText(
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier,
     minHeight: Dp = 32.dp,
+    maxHeight: Dp = if (singleLine) 56.dp else 140.dp,
+    cursorColor: Color = SolTheme.colors.accent,
 ) {
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnSubmit by rememberUpdatedState(onSubmit)
+    val latestSingleLine by rememberUpdatedState(singleLine)
     var editTextRef by remember { mutableStateOf<EditText?>(null) }
+    val syncState = remember { NativeImeSyncState(lastDispatchedText = value) }
     val inkArgb = textColor.toArgb()
     val hintArgb = hintColor.toArgb()
+    val cursorArgb = cursorColor.toArgb()
 
     LaunchedEffect(focusRequestToken, editTextRef) {
         if (focusRequestToken > 0) {
@@ -156,7 +232,7 @@ internal fun SolNativeImeEditText(
     Box(
         modifier = modifier
             .keepsKeyboard()
-            .heightIn(min = minHeight),
+            .heightIn(min = minHeight, max = maxHeight),
         contentAlignment = Alignment.CenterStart,
     ) {
         AndroidView(
@@ -174,21 +250,31 @@ internal fun SolNativeImeEditText(
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
                     setTextColor(inkArgb)
                     setHintTextColor(hintArgb)
+                    SolImeFocusHelper.applyCursorAndHighlightColor(this, cursorArgb)
+                    syncState.lastCursorArgb = cursorArgb
                     hint = placeholder
-                    this.isSingleLine = singleLine
-                    this.maxLines = maxLines
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                    movementMethod = ArrowKeyMovementMethod.getInstance()
+                    // AOSP order: set inputType FIRST, then singleLine/minLines/maxLines/movementMethod/imeOptions!
                     inputType = if (singleLine) {
                         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     } else {
                         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     }
+                    this.isSingleLine = singleLine
+                    if (!singleLine) {
+                        minLines = 1
+                        isVerticalScrollBarEnabled = true
+                    }
+                    this.maxLines = maxLines
+                    movementMethod = ArrowKeyMovementMethod.getInstance()
                     imeOptions = imeAction or EditorInfo.IME_FLAG_NO_EXTRACT_UI
                     isFocusable = true
                     isFocusableInTouchMode = true
+                    syncState.suppressingWatcher = true
                     setText(value)
                     if (value.isNotEmpty()) setSelection(value.length)
+                    syncState.lastDispatchedText = value
+                    syncState.suppressingWatcher = false
 
                     setOnFocusChangeListener { v, hasFocus ->
                         if (hasFocus && v is EditText) {
@@ -204,20 +290,22 @@ internal fun SolNativeImeEditText(
                         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                         override fun afterTextChanged(s: Editable?) {
+                            if (syncState.suppressingWatcher) return
                             val txt = s?.toString().orEmpty()
+                            syncState.lastDispatchedText = txt
                             latestOnValueChange(txt)
                         }
                     })
                     setOnEditorActionListener { _, actionId, event ->
-                        val isEnter = event != null &&
+                        val explicitImeAction = actionId == EditorInfo.IME_ACTION_SEND ||
+                            actionId == EditorInfo.IME_ACTION_DONE ||
+                            actionId == EditorInfo.IME_ACTION_SEARCH
+                        val singleLineEnter = latestSingleLine &&
+                            event != null &&
                             event.keyCode == KeyEvent.KEYCODE_ENTER &&
                             event.action == KeyEvent.ACTION_DOWN &&
                             !event.isShiftPressed
-                        if (actionId == EditorInfo.IME_ACTION_SEND ||
-                            actionId == EditorInfo.IME_ACTION_DONE ||
-                            actionId == EditorInfo.IME_ACTION_SEARCH ||
-                            isEnter
-                        ) {
+                        if (explicitImeAction || singleLineEnter) {
                             latestOnSubmit()
                             true
                         } else {
@@ -225,10 +313,8 @@ internal fun SolNativeImeEditText(
                         }
                     }
                     setOnKeyListener { _, keyCode, event ->
-                        if (keyCode == KeyEvent.KEYCODE_ENTER &&
-                            event.action == KeyEvent.ACTION_DOWN &&
-                            !event.isShiftPressed
-                        ) {
+                        val isEnterDown = keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+                        if (isEnterDown && ((latestSingleLine && !event.isShiftPressed) || (!latestSingleLine && event.isCtrlPressed))) {
                             latestOnSubmit()
                             true
                         } else {
@@ -242,13 +328,28 @@ internal fun SolNativeImeEditText(
                 editTextRef = et
                 if (et.currentTextColor != inkArgb) et.setTextColor(inkArgb)
                 if (et.currentHintTextColor != hintArgb) et.setHintTextColor(hintArgb)
+                if (syncState.lastCursorArgb != cursorArgb) {
+                    SolImeFocusHelper.applyCursorAndHighlightColor(et, cursorArgb)
+                    syncState.lastCursorArgb = cursorArgb
+                }
                 if (et.hint?.toString() != placeholder) et.hint = placeholder
                 val editable = et.text
-                // NEVER call setText() while Doubao / iFlytek IME has an active composing span!
-                val isComposing = editable != null && BaseInputConnection.getComposingSpanStart(editable) != -1
-                if (!isComposing && editable?.toString() != value) {
-                    et.setText(value)
-                    et.setSelection(value.length.coerceAtMost(et.text?.length ?: 0))
+                val currentText = editable?.toString().orEmpty()
+                if (value.isEmpty() && currentText.isNotEmpty()) {
+                    // Always honor programmatic clear even mid-Pinyin composition!
+                    syncState.suppressingWatcher = true
+                    SolImeFocusHelper.clearEditTextSafely(et)
+                    syncState.lastDispatchedText = ""
+                    syncState.suppressingWatcher = false
+                } else if (value != syncState.lastDispatchedText && currentText != value) {
+                    val isComposing = editable != null && BaseInputConnection.getComposingSpanStart(editable) != -1
+                    if (!isComposing) {
+                        syncState.suppressingWatcher = true
+                        et.setText(value)
+                        et.setSelection(value.length.coerceAtMost(et.text?.length ?: 0))
+                        syncState.lastDispatchedText = value
+                        syncState.suppressingWatcher = false
+                    }
                 }
             },
             modifier = Modifier.fillMaxWidth(),

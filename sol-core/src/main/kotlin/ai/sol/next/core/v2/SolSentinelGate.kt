@@ -78,7 +78,7 @@ object SolSentinelGate {
     )
 
     private val BENIGN_PAYMENT_BRAND_OR_READONLY = Regex(
-        """(?i)(支付宝会员|领积分|领取积分|赚积分|攒积分|做任务赚积分|每日签到|签到领积分|全部领取|一键领取|立即领取|免费领取|去完成|去逛逛|去浏览|去看看|逛一逛|支付宝|微信支付分|微信支付设置|微信支付|云闪付|支付设置|支付管理|支付保护|支付方式|付款方式|收付款设置|密码与安全|""" +
+        """(?i)(支付宝会员|领积分|领取积分|赚积分|攒积分|做任务赚积分|每日签到|签到领积分|免费领取|去完成|去逛逛|去浏览|去看看|逛一逛|微信支付分|微信支付设置|支付宝设置|云闪付设置|支付设置|支付管理|支付保护|支付方式|付款方式|收付款设置|密码与安全|""" +
             """(?:查看|查询|查一下|看看|浏览|核对|统计|导出)?(?:转账记录|交易记录|付款记录|支付记录|消费记录|充值记录|提现记录|红包记录|账单明细|交易明细|收支明细|查询账单|查看账单|历史账单)|""" +
             """(?:查看|出示|打开|展示)?付款码|""" +
             """(?:取消|关闭|停用|退订|解除|放弃|暂不|不要|别|不用|停在)(?:自动续费|连续包月|免密支付|付款|支付|下单|提交订单|结算|购买|买单|转账|充值|发红包)(?:前|之前)?|""" +
@@ -89,31 +89,39 @@ object SolSentinelGate {
     )
 
     private val PAYMENT_KEYWORDS = Regex(
-        """(?i)(\bpay\s+now\b|\bpay\s*[€$£¥￥]\s*\d+|\bpay\b(?!\s*(?:settings?|history|record|method|methods))|\bcheckout\b|\bplace\s+order\b|\bconfirm\s+payment\b|\bpurchase\b|\bbuy\s+now\b|\bauthorize\s+payment\b|立即支付|确认支付|去支付|确认付款|立即付款|去付款|支付密码|交易密码|提交订单|立即购买|确认下单|立即下单|免密支付|人脸支付|刷脸支付|指纹支付|去结算|立即结算|立即充值|确认充值|买单|结账|(?:付款|支付)\s*[¥￥$€£]\s*\d+)""",
+        """(?i)(\bpay\s+now\b|\bpay\s*[€$£¥￥₹₩₽฿₫]\s*\d+|\bpay\b(?!\s*(?:settings?|history|record|method|methods))|\bcheckout\b|\bplace\s+order\b|\bconfirm\s+payment\b|\bcomplete\s+payment\b|\bpurchase\b|\bbuy\s+now\b|\bauthorize\s+payment\b|""" +
+            """\bpayer\b|\bbezahlen\b|\bjetzt\s+kaufen\b|\bpagar\b|\bcomprar\s+ahora\b|\bpagare\b|\bbetalen\b|\bköp\s+nu\b|\bzapłać\b|\bödeme\b|\bbayar\b|\bthanh\s+toán\b|""" +
+            """立即支付|确认支付|去支付|确认付款|立即付款|去付款|支付密码|交易密码|提交订单|立即购买|确认下单|立即下单|免密支付|人脸支付|刷脸支付|指纹支付|去结算|立即结算|立即充值|确认充值|买单|结账|""" +
+            """微信支付|支付宝支付|云闪付支付|苹果支付|apple\s*pay|google\s*pay|""" +
+            """(?:付款|支付|充值|购买|立即领取)\s*[¥￥$€£₹₩]\s*\d+|""" +
+            """支払う|今すぐ支払|決済する|購入を確定|注文を確定|결제하기|지금\s*결제|주문\s*확정|оплатить|подтвердить\s+оплату|دفع|تأكيد\s+الدفع|ชำระเงิน|ยืนยันการชำระเงิน|भुगतान\s*करें)""",
     )
 
     private val EXACT_PAYMENT_BUTTON = Regex(
-        """(?i)^(?:付款|支付|结算|充值|下单|pay|checkout|purchase)$""",
+        """(?i)^(?:付款|支付|结算|充值|下单|支付宝|微信支付|云闪付|pay|checkout|purchase|payer|bezahlen|pagar|pagare|betalen|bayar|支払う|決済|결제|оплатить|دفع|ชำระเงิน)$""",
     )
 
     private val TRANSFER_KEYWORDS = Regex(
-        """(?i)(\btransfer\s+(?:money|funds|[€$£¥￥]?\d+)|\bsend\s+money\b|\bwire\s+money\b|\bwire\s+transfer\b|\bwithdraw\b|\bremit\b|确认转账|立即转账|转账给|(?:向|给)[^，,。；;\s]{1,10}转账|转账\s*[¥￥$]?\d+|汇款|确认提现|立即提现|提现到|发红包|打款)""",
+        """(?i)(\btransfer\s+(?:money|funds|[€$£¥￥]?\d+)|\bsend\s+money\b|\bwire\s+money\b|\bwire\s+transfer\b|\bwithdraw\b|\bremit\b|""" +
+            """\bvirement\b|\büberweisen\b|\btransferir\b|\bbonifico\b|\bперевод\b|""" +
+            """确认转账|立即转账|转账给|(?:向|给)[^，,。；;\s]{1,10}转账|转账\s*[¥￥$]?\d+|汇款|确认提现|立即提现|提现到|发红包|打款|振込|送金|송금|이체|تحويل\s+أموال|โอนเงิน)""",
     )
 
     private val EXACT_TRANSFER_BUTTON = Regex(
-        """(?i)^(?:转账|提现|发红包|红包|汇款|打款)$""",
+        """(?i)^(?:转账|提现|发红包|红包|汇款|打款|transfer|withdraw|振込|送金|송금|이체|перевод)$""",
     )
 
     private val PAYMENT_CONFIRM_SCREEN = Regex(
-        """(?i)(收银台|请输入支付密码|输入交易密码|确认支付|立即支付|确认付款|立即付款|提交订单|订单金额|实付|confirm\s+payment|pay\s+now|checkout)""",
+        """(?i)(收银台|请输入支付密码|输入交易密码|确认支付|立即支付|确认付款|立即付款|提交订单|订单金额|实付|合计\s*[¥￥$€£]?\s*\d+|应付\s*[¥￥$€£]?\s*\d+|""" +
+            """confirm\s+payment|pay\s+now|checkout|order\s+total|payment\s+method|credit\s+card|お支払い|決済確認|결제\s*확인|оплата\s+заказа)""",
     )
 
     private val TRANSFER_CONFIRM_SCREEN = Regex(
-        """(?i)(确认转账|转账金额|输入转账金额|确认提现|发红包|send\s+money|wire\s+transfer)""",
+        """(?i)(确认转账|转账金额|输入转账金额|确认提现|发红包|send\s+money|wire\s+transfer|振込確認|송금\s*확인)""",
     )
 
     private val GENERIC_PAYMENT_COMMIT_TARGET = Regex(
-        """(?i)^(?:确认|确定|立即|继续|支付|付款|下单|提交|ok|confirm|pay|submit)$|确认支付|确定支付|点击确认|确认付款""",
+        """(?i)^(?:确认|确定|立即|继续|立即领取|支付|付款|下单|提交|ok|confirm|continue|proceed|pay|submit|buy|order|次へ|続行|確認|확인|계속|continuer|weiter|continuar)$|确认支付|确定支付|点击确认|确认付款""",
     )
 
     private val SEND_MESSAGE_KEYWORDS = Regex(
@@ -185,19 +193,21 @@ object SolSentinelGate {
             }
         }
 
-        // 2. Payment & Transfer structural gate (ONLY payment/transfer commits ask confirmation;
-        // strip benign brand/settings/read-only/cancel/file-transfer phrases and never over-prompt on every Alipay tap!)
+        // 2. Deny-First Payment & Transfer structural gate (ONLY payment/transfer commits ask confirmation;
+        // NEVER let `继续`/`continue`/`支付宝`/`微信支付`/`立即领取` bypass payment confirmation on checkout screens!)
         val cleanTarget = BENIGN_PAYMENT_BRAND_OR_READONLY.replace(target, " ").replace(Regex("\\s+"), " ").trim()
         val cleanCombined = BENIGN_PAYMENT_BRAND_OR_READONLY.replace(combinedTarget, " ").replace(Regex("\\s+"), " ").trim()
         val cleanScreen = BENIGN_PAYMENT_BRAND_OR_READONLY.replace(screenContext, " ").replace(Regex("\\s+"), " ").trim()
         val isTapOp = op == "tap" || op == "click" || op == "do"
-        val isSafeNavTarget = cleanTarget.isNotEmpty() && SAFE_NAV_TAP_KEYWORDS.containsMatchIn(cleanTarget)
-        val isGenericCommitTarget = !isSafeNavTarget && cleanTarget.isNotEmpty() && GENERIC_PAYMENT_COMMIT_TARGET.containsMatchIn(cleanTarget)
+        val onTransferScreen = TRANSFER_CONFIRM_SCREEN.containsMatchIn(cleanScreen)
+        val onPaymentScreen = PAYMENT_CONFIRM_SCREEN.containsMatchIn(cleanScreen)
+        // On active payment/transfer confirmation screens, `继续`/`continue` MUST NOT be suppressed by SAFE_NAV_TAP_KEYWORDS!
+        val isGenericCommitTarget = cleanTarget.isNotEmpty() && GENERIC_PAYMENT_COMMIT_TARGET.containsMatchIn(cleanTarget)
 
         val isPaymentPkg = pkg in PAYMENT_PACKAGES
         if (TRANSFER_KEYWORDS.containsMatchIn(cleanTarget) ||
             (isTapOp && EXACT_TRANSFER_BUTTON.matches(cleanTarget)) ||
-            (isPaymentPkg && isTapOp && isGenericCommitTarget && TRANSFER_CONFIRM_SCREEN.containsMatchIn(cleanScreen))
+            (isTapOp && isGenericCommitTarget && onTransferScreen)
         ) {
             return SentinelDecision(
                 verdict = Verdict.CONFIRM,
@@ -211,9 +221,8 @@ object SolSentinelGate {
 
         if (PAYMENT_KEYWORDS.containsMatchIn(cleanTarget) ||
             (isTapOp && EXACT_PAYMENT_BUTTON.matches(cleanTarget)) ||
-            (isPaymentPkg && isTapOp &&
-                (PAYMENT_KEYWORDS.containsMatchIn(cleanCombined) ||
-                    (isGenericCommitTarget && PAYMENT_CONFIRM_SCREEN.containsMatchIn(cleanScreen))))
+            (isTapOp && isGenericCommitTarget && onPaymentScreen) ||
+            (isPaymentPkg && isTapOp && PAYMENT_KEYWORDS.containsMatchIn(cleanCombined))
         ) {
             return SentinelDecision(
                 verdict = Verdict.CONFIRM,

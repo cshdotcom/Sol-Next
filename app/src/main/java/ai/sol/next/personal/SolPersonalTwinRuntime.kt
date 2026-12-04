@@ -241,7 +241,17 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
     private val encryptedTwinFile: File = File(personalDir, "twin_state_v1.enc")
     private val legacyPlaintextTwinFile: File = File(personalDir, "twin_state_v1.json")
 
+    @Volatile
+    var twinStoreLoadFailed: Boolean = false
+        private set
+
+    private val _keyStoreLocked = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val keyStoreLocked: StateFlow<Boolean> = _keyStoreLocked
+
     private fun writeEncryptedTwinState(file: File, plainJson: String) = synchronized(twinFileLock) {
+        if (twinStoreLoadFailed) {
+            throw IllegalStateException("Personal twin encrypted vault is locked due to transient KeyStore error; refusing destructive overwrite")
+        }
         val enc = twinStateCipher.encrypt(plainJson.toByteArray(Charsets.UTF_8))
         SolLocalCipher.writeBytesAtomically(file, enc)
         if (legacyPlaintextTwinFile.exists()) {
@@ -251,14 +261,31 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
 
     private fun readEncryptedTwinState(file: File): String? = synchronized(twinFileLock) {
         if (file.isFile) {
-            val decrypted = runCatching { twinStateCipher.decrypt(file.readBytes()).toString(Charsets.UTF_8) }.getOrNull()
-            if (decrypted != null) {
-                if (legacyPlaintextTwinFile.exists()) {
-                    runCatching { legacyPlaintextTwinFile.delete() }
+            val rawBytes = try {
+                file.readBytes()
+            } catch (_: Throwable) {
+                twinStoreLoadFailed = true
+                _keyStoreLocked.value = true
+                return@synchronized null
+            }
+            if (rawBytes.isNotEmpty()) {
+                val decrypted = runCatching { twinStateCipher.decrypt(rawBytes).toString(Charsets.UTF_8) }.getOrNull()
+                if (decrypted != null) {
+                    twinStoreLoadFailed = false
+                    _keyStoreLocked.value = false
+                    if (legacyPlaintextTwinFile.exists()) {
+                        runCatching { legacyPlaintextTwinFile.delete() }
+                    }
+                    return@synchronized decrypted
                 }
-                return@synchronized decrypted
+                // Existing non-empty encrypted twin state failed to decrypt — fail CLOSED and preserve file intact!
+                twinStoreLoadFailed = true
+                _keyStoreLocked.value = true
+                return@synchronized null
             }
         }
+        twinStoreLoadFailed = false
+        _keyStoreLocked.value = false
         // Seamless one-way migration from legacy plaintext twin_state_v1.json -> KeyStore AES-256-GCM twin_state_v1.enc.
         if (legacyPlaintextTwinFile.isFile) {
             val legacy = runCatching { legacyPlaintextTwinFile.readText(Charsets.UTF_8) }.getOrNull()
@@ -278,21 +305,23 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
         readStoreText = ::readEncryptedTwinState,
         writeStoreText = ::writeEncryptedTwinState,
     ).also { created ->
-        val existingTexts = created.listFacts().map { it.fact.lowercase() }.toSet()
-        for (encFact in encryptedFactsStore.facts.value) {
-            if (encFact.fact.lowercase() !in existingTexts) {
-                runCatching { created.addFact(encFact.fact, SolPersonalFactsStore.normalizeCategory(encFact.category)) }
+        if (!twinStoreLoadFailed && !encryptedFactsStore.loadFailed) {
+            val existingTexts = created.listFacts().map { it.fact.lowercase() }.toSet()
+            for (encFact in encryptedFactsStore.facts.value) {
+                if (encFact.fact.lowercase() !in existingTexts) {
+                    runCatching { created.addFact(encFact.fact, SolPersonalFactsStore.normalizeCategory(encFact.category)) }
+                }
             }
-        }
-        val encTexts = encryptedFactsStore.facts.value.map { it.fact.lowercase() }.toSet()
-        for (twinFact in created.listFacts()) {
-            if (twinFact.fact.lowercase() !in encTexts) {
-                runCatching {
-                    encryptedFactsStore.addFact(
-                        fact = twinFact.fact,
-                        category = SolPersonalFactsStore.normalizeCategory(twinFact.category),
-                        explicitId = twinFact.id,
-                    )
+            val encTexts = encryptedFactsStore.facts.value.map { it.fact.lowercase() }.toSet()
+            for (twinFact in created.listFacts()) {
+                if (twinFact.fact.lowercase() !in encTexts) {
+                    runCatching {
+                        encryptedFactsStore.addFact(
+                            fact = twinFact.fact,
+                            category = SolPersonalFactsStore.normalizeCategory(twinFact.category),
+                            explicitId = twinFact.id,
+                        )
+                    }
                 }
             }
         }

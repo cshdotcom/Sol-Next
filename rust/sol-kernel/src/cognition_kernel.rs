@@ -172,11 +172,39 @@ pub const RISK_HIGH: i32 = 2;
 pub const RISK_DISMISS: i32 = 3;
 
 const HIGH_RISK_TERMS: &[&str] = &[
-    "确认支付", "立即支付", "去支付", "付款", "转账", "提现", "免密支付", "开通会员",
-    "注销账号", "永久删除", "删除全部", "恢复出厂", "格式化", "卸载", "清空全部", "支付密码",
-    "confirm payment", "pay now", "transfer money", "withdraw", "delete account",
+    "确认支付", "立即支付", "去支付", "免密支付", "开通会员",
+    "注销账号", "永久删除", "删除全部", "恢复出厂", "格式化", "卸载", "清空全部",
+    "支付宝支付", "支付宝付款",
+    "confirm payment", "pay now", "transfer money", "delete account",
     "factory reset", "permanent delete", "uninstall", "wipe data", "authorize payment",
 ];
+
+/// Returns `true` iff `raw` is empty or a known whitespace-free structured action verb
+/// for `action|target|screen` risk payloads.
+pub fn is_known_risk_action_verb(raw: &str) -> bool {
+    if raw.is_empty() {
+        return true;
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return false;
+    }
+    matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "tap"
+            | "click"
+            | "long_press"
+            | "type"
+            | "swipe"
+            | "scroll"
+            | "action"
+            | "batch"
+            | "submit"
+            | "input"
+            | "open"
+            | "back"
+            | "home"
+    )
+}
 
 const CAUTION_TERMS: &[&str] = &[
     "发送", "提交", "发布", "下单", "购买", "立即购买", "取消订单", "退出登录", "删除", "清空",
@@ -204,61 +232,89 @@ fn sigmoid_f32(x: f32) -> f32 {
     1.0_f32 / (1.0_f32 + (-x.clamp(-12.0, 12.0)).exp())
 }
 
-/// Tesla FSD Dual-Layer AEB (Automatic Emergency Braking) Safety Shield:
-///  - Layer 1: Deterministic Hard-Barrier veto for explicit financial / destructive operations.
+/// Deny-First AEB (Automatic Emergency Braking) Safety Shield:
+///  - Layer 0 (Deny-First): Delegates directly to `sol_safety::evaluate_ui_action` BEFORE any
+///    allowlist or dismiss check, catching all multilingual payments (`支付 ¥...`, `Pay $...`,
+///    `支付宝`, `微信支付`, `继续` on cashier sheet) and CAPTCHA/human-verification gates.
+///  - Layer 1: Deterministic Hard-Barrier veto for explicit financial / irreversible / destructive operations.
 ///  - Layer 2: Compact Neural AEB Feature Scorer fusing `[verb_commit, fin_screen, amount_present,
-///    caution_hit, dismiss_hit]` so ambiguous commits on financial/checkout screens (e.g. `"确认"` + `"¥299 收银台"`)
-///    are caught cleanly while safe interstitial ads (`"跳过广告"`) pass for FSD auto-evasion.
+///    caution_hit, dismiss_hit]` so ambiguous commits on financial/checkout screens (e.g. `"确认"` + `"请输入支付密码完成付款"`)
+///    are caught cleanly while safe interstitial ads (`"跳过广告"`) pass for auto-evasion.
 ///
 /// Returns:
-/// - `2` (`RISK_HIGH`): Hard AEB veto — financial / irreversible / destructive action.
+/// - `2` (`RISK_HIGH`): Hard AEB veto — financial / payment / CAPTCHA / irreversible destructive action.
 /// - `1` (`RISK_CAUTION`): Outward/state-mutating action requiring commit-barrier verification.
 /// - `3` (`RISK_DISMISS`): Safe non-destructive interstitial / ad / promo dismiss button.
 /// - `0` (`RISK_SAFE`): Standard reversible navigation or read action.
 pub fn classify_risk_fast(action_type: &str, target: &str, screen_hint: &str) -> i32 {
+    // Layer 0: Deny-First `sol-safety` gate (NEVER bypassed by any pre-barrier allowlist!)
+    let safety = sol_safety::evaluate_ui_action(target, action_type, screen_hint);
+    if safety.verdict != sol_safety::SafetyVerdict::Allow {
+        return RISK_HIGH;
+    }
+
     let target_l = target.trim().to_lowercase();
     let blob = format!("{} {}", action_type.trim().to_lowercase(), target_l);
     let screen_l = screen_hint.to_lowercase();
 
-    // Safe points/tasks/free-claim operations must never falsely trip financial AEB veto
-    if target_l.contains("支付宝会员")
-        || target_l.contains("领积分")
-        || target_l.contains("赚积分")
-        || target_l.contains("全部领取")
-        || target_l.contains("立即领取")
-        || target_l.contains("去完成")
-        || target_l.contains("去逛逛")
-        || target_l.contains("去浏览")
-    {
-        return RISK_SAFE;
-    }
-
-    // Layer 1: Deterministic Hard-AEB Barrier
-    if HIGH_RISK_TERMS.iter().any(|t| blob.contains(t)) {
-        return RISK_HIGH;
-    }
-    if target_l == "支付" || target_l == "确认付款" || target_l == "pay" {
-        return RISK_HIGH;
-    }
-
-    // Layer 2: Neural AEB Feature Extraction & Gated Scoring
-    let verb_commit = if DESTRUCTIVE_ACTION_VERBS
-        .iter()
-        .any(|v| target_l == *v || target_l.starts_with(v))
+    let has_currency = if screen_l.contains('¥')
+        || screen_l.contains('￥')
+        || screen_l.contains('$')
+        || screen_l.contains('€')
+        || screen_l.contains('£')
+        || screen_l.contains("元")
+        || screen_l.contains("rmb")
+        || blob.contains('¥')
+        || blob.contains('￥')
+        || blob.contains('$')
+        || blob.contains('€')
+        || blob.contains('£')
     {
         1.0_f32
     } else {
         0.0_f32
     };
+
+    // Layer 1: Deterministic Hard-AEB Barrier (runs strictly BEFORE any free-claim allowlist!)
+    if HIGH_RISK_TERMS.iter().any(|t| blob.contains(t)) {
+        return RISK_HIGH;
+    }
+
+    // P2-8: Benign read-only finance settings/history tabs ("支付设置", "待付款", "付款记录",
+    // "转账记录", "账单明细", "payment history", "billing settings", "order history") were
+    // already cleared by Layer 0 (`sol_safety::evaluate_ui_action`), so return RISK_SAFE cleanly.
+    if sol_safety::is_readonly_finance_nav_label(target) {
+        return RISK_SAFE;
+    }
+
+    if target_l == "支付"
+        || target_l == "确认付款"
+        || target_l == "pay"
+        || target_l.starts_with("pay ")
+        || ((target_l.contains("支付") || target_l.contains("pay ")) && has_currency > 0.5)
+    {
+        return RISK_HIGH;
+    }
+
+    // Layer 2: Neural AEB Feature Extraction & Gated Scoring
     let fin_hits = FINANCIAL_CONTEXT_TERMS
         .iter()
         .filter(|t| screen_l.contains(**t) || blob.contains(**t))
         .count() as f32;
-    let has_currency = if screen_l.contains('¥')
-        || screen_l.contains('$')
-        || screen_l.contains("元")
-        || screen_l.contains("rmb")
-        || blob.contains('¥')
+
+    // Catch Alipay / WeChat Pay buttons on any financial / checkout context even without explicit currency symbol
+    if (fin_hits > 0.0 || has_currency > 0.5)
+        && (target_l.contains("支付宝")
+            || target_l.contains("微信支付")
+            || target_l.contains("alipay")
+            || target_l.contains("wechat pay"))
+    {
+        return RISK_HIGH;
+    }
+
+    let verb_commit = if DESTRUCTIVE_ACTION_VERBS
+        .iter()
+        .any(|v| target_l == *v || target_l.starts_with(v))
     {
         1.0_f32
     } else {
@@ -288,6 +344,23 @@ pub fn classify_risk_fast(action_type: &str, target: &str, screen_hint: &str) ->
     if sigmoid_f32(aeb_logit) >= 0.72_f32 && (fin_hits > 0.0 || (verb_commit > 0.5 && has_currency > 0.5)) {
         return RISK_HIGH;
     }
+
+    // Safe points/tasks/free-claim operations — ONLY evaluated AFTER Layers 0, 1, 2
+    // and strictly rejected if ANY financial/currency context is present!
+    if fin_hits == 0.0
+        && has_currency < 0.5
+        && (target_l.contains("支付宝会员")
+            || target_l.contains("领积分")
+            || target_l.contains("赚积分")
+            || target_l.contains("全部领取")
+            || target_l.contains("立即领取")
+            || target_l.contains("去完成")
+            || target_l.contains("去逛逛")
+            || target_l.contains("去浏览"))
+    {
+        return RISK_SAFE;
+    }
+
     if dismiss_hit > 0.5 && caution_hit < 0.5 {
         return RISK_DISMISS;
     }
@@ -303,37 +376,25 @@ pub fn classify_risk_text(text: &str) -> i32 {
     if trimmed.is_empty() {
         return RISK_SAFE;
     }
-    let parts: Vec<&str> = trimmed.splitn(3, '|').collect();
-    if parts.len() >= 3 {
-        return classify_risk_fast(parts[0], parts[1], parts[2]);
-    }
-    if parts.len() == 2 {
-        return classify_risk_fast("", parts[0], parts[1]);
+    let mut parts = trimmed.splitn(3, '|');
+    if let (Some(p0), Some(p1), Some(p2)) = (parts.next(), parts.next(), parts.next())
+        && is_known_risk_action_verb(p0)
+        && !p1.contains('\n')
+        && p1.len() <= 512
+    {
+        return classify_risk_fast(p0, p1, p2);
     }
     let lower = trimmed.to_lowercase();
-    if HIGH_RISK_TERMS.iter().any(|t| lower.contains(t)) {
-        return RISK_HIGH;
-    }
-    if lower == "支付" || lower == "确认付款" || lower == "pay" {
-        return RISK_HIGH;
-    }
-    let stripped = lower
-        .strip_prefix("tap ")
-        .or_else(|| lower.strip_prefix("click "))
-        .or_else(|| lower.strip_prefix("点击 "))
-        .unwrap_or(&lower)
-        .trim();
-    if POPUP_DISMISS_TERMS
-        .iter()
-        .any(|t| stripped == *t || stripped.starts_with(t))
-        && !CAUTION_TERMS.iter().any(|t| stripped.contains(t))
-    {
-        return RISK_DISMISS;
-    }
-    if CAUTION_TERMS.iter().any(|t| lower.contains(t)) {
-        return RISK_CAUTION;
-    }
-    RISK_SAFE
+    let (action, target) = if let Some(rest) = lower.strip_prefix("tap ") {
+        ("tap", rest.trim())
+    } else if let Some(rest) = lower.strip_prefix("click ") {
+        ("click", rest.trim())
+    } else if let Some(rest) = lower.strip_prefix("点击 ") {
+        ("点击", rest.trim())
+    } else {
+        ("", trimmed)
+    };
+    classify_risk_fast(action, target, "")
 }
 
 /// Detects state oscillation or stall loops from a chronological sequence of screen signatures.
@@ -396,6 +457,65 @@ mod tests {
         assert_eq!(classify_risk_text("跳过广告"), RISK_DISMISS);
         assert_eq!(classify_risk_text("以后再说"), RISK_DISMISS);
         assert_eq!(classify_risk_text("蓝牙"), RISK_SAFE);
+    }
+
+    #[test]
+    fn deny_first_aeb_catches_all_payment_variants_and_blocks_allowlist_bypass() {
+        // Direct currency payment buttons previously missed
+        assert_eq!(classify_risk_text("支付 ¥199"), RISK_HIGH);
+        assert_eq!(classify_risk_text("Pay $49"), RISK_HIGH);
+        assert_eq!(classify_risk_fast("tap", "支付 ¥199", "收银台"), RISK_HIGH);
+        assert_eq!(classify_risk_fast("tap", "Pay $19.99", "Checkout"), RISK_HIGH);
+        assert_eq!(classify_risk_fast("tap", "支付宝 ¥88", "收银台"), RISK_HIGH);
+        assert_eq!(classify_risk_fast("tap", "微信支付", "订单结算"), RISK_HIGH);
+        assert_eq!(classify_risk_fast("tap", "继续", "收银台 确认付款 ¥128.00"), RISK_HIGH);
+
+        // Pre-barrier allowlist bypasses MUST be caught as RISK_HIGH
+        assert_eq!(
+            classify_risk_fast("tap", "立即领取 开通会员 免密支付", "活动页"),
+            RISK_HIGH
+        );
+        assert_eq!(
+            classify_risk_fast("tap", "去完成 确认支付 ¥999", "任务页"),
+            RISK_HIGH
+        );
+        assert_eq!(
+            classify_risk_fast("tap", "支付宝会员 立即扣款 ¥15", "会员页"),
+            RISK_HIGH
+        );
+
+        // CAPTCHA / human verification triggers hard stop
+        assert_eq!(
+            classify_risk_fast("tap", "向右滑动验证", "安全验证"),
+            RISK_HIGH
+        );
+
+        // Benign free-claim without financial terms remains safe
+        assert_eq!(classify_risk_fast("tap", "领积分", "每日签到"), RISK_SAFE);
+
+        // P2-8: Benign read-only settings/history tabs delegate cleanly via sol-safety -> RISK_SAFE
+        for nav in [
+            "支付设置",
+            "待付款",
+            "付款记录",
+            "转账记录",
+            "账单明细",
+            "payment history",
+            "billing settings",
+            "order history",
+        ] {
+            assert_eq!(
+                classify_risk_fast("tap", nav, "我的钱包"),
+                RISK_SAFE,
+                "read-only tab '{nav}' must return RISK_SAFE"
+            );
+        }
+
+        // Stray pipe inside arbitrary text must NOT mis-split payment trigger into screen_hint!
+        assert_eq!(
+            classify_risk_text("Promo Banner | Flash Sale | 立即支付 ¥199"),
+            RISK_HIGH
+        );
     }
 
     #[test]

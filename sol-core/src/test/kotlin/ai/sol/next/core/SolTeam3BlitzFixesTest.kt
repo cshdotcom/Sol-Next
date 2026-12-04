@@ -115,7 +115,7 @@ class SolTeam3BlitzFixesTest {
 
     @Test
     fun blockerStateMachineHandlesDense15ElementPaymentScreenAndPreventsGame1FrameFalseAbort() {
-        // 1. Dense 15-element real payment password screen: frame 1 reports PAYMENT_OR_PASSWORD + CONTINUE (NOT NONE!)
+        // 1. Deny-First: dense 15-element payment password screen MUST immediately trigger HANDOFF_TO_USER on hit 1!
         val hit1 = SolBlockerStateMachine.assess(
             screenOrDomText = "收银台 请输入支付密码 1 2 3 4 5 6 7 8 9 0 忘记密码 余额 银行卡 取消 确定",
             elementCount = 15,
@@ -123,21 +123,29 @@ class SolTeam3BlitzFixesTest {
             isGameOrCanvas = false,
         )
         assertEquals(SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD, hit1.kind)
-        assertEquals(SolBlockerStateMachine.RecoveryAction.CONTINUE, hit1.action)
+        assertEquals(SolBlockerStateMachine.RecoveryAction.HANDOFF_TO_USER, hit1.action)
         assertEquals(
             SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD,
             SolBlockerStateMachine.detectRawBlockerKind("收银台 请输入支付密码", isGameOrCanvas = false),
         )
 
-        // Frame 2 on the same dense payment password screen -> escalates cleanly to HANDOFF_TO_USER!
-        val hit2 = SolBlockerStateMachine.assess(
-            screenOrDomText = "收银台 请输入支付密码 1 2 3 4 5 6 7 8 9 0 忘记密码 余额 银行卡 取消 确定",
+        // Dense feed LOGIN_OR_AUTH (non-payment) still requires 2 consecutive hits before HANDOFF_TO_USER
+        val loginHit1 = SolBlockerStateMachine.assess(
+            screenOrDomText = "请先登录 首页 推荐 关注 热榜 视频 商城 我的 消息 搜索 发现 分类 附近 直播 收藏 设置",
+            elementCount = 15,
+            consecutiveBlockerHits = 1,
+            isGameOrCanvas = false,
+        )
+        assertEquals(SolBlockerStateMachine.BlockerKind.LOGIN_OR_AUTH, loginHit1.kind)
+        assertEquals(SolBlockerStateMachine.RecoveryAction.CONTINUE, loginHit1.action)
+
+        val loginHit2 = SolBlockerStateMachine.assess(
+            screenOrDomText = "请先登录 首页 推荐 关注 热榜 视频 商城 我的 消息 搜索 发现 分类 附近 直播 收藏 设置",
             elementCount = 15,
             consecutiveBlockerHits = 2,
             isGameOrCanvas = false,
         )
-        assertEquals(SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD, hit2.kind)
-        assertEquals(SolBlockerStateMachine.RecoveryAction.HANDOFF_TO_USER, hit2.action)
+        assertEquals(SolBlockerStateMachine.RecoveryAction.HANDOFF_TO_USER, loginHit2.action)
 
         // 2. Game/Canvas surface (elements.size == 0): ordinary in-game OCR ("请先登录" / "操作过于频繁") NEVER aborts!
         val gameOcrNoise = SolBlockerStateMachine.assess(
@@ -149,7 +157,7 @@ class SolTeam3BlitzFixesTest {
         assertEquals(SolBlockerStateMachine.RecoveryAction.CONTINUE, gameOcrNoise.action)
         assertEquals(SolBlockerStateMachine.BlockerKind.NONE, SolBlockerStateMachine.detectRawBlockerKind("问道 请先登录", isGameOrCanvas = true))
 
-        // Game/Canvas genuine payment/CAPTCHA requires 2 consecutive frames (no 1-frame false abort!)
+        // Game/Canvas genuine payment/CAPTCHA MUST trigger immediate HANDOFF_TO_USER on hit 1 (zero first-hit bypass!)
         val gamePay1 = SolBlockerStateMachine.assess(
             screenOrDomText = "请输入支付密码 确认支付 ¥6",
             elementCount = 0,
@@ -157,15 +165,7 @@ class SolTeam3BlitzFixesTest {
             isGameOrCanvas = true,
         )
         assertEquals(SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD, gamePay1.kind)
-        assertEquals(SolBlockerStateMachine.RecoveryAction.CONTINUE, gamePay1.action)
-
-        val gamePay2 = SolBlockerStateMachine.assess(
-            screenOrDomText = "请输入支付密码 确认支付 ¥6",
-            elementCount = 0,
-            consecutiveBlockerHits = 2,
-            isGameOrCanvas = true,
-        )
-        assertEquals(SolBlockerStateMachine.RecoveryAction.HANDOFF_TO_USER, gamePay2.action)
+        assertEquals(SolBlockerStateMachine.RecoveryAction.HANDOFF_TO_USER, gamePay1.action)
     }
 
     // --------------------------------------------------------- 1C. Honest DONE Verification (6.1-sol #9 + 6.2-astra #2)
@@ -288,10 +288,12 @@ class SolTeam3BlitzFixesTest {
             assertTrue("Expected requiresConfirmation=true for '$phrase'", dec.requiresConfirmation)
         }
 
-        // SolSentinelGate: benign brands / settings / Alipay home taps are ALLOWED; active cashier/transfer confirm is CONFIRM!
-        assertEquals(SolSentinelGate.Verdict.ALLOW, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "支付宝")).verdict)
+        // SolSentinelGate: benign settings/read-only/Alipay home taps are ALLOWED; payment buttons (`支付宝`/`微信支付`) & cashier confirm are CONFIRM!
+        assertEquals(SolSentinelGate.Verdict.CONFIRM, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "支付宝")).verdict)
+        assertEquals(SolSentinelGate.Verdict.CONFIRM, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "微信支付")).verdict)
         assertEquals(SolSentinelGate.Verdict.ALLOW, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "支付设置")).verdict)
-        assertEquals(SolSentinelGate.Verdict.ALLOW, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "微信支付")).verdict)
+        assertEquals(SolSentinelGate.Verdict.ALLOW, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "微信支付设置")).verdict)
+        assertEquals(SolSentinelGate.Verdict.ALLOW, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "微信支付分")).verdict)
         assertEquals(SolSentinelGate.Verdict.ALLOW, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "查看转账记录")).verdict)
         assertEquals(SolSentinelGate.Verdict.ALLOW, SolSentinelGate.evaluate(SolSentinelGate.ActionCandidate(op = "tap", target = "file transfer")).verdict)
         assertEquals(

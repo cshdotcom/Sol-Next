@@ -237,10 +237,44 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         fun underlyingA11yNode(): AccessibilityNodeInfo? = null
     }
 
+    private class A11yRecyclePool(roots: Collection<AccessibilityNodeInfo>) {
+        private val rootSet: MutableSet<AccessibilityNodeInfo> =
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+        private val acquired: MutableSet<AccessibilityNodeInfo> =
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+        init {
+            rootSet.addAll(roots)
+        }
+
+        fun track(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && node !in rootSet) {
+                acquired.add(node)
+            }
+            return node
+        }
+
+        fun trackAll(nodes: Collection<AccessibilityNodeInfo>) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+            for (n in nodes) {
+                if (n !in rootSet) acquired.add(n)
+            }
+        }
+
+        fun recycleAll() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+            for (n in acquired) {
+                runCatching { @Suppress("DEPRECATION") n.recycle() }
+            }
+            acquired.clear()
+        }
+    }
+
     private class A11yNodeView(
         private val raw: AccessibilityNodeInfo,
         private val cachedParent: A11yNodeView? = null,
         private val cachedIndex: Int = -2,
+        private val pool: A11yRecyclePool? = null,
     ) : GkdNodeView {
         private var boundsLoaded = false
         private val boundsRect = Rect()
@@ -280,16 +314,16 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         override fun parent(): GkdNodeView? {
             if (!parentLoaded) {
                 parentLoaded = true
-                val p = runCatching { raw.parent }.getOrNull()
-                parentRef = p?.let { A11yNodeView(it) }
+                val p = runCatching { raw.parent }.getOrNull()?.also { pool?.track(it) }
+                parentRef = p?.let { A11yNodeView(it, pool = pool) }
             }
             return parentRef
         }
 
         override fun child(index: Int): GkdNodeView? {
             if (index < 0 || index >= childCount) return null
-            val c = runCatching { raw.getChild(index) }.getOrNull() ?: return null
-            return A11yNodeView(c, cachedParent = this, cachedIndex = index)
+            val c = runCatching { raw.getChild(index) }.getOrNull()?.also { pool?.track(it) } ?: return null
+            return A11yNodeView(c, cachedParent = this, cachedIndex = index, pool = pool)
         }
 
         override fun indexInParent(): Int {
@@ -301,8 +335,15 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
             }
             val cnt = p.childCount
             for (i in 0 until cnt) {
-                val sib = runCatching { p.raw.getChild(i) }.getOrNull()
-                if (sib != null && sib == raw) {
+                val sib = runCatching { p.raw.getChild(i) }.getOrNull() ?: continue
+                val matched = try {
+                    sib == raw
+                } finally {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && sib !== raw) {
+                        runCatching { @Suppress("DEPRECATION") sib.recycle() }
+                    }
+                }
+                if (matched) {
                     resolvedIndex = i
                     return i
                 }
@@ -313,11 +354,11 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
 
         override fun quickFindByViewId(fullId: String): List<GkdNodeView> =
             runCatching { raw.findAccessibilityNodeInfosByViewId(fullId) }
-                .getOrNull().orEmpty().map { A11yNodeView(it) }
+                .getOrNull().orEmpty().also { pool?.trackAll(it) }.map { A11yNodeView(it, pool = pool) }
 
         override fun quickFindByText(text: String): List<GkdNodeView> =
             runCatching { raw.findAccessibilityNodeInfosByText(text) }
-                .getOrNull().orEmpty().map { A11yNodeView(it) }
+                .getOrNull().orEmpty().also { pool?.trackAll(it) }.map { A11yNodeView(it, pool = pool) }
 
         override fun underlyingA11yNode(): AccessibilityNodeInfo = raw
     }
@@ -329,6 +370,8 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val http by lazy {
         SolSharedHttp.baseClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
@@ -552,6 +595,8 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
 
         var parsedSub = parseGkdSubscriptionFull(jsonBody)
         var checkUpdateCandidate = resolveRelativeUrl(effectiveUrl, parsedSub.checkUpdateUrl)
+            .takeIf { it.startsWith("https://", ignoreCase = true) }
+            .orEmpty()
 
         // Some users paste a `.version.json5` metadata link (e.g. `AIsouler_gkd.version.json5`); auto-resolve sibling `.json5`!
         if (parsedSub.rules.isEmpty() && isUrl && effectiveUrl.contains(".version.json", ignoreCase = true)) {
@@ -630,17 +675,74 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
     }
 
     private fun fetchSubscriptionText(url: String): String? = runCatching {
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json, text/plain, */*")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/133.0 Mobile Safari/537.36")
-            .get()
-            .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use null
-            resp.body?.string()?.take(MAX_SUBSCRIPTION_CHARS)
+        var currentUrl = url.trim()
+        for (hop in 0..MAX_SUBSCRIPTION_REDIRECTS) {
+            val validated = ai.sol.next.bridge.SolExternalApiBridge.validateSafeOutboundUrl(
+                rawUrl = currentUrl,
+                allowLoopback = false,
+            ) ?: return@runCatching null
+            val (parsedUrl, pinnedAddrs) = validated
+            val pinnedClient = http.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .dns(
+                    object : okhttp3.Dns {
+                        override fun lookup(hostname: String): List<java.net.InetAddress> =
+                            if (hostname.equals(parsedUrl.host, ignoreCase = true)) {
+                                pinnedAddrs
+                            } else {
+                                throw java.net.UnknownHostException("Unexpected GKD subscription host: $hostname")
+                            }
+                    },
+                )
+                .build()
+            val req = Request.Builder()
+                .url(parsedUrl)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/133.0 Mobile Safari/537.36")
+                .get()
+                .build()
+            var nextRedirect: String? = null
+            val bodyText: String? = pinnedClient.newCall(req).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    if (loc.isBlank() || hop >= MAX_SUBSCRIPTION_REDIRECTS) return@runCatching null
+                    nextRedirect = parsedUrl.resolve(loc)?.toString() ?: return@runCatching null
+                    null
+                } else if (!resp.isSuccessful) {
+                    return@runCatching null
+                } else {
+                    val contentLen = resp.body?.contentLength() ?: -1L
+                    if (contentLen > MAX_SUBSCRIPTION_BYTES) return@runCatching null
+                    readStreamBoundedUtf8(resp.body?.byteStream(), MAX_SUBSCRIPTION_BYTES)
+                        ?.take(MAX_SUBSCRIPTION_CHARS)
+                }
+            }
+            if (nextRedirect != null) {
+                currentUrl = nextRedirect!!
+                continue
+            }
+            return@runCatching bodyText
         }
+        null
     }.getOrNull()
+
+    private fun readStreamBoundedUtf8(input: java.io.InputStream?, maxBytes: Int): String? {
+        if (input == null) return null
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
 
     /**
      * Ultra-lightweight event hook called by [SolOsAccessibilityService.onAccessibilityEvent] on
@@ -780,6 +882,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
     ): Boolean {
         val rawRoots = svc.collectRootsForPackageOnDisplay(Display.DEFAULT_DISPLAY, pkg)
         if (rawRoots.isEmpty()) return false
+        val nodePool = A11yRecyclePool(rawRoots)
         try {
             val dm = app.resources.displayMetrics
             val screenW = dm.widthPixels.coerceAtLeast(360)
@@ -790,7 +893,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
             val appRules = indexedAppRules[pkg].orEmpty()
             val globalRules = indexedGlobalRules
             if (appRules.isNotEmpty() || globalRules.isNotEmpty()) {
-                val rootViews = rawRoots.map { A11yNodeView(it) }
+                val rootViews = rawRoots.map { A11yNodeView(it, pool = nodePool) }
                 // Evaluate app-specific rules first, then global rules
                 for (isGlobalPass in booleanArrayOf(false, true)) {
                     val bucket = if (isGlobalPass) globalRules else appRules
@@ -824,13 +927,37 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
                         if (matchedTarget != null) {
                             if (rule.actionDelayMs > 0L) {
                                 delay(rule.actionDelayMs.coerceIn(50L, 3_000L))
-                                if (currentPkg != pkg) return false
+                                val liveCfg = _state.value
+                                if (!liveCfg.enabled || currentPkg != pkg || pkg in liveCfg.excludedPackages) return false
+                                val postDelayNow = SystemClock.uptimeMillis()
+                                if (postDelayNow - svc.lastAnyDisplay0TypingAtMs() < 1_500L) return false
+                                if (app.session.liveTurn.value?.active == true || app.screenTakeover.takeoverState.value.active) {
+                                    return false
+                                }
+                                val liveAct = currentActivity.ifBlank { activity }
+                                val liveWinCls = currentWindowClass.ifBlank { windowClass }
+                                if (!matchesActivityFilter(liveAct, rule.activityIds, rule.excludeActivityIds, liveWinCls)) {
+                                    continue
+                                }
+                                if (!rule.action.equals("back", ignoreCase = true)) {
+                                    val refreshed = runCatching { matchedTarget.refresh() }.getOrDefault(false)
+                                    val nodePkg = matchedTarget.packageName?.toString().orEmpty()
+                                    if (!refreshed ||
+                                        !matchedTarget.isVisibleToUser ||
+                                        matchedTarget.isEditable ||
+                                        (nodePkg.isNotEmpty() && nodePkg != pkg) ||
+                                        !isSafeCustomTargetBounds(A11yNodeView(matchedTarget, pool = nodePool), screenW, screenH)
+                                    ) {
+                                        continue
+                                    }
+                                }
                             }
                             val label = extractNodeLabel(matchedTarget).ifBlank { rule.groupName }
+                            val clickNow = SystemClock.uptimeMillis()
                             if (performRuleAction(svc, matchedTarget, rule.action)) {
-                                markRuleTriggered(rule.id, now)
+                                markRuleTriggered(rule.id, clickNow)
                                 rule.key?.let { rk ->
-                                    groupLastTriggeredKeyMap["$pkg:${rule.groupKey}:${rule.groupName}"] = rk to now
+                                    groupLastTriggeredKeyMap["$pkg:${rule.groupKey}:${rule.groupName}"] = rk to clickNow
                                 }
                                 recordSkipSuccess(pkg, rule.groupName, label, cfg.showToastOnSkip)
                                 return true
@@ -847,7 +974,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
                 val ruleKey = "builtin_splash:$pkg"
                 if (canTriggerRule(ruleKey, cdMs = 1_400L, maxCount = 3, nowMs = now)) {
                     for (root in rawRoots) {
-                        val hit = findSplashSkipNode(root, pkg, screenW, screenH)
+                        val hit = findSplashSkipNode(root, pkg, screenW, screenH, nodePool)
                         if (hit != null) {
                             val label = extractNodeLabel(hit).ifBlank { "跳过广告" }
                             if (performSkipClick(svc, hit)) {
@@ -871,6 +998,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
                             dismissLabels = TEEN_MODE_DISMISS_LABELS,
                             screenW = screenW,
                             screenH = screenH,
+                            pool = nodePool,
                         )
                         if (hit != null) {
                             val label = extractNodeLabel(hit).ifBlank { "我知道了" }
@@ -895,6 +1023,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
                             dismissLabels = UPDATE_NAG_DISMISS_LABELS,
                             screenW = screenW,
                             screenH = screenH,
+                            pool = nodePool,
                         )
                         if (hit != null) {
                             val label = extractNodeLabel(hit).ifBlank { "暂不升级" }
@@ -909,6 +1038,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
             }
             return false
         } finally {
+            nodePool.recycleAll()
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 for (r in rawRoots) {
                     runCatching { @Suppress("DEPRECATION") r.recycle() }
@@ -987,6 +1117,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         pkg: String,
         screenW: Int,
         screenH: Int,
+        pool: A11yRecyclePool,
     ): AccessibilityNodeInfo? {
         // Fast Path A: App-specific & Ad-SDK (CSJ / GDT / Kuaishou / Baidu / TopOn) known ViewIds (< 2ms!)
         val candidateIds = buildList {
@@ -995,6 +1126,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         }
         for (fullId in candidateIds) {
             val nodes = runCatching { root.findAccessibilityNodeInfosByViewId(fullId) }.getOrNull().orEmpty()
+            pool.trackAll(nodes)
             for (n in nodes) {
                 if (!n.isVisibleToUser) continue
                 if (isSafeSplashButtonBounds(n, screenW, screenH)) {
@@ -1009,6 +1141,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         // Fast Path B: Native QuickFind by `"跳过"` / `"Skip"` text (< 3ms!)
         for (needle in listOf("跳过", "Skip", "关闭广告")) {
             val nodes = runCatching { root.findAccessibilityNodeInfosByText(needle) }.getOrNull().orEmpty()
+            pool.trackAll(nodes)
             for (n in nodes) {
                 if (!n.isVisibleToUser || n.isEditable || n.isPassword) continue
                 val txt = extractNodeLabel(n)
@@ -1026,14 +1159,17 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         dismissLabels: List<String>,
         screenW: Int,
         screenH: Int,
+        pool: A11yRecyclePool,
     ): AccessibilityNodeInfo? {
         val hasContext = contextKeywords.any { kw ->
-            runCatching { root.findAccessibilityNodeInfosByText(kw) }.getOrNull()
-                ?.any { it.isVisibleToUser } == true
+            val found = runCatching { root.findAccessibilityNodeInfosByText(kw) }.getOrNull().orEmpty()
+            pool.trackAll(found)
+            found.any { it.isVisibleToUser }
         }
         if (!hasContext) return null
         for (lbl in dismissLabels) {
             val nodes = runCatching { root.findAccessibilityNodeInfosByText(lbl) }.getOrNull().orEmpty()
+            pool.trackAll(nodes)
             for (n in nodes) {
                 if (!n.isVisibleToUser || n.isEditable || n.isPassword) continue
                 val txt = extractNodeLabel(n)
@@ -1095,21 +1231,34 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         var cur: AccessibilityNodeInfo? = node
         var hops = 0
         val curRect = Rect()
-        while (cur != null && hops < 4) {
-            curRect.setEmpty()
-            runCatching { cur.getBoundsInScreen(curRect) }
-            val areaRatio = if (curRect.isEmpty) 1.0 else {
-                (curRect.width().toLong() * curRect.height().toLong()).toDouble() / screenArea
+        val acquiredParents = ArrayList<AccessibilityNodeInfo>(4)
+        try {
+            while (cur != null && hops < 4) {
+                curRect.setEmpty()
+                runCatching { cur.getBoundsInScreen(curRect) }
+                val areaRatio = if (curRect.isEmpty) 1.0 else {
+                    (curRect.width().toLong() * curRect.height().toLong()).toDouble() / screenArea
+                }
+                if (hops > 0 && areaRatio > MAX_CLICKABLE_PARENT_AREA_RATIO) {
+                    break
+                }
+                if (cur.isVisibleToUser && cur.isClickable && cur.isEnabled && areaRatio <= MAX_CLICKABLE_PARENT_AREA_RATIO) {
+                    val ok = runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                    if (ok) return true
+                }
+                hops++
+                val nextParent = runCatching { cur.parent }.getOrNull()
+                if (nextParent != null && nextParent !== node) {
+                    acquiredParents.add(nextParent)
+                }
+                cur = nextParent
             }
-            if (hops > 0 && areaRatio > MAX_CLICKABLE_PARENT_AREA_RATIO) {
-                break
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                for (p in acquiredParents) {
+                    runCatching { @Suppress("DEPRECATION") p.recycle() }
+                }
             }
-            if (cur.isVisibleToUser && cur.isClickable && cur.isEnabled && areaRatio <= MAX_CLICKABLE_PARENT_AREA_RATIO) {
-                val ok = runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
-                if (ok) return true
-            }
-            hops++
-            cur = runCatching { cur.parent }.getOrNull()
         }
 
         // 2. Fallback: precise gesture tap at skip button center (safe even when View is non-clickable inside full-screen ad!)
@@ -1284,6 +1433,8 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
         private const val MAX_BFS_NODES = 600
         private const val MAX_DESCENDANT_NODES = 260
         private const val MAX_ANCESTOR_HOPS = 32
+        private const val MAX_SUBSCRIPTION_BYTES = 12 * 1024 * 1024
+        private const val MAX_SUBSCRIPTION_REDIRECTS = 3
         private const val MAX_SUBSCRIPTION_CHARS = 12_000_000
         private const val MAX_STORED_CUSTOM_RULES = 12_000
 
@@ -2029,8 +2180,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
             if (sel.className.isNotBlank()) {
                 val cls = node.className
                 if (!cls.equals(sel.className, ignoreCase = true) &&
-                    !cls.endsWith(".${sel.className}", ignoreCase = true) &&
-                    !cls.endsWith(sel.className, ignoreCase = true)
+                    !cls.endsWith(".${sel.className}", ignoreCase = true)
                 ) {
                     return false
                 }
@@ -2270,33 +2420,72 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
                 return false
             }
 
+            fun isStepQuantifierBoundary(idx: Int): Boolean {
+                if (idx >= n) return true
+                val c = unwrapped[idx]
+                return c.isWhitespace() || c == '[' || c == '@' || c == '>' || c == '<' || c == '+' || c == '-'
+            }
+
             fun parseStepSpecAfterCombinator(startIdx: Int): Pair<StepSpec, Int> {
-                var p = startIdx
-                if (p >= n || unwrapped[p].isWhitespace()) {
-                    return StepSpec.Exact(setOf(1)) to p
+                if (startIdx >= n || unwrapped[startIdx].isWhitespace()) {
+                    return StepSpec.Exact(setOf(1)) to startIdx
                 }
-                // Consume non-whitespace quantifier token: e.g., `2`, `n`, `(1,2)`, `(n+6)`, `2n+1`
-                val tokStart = p
-                var pDepth = 0
-                while (p < n) {
-                    val c = unwrapped[p]
-                    if (c == '(') {
-                        pDepth++
+                val first = unwrapped[startIdx]
+                // 1) Parenthesized quantifier: `(1,2)`, `(n+6)`, `(2n+1)` — only consume when inner text is a valid quantifier.
+                if (first == '(') {
+                    var p = startIdx + 1
+                    var depth = 1
+                    while (p < n && depth > 0) {
+                        val c = unwrapped[p]
+                        if (c == '(') depth++
+                        else if (c == ')') depth--
                         p++
-                    } else if (c == ')') {
-                        pDepth = (pDepth - 1).coerceAtLeast(0)
+                    }
+                    if (depth == 0) {
+                        val inner = unwrapped.substring(startIdx + 1, p - 1).trim()
+                        val validInner = inner.isNotEmpty() &&
+                            inner.all { it.isDigit() || it == 'n' || it == 'N' || it == ',' || it == '+' || it == '-' || it.isWhitespace() } &&
+                            inner.any { it.isDigit() || it == 'n' || it == 'N' }
+                        if (validInner) {
+                            return parseStepSpecToken(unwrapped.substring(startIdx, p)) to p
+                        }
+                    }
+                    return StepSpec.Exact(setOf(1)) to startIdx
+                }
+                // 2) Numeric or `an+b` quantifier starting with digit (e.g. `2`, `2n`, `2n+1`) followed by boundary.
+                if (first.isDigit()) {
+                    var p = startIdx
+                    while (p < n && unwrapped[p].isDigit()) p++
+                    if (p < n && (unwrapped[p] == 'n' || unwrapped[p] == 'N')) {
                         p++
-                        if (pDepth == 0) break
-                    } else if (pDepth > 0) {
-                        p++
-                    } else if (c.isLetterOrDigit() || c == ',' || c == '+' || c == '-') {
-                        p++
-                    } else {
-                        break
+                        if (p < n && (unwrapped[p] == '+' || unwrapped[p] == '-')) {
+                            val signPos = p
+                            var q = p + 1
+                            while (q < n && unwrapped[q].isDigit()) q++
+                            if (q > signPos + 1) p = q
+                        }
+                    }
+                    if (isStepQuantifierBoundary(p)) {
+                        return parseStepSpecToken(unwrapped.substring(startIdx, p)) to p
+                    }
+                    return StepSpec.Exact(setOf(1)) to startIdx
+                }
+                // 3) `n` or `n+b` quantifier (ONLY when followed by boundary — never eat class names like `NavBar` or `TextView`!)
+                if (first == 'n' || first == 'N') {
+                    var p = startIdx + 1
+                    if (p < n && (unwrapped[p] == '+' || unwrapped[p] == '-')) {
+                        val signPos = p
+                        var q = p + 1
+                        while (q < n && unwrapped[q].isDigit()) q++
+                        if (q > signPos + 1) p = q
+                    }
+                    if (isStepQuantifierBoundary(p)) {
+                        return parseStepSpecToken(unwrapped.substring(startIdx, p)) to p
                     }
                 }
-                val rawSpec = unwrapped.substring(tokStart, p).trim()
-                return parseStepSpecToken(rawSpec) to p
+                // Anything else (e.g. `FrameLayout>TextView[text="跳过"]` or `LinearLayout+ImageView`):
+                // leave the following class name completely intact!
+                return StepSpec.Exact(setOf(1)) to startIdx
             }
 
             while (i < n) {
@@ -2417,13 +2606,19 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
             val clean = raw.trim().removePrefix("(").removeSuffix(")").trim()
             if (clean.isEmpty()) return StepSpec.Exact(setOf(1))
             if (clean.equals("n", ignoreCase = true)) return StepSpec.RangeAny(minStep = 1)
-            // Polynomial `an+b` or `n+b` (e.g. `n+6`, `2n+1`)
-            val poly = Regex("""^(\d*)n(?:\+(\d+))?$""", RegexOption.IGNORE_CASE).find(clean)
+            // Polynomial `an+b` or `an-b` or `n±b` (e.g. `n+6`, `2n+1`, `2n-1`)
+            val poly = Regex("""^(\d*)n(?:([+-])(\d+))?$""", RegexOption.IGNORE_CASE).find(clean)
             if (poly != null) {
                 val a = poly.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 1
-                val b = poly.groupValues[2].toIntOrNull()?.coerceAtLeast(0) ?: 0
-                val minStep = (a + b).coerceAtLeast(1)
-                return StepSpec.RangeAny(minStep = minStep, mod = a, rem = 0)
+                val sign = poly.groupValues[2]
+                val mag = poly.groupValues[3].toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val b = if (sign == "-") -mag else mag
+                var firstStep = a + b
+                if (firstStep < 1) {
+                    val needed = (1 - firstStep + a - 1) / a
+                    firstStep += needed * a
+                }
+                return StepSpec.RangeAny(minStep = firstStep.coerceAtLeast(1), mod = a, rem = 0)
             }
             // Comma-separated tuple `(1,2,3)` or single number `2`
             val nums = clean.split(',').mapNotNull { it.trim().toIntOrNull()?.coerceIn(1, 16) }.toSet()
@@ -2836,6 +3031,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
             }
 
             fun collectOneGroup(appId: String, gIdx: Int, gObj: JsonObject, isGlobal: Boolean) {
+                if ((gObj["enable"] as? JsonPrimitive)?.booleanOrNull == false) return
                 val gKey = (gObj["key"] as? JsonPrimitive)?.intOrNull ?: gIdx
                 val gName = (gObj["name"] as? JsonPrimitive)?.contentOrNull?.ifBlank { "规则组#$gIdx" } ?: "规则组#$gIdx"
                 val gActivities = extractStringList(gObj["activityIds"])
@@ -2882,6 +3078,7 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
                         return@forEachIndexed
                     }
                     val rObj = (rEl as? JsonObject) ?: return@forEachIndexed
+                    if ((rObj["enable"] as? JsonPrimitive)?.booleanOrNull == false) return@forEachIndexed
                     val matches = extractStringList(rObj["matches"])
                     val anyMatches = extractStringList(rObj["anyMatches"])
                     val excludeMatches = extractStringList(rObj["excludeMatches"])
@@ -2925,11 +3122,9 @@ class SolGkdAdSkipEngine(private val app: SolNextApp) {
             fun collectGroups(appId: String, groupsArr: JsonArray?, isGlobal: Boolean) {
                 if (groupsArr == null) return
                 val objs = groupsArr.mapNotNull { it as? JsonObject }
-                val hasEnabledGroup = objs.any { (it["enable"] as? JsonPrimitive)?.booleanOrNull != false }
                 objs.forEachIndexed { gIdx, gObj ->
-                    val explicitDisabled = (gObj["enable"] as? JsonPrimitive)?.booleanOrNull == false
-                    // Skip explicitly disabled groups when sibling enabled groups exist (avoids opt-in risky groups)
-                    if (explicitDisabled && hasEnabledGroup) return@forEachIndexed
+                    // Strictly respect `enable: false` on every rule group — NEVER silently force-enable disabled groups!
+                    if ((gObj["enable"] as? JsonPrimitive)?.booleanOrNull == false) return@forEachIndexed
                     collectOneGroup(appId, gIdx, gObj, isGlobal)
                 }
             }

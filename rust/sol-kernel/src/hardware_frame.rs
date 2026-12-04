@@ -12,7 +12,19 @@ pub struct FrameMetrics {
 /// Inspect packed RGBA8888 pixels directly in-place with stride awareness.
 /// Accelerated via Vulkan 1.1 Compute (>= 720p on hardware GPUs) or hand-written ARM64 NEON/SVE2 ASM.
 pub fn analyze_rgba_stride(bytes: &[u8], width: usize, height: usize, stride_bytes: usize) -> FrameMetrics {
-    if width < 4 || height < 4 || stride_bytes < width * 4 {
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return FrameMetrics { mean_luma: 0.0, edge_energy: 0.0, signature: 0 };
+    };
+    if width < 4 || height < 4 || stride_bytes < row_bytes {
+        return FrameMetrics { mean_luma: 0.0, edge_energy: 0.0, signature: 0 };
+    }
+    let Some(min_len) = stride_bytes
+        .checked_mul(height - 1)
+        .and_then(|v| v.checked_add(row_bytes))
+    else {
+        return FrameMetrics { mean_luma: 0.0, edge_energy: 0.0, signature: 0 };
+    };
+    if bytes.len() < min_len {
         return FrameMetrics { mean_luma: 0.0, edge_energy: 0.0, signature: 0 };
     }
     let stats = crate::vulkan_compute::frame_stats_smart(bytes, width, height, stride_bytes);
@@ -89,7 +101,19 @@ pub fn frame_diff_rgba_zero_copy(
 /// Zero-copy 1ms Set-of-Mark coordinate ruler overlay (normalized 100..900 grid ticks + faint hairlines).
 /// Makes vision-grounded coordinates on Unity games (e.g. 金铲铲) & canvas UIs ±5px accurate in 1 shot.
 pub fn overlay_coord_grid_rgba(bytes: &mut [u8], width: usize, height: usize, stride_bytes: usize) {
-    if width < 64 || height < 64 || stride_bytes < width * 4 {
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return;
+    };
+    if width < 64 || height < 64 || stride_bytes < row_bytes {
+        return;
+    }
+    let Some(min_len) = stride_bytes
+        .checked_mul(height - 1)
+        .and_then(|v| v.checked_add(row_bytes))
+    else {
+        return;
+    };
+    if bytes.len() < min_len {
         return;
     }
     // 3x5 tiny crisp pixel font for digits '1'..'9' (each row is 3 bits MSB..LSB)
@@ -184,7 +208,19 @@ pub fn overlay_som_boxes_rgba(
     stride_bytes: usize,
     packed_boxes: &[f32],
 ) -> usize {
-    if width < 64 || height < 64 || stride_bytes < width * 4 || packed_boxes.len() < 5 {
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return 0;
+    };
+    if width < 64 || height < 64 || stride_bytes < row_bytes || packed_boxes.len() < 5 {
+        return 0;
+    }
+    let Some(min_len) = stride_bytes
+        .checked_mul(height - 1)
+        .and_then(|v| v.checked_add(row_bytes))
+    else {
+        return 0;
+    };
+    if bytes.len() < min_len {
         return 0;
     }
     // 3x5 bitmap pixel font for '0'..'9'
@@ -225,11 +261,19 @@ pub fn overlay_som_boxes_rgba(
     let count = (packed_boxes.len() / 5).min(48);
     for idx in 0..count {
         let base = idx * 5;
-        let id = (packed_boxes[base].round() as i32).clamp(1, 99) as usize;
-        let ln = packed_boxes[base + 1].clamp(0.0, 999.0);
-        let tn = packed_boxes[base + 2].clamp(0.0, 999.0);
-        let rn = packed_boxes[base + 3].clamp(0.0, 999.0);
-        let bn = packed_boxes[base + 4].clamp(0.0, 999.0);
+        let raw_id = packed_boxes[base];
+        let raw_ln = packed_boxes[base + 1];
+        let raw_tn = packed_boxes[base + 2];
+        let raw_rn = packed_boxes[base + 3];
+        let raw_bn = packed_boxes[base + 4];
+        if !raw_id.is_finite() || !raw_ln.is_finite() || !raw_tn.is_finite() || !raw_rn.is_finite() || !raw_bn.is_finite() {
+            continue;
+        }
+        let id = (raw_id.round() as i32).clamp(1, 99) as usize;
+        let ln = raw_ln.clamp(0.0, 999.0);
+        let tn = raw_tn.clamp(0.0, 999.0);
+        let rn = raw_rn.clamp(0.0, 999.0);
+        let bn = raw_bn.clamp(0.0, 999.0);
 
         let x0 = ((ln / 999.0) * (width - 1) as f32).round() as usize;
         let y0 = ((tn / 999.0) * (height - 1) as f32).round() as usize;
@@ -316,12 +360,18 @@ pub fn compute_spatial_grid_4x4(
     stride_bytes: usize,
 ) -> [f32; 16] {
     let mut out = [0.0f32; 16];
-    if width < 16 || height < 16 || stride_bytes < width * 4 {
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return out;
+    };
+    if width < 16 || height < 16 || stride_bytes < row_bytes {
         return out;
     }
-    let min_len = stride_bytes
-        .saturating_mul(height.saturating_sub(1))
-        .saturating_add(width.saturating_mul(4));
+    let Some(min_len) = stride_bytes
+        .checked_mul(height - 1)
+        .and_then(|v| v.checked_add(row_bytes))
+    else {
+        return out;
+    };
     if bytes.len() < min_len {
         return out;
     }
@@ -388,5 +438,14 @@ mod tests {
         let drawn = overlay_som_boxes_rgba(&mut buf, 160, 160, 160 * 4, &boxes);
         assert_eq!(drawn, 2);
         assert!(buf.iter().any(|&v| v > 200));
+    }
+
+    #[test]
+    fn undersized_buffer_returns_zero_metrics_not_u64_max_signature() {
+        let tiny = vec![128u8; 16];
+        let m = analyze_rgba_stride(&tiny, 64, 64, 64 * 4);
+        assert_eq!(m.signature, 0);
+        assert_eq!(m.mean_luma, 0.0);
+        assert_eq!(m.edge_energy, 0.0);
     }
 }

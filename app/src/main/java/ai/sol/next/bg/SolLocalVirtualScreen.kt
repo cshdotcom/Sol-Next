@@ -1180,7 +1180,15 @@ class SolMediaProjectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent == null || intent.action == ACTION_STOP) {
+            if (!foregroundPromoted && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // On Android 8–13, satisfy any pending startForegroundService() contract cleanly
+                // before stopping so ForegroundServiceDidNotStartInTimeException can never fire.
+                runCatching {
+                    startForeground(NOTIF_ID, buildNotification())
+                    foregroundPromoted = true
+                }
+            }
             if (foregroundPromoted) {
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                 foregroundPromoted = false
@@ -1189,44 +1197,41 @@ class SolMediaProjectionService : Service() {
             return START_NOT_STICKY
         }
 
-        val code = intent?.getIntExtra(EXTRA_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
-        @Suppress("DEPRECATION")
-        val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
+        val code = intent.getIntExtra(EXTRA_CODE, Activity.RESULT_CANCELED)
+        val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(EXTRA_DATA)
+        }
         val hasValidConsent = code == Activity.RESULT_OK && data != null
         val notif = buildNotification()
 
-        // Always satisfy startForeground() before calling stopSelf() on Android 12-16 so
-        // ForegroundServiceDidNotStartInTimeException can never crash the app.
+        // Android 10–16 (API 29+) MediaProjection FGS contract:
+        // Explicitly pass ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION BEFORE calling
+        // MediaProjectionManager.getMediaProjection() and synchronously inside onStartCommand()
+        // so neither MissingForegroundServiceTypeException nor ForegroundServiceDidNotStartInTimeException
+        // can occur.
         var mediaProjectionPromoted = false
         if (hasValidConsent) {
-            mediaProjectionPromoted = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIF_ID,
-                        notif,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-                    )
-                } else {
-                    startForeground(NOTIF_ID, notif)
-                }
-                true
-            }.onFailure { err ->
-                Log.w(TAG_SVC, "mediaProjection startForeground failed: ${err.message}")
-            }.getOrDefault(false)
+            mediaProjectionPromoted = promoteForegroundForMediaProjection(notif)
         }
 
         if (mediaProjectionPromoted) {
             foregroundPromoted = true
         } else {
-            // SecurityException (e.g. missing/expired projection token) must never crash:
-            // attempt a safe foreground call without mediaProjection type before stopSelf().
-            val fallbackPromoted = runCatching {
-                startForeground(NOTIF_ID, notif)
-                true
-            }.onFailure { err ->
-                Log.w(TAG_SVC, "fallback startForeground failed: ${err.message}")
-            }.getOrDefault(false)
-            foregroundPromoted = fallbackPromoted
+            // Only invoke the untyped fallback on Android < 14 (API < 34); on API 34+, calling
+            // 2-arg startForeground() on a mediaProjection-only service without consent throws
+            // SecurityException/MissingForegroundServiceTypeException.
+            if (!foregroundPromoted && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val fallbackPromoted = runCatching {
+                    startForeground(NOTIF_ID, notif)
+                    true
+                }.onFailure { err ->
+                    Log.w(TAG_SVC, "fallback startForeground failed: ${err.message}")
+                }.getOrDefault(false)
+                foregroundPromoted = fallbackPromoted
+            }
             runCatching { (application as? SolNextApp)?.localVirtualScreen?.activateSandboxMode() }
             if (foregroundPromoted) {
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -1249,21 +1254,45 @@ class SolMediaProjectionService : Service() {
                 )
             } else {
                 app.localVirtualScreen.activateSandboxMode()
-                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                foregroundPromoted = false
+                if (foregroundPromoted) {
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    foregroundPromoted = false
+                }
                 stopSelf(startId)
             }
         } else {
             runCatching { app?.localVirtualScreen?.activateSandboxMode() }
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            foregroundPromoted = false
+            if (foregroundPromoted) {
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                foregroundPromoted = false
+            }
             stopSelf(startId)
         }
         return START_NOT_STICKY
     }
 
+    private fun promoteForegroundForMediaProjection(notif: Notification): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                )
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            true
+        }.onFailure { err ->
+            Log.w(TAG_SVC, "mediaProjection startForeground failed: ${err.message}")
+        }.getOrDefault(false)
+    }
+
     override fun onDestroy() {
-        foregroundPromoted = false
+        if (foregroundPromoted) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            foregroundPromoted = false
+        }
         runCatching { (application as? SolNextApp)?.localVirtualScreen?.stopProjectionOnly() }
         super.onDestroy()
     }
@@ -1281,13 +1310,16 @@ class SolMediaProjectionService : Service() {
             Intent(this, SolCanvasActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_sol_next)
-            .setContentTitle("Sol Next 后台独立屏运行中")
-            .setContentText("后台独立屏幕运行中 · 不打扰主屏")
-            .setOngoing(true)
-            .setContentIntent(openPi)
-            .build()
+        return Notification.Builder(this, CHANNEL_ID).apply {
+            setSmallIcon(R.drawable.ic_sol_next)
+            setContentTitle("Sol Next 后台独立屏运行中")
+            setContentText("后台独立屏幕运行中 · 不打扰主屏")
+            setOngoing(true)
+            setContentIntent(openPi)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+        }.build()
     }
 
     companion object {

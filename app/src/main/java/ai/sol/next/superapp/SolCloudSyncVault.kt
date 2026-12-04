@@ -66,28 +66,43 @@ class SolCloudSyncVault(private val app: SolNextApp) {
         val endpointUrl: String = "",
         val username: String = "",
         val password: String = "",
+        val vaultPassphrase: String = "",
         val remoteFolder: String = "SolNextBackup",
         val lastSyncAtMs: Long = 0L,
         val lastSyncStatus: String = "未配置",
+        val requireEncryptedRestore: Boolean = true,
     )
 
     private val configFile = File(File(app.filesDir, "personal"), "webdav_cfg_v1.enc")
     private val cipher = SolLocalCipher("sol_webdav_vault_v1")
+    private val configLock = Any()
+    @Volatile private var configLoadFailed: Boolean = false
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
     private val http by lazy {
         SolSharedHttp.newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
-    fun currentConfig(): WebDavConfig {
-        if (!configFile.isFile) return WebDavConfig()
-        return runCatching {
+    fun currentConfig(): WebDavConfig = synchronized(configLock) {
+        if (!configFile.isFile) {
+            configLoadFailed = false
+            return@synchronized WebDavConfig()
+        }
+        runCatching {
             val plain = cipher.decrypt(configFile.readBytes()).toString(Charsets.UTF_8)
-            json.decodeFromString<WebDavConfig>(plain)
-        }.getOrDefault(WebDavConfig())
+            val parsed = json.decodeFromString<WebDavConfig>(plain)
+            configLoadFailed = false
+            parsed
+        }.getOrElse {
+            // Fail closed on transient Keystore decrypt failure so saveConfig() can NEVER overwrite credentials.
+            configLoadFailed = true
+            WebDavConfig()
+        }
     }
 
     fun configure(
@@ -95,6 +110,7 @@ class SolCloudSyncVault(private val app: SolNextApp) {
         username: String,
         password: String,
         remoteFolder: String = "SolNextBackup",
+        vaultPassphrase: String = "",
     ): Pair<Boolean, String> {
         val cleanUrl = endpointUrl.trim().trimEnd('/')
         val isHttps = cleanUrl.startsWith("https://", ignoreCase = true)
@@ -108,16 +124,64 @@ class SolCloudSyncVault(private val app: SolNextApp) {
         if (cleanUser.isBlank() || cleanPass.isBlank()) {
             return false to "请同时提供 WebDAV 账号和应用密码。"
         }
-        val cfg = WebDavConfig(
-            endpointUrl = cleanUrl,
-            username = cleanUser,
-            password = cleanPass,
-            remoteFolder = remoteFolder.trim().trim('/').ifBlank { "SolNextBackup" },
-            lastSyncAtMs = currentConfig().lastSyncAtMs,
-            lastSyncStatus = "已加密保存配置",
-        )
-        saveConfig(cfg)
-        return true to "已通过 Android Keystore AES-256-GCM 加密保存 WebDAV 配置（`${cfg.endpointUrl}/${cfg.remoteFolder}/`）。备份上传前会再进行端到端 AES-256-GCM 加密，现在直接说「立刻同步到 WebDAV」即可开始备份。"
+        val (cfg, resolvedVaultPass) = synchronized(configLock) {
+            val prev = currentConfig()
+            if (configLoadFailed) {
+                return false to "本地加密配置暂无法解密（Android Keystore 异常），已中止写入以保护原有 WebDAV 凭据，请稍后重试。"
+            }
+            val nextVaultPass = vaultPassphrase.trim().ifBlank { prev.vaultPassphrase.trim() }
+            val nextCfg = WebDavConfig(
+                endpointUrl = cleanUrl,
+                username = cleanUser,
+                password = cleanPass,
+                vaultPassphrase = nextVaultPass,
+                remoteFolder = remoteFolder.trim().trim('/').ifBlank { "SolNextBackup" },
+                lastSyncAtMs = prev.lastSyncAtMs,
+                lastSyncStatus = "已加密保存配置",
+                requireEncryptedRestore = true,
+            )
+            saveConfig(nextCfg)
+            nextCfg to nextVaultPass
+        }
+        val keyNote = if (resolvedVaultPass.isNotBlank()) {
+            "已启用独立端到端保险库口令（与 WebDAV 登录密码完全隔离）。"
+        } else {
+            "⚠️ 安全提示：当前尚未设置独立保险库加密口令，将临时使用域隔离 PBKDF2 派生密钥；建议尽快调用独立口令设置，避免 WebDAV 服务端知晓备份密钥。"
+        }
+        return true to "已通过 Android Keystore AES-256-GCM 加密保存 WebDAV 配置（`${cfg.endpointUrl}/${cfg.remoteFolder}/`）。$keyNote 现在直接说「立刻同步到 WebDAV」即可开始备份。"
+    }
+
+    /** Sets a dedicated end-to-end vault encryption passphrase separate from the WebDAV HTTP Basic Auth password. */
+    fun setVaultPassphrase(passphrase: String): Pair<Boolean, String> {
+        val clean = passphrase.trim()
+        if (clean.length < 8) {
+            return false to "独立端到端备份口令长度至少需要 8 位字符。"
+        }
+        synchronized(configLock) {
+            val prev = currentConfig()
+            if (configLoadFailed) {
+                return false to "本地加密配置暂无法解密（Android Keystore 异常），已中止写入以保护原有 WebDAV 凭据，请稍后重试。"
+            }
+            if (prev.password.isNotBlank() && clean == prev.password) {
+                return false to "独立备份口令不能与 WebDAV 登录密码相同，请设置不同的高强度口令。"
+            }
+            saveConfig(prev.copy(vaultPassphrase = clean, requireEncryptedRestore = true))
+        }
+        return true to "✓ 已保存独立端到端加密保险库口令（与 WebDAV Basic Auth 密码完全分离）。"
+    }
+
+    /** Atomically updates sync metadata against the latest persisted config so concurrent credential edits are never clobbered. */
+    private fun updateSyncStatusLocked(lastSyncAtMs: Long? = null, lastSyncStatus: String) {
+        synchronized(configLock) {
+            val latest = currentConfig()
+            if (configLoadFailed) return
+            saveConfig(
+                latest.copy(
+                    lastSyncAtMs = lastSyncAtMs ?: latest.lastSyncAtMs,
+                    lastSyncStatus = lastSyncStatus,
+                ),
+            )
+        }
     }
 
     suspend fun backupNow(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
@@ -145,8 +209,15 @@ class SolCloudSyncVault(private val app: SolNextApp) {
             http.newCall(mkReq).execute().close()
         }.onFailure { if (it is CancellationException) throw it }
 
+        val hasDedicatedVaultKey = cfg.vaultPassphrase.isNotBlank()
+        val effectivePassphrase = if (hasDedicatedVaultKey) cfg.vaultPassphrase else cfg.password
+        val kdfDomain = if (hasDedicatedVaultKey) KDF_DOMAIN_DEDICATED else KDF_DOMAIN_LEGACY_WEBDAV
         val plainBundle = buildBackupPayload()
-        val encryptedEnvelope = encryptBackupEnvelope(plainBundle, passphrase = cfg.password)
+        val encryptedEnvelope = encryptBackupEnvelope(
+            plainJson = plainBundle,
+            passphrase = effectivePassphrase,
+            kdfDomain = kdfDomain,
+        )
         val putReq = Request.Builder()
             .url(fileUrl)
             .put(encryptedEnvelope.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -158,19 +229,24 @@ class SolCloudSyncVault(private val app: SolNextApp) {
                 if (resp.isSuccessful) {
                     val now = System.currentTimeMillis()
                     val ts = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(now))
-                    saveConfig(cfg.copy(lastSyncAtMs = now, lastSyncStatus = "端到端加密备份成功 ($ts)"))
+                    updateSyncStatusLocked(lastSyncAtMs = now, lastSyncStatus = "端到端加密备份成功 ($ts)")
                     val kb = (encryptedEnvelope.toByteArray(Charsets.UTF_8).size / 1024.0)
-                    true to "✓ 已通过 AES-256-GCM 端到端加密同步到 WebDAV（`${cfg.remoteFolder}/sol-next-snapshot-v1.json`，约 ${String.format(Locale.US, "%.1f", kb)} KB；含长期记忆、自定义助手、定时任务、宠物形象、技能与知识库文档，不含任何 API 密钥）。"
+                    val warnSuffix = if (hasDedicatedVaultKey) {
+                        ""
+                    } else {
+                        "\n⚠️ 提示：当前未配置独立保险库口令（正使用域隔离派生密钥），建议设置独立备份口令以实现零信任端到端隔离。"
+                    }
+                    true to "✓ 已通过 AES-256-GCM 端到端加密同步到 WebDAV（`${cfg.remoteFolder}/sol-next-snapshot-v1.json`，约 ${String.format(Locale.US, "%.1f", kb)} KB；含长期记忆、自定义助手、定时任务、宠物形象、技能与知识库文档，不含任何 API 密钥）。$warnSuffix"
                 } else {
                     val msg = "WebDAV 返回 HTTP ${resp.code}（请检查应用密码或目录权限）。"
-                    saveConfig(cfg.copy(lastSyncStatus = msg))
+                    updateSyncStatusLocked(lastSyncStatus = msg)
                     false to msg
                 }
             }
         }.getOrElse { err ->
             if (err is CancellationException) throw err
             val msg = "WebDAV 连接失败：${err.message ?: "网络不可达"}"
-            saveConfig(cfg.copy(lastSyncStatus = msg))
+            updateSyncStatusLocked(lastSyncStatus = msg)
             false to msg
         }
     }
@@ -199,18 +275,40 @@ class SolCloudSyncVault(private val app: SolNextApp) {
                 if (!resp.isSuccessful) {
                     return@withContext false to "未能在 WebDAV 读取到备份文件（HTTP ${resp.code}）。"
                 }
-                val raw = resp.body?.string().orEmpty()
-                val decryptedJson = unwrapOrDecryptBackupEnvelope(raw, passphrase = cfg.password)
+                val contentLength = resp.body?.contentLength() ?: -1L
+                if (contentLength > MAX_RESTORE_BYTES) {
+                    return@withContext false to "远端备份体积超过安全上限（16 MB），已拦截恢复。"
+                }
+                val raw = readBoundedBody(resp.body?.byteStream(), MAX_RESTORE_BYTES)
+                    ?: return@withContext false to "远端备份体积超过安全上限（16 MB），已拦截恢复。"
+                val decryptedJson = decryptBackupEnvelopeStrict(raw, cfg)
                 val summary = applyRestorePayload(decryptedJson)
                 val now = System.currentTimeMillis()
                 val ts = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(now))
-                saveConfig(cfg.copy(lastSyncAtMs = now, lastSyncStatus = "恢复成功 ($ts)"))
+                updateSyncStatusLocked(lastSyncAtMs = now, lastSyncStatus = "恢复成功 ($ts)")
                 true to "✓ 已从 WebDAV 恢复数据：$summary"
             }
         }.getOrElse { err ->
             if (err is CancellationException) throw err
             false to "从 WebDAV 恢复失败：${err.message ?: "解密失败或网络异常"}"
         }
+    }
+
+    private fun readBoundedBody(input: java.io.InputStream?, maxBytes: Int): String? {
+        if (input == null) return ""
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     fun statusSummary(): String {
@@ -223,7 +321,8 @@ class SolCloudSyncVault(private val app: SolNextApp) {
         } else {
             "尚未执行首次同步"
         }
-        return "WebDAV 云同步已就绪\n- 服务地址：`${cfg.endpointUrl}/${cfg.remoteFolder}/`\n- 账号：`${cfg.username}`\n- 最近同步：$lastStr（${cfg.lastSyncStatus}）\n直接说「备份到 WebDAV」或「从 WebDAV 恢复」即可操作。"
+        val vaultKeyLabel = if (cfg.vaultPassphrase.isNotBlank()) "独立端到端口令（已隔离）" else "域隔离派生（建议设置独立口令）"
+        return "WebDAV 云同步已就绪\n- 服务地址：`${cfg.endpointUrl}/${cfg.remoteFolder}/`\n- 账号：`${cfg.username}`\n- 加密策略：$vaultKeyLabel · 强制拦截明文降级恢复\n- 最近同步：$lastStr（${cfg.lastSyncStatus}）\n直接说「备份到 WebDAV」或「从 WebDAV 恢复」即可操作。"
     }
 
     private fun buildBackupPayload(): String {
@@ -519,18 +618,25 @@ class SolCloudSyncVault(private val app: SolNextApp) {
         return sb.toString().trimEnd() + "\n"
     }
 
-    private fun encryptBackupEnvelope(plainJson: String, passphrase: String): String {
+    private fun encryptBackupEnvelope(
+        plainJson: String,
+        passphrase: String,
+        kdfDomain: String,
+    ): String {
         val rng = SecureRandom()
         val salt = ByteArray(16).also { rng.nextBytes(it) }
         val iv = ByteArray(12).also { rng.nextBytes(it) }
-        val key = deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS)
+        val key = deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS, domainContext = kdfDomain)
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val aad = "$ENCRYPTED_ENVELOPE_SCHEMA_V3|$kdfDomain".toByteArray(Charsets.UTF_8)
+        c.updateAAD(aad)
         val ct = c.doFinal(plainJson.toByteArray(Charsets.UTF_8))
         return buildJsonObject {
-            put("schema", ENCRYPTED_ENVELOPE_SCHEMA)
+            put("schema", ENCRYPTED_ENVELOPE_SCHEMA_V3)
             put("alg", "AES-256-GCM")
             put("kdf", "PBKDF2WithHmacSHA256")
+            put("kdfDomain", kdfDomain)
             put("iter", PBKDF2_ITERATIONS)
             put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
@@ -538,11 +644,18 @@ class SolCloudSyncVault(private val app: SolNextApp) {
         }.toString()
     }
 
-    private fun unwrapOrDecryptBackupEnvelope(raw: String, passphrase: String): String {
-        val obj = json.parseToJsonElement(raw).jsonObject
+    /**
+     * Strictly verifies and decrypts an authenticated AES-256-GCM backup envelope.
+     * BLOCKS plaintext restore downgrade whenever an encrypted backup is expected!
+     */
+    private fun decryptBackupEnvelopeStrict(raw: String, cfg: WebDavConfig): String {
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: throw SecurityException("安全拦截：远端备份不是有效的加密 JSON 封包。")
         val schema = (obj["schema"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        if (schema != ENCRYPTED_ENVELOPE_SCHEMA) {
-            return raw
+        val isV3 = schema == ENCRYPTED_ENVELOPE_SCHEMA_V3
+        val isV2 = schema == ENCRYPTED_ENVELOPE_SCHEMA_V2
+        if (!isV3 && !isV2) {
+            throw SecurityException("安全拦截：远端备份未经过 AES-256-GCM 端到端加密（已阻止明文降级恢复攻击）。")
         }
         val saltB64 = (obj["salt"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val ivB64 = (obj["iv"] as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -554,29 +667,73 @@ class SolCloudSyncVault(private val app: SolNextApp) {
         val salt = Base64.decode(saltB64, Base64.DEFAULT)
         val iv = Base64.decode(ivB64, Base64.DEFAULT)
         val ct = Base64.decode(ctB64, Base64.DEFAULT)
-        val key = deriveAesKey(passphrase, salt, iter)
-        val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        return c.doFinal(ct).toString(Charsets.UTF_8)
+
+        val hasDedicatedVaultKey = cfg.vaultPassphrase.isNotBlank()
+        if (isV3) {
+            val kdfDomain = (obj["kdfDomain"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (kdfDomain == KDF_DOMAIN_DEDICATED && !hasDedicatedVaultKey) {
+                throw SecurityException("该云端备份使用独立端到端保险库口令加密，请先配置相同的独立口令后再恢复。")
+            }
+            if (hasDedicatedVaultKey && kdfDomain != KDF_DOMAIN_DEDICATED) {
+                throw SecurityException("安全策略禁止在已设置独立保险库口令时回退使用 WebDAV Basic Auth 密码解密。")
+            }
+            val passphrase = if (hasDedicatedVaultKey) cfg.vaultPassphrase else cfg.password
+            val key = deriveAesKey(passphrase, salt, iter, domainContext = kdfDomain)
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            c.updateAAD("$ENCRYPTED_ENVELOPE_SCHEMA_V3|$kdfDomain".toByteArray(Charsets.UTF_8))
+            return c.doFinal(ct).toString(Charsets.UTF_8)
+        } else {
+            // Legacy v2 encrypted envelope: never silently reuse HTTP Basic Auth password when a separate vault passphrase is configured
+            if (hasDedicatedVaultKey) {
+                throw SecurityException("已配置独立保险库口令，拒绝静默回退使用 WebDAV 登录密码解密旧版 v2 备份；请先重新执行加密备份。")
+            }
+            val key = deriveAesKey(cfg.password, salt, iter, domainContext = "")
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            return c.doFinal(ct).toString(Charsets.UTF_8)
+        }
     }
 
-    private fun deriveAesKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+    private fun deriveAesKey(
+        passphrase: String,
+        salt: ByteArray,
+        iterations: Int,
+        domainContext: String,
+    ): SecretKeySpec {
+        val effectiveSalt = if (domainContext.isNotBlank()) {
+            val domBytes = domainContext.toByteArray(Charsets.UTF_8)
+            ByteArray(domBytes.size + 1 + salt.size).also { out ->
+                System.arraycopy(domBytes, 0, out, 0, domBytes.size)
+                out[domBytes.size] = 0x3A.toByte() // ':' domain separator
+                System.arraycopy(salt, 0, out, domBytes.size + 1, salt.size)
+            }
+        } else {
+            salt
+        }
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
+        val spec = PBEKeySpec(passphrase.toCharArray(), effectiveSalt, iterations, 256)
         val bytes = factory.generateSecret(spec).encoded
         spec.clearPassword()
         return SecretKeySpec(bytes, "AES")
     }
 
     private fun saveConfig(cfg: WebDavConfig) {
-        runCatching {
-            val enc = cipher.encrypt(json.encodeToString(cfg).toByteArray(Charsets.UTF_8))
-            SolLocalCipher.writeBytesAtomically(configFile, enc)
+        synchronized(configLock) {
+            if (configLoadFailed) return
+            runCatching {
+                val enc = cipher.encrypt(json.encodeToString(cfg).toByteArray(Charsets.UTF_8))
+                SolLocalCipher.writeBytesAtomically(configFile, enc)
+            }
         }
     }
 
     companion object {
-        private const val ENCRYPTED_ENVELOPE_SCHEMA = "sol-next-sync-enc-v2"
+        private const val ENCRYPTED_ENVELOPE_SCHEMA_V2 = "sol-next-sync-enc-v2"
+        private const val ENCRYPTED_ENVELOPE_SCHEMA_V3 = "sol-next-sync-enc-v3"
+        private const val KDF_DOMAIN_DEDICATED = "sol-next-e2e-vault-dedicated-v3"
+        private const val KDF_DOMAIN_LEGACY_WEBDAV = "sol-next-e2e-vault-webdav-derived-v3"
         private const val PBKDF2_ITERATIONS = 120_000
+        private const val MAX_RESTORE_BYTES = 16 * 1024 * 1024
     }
 }

@@ -18,6 +18,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
  * Zero-Config Settings Store for Sol Next.
@@ -274,6 +276,13 @@ class SolSettingsStore internal constructor(
 
     private val apiKeyCipher = ai.sol.next.personal.SolLocalCipher(KEY_CIPHER_ALIAS)
 
+    private val _keyStoreLocked = MutableStateFlow(false)
+    /** True when Android KeyStore transiently failed to decrypt saved model credentials; disk entries are preserved intact. */
+    val keyStoreLocked: StateFlow<Boolean> = _keyStoreLocked.asStateFlow()
+
+    @Volatile private var apiKeyDecryptFailed: Boolean = false
+    @Volatile private var profilesDecryptFailed: Boolean = false
+
     // BYOK (Bring Your Own Key) user model API configuration — stored strictly encrypted on-device only.
     private val _customApiBaseUrl = MutableStateFlow(
         prefs.getString(K_CUSTOM_API_BASE_URL, DEFAULT_BYOK_BASE_URL).orEmpty().ifBlank { DEFAULT_BYOK_BASE_URL },
@@ -381,15 +390,86 @@ class SolSettingsStore internal constructor(
     val activeModelProfileId: StateFlow<String> = _activeModelProfileId.asStateFlow()
 
     private val _primaryRouteConfig = MutableStateFlow(
-        buildAtomicPrimaryRouteConfig(
-            activeProfileId = _activeModelProfileId.value,
-            baseUrl = _customApiBaseUrl.value,
-            apiKey = _customApiKey.value,
-            model = _customModelId.value,
-            protocol = _customApiProtocol.value,
-        ),
+        run {
+            val activeId = _activeModelProfileId.value
+            val matched = _customModelProfiles.value.firstOrNull { it.id == activeId }
+            if (matched != null) {
+                val normProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(matched.protocol)
+                _customApiBaseUrl.value = matched.baseUrl
+                _customApiKey.value = matched.apiKey
+                _customModelId.value = matched.modelId
+                _customApiProtocol.value = normProto
+                buildAtomicPrimaryRouteConfig(
+                    activeProfileId = matched.id,
+                    baseUrl = matched.baseUrl,
+                    apiKey = matched.apiKey,
+                    model = matched.modelId,
+                    protocol = normProto,
+                )
+            } else {
+                buildAtomicPrimaryRouteConfig(
+                    activeProfileId = activeId,
+                    baseUrl = _customApiBaseUrl.value,
+                    apiKey = _customApiKey.value,
+                    model = _customModelId.value,
+                    protocol = _customApiProtocol.value,
+                )
+            }
+        },
     )
     val primaryRouteConfig: StateFlow<AtomicPrimaryRouteConfig> = _primaryRouteConfig.asStateFlow()
+
+    /** Attempts to recover any encrypted model credentials after a transient Android KeyStore lock/error. */
+    fun retryUnlockKeyStore(): Boolean = synchronized(routeLock) {
+        tryRecoverLockedKeyStoreLocked()
+    }
+
+    private fun tryRecoverLockedKeyStoreLocked(): Boolean {
+        if (!profilesDecryptFailed && !apiKeyDecryptFailed) {
+            _keyStoreLocked.value = false
+            return true
+        }
+        if (profilesDecryptFailed) {
+            val reloaded = loadEncryptedModelProfiles(prefs)
+            if (!profilesDecryptFailed) {
+                _customModelProfiles.value = reloaded
+                val activeId = _activeModelProfileId.value
+                val matched = reloaded.firstOrNull { it.id == activeId } ?: reloaded.firstOrNull()?.takeIf { activeId.isBlank() }
+                if (matched != null) {
+                    _activeModelProfileId.value = matched.id
+                    _customApiBaseUrl.value = matched.baseUrl
+                    _customApiKey.value = matched.apiKey
+                    _customModelId.value = matched.modelId
+                    _customApiProtocol.value = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(matched.protocol)
+                    _primaryRouteConfig.value = buildAtomicPrimaryRouteConfig(
+                        activeProfileId = matched.id,
+                        baseUrl = matched.baseUrl,
+                        apiKey = matched.apiKey,
+                        model = matched.modelId,
+                        protocol = matched.protocol,
+                    )
+                }
+            }
+        }
+        if (apiKeyDecryptFailed) {
+            val reloadedKey = loadEncryptedApiKey(prefs)
+            if (!apiKeyDecryptFailed && reloadedKey.isNotBlank()) {
+                _customApiKey.value = reloadedKey
+                if (_activeModelProfileId.value.isBlank() || _activeModelProfileId.value == "legacy_custom" || _activeModelProfileId.value == CCSWITCH_ACTIVE_PROFILE_ID) {
+                    _primaryRouteConfig.value = buildAtomicPrimaryRouteConfig(
+                        activeProfileId = _activeModelProfileId.value.ifBlank { "legacy_custom" },
+                        baseUrl = _customApiBaseUrl.value,
+                        apiKey = reloadedKey,
+                        model = _customModelId.value,
+                        protocol = _customApiProtocol.value,
+                    )
+                }
+            }
+        }
+        val stillLocked = profilesDecryptFailed || apiKeyDecryptFailed
+        _keyStoreLocked.value = stillLocked
+        return !stillLocked
+    }
 
     private fun buildAtomicPrimaryRouteConfig(
         activeProfileId: String,
@@ -422,12 +502,28 @@ class SolSettingsStore internal constructor(
 
     private fun loadEncryptedModelProfiles(store: SharedPreferences): List<CustomModelProfile> {
         val enc = store.getString(K_CUSTOM_MODEL_PROFILES_ENC, "").orEmpty()
-        if (enc.isBlank()) return emptyList()
-        val raw = runCatching { apiKeyCipher.decryptStringFromBase64(enc) }.getOrNull().orEmpty()
-        if (raw.isBlank()) return emptyList()
+        if (enc.isBlank()) {
+            profilesDecryptFailed = false
+            return emptyList()
+        }
+        val raw = try {
+            apiKeyCipher.decryptStringFromBase64(enc)
+        } catch (t: Throwable) {
+            profilesDecryptFailed = true
+            _keyStoreLocked.value = true
+            runCatching {
+                android.util.Log.w("SolSettingsStore", "Transient KeyStore failure decrypting model profiles; preserving encrypted prefs intact: ${t.message}")
+            }
+            return emptyList()
+        }
+        if (raw.isBlank()) {
+            profilesDecryptFailed = true
+            _keyStoreLocked.value = true
+            return emptyList()
+        }
         return runCatching {
             val arr = profilesJson.parseToJsonElement(raw).jsonArray
-            buildList {
+            val parsed = buildList {
                 for (i in arr.indices) {
                     val o = runCatching { arr[i].jsonObject }.getOrNull() ?: continue
                     val id = (o["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
@@ -449,10 +545,26 @@ class SolSettingsStore internal constructor(
                     }
                 }
             }
-        }.getOrDefault(emptyList())
+            profilesDecryptFailed = false
+            _keyStoreLocked.value = apiKeyDecryptFailed
+            parsed
+        }.getOrElse { t ->
+            profilesDecryptFailed = true
+            _keyStoreLocked.value = true
+            runCatching {
+                android.util.Log.w("SolSettingsStore", "Failed parsing decrypted model profiles; preserving encrypted prefs intact: ${t.message}")
+            }
+            emptyList()
+        }
     }
 
     private fun persistModelProfiles(list: List<CustomModelProfile>): Boolean {
+        if (profilesDecryptFailed && !tryRecoverLockedKeyStoreLocked()) {
+            runCatching {
+                android.util.Log.w("SolSettingsStore", "Refusing to overwrite encrypted model profiles while KeyStore is locked")
+            }
+            return false
+        }
         if (list.isEmpty()) {
             prefs.edit().remove(K_CUSTOM_MODEL_PROFILES_ENC).apply()
             _customModelProfiles.value = emptyList()
@@ -485,7 +597,10 @@ class SolSettingsStore internal constructor(
         }
         val enc = runCatching { apiKeyCipher.encryptStringToBase64(arr.toString()) }.getOrNull()
         if (enc.isNullOrBlank()) {
-            android.util.Log.w("SolSettingsStore", "Aborting model profile save due to transient KeyStore encryption failure")
+            _keyStoreLocked.value = true
+            runCatching {
+                android.util.Log.w("SolSettingsStore", "Aborting model profile save due to transient KeyStore encryption failure")
+            }
             return false
         }
         prefs.edit().putString(K_CUSTOM_MODEL_PROFILES_ENC, enc).apply()
@@ -505,7 +620,11 @@ class SolSettingsStore internal constructor(
         subscriptionProvider: String = "",
         protocol: String = "auto",
         cachedModels: List<String> = emptyList(),
-    ): CustomModelProfile {
+        explicitId: String = "",
+    ): CustomModelProfile = synchronized(routeLock) {
+        if (profilesDecryptFailed) {
+            tryRecoverLockedKeyStoreLocked()
+        }
         val cleanUrl = ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
             .ifBlank { normalizeByokBaseUrl(baseUrl) }
         val cleanModel = modelId.trim().ifBlank { defaultModelForBaseUrl(cleanUrl) }
@@ -519,8 +638,11 @@ class SolSettingsStore internal constructor(
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
         val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
         val cleanModels = (listOf(cleanModel) + cachedModels).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
+        val safeExplicitId = explicitId.trim().takeIf { it.isNotEmpty() }
+        val resolvedId = safeExplicitId
+            ?: "custom_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
         val profile = CustomModelProfile(
-            id = "custom_${System.currentTimeMillis()}",
+            id = resolvedId,
             displayName = cleanName,
             baseUrl = cleanUrl,
             modelId = cleanModel,
@@ -531,11 +653,11 @@ class SolSettingsStore internal constructor(
             protocol = cleanProto,
             cachedModels = cleanModels,
         )
-        val updated = _customModelProfiles.value + profile
+        val updated = _customModelProfiles.value.filterNot { it.id == resolvedId } + profile
         if (persistModelProfiles(updated) && activateNow) {
             selectModelProfile(profile.id)
         }
-        return profile
+        profile
     }
 
     /** Updates an existing custom model profile in-place (preserving its ID and cached models). */
@@ -551,7 +673,8 @@ class SolSettingsStore internal constructor(
         protocol: String = "auto",
         cachedModels: List<String>? = null,
         activateNow: Boolean = true,
-    ): CustomModelProfile? {
+    ): CustomModelProfile? = synchronized(routeLock) {
+        if (profilesDecryptFailed && !tryRecoverLockedKeyStoreLocked()) return null
         val existing = _customModelProfiles.value.firstOrNull { it.id == profileId } ?: return null
         val cleanUrl = ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
             .ifBlank { normalizeByokBaseUrl(baseUrl) }
@@ -583,14 +706,15 @@ class SolSettingsStore internal constructor(
         if (activateNow || _activeModelProfileId.value == profileId) {
             selectModelProfile(profileId)
         }
-        return updatedProfile
+        updatedProfile
     }
 
     /**
      * Model-Name-Only Quick Switch (`只换模型名`): swaps ONLY `modelId` on an existing custom/New API/Sub2API
      * provider without touching Base URL, API Key, or protocol, and immediately applies it live!
      */
-    fun quickSwitchModelId(profileId: String, newModelId: String): CustomModelProfile? {
+    fun quickSwitchModelId(profileId: String, newModelId: String): CustomModelProfile? = synchronized(routeLock) {
+        if (profilesDecryptFailed && !tryRecoverLockedKeyStoreLocked()) return null
         val cleanModel = newModelId.trim()
         if (cleanModel.isEmpty()) return null
         val existing = _customModelProfiles.value.firstOrNull { it.id == profileId } ?: return null
@@ -599,7 +723,7 @@ class SolSettingsStore internal constructor(
         val nextList = _customModelProfiles.value.map { if (it.id == profileId) updated else it }
         if (!persistModelProfiles(nextList)) return null
         selectModelProfile(profileId)
-        return updated
+        updated
     }
 
     /** Explicitly selects the ¥5.00 Public-Welfare Starter Quota without wiping saved legacy BYOK credentials or user reasoning effort. */
@@ -684,26 +808,39 @@ class SolSettingsStore internal constructor(
         }
     }
 
-    /** Removes a custom model profile; if it was active, selects the next saved profile or clears active selection. */
-    fun deleteCustomModelProfile(profileId: String) {
+    /** Removes a custom model profile; cleans dangling hybrid/builder references and updates active selection cleanly. */
+    fun deleteCustomModelProfile(profileId: String) = synchronized(routeLock) {
+        if (profilesDecryptFailed && !tryRecoverLockedKeyStoreLocked()) return@synchronized
         val remaining = _customModelProfiles.value.filterNot { it.id == profileId }
-        if (persistModelProfiles(remaining) && _activeModelProfileId.value == profileId) {
+        if (!persistModelProfiles(remaining)) return@synchronized
+
+        // Clean any dangling references pointing at the deleted profile ID
+        val clearSub = _hybridSubProfileId.value == profileId
+        val clearApi = _hybridApiProfileId.value == profileId
+        if (clearSub || clearApi) {
+            val nextSub = if (clearSub) "" else _hybridSubProfileId.value
+            val nextApi = if (clearApi) "" else _hybridApiProfileId.value
+            setHybridSubApiConfig(HYBRID_OFF, nextSub, nextApi)
+        }
+        if (_softwareBuilderProfileId.value == profileId) {
+            setSoftwareBuilderModel("", _softwareBuilderEffort.value)
+        }
+
+        if (_activeModelProfileId.value == profileId) {
             val fallback = remaining.firstOrNull()
             if (fallback != null) {
                 selectModelProfile(fallback.id)
             } else {
-                synchronized(routeLock) {
-                    commitPrimaryRouteAtomicLocked(
-                        activeProfileId = "",
-                        baseUrl = "",
-                        modelId = "",
-                        apiKey = "",
-                        protocol = "openai",
-                        clearCustomPrefs = true,
-                        effortOverride = null,
-                        preserveExistingCustomPrefs = false,
-                    )
-                }
+                commitPrimaryRouteAtomicLocked(
+                    activeProfileId = "",
+                    baseUrl = "",
+                    modelId = "",
+                    apiKey = "",
+                    protocol = "openai",
+                    clearCustomPrefs = true,
+                    effortOverride = null,
+                    preserveExistingCustomPrefs = false,
+                )
             }
         }
     }
@@ -711,8 +848,19 @@ class SolSettingsStore internal constructor(
     private fun loadEncryptedApiKey(store: SharedPreferences): String {
         val enc = store.getString(K_CUSTOM_API_KEY_ENC, "").orEmpty()
         if (enc.isNotBlank()) {
-            val dec = runCatching { apiKeyCipher.decryptStringFromBase64(enc) }.getOrNull()
-            if (!dec.isNullOrBlank()) {
+            val dec = try {
+                apiKeyCipher.decryptStringFromBase64(enc)
+            } catch (t: Throwable) {
+                apiKeyDecryptFailed = true
+                _keyStoreLocked.value = true
+                runCatching {
+                    android.util.Log.w("SolSettingsStore", "Transient KeyStore failure decrypting BYOK API key; preserving encrypted prefs intact: ${t.message}")
+                }
+                return ""
+            }
+            if (dec.isNotBlank()) {
+                apiKeyDecryptFailed = false
+                _keyStoreLocked.value = profilesDecryptFailed
                 // Scrub any lingering legacy plaintext entry if present.
                 if (store.contains(K_CUSTOM_API_KEY)) {
                     store.edit().remove(K_CUSTOM_API_KEY).apply()
@@ -720,6 +868,7 @@ class SolSettingsStore internal constructor(
                 return dec
             }
         }
+        apiKeyDecryptFailed = false
         // Seamless one-way migration of any pre-9.0.1 plaintext BYOK key into KeyStore AES-256-GCM.
         val legacyPlain = store.getString(K_CUSTOM_API_KEY, "").orEmpty().trim()
         if (legacyPlain.isNotBlank()) {
@@ -754,7 +903,8 @@ class SolSettingsStore internal constructor(
         activateNow: Boolean = false,
     ) {
         synchronized(routeLock) {
-            val cleanUrl = normalizeByokBaseUrl(baseUrl)
+            val cleanUrl = ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+                .ifBlank { normalizeByokBaseUrl(baseUrl) }
             val cleanModel = modelId.trim()
             val cleanKey = normalizeApiKey(apiKey)
             val cleanProto = protocol?.let { ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(it) }
@@ -869,7 +1019,8 @@ class SolSettingsStore internal constructor(
         val cleanUrl = when {
             preserveExistingCustomPrefs -> _customApiBaseUrl.value
             clearCustomPrefs -> DEFAULT_BYOK_BASE_URL
-            else -> normalizeByokBaseUrl(baseUrl)
+            else -> ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+                .ifBlank { normalizeByokBaseUrl(baseUrl) }
         }
         val cleanModel = when {
             preserveExistingCustomPrefs -> _customModelId.value
@@ -929,13 +1080,19 @@ class SolSettingsStore internal constructor(
         if (clearCustomPrefs) {
             editor.remove(K_CUSTOM_API_BASE_URL)
                 .remove(K_CUSTOM_MODEL_ID)
-                .remove(K_CUSTOM_API_KEY_ENC)
+            if (!apiKeyDecryptFailed) {
+                editor.remove(K_CUSTOM_API_KEY_ENC)
+            }
         } else if (!preserveExistingCustomPrefs) {
             editor.putString(K_CUSTOM_API_BASE_URL, cleanUrl)
                 .putString(K_CUSTOM_MODEL_ID, cleanModel)
             if (cleanKey.isBlank()) {
-                editor.remove(K_CUSTOM_API_KEY_ENC)
+                if (!apiKeyDecryptFailed) {
+                    editor.remove(K_CUSTOM_API_KEY_ENC)
+                }
             } else {
+                apiKeyDecryptFailed = false
+                _keyStoreLocked.value = profilesDecryptFailed
                 editor.putString(K_CUSTOM_API_KEY_ENC, encryptedKey)
             }
         }
@@ -1009,7 +1166,7 @@ class SolSettingsStore internal constructor(
         prefs.edit().putString(K_NOTIFY_READOUT_MEDIA_MODE, clean).apply()
     }
     fun setNotificationReadoutSpeed(speed: Float) {
-        val clean = ((speed.coerceIn(0.8f, 1.6f) * 20f).toInt() / 20f).coerceIn(0.8f, 1.6f)
+        val clean = ((speed.coerceIn(0.8f, 1.6f) * 20f).roundToInt() / 20f).coerceIn(0.8f, 1.6f)
         _notificationReadoutSpeed.value = clean
         prefs.edit().putFloat(K_NOTIFY_READOUT_SPEED, clean).apply()
     }

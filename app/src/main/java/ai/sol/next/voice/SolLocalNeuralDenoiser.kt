@@ -20,18 +20,20 @@ class SolLocalNeuralDenoiser(context: Context) {
 
     @Suppress("UNUSED_PRIVATE_PROPERTY")
     private val appContext = context.applicationContext
+    private val shutdownRequested = AtomicBoolean(false)
 
     suspend fun warmUp(): Boolean = withContext(Dispatchers.Default) {
-        !sharedShutdownRequested
+        shutdownRequested.set(false)
+        true
     }
 
     fun openSession(): Session? {
-        if (sharedShutdownRequested) return null
+        if (shutdownRequested.get()) return null
         return Session(SolAcousticVad(sampleRate = SAMPLE_RATE))
     }
 
     fun shutdown() {
-        sharedShutdownRequested = true
+        shutdownRequested.set(true)
     }
 
     class Session internal constructor(
@@ -70,9 +72,8 @@ class SolLocalNeuralDenoiser(context: Context) {
 
         @Volatile var sharedActiveProvider: String = "dsp"
             private set
-        @Volatile private var sharedShutdownRequested = false
 
         /** Zero-dependency DSP spectral noise gate is always available on every device. */
-        fun isAvailable(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = !sharedShutdownRequested
+        fun isAvailable(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = true
     }
 }

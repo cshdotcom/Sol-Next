@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Permits local & LAN HTTP model APIs (Ollama, LM Studio, llama.cpp, vLLM on 127.0.0.1 / 192.168.x.x / 10.x.x.x)
-         while all official Sol cloud endpoints and the Trial Gateway strictly use HTTPS. -->
-    <base-config cleartextTrafficPermitted="true">
+    <!-- Deny cleartext HTTP globally; permit loopback HTTP ONLY for local Ollama / LM Studio / Token Auditor. -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
 </network-security-config>

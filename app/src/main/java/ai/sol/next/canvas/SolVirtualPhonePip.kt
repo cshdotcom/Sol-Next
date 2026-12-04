@@ -651,14 +651,18 @@ fun SolVirtualPhoneOverlay(
                     emitToast("当前为免ADB只读镜像，连接无线调试后可直接触控后台虚拟屏")
                 },
                 onAttachDirectSurface = { surf, w, h ->
-                    val vd = app.dualDriver.activeVirtualDisplay()
-                    if (vd != null) vd.attachDirectSurface(surf, w, h)
-                    else app.session.attachVirtualDirectSurface(surf)
+                    app.session.attachVirtualDirectSurface(surf, w, h)
                 },
                 onResizeDirectSurface = { w, h ->
-                    app.dualDriver.activeVirtualDisplay()?.resizeDirectSurface(w, h)
+                    app.dualDriver.resizeVirtualDirectSurface(w, h)
                 },
-                onDetachDirectSurface = { surf -> app.session.detachVirtualDirectSurface(surf) },
+                onDetachDirectSurface = { surf, releaseAfterDetach, onReleased ->
+                    app.session.detachVirtualDirectSurface(
+                        surface = surf,
+                        releaseSurfaceAfterDetach = releaseAfterDetach,
+                        onReleased = onReleased,
+                    )
+                },
             )
         }
     }
@@ -767,7 +771,7 @@ private fun FloatingVirtualPhonePip(
     onReadOnlyTapNotice: () -> Unit,
     onAttachDirectSurface: ((Surface, Int, Int) -> Boolean)? = null,
     onResizeDirectSurface: ((Int, Int) -> Unit)? = null,
-    onDetachDirectSurface: ((Surface?) -> Unit)? = null,
+    onDetachDirectSurface: ((Surface?, Boolean, (() -> Unit)?) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
@@ -1778,7 +1782,7 @@ private fun PipLiveFrameViewport(
     onReadOnlyTapNotice: () -> Unit,
     onAttachDirectSurface: ((Surface, Int, Int) -> Boolean)? = null,
     onResizeDirectSurface: ((Int, Int) -> Unit)? = null,
-    onDetachDirectSurface: ((Surface?) -> Unit)? = null,
+    onDetachDirectSurface: ((Surface?, Boolean, (() -> Unit)?) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -1819,8 +1823,8 @@ private fun PipLiveFrameViewport(
             gpuDirectReady = false
             gpuDirectFramePainted = false
             if (prev != null) {
-                detachAction?.invoke(prev)
-                runCatching { prev.release() }
+                // Delegate EGL teardown + Surface.release() onto glThread; NEVER release synchronously on Main!
+                detachAction?.invoke(prev, true, null)
             }
         }
     }
@@ -2045,46 +2049,57 @@ private fun PipLiveFrameViewport(
                         TextureView(ctx).apply {
                             isOpaque = false
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                private var ownedSurface: Surface? = null
+
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                    val old = directSurfaceRef
+                                    val old = ownedSurface ?: directSurfaceRef
                                     if (old != null) {
-                                        directSurfaceRef = null
-                                        detachAction?.invoke(old)
-                                        runCatching { old.release() }
+                                        ownedSurface = null
+                                        if (directSurfaceRef === old) directSurfaceRef = null
+                                        detachAction?.invoke(old, true, null)
                                     }
                                     val surf = Surface(st)
                                     val attached = attachAction?.invoke(surf, width, height) == true
                                     if (attached) {
+                                        ownedSurface = surf
                                         directSurfaceRef = surf
                                         gpuDirectReady = true
                                     } else {
                                         runCatching { surf.release() }
-                                        directSurfaceRef = null
+                                        ownedSurface = null
+                                        if (directSurfaceRef === surf) directSurfaceRef = null
                                         gpuDirectReady = false
                                         gpuDirectFramePainted = false
                                     }
                                 }
 
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                    if (gpuDirectReady && width > 0 && height > 0) {
+                                    if (ownedSurface != null && gpuDirectReady && width > 0 && height > 0) {
                                         resizeAction?.invoke(width, height)
                                     }
                                 }
 
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    val prev = directSurfaceRef
-                                    directSurfaceRef = null
+                                    val prev = ownedSurface
+                                    ownedSurface = null
+                                    if (prev != null && directSurfaceRef === prev) {
+                                        directSurfaceRef = null
+                                    }
                                     gpuDirectReady = false
                                     gpuDirectFramePainted = false
-                                    if (prev != null) {
-                                        detachAction?.invoke(prev)
-                                        runCatching { prev.release() }
+                                    if (prev == null) return true
+                                    val detach = detachAction
+                                    if (detach != null) {
+                                        // Return false so Android does not release SurfaceTexture before glThread detaches EGLSurface!
+                                        detach.invoke(prev, true) { runCatching { st.release() } }
+                                        return false
                                     }
+                                    runCatching { prev.release() }
                                     return true
                                 }
 
                                 override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                                    if (gpuDirectReady && !gpuDirectFramePainted) {
+                                    if (ownedSurface != null && gpuDirectReady && !gpuDirectFramePainted) {
                                         gpuDirectFramePainted = true
                                     }
                                 }

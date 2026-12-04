@@ -6,17 +6,13 @@
 package ai.sol.next.calls
 
 import ai.sol.next.SolNextApp
-import ai.sol.next.core.v2.ApprovalFact
-import ai.sol.next.core.v2.ApprovalView
 import ai.sol.next.core.v2.LocalizedText
 import ai.sol.next.core.v2.RunStepView
 import ai.sol.next.core.v2.RunView
 import ai.sol.next.core.v2.SolLocalFrontendPort
-import ai.sol.next.core.v2.SolSentinelGate
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,9 +20,9 @@ import java.util.Locale
 /**
  * **Sol Rock-Solid AI Phone Call Natural Controller (`SolAiCallNaturalController`)**
  *
- * Bridges our full native Telecom `SolInCallService` + 1,915-line [SolCallRuntime] directly into
+ * Bridges our full native Telecom `SolInCallService` + [SolCallRuntime] directly into
  * effortless natural voice & text conversation (zero cluttered Home buttons!):
- *  - **AI Outbound Calls** with contact resolution, emergency lockout, and mandatory Slide-to-Confirm.
+ *  - **AI Outbound Calls** with contact resolution, emergency lockout, and policy enforcement.
  *  - **AI Auto-Answer & Anti-Harassment Screening** (enable/disable/pause/resume/all-incoming).
  *  - **Live Mid-Call Control**: AI instant pickup, attach AI to active call, 1-phrase human takeover,
  *    live whisper coaching (`injectLiveWhisper`), IVR DTMF keypad tones, speakerphone, hangup.
@@ -41,28 +37,49 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
         t0: Long,
     ): Boolean {
         val clean = task.trim()
-        val low = clean.lowercase(Locale.ROOT)
         if (clean.isEmpty()) return false
 
+        return try {
+            tryHandleInternal(run, clean, controller, t0)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            android.util.Log.w("SolAiCallCtrl", "AI call command failed safely: ${t.message}", t)
+            val errMsg = "AI 通话操作遇到异常，已安全中止：${t.message?.take(120) ?: t.javaClass.simpleName}"
+            finishInstant(controller, t0, "ai_call_err", "⚠️ AI 通话操作异常", errMsg, ok = false)
+            true
+        }
+    }
+
+    private suspend fun tryHandleInternal(
+        @Suppress("UNUSED_PARAMETER") run: RunView,
+        clean: String,
+        controller: SolLocalFrontendPort.RunController,
+        t0: Long,
+    ): Boolean {
         // 1. Live active call controls (highest priority when a call is live or ringing!)
         if (Regex("""^(用\s*ai\s*接听|让\s*ai\s*接电话|ai\s*代接)$""", RegexOption.IGNORE_CASE).matches(clean)) {
             val res = app.calls.answerWithAi()
-            finishInstant(controller, t0, "ai_call", "📞 AI 代接来电", res)
+            val ok = !isCallActionFailure(res)
+            finishInstant(controller, t0, "ai_call", if (ok) "📞 AI 代接来电" else "⚠️ 无法 AI 代接", res, ok = ok)
             return true
         }
         if (Regex("""^(让\s*ai\s*介入通话|ai\s*接管当前通话|把通话交给\s*ai)$""", RegexOption.IGNORE_CASE).matches(clean)) {
             val res = app.calls.attachAiToActiveCall()
-            finishInstant(controller, t0, "ai_call", "📞 AI 已接入当前通话", res)
+            val ok = !isCallActionFailure(res)
+            finishInstant(controller, t0, "ai_call", if (ok) "📞 AI 已接入当前通话" else "⚠️ 无法接入当前通话", res, ok = ok)
             return true
         }
         if (Regex("""^(我来接管电话|人工接管通话|我自己接电话|接管通话)$""").matches(clean)) {
             val res = app.calls.takeover()
-            finishInstant(controller, t0, "ai_call", "👤 已切回本人接听", res)
+            val ok = !isCallActionFailure(res)
+            finishInstant(controller, t0, "ai_call", if (ok) "👤 已切回本人接听" else "⚠️ 人工接管未生效", res, ok = ok)
             return true
         }
         if (Regex("""^(挂断电话|挂电话|结束通话)$""").matches(clean)) {
             val res = app.calls.hangup()
-            finishInstant(controller, t0, "ai_call", "📵 已挂断通话", res)
+            val ok = !isCallActionFailure(res)
+            finishInstant(controller, t0, "ai_call", if (ok) "📵 已挂断通话" else "⚠️ 未能挂断通话", res, ok = ok)
             return true
         }
         if (Regex("""^(开启免提|关闭免提|关免提|切换免提|开免提)$""").matches(clean)) {
@@ -101,7 +118,15 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
             val instruction = m.groupValues[1].trim()
             if (instruction.isNotBlank()) {
                 val res = app.calls.injectLiveWhisper(instruction)
-                finishInstant(controller, t0, "ai_call_whisper", "🗣️ 已实时传达通话指令", res)
+                val ok = !isCallActionFailure(res)
+                finishInstant(
+                    controller,
+                    t0,
+                    "ai_call_whisper",
+                    if (ok) "🗣️ 已实时传达通话指令" else "⚠️ 无法传达通话指令",
+                    res,
+                    ok = ok,
+                )
                 return true
             }
         }
@@ -134,7 +159,9 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
             }
             app.calls.settings.setSummaryEnabled(true)
             app.calls.settings.setBackgroundStandbyEnabled(true)
-            val check = withContext(Dispatchers.IO) { app.calls.prepareTelecom(silent = true) }
+            val check = withContext(Dispatchers.IO) {
+                runCatching { app.calls.prepareTelecom(silent = true) }.getOrElse { "电话伴侣检查暂未完成：${it.message}" }
+            }
             finishInstant(
                 controller, t0, "ai_call_cfg", "🛡️ AI 自动代接已开启",
                 "✓ **AI 来电自动代接与防骚扰筛查已开启**（挂断后自动生成通话要点总结，遇疑似诈骗/索要验证码或转账词自动触发红色预警提醒你）。\n\n$check\n\n> 随时说「暂停自动接听 60 分钟」或「关闭 AI 自动接电话」即可调整。",
@@ -164,13 +191,15 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
             val report = withContext(Dispatchers.IO) { app.calls.runFullSetupCheck() }
             val stateText = app.calls.formatAgentState()
             controller.updateStep(RunStepView(index = 0, state = "ok", op = "ai_call_check", target = "✓ AI 通话体检完成", durationMs = elapsedMs(t0)))
-            controller.finish("done", LocalizedText.literal("### 📞 AI 接打电话体检报告\n\n$report\n\n**当前状态**：\n$stateText"))
+            val body = "### 📞 AI 接打电话体检报告\n\n$report\n\n**当前状态**：\n$stateText"
+            runCatching { app.omniCompetitor.rememberLastReply(body) }
+            controller.finish("done", LocalizedText.literal(body))
             return true
         }
 
         // 6. Recent AI Call History & Transcript Summaries
         if (Regex("""(看看|查看).{0,6}(通话记录|ai\s*通话|来电记录)|刚才那通电话聊了什么""", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
-            app.calls.history.load()
+            withContext(Dispatchers.IO) { app.calls.history.load() }
             val list = app.calls.history.state.value
             val body = if (list.isEmpty()) {
                 "暂无 AI 通话记录。直接说「开启 AI 自动接电话」或「帮我给 10086 打电话查本月话费套餐」即可体验全自动 AI 通话与录音总结。"
@@ -195,7 +224,9 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
         if (dialIntent != null) {
             val (targetRaw, goalRaw) = dialIntent
 
-            val resolved = app.calls.lookupContactNumber(targetRaw)
+            val resolved = withContext(Dispatchers.IO) {
+                runCatching { app.calls.lookupContactNumber(targetRaw) }.getOrNull()
+            }
             val displayTarget = if (resolved != null) {
                 if (!resolved.second.isNullOrBlank()) "${resolved.second} (${resolved.first})" else resolved.first
             } else {
@@ -222,14 +253,14 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
                 RunStepView(index = 1, state = if (ok) "ok" else "failed", op = "ai_call_dial", target = res.take(90), durationMs = dur),
             )
             if (ok) {
-                app.markdownMemory.appendDailyEntry("AI去电", "致电 $displayTarget：$goalRaw")
+                runCatching { app.markdownMemory.appendDailyEntry("AI去电", "致电 $displayTarget：$goalRaw") }
             }
             val finalMsg = if (ok) {
                 "📞 **AI 已发起外呼：$displayTarget**\n- **沟通目标**：$goalRaw\n- **状态**：$res\n\n通话中随时可以说「跟电话里说：…」「我来接管电话」或「挂断电话」，挂断后自动生成文字纪要。"
             } else {
                 res
             }
-            app.omniCompetitor.rememberLastReply(finalMsg)
+            runCatching { app.omniCompetitor.rememberLastReply(finalMsg) }
             controller.finish(
                 if (ok) "done" else "failed",
                 LocalizedText.literal(finalMsg),
@@ -238,6 +269,18 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
         }
 
         return false
+    }
+
+    private fun isCallActionFailure(res: String): Boolean {
+        val clean = res.trim()
+        if (clean.isEmpty()) return true
+        return clean.startsWith("当前没有") ||
+            clean.startsWith("通话编号不匹配") ||
+            clean.startsWith("当前通话状态不是") ||
+            clean.startsWith("通话尚未接通") ||
+            clean.startsWith("需要先授予") ||
+            clean.startsWith("请输入") ||
+            clean.contains("失败")
     }
 
     private fun elapsedMs(t0: Long): Long = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
@@ -254,13 +297,11 @@ class SolAiCallNaturalController(private val app: SolNextApp) {
             RunStepView(index = 0, state = if (ok) "ok" else "failed", op = op, target = target, durationMs = elapsedMs(t0)),
             totalEstimate = 1,
         )
-        app.omniCompetitor.rememberLastReply(body)
+        runCatching { app.omniCompetitor.rememberLastReply(body) }
         controller.finish(if (ok) "done" else "failed", LocalizedText.literal(body))
     }
 
     companion object {
-        private const val APPROVAL_TIMEOUT_MS = 180_000L
-
         private val DIAL_EXCLUSION_REGEX = Regex(
             """(?:不要|别|不用|不必|无须|无需|取消|怎么|如何|能不能|可以吗|要不要|谁|刚才|刚刚|昨天|前天|上次|之前|打过|没打|提醒|记得|明天|后天|定时|几点|[?？]$|(?:吗|呢)[。!！?？]?$)""",
             RegexOption.IGNORE_CASE,

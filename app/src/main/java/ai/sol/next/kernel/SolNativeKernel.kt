@@ -2982,6 +2982,339 @@ object SolNativeKernel {
         isPlaybackActive: Int,
     ): FloatArray?
 
+    // ---------- Rust Safety & Grounding Typestate JNI Bridge (`sol-safety` + `sol-grounding`) ----------
+
+    external fun nativeEvaluatePaymentSafety(
+        targetLabelUtf8: ByteArray,
+        containerContextUtf8: ByteArray,
+        screenSummaryUtf8: ByteArray,
+    ): ByteArray?
+
+    external fun nativeValidateOutboundUrl(
+        urlUtf8: ByteArray,
+        allowHttpLoopback: Boolean,
+    ): Boolean
+
+    external fun nativeComputeRoiDhash(
+        bitmap: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ): Long
+
+    external fun nativeComputeRoiDhashRgba(
+        rgba: ByteArray,
+        strideBytes: Int,
+        width: Int,
+        height: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ): Long
+
+    external fun nativeAnchorAndVerifyClick(
+        requestJsonUtf8: ByteArray,
+    ): ByteArray?
+
+    external fun nativeSplitParallelTasks(
+        promptUtf8: ByteArray,
+    ): ByteArray?
+
+    // ---------- 200-Step Hierarchical Receding-Horizon MPC Planner JNI Bridge ----------
+
+    external fun nativeHorizonCreate(planJsonUtf8: ByteArray): Long
+
+    external fun nativeHorizonNextBatch(handle: Long, windowSize: Int): ByteArray?
+
+    external fun nativeHorizonRecordOutcome(
+        handle: Long,
+        stepIndex: Int,
+        postScreenHash: Long,
+        matched: Boolean,
+    ): ByteArray?
+
+    external fun nativeHorizonSpliceReplan(
+        handle: Long,
+        replaceStart: Int,
+        replaceEndExclusive: Int,
+        replacementJsonUtf8: ByteArray,
+    ): ByteArray?
+
+    external fun nativeHorizonExport(handle: Long): ByteArray?
+
+    external fun nativeHorizonDestroy(handle: Long)
+
+    // ---------- Google 2026 Dream-RSI + SIM (arXiv:2611.18856) JNI Bridge ----------
+
+    external fun nativeRsiLoadState(stateJsonUtf8: ByteArray): Boolean
+
+    external fun nativeRsiSaveState(): ByteArray?
+
+    external fun nativeRsiRecordEpisode(traceJsonUtf8: ByteArray): Boolean
+
+    external fun nativeRsiDreamEvolve(
+        appKeyUtf8: ByteArray,
+        appVersionUtf8: ByteArray,
+        modelFamilyUtf8: ByteArray,
+        nowMs: Long,
+    ): ByteArray?
+
+    external fun nativeRsiQuerySim(
+        appKeyUtf8: ByteArray,
+        failureClusterUtf8: ByteArray,
+    ): ByteArray?
+
+    external fun nativeRsiGetAppStrategy(appKeyUtf8: ByteArray): ByteArray?
+
+    external fun nativeRsiPromoteSkill(
+        skillJsonUtf8: ByteArray,
+        screenHintUtf8: ByteArray,
+    ): ByteArray?
+
+    external fun nativeRsiRecordSkillOutcome(
+        skillIdUtf8: ByteArray,
+        succeeded: Boolean,
+        modelFamilyUtf8: ByteArray,
+        appVersionUtf8: ByteArray,
+        nowMs: Long,
+    ): Boolean
+
+    /**
+     * Safe Kotlin wrapper around Rust `sol-safety` Deny-First Payment-Only evaluation.
+     * Returns UTF-8 JSON `{"verdict":"...","matched_rule":"...","reason":"..."}`, or `null` if native library is unloaded.
+     */
+    fun evaluatePaymentSafetyJson(
+        targetLabel: String,
+        containerContext: String = "",
+        screenSummary: String = "",
+    ): String? {
+        if (!loaded) return null
+        return runCatching {
+            nativeEvaluatePaymentSafety(
+                targetLabel.toByteArray(Charsets.UTF_8),
+                containerContext.toByteArray(Charsets.UTF_8),
+                screenSummary.toByteArray(Charsets.UTF_8),
+            )?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /**
+     * Safe Kotlin wrapper around Rust `sol-safety::validate_outbound_url` (SSRF + HTTPS policy).
+     * Returns `null` when native library is unloaded so callers can distinguish unloaded vs blocked.
+     */
+    fun validateOutboundUrl(
+        url: String,
+        allowHttpLoopback: Boolean = false,
+    ): Boolean? {
+        if (!loaded || url.isBlank()) return if (!loaded) null else false
+        return runCatching {
+            nativeValidateOutboundUrl(url.toByteArray(Charsets.UTF_8), allowHttpLoopback)
+        }.getOrNull()
+    }
+
+    /**
+     * Zero-copy 64-bit ROI horizontal-gradient dHash on a locked `ARGB_8888` Android [Bitmap].
+     * Returns `0L` if native library is unloaded or inputs are invalid.
+     */
+    fun computeRoiDhash(
+        bitmap: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ): Long {
+        if (!loaded || bitmap.isRecycled || bitmap.config != Bitmap.Config.ARGB_8888) return 0L
+        if (bitmap.width <= 0 || bitmap.height <= 0 || right <= left || bottom <= top) return 0L
+        return runCatching {
+            nativeComputeRoiDhash(bitmap, left, top, right, bottom)
+        }.getOrDefault(0L)
+    }
+
+    /**
+     * Raw RGBA byte-array variant of [computeRoiDhash].
+     * Returns `0L` if native library is unloaded or buffer bounds are invalid.
+     */
+    fun computeRoiDhashRgba(
+        rgba: ByteArray,
+        strideBytes: Int,
+        width: Int,
+        height: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+    ): Long {
+        if (!loaded || width <= 0 || height <= 0 || strideBytes < width * 4) return 0L
+        if (right <= left || bottom <= top) return 0L
+        val needed = strideBytes.toLong() * height.toLong()
+        if (needed <= 0L || rgba.size.toLong() < needed) return 0L
+        return runCatching {
+            nativeComputeRoiDhashRgba(rgba, strideBytes, width, height, left, top, right, bottom)
+        }.getOrDefault(0L)
+    }
+
+    /**
+     * Runs the Rust `sol-grounding` compile-time Typestate chain (`anchor_target -> prove_freshness -> clear_safety`)
+     * on a JSON request string. Returns response JSON or `null` if unloaded.
+     */
+    fun anchorAndVerifyClickJson(requestJson: String): String? {
+        if (!loaded || requestJson.isBlank()) return null
+        return runCatching {
+            nativeAnchorAndVerifyClick(requestJson.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /**
+     * Splits a multi-app prompt into parallel subtasks using Rust strict word-boundary detection
+     * (`sol_grounding::split_parallel_tasks`). Returns JSON array string or `null` if unloaded.
+     */
+    fun splitParallelTasksJson(prompt: String): String? {
+        if (!loaded || prompt.isBlank()) return null
+        return runCatching {
+            nativeSplitParallelTasks(prompt.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /** Creates a native 200-step Hierarchical MPC Lookahead Planner handle (>0 on success). */
+    fun horizonCreate(planJson: String): Long {
+        if (!loaded || planJson.isBlank()) return 0L
+        return runCatching { nativeHorizonCreate(planJson.toByteArray(Charsets.UTF_8)) }.getOrDefault(0L)
+    }
+
+    fun horizonNextBatchJson(handle: Long, windowSize: Int = 6): String? {
+        if (!loaded || handle <= 0L) return null
+        return runCatching {
+            nativeHorizonNextBatch(handle, windowSize.coerceIn(1, 12))?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun horizonRecordOutcomeJson(
+        handle: Long,
+        stepIndex: Int,
+        postScreenHash: Long,
+        matched: Boolean,
+    ): String? {
+        if (!loaded || handle <= 0L || stepIndex < 0) return null
+        return runCatching {
+            nativeHorizonRecordOutcome(handle, stepIndex, postScreenHash, matched)?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun horizonSpliceReplanJson(
+        handle: Long,
+        replaceStart: Int,
+        replaceEndExclusive: Int,
+        replacementStepsJson: String,
+    ): String? {
+        if (!loaded || handle <= 0L || replaceStart < 0 || replaceEndExclusive < replaceStart) return null
+        return runCatching {
+            nativeHorizonSpliceReplan(
+                handle,
+                replaceStart,
+                replaceEndExclusive,
+                replacementStepsJson.toByteArray(Charsets.UTF_8),
+            )?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun horizonExportJson(handle: Long): String? {
+        if (!loaded || handle <= 0L) return null
+        return runCatching { nativeHorizonExport(handle)?.toString(Charsets.UTF_8) }.getOrNull()
+    }
+
+    fun horizonDestroy(handle: Long) {
+        if (!loaded || handle <= 0L) return
+        runCatching { nativeHorizonDestroy(handle) }
+    }
+
+    /** Restores persisted Dream-RSI + SIM state from JSON. */
+    fun rsiLoadStateJson(stateJson: String): Boolean {
+        if (!loaded || stateJson.isBlank()) return false
+        return runCatching { nativeRsiLoadState(stateJson.toByteArray(Charsets.UTF_8)) }.getOrDefault(false)
+    }
+
+    /** Exports current Dream-RSI + SIM state as JSON for atomic disk persistence. */
+    fun rsiSaveStateJson(): String? {
+        if (!loaded) return null
+        return runCatching { nativeRsiSaveState()?.toString(Charsets.UTF_8) }.getOrNull()
+    }
+
+    /** Records a real executed episode trace into the Dream-RSI archive. */
+    fun rsiRecordEpisodeJson(traceJson: String): Boolean {
+        if (!loaded || traceJson.isBlank()) return false
+        return runCatching { nativeRsiRecordEpisode(traceJson.toByteArray(Charsets.UTF_8)) }.getOrDefault(false)
+    }
+
+    /** Runs offline Dream-RSI strategy evolution against real traces; returns SIM entry JSON on Pareto gain. */
+    fun rsiDreamEvolveJson(
+        appKey: String,
+        appVersion: String,
+        modelFamily: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String? {
+        if (!loaded || appKey.isBlank()) return null
+        return runCatching {
+            nativeRsiDreamEvolve(
+                appKey.toByteArray(Charsets.UTF_8),
+                appVersion.toByteArray(Charsets.UTF_8),
+                modelFamily.toByteArray(Charsets.UTF_8),
+                nowMs,
+            )?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /** Queries SIM (arXiv:2611.18856) verified improvements for cross-model / app-update transfer. */
+    fun rsiQuerySimJson(appKey: String, failureCluster: String = "none"): String? {
+        if (!loaded) return null
+        return runCatching {
+            nativeRsiQuerySim(
+                appKey.toByteArray(Charsets.UTF_8),
+                failureCluster.toByteArray(Charsets.UTF_8),
+            )?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /** Returns the active Dream-RSI `StrategyGenome` JSON for [appKey]. */
+    fun rsiGetAppStrategyJson(appKey: String): String? {
+        if (!loaded || appKey.isBlank()) return null
+        return runCatching {
+            nativeRsiGetAppStrategy(appKey.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /** Promotes a compiled skill through fail-closed `sol-safety` verification. */
+    fun rsiPromoteSkillJson(skillJson: String, screenHint: String = ""): String? {
+        if (!loaded || skillJson.isBlank()) return null
+        return runCatching {
+            nativeRsiPromoteSkill(
+                skillJson.toByteArray(Charsets.UTF_8),
+                screenHint.toByteArray(Charsets.UTF_8),
+            )?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /** Records a live skill outcome; returns `true` if auto-rolled back after 2 consecutive failures. */
+    fun rsiRecordSkillOutcome(
+        skillId: String,
+        succeeded: Boolean,
+        modelFamily: String,
+        appVersion: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!loaded || skillId.isBlank()) return false
+        return runCatching {
+            nativeRsiRecordSkillOutcome(
+                skillId.toByteArray(Charsets.UTF_8),
+                succeeded,
+                modelFamily.toByteArray(Charsets.UTF_8),
+                appVersion.toByteArray(Charsets.UTF_8),
+                nowMs,
+            )
+        }.getOrDefault(false)
+    }
+
     /** Exact pure-Kotlin JVM fallback mirroring Rust `sensevoice_frontend` 80-bin Log-Mel + LFR(7,6) + CMVN. */
     private object JvmSenseVoiceFrontend {
         private const val FFT_SIZE = 512

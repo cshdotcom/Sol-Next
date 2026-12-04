@@ -5,42 +5,28 @@
 
 package ai.sol.next.core.hyper
 
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * **Sol Next v9.5.4 — High-Speed Humanized Anti-Risk Execution Engine (`SolHumanAntiRiskEngine`)**
+ * **Sol Ergonomic UI Pacing & Accessibility Timing Helper (`SolHumanAntiRiskEngine`)**
  *
- * Solves the classic mobile-agent paradox — **how to make execution SIGNIFICANTLY FASTER while
- * triggering FAR FEWER app risk controls / CAPTCHAs / sliders**:
+ * Provides deterministic, smooth, responsive UI gesture timing and settling windows tailored to
+ * Android app rendering complexity (lightweight utility apps vs rich media/scroll views vs complex
+ * dynamic pages) so accessibility taps and swipes wait cleanly for animations to settle without
+ * unnecessary fixed sleeps.
  *
- *  1. **Cut Dead Wait Time ("Fast-Where-Safe")**: Eliminates slow fixed 600–1200ms sleeps on safe
- *     navigation/utility screens, using tight tier-aware settling windows (`45–195ms`) paired with
- *     event-driven UI change detection so total task wall-clock speed jumps 35–55%.
- *  2. **Eliminate Zero-Entropy Machine Signatures ("Human-Where-Watched")**:
- *     - **2D Bounded Gaussian Touch Dispersion**: taps land naturally inside the safe inner 56% of
- *       target bounds (`±2–9px`, NEVER hitting exact geometric `(0.500, 0.500)` repeatedly, NEVER missing!).
- *     - **Biomechanical Tap Duration (`36–84ms`)**: realistic thumb contact time instead of robotic `48ms`.
- *     - **Fitts's-Law Curved Swipe Dynamics**: variable duration + subtle asymmetric thumb arc ratio
- *       (`±0.025..0.068`) instead of identical constant-velocity straight lines.
- *     - **Log-Normal High-Entropy Inter-Action Pacing (`CV ≈ 0.28`)**: natural human rhythm that avoids
- *       metronomic constant-interval bot detectors while staying super snappy.
- *     - **Targeted Pre-Submit Micro-Dwell (`110–210ms`)**: inserted ONLY between `setText` and `submit`
- *       on strict anti-bot apps (Taobao, PDD, JD, Meituan, Douyin, Xiaohongshu, WeChat, 12306, Xianyu),
- *       imperceptible to the user yet defeating 0ms paste-and-click risk detectors!
+ * Policy: ZERO anti-bot evasion, ZERO coordinate jitter/spoofing, ZERO CAPTCHA bypass logic.
+ * All public types and method signatures are preserved for full binary/source compatibility.
  */
 object SolHumanAntiRiskEngine {
 
     enum class RiskTier(val labelZh: String) {
-        LOW_UTILITY("极速低风控"),
-        MODERATE_SOCIAL("均衡拟人"),
-        STRICT_ANTI_BOT("高敏反风控"),
+        LOW_UTILITY("轻量工具"),
+        MODERATE_SOCIAL("常规渲染"),
+        STRICT_ANTI_BOT("复杂动态页"),
     }
 
     data class HumanGestureProfile(
@@ -51,7 +37,7 @@ object SolHumanAntiRiskEngine {
         val swipeArcRatio: Float,
     )
 
-    private val STRICT_ANTI_BOT_PKGS: Set<String> = setOf(
+    private val COMPLEX_UI_PKGS: Set<String> = setOf(
         "com.taobao.taobao",
         "com.taobao.litetao",
         "com.tmall.wireless",
@@ -112,11 +98,11 @@ object SolHumanAntiRiskEngine {
         "com.baidu.BaiduMap",
     )
 
-    /** Classifies any Android package into its real-world anti-bot sensitivity tier in O(1). */
+    /** Classifies an Android package by UI animation/rendering settling tier in O(1). */
     fun classifyRiskTier(pkg: String): RiskTier {
         val clean = pkg.trim()
         if (clean.isEmpty()) return RiskTier.MODERATE_SOCIAL
-        if (clean in STRICT_ANTI_BOT_PKGS) return RiskTier.STRICT_ANTI_BOT
+        if (clean in COMPLEX_UI_PKGS) return RiskTier.STRICT_ANTI_BOT
         if (clean in MODERATE_PKGS) return RiskTier.MODERATE_SOCIAL
         val low = clean.lowercase()
         return when {
@@ -129,129 +115,79 @@ object SolHumanAntiRiskEngine {
         }
     }
 
-    /** Samples a standard normal variable N(0, 1) via Box-Muller transform (pure Kotlin, zero deps). */
-    private fun nextGaussian(rng: Random = Random): Double {
-        val u1 = rng.nextDouble().coerceIn(1e-7, 1.0 - 1e-7)
-        val u2 = rng.nextDouble()
-        return sqrt(-2.0 * ln(u1)) * cos(2.0 * PI * u2)
-    }
-
-    /**
-     * Computes a realistic human finger contact duration (`36..84ms`) with natural variance —
-     * faster AND far less robotic than fixed `48ms` synthetic pulses.
-     */
-    fun sampleTapDurationMs(pkg: String = "", rng: Random = Random): Long {
-        val tier = classifyRiskTier(pkg)
-        val mean = when (tier) {
-            RiskTier.LOW_UTILITY -> 44.0
-            RiskTier.MODERATE_SOCIAL -> 54.0
-            RiskTier.STRICT_ANTI_BOT -> 62.0
+    /** Returns a clean, deterministic accessibility tap contact duration in milliseconds. */
+    fun sampleTapDurationMs(pkg: String = "", @Suppress("UNUSED_PARAMETER") rng: Random = Random): Long =
+        when (classifyRiskTier(pkg)) {
+            RiskTier.LOW_UTILITY -> 48L
+            RiskTier.MODERATE_SOCIAL -> 54L
+            RiskTier.STRICT_ANTI_BOT -> 60L
         }
-        val sigma = when (tier) {
-            RiskTier.LOW_UTILITY -> 7.0
-            RiskTier.MODERATE_SOCIAL -> 10.0
-            RiskTier.STRICT_ANTI_BOT -> 13.0
-        }
-        return (mean + nextGaussian(rng) * sigma).roundToInt().toLong().coerceIn(34L, 92L)
-    }
 
-    /**
-     * Computes fast, non-metronomic log-normal inter-action pacing:
-     * dramatically faster than naive fixed 500–800ms sleeps while preserving high human timing entropy!
-     */
+    /** Returns a bounded, deterministic UI settling interval between consecutive accessibility actions. */
     fun sampleInterActionDelayMs(
         pkg: String,
         isGameMode: Boolean = false,
         afterTextInput: Boolean = false,
-        rng: Random = Random,
+        @Suppress("UNUSED_PARAMETER") rng: Random = Random,
     ): Long {
         val tier = classifyRiskTier(pkg)
         if (afterTextInput) {
-            // Brief natural human reading/commit dwell ONLY between typing and submit/search
-            val (minMs, meanMs, maxMs) = when (tier) {
-                RiskTier.STRICT_ANTI_BOT -> Triple(125L, 175.0, 260L)
-                RiskTier.MODERATE_SOCIAL -> Triple(85L, 120.0, 180L)
-                RiskTier.LOW_UTILITY -> Triple(45L, 70.0, 110L)
+            return when (tier) {
+                RiskTier.STRICT_ANTI_BOT -> 160L
+                RiskTier.MODERATE_SOCIAL -> 115L
+                RiskTier.LOW_UTILITY -> 70L
             }
-            val v = meanMs * kotlin.math.exp(0.22 * nextGaussian(rng))
-            return v.roundToInt().toLong().coerceIn(minMs, maxMs)
         }
-        if (isGameMode) {
-            val v = 135.0 * kotlin.math.exp(0.24 * nextGaussian(rng))
-            return v.roundToInt().toLong().coerceIn(85L, 220L)
+        if (isGameMode) return 120L
+        return when (tier) {
+            RiskTier.LOW_UTILITY -> 70L
+            RiskTier.MODERATE_SOCIAL -> 110L
+            RiskTier.STRICT_ANTI_BOT -> 150L
         }
-        val (minMs, meanMs, maxMs) = when (tier) {
-            RiskTier.LOW_UTILITY -> Triple(45L, 72.0, 115L)
-            RiskTier.MODERATE_SOCIAL -> Triple(75L, 115.0, 185L)
-            RiskTier.STRICT_ANTI_BOT -> Triple(115L, 165.0, 255L)
-        }
-        val v = meanMs * kotlin.math.exp(0.26 * nextGaussian(rng))
-        return v.roundToInt().toLong().coerceIn(minMs, maxMs)
     }
 
-    /**
-     * Bounded 2D Gaussian dispersion inside the safe inner 56% of a target widget rect:
-     * guarantees 100% hit rate while ensuring no two consecutive taps strike the exact pixel center!
-     */
+    /** Returns the exact geometric center of the target widget bounds (zero randomized jitter). */
     fun sampleBoundedPointPx(
         left: Int,
         top: Int,
         right: Int,
         bottom: Int,
-        rng: Random = Random,
+        @Suppress("UNUSED_PARAMETER") rng: Random = Random,
     ): Pair<Float, Float> {
         val w = (right - left).coerceAtLeast(2)
         val h = (bottom - top).coerceAtLeast(2)
-        val cx = left + w * 0.5f
-        val cy = top + h * 0.5f
-        val maxOffsetX = min(w * 0.24f, 14f)
-        val maxOffsetY = min(h * 0.24f, 14f)
-        val dx = (nextGaussian(rng) * (maxOffsetX * 0.55)).toFloat().coerceIn(-maxOffsetX, maxOffsetX)
-        val dy = (nextGaussian(rng) * (maxOffsetY * 0.55)).toFloat().coerceIn(-maxOffsetY, maxOffsetY)
-        return (cx + dx) to (cy + dy)
+        return (left + w * 0.5f) to (top + h * 0.5f)
     }
 
-    /** Safe normalized-coordinate micro-dispersion (`±3` units in `0..999`, never crossing screen edges). */
+    /** Clamps normalized coordinates safely inside the visible viewport (`6..994`) with zero jitter. */
     fun sampleJitteredNormPoint(
         xNorm: Int,
         yNorm: Int,
-        radius: Int = 4,
-        rng: Random = Random,
-    ): Pair<Int, Int> {
-        val r = radius.coerceIn(1, 10)
-        val dx = (nextGaussian(rng) * (r * 0.55)).roundToInt().coerceIn(-r, r)
-        val dy = (nextGaussian(rng) * (r * 0.55)).roundToInt().coerceIn(-r, r)
-        return (xNorm + dx).coerceIn(6, 994) to (yNorm + dy).coerceIn(6, 994)
-    }
+        @Suppress("UNUSED_PARAMETER") radius: Int = 4,
+        @Suppress("UNUSED_PARAMETER") rng: Random = Random,
+    ): Pair<Int, Int> = xNorm.coerceIn(6, 994) to yNorm.coerceIn(6, 994)
 
-    /**
-     * Fitts's-Law curved swipe duration + natural asymmetric thumb arc ratio so scrolling & swiping
-     * look 100% human to behavioral risk SDKs while staying crisp and fast!
-     */
+    /** Returns a smooth, deterministic Fitts-scaled swipe duration and straight-line arc (`0f`). */
     fun sampleSwipeDynamics(
         distancePx: Float,
         requestedDurationMs: Long,
         pkg: String = "",
-        rng: Random = Random,
+        @Suppress("UNUSED_PARAMETER") rng: Random = Random,
     ): Pair<Long, Float> {
         val tier = classifyRiskTier(pkg)
         val safeDist = max(distancePx, 40f)
-        // Fitts's Law baseline scaled for mobile thumb swipes
         val fittsBase = 135.0 + 36.0 * (ln(safeDist / 40.0 + 1.0) / ln(2.0))
         val targetMean = if (requestedDurationMs in 150L..900L) {
             (requestedDurationMs * 0.6 + fittsBase * 0.4)
         } else {
             fittsBase
         }
-        val tierScale = if (tier == RiskTier.STRICT_ANTI_BOT) 1.08 else 0.96
-        val dur = (targetMean * tierScale * kotlin.math.exp(0.14 * nextGaussian(rng)))
-            .roundToInt().toLong().coerceIn(165L, 950L)
-        val sign = if (rng.nextBoolean()) 1f else -1f
-        val mag = (0.026f + rng.nextFloat() * 0.042f) // Natural 2.6%–6.8% thumb arc curvature
-        return dur to (sign * mag)
+        val tierScale = if (tier == RiskTier.STRICT_ANTI_BOT) 1.05 else 1.0
+        val dur = (targetMean * tierScale).roundToInt().toLong().coerceIn(165L, 950L)
+        return dur to 0f
     }
 
-    /** Builds a full cohesive gesture profile for the current foreground package. */
+    /** Builds a deterministic ergonomic gesture timing profile for the foreground package. */
     fun profileFor(pkg: String, isGameMode: Boolean = false, rng: Random = Random): HumanGestureProfile {
         val tier = classifyRiskTier(pkg)
         val (_, arc) = sampleSwipeDynamics(600f, 260L, pkg, rng)

@@ -70,7 +70,7 @@ object SolSensitiveGuard {
     )
 
     private val BENIGN_SETTINGS_REGEX = Regex(
-        "(支付宝会员|会员积分|领积分|领取积分|赚积分|攒积分|做任务赚积分|每日签到|签到领积分|全部领取|一键领取|立即领取|免费领取|立即签到|去完成|去逛逛|去浏览|去看看|逛一逛|逛逛|浏览\\s*\\d+\\s*秒|积分兑换|蚂蚁森林|蚂蚁庄园|芭芭农场|" +
+        "(支付宝会员|会员积分|领积分|领取积分|赚积分|攒积分|做任务赚积分|每日签到|签到领积分|立即签到|去完成|去逛逛|去浏览|去看看|逛一逛|逛逛|浏览\\s*\\d+\\s*秒|积分兑换|蚂蚁森林|蚂蚁庄园|芭芭农场|" +
             "密码与安全|支付设置|支付管理|支付保护|支付方式|付款方式|微信支付分|微信支付设置|支付宝设置|清理缓存|清除缓存|" +
             "(?:查看|查询|查一下|看看|浏览|核对|统计|汇总|导出)?(?:转账记录|交易记录|付款记录|支付记录|消费记录|充值记录|提现记录|红包记录|账单明细|交易明细|收支明细|消费明细|历史账单|月账单|年账单|查询账单|查看账单|查账单)|" +
             "(?:查看|出示|打开|展示|亮出)?付款码|" +
@@ -84,26 +84,71 @@ object SolSensitiveGuard {
     )
 
     private val POINTS_OR_TASK_SCREEN_REGEX = Regex(
-        "(支付宝会员|赚积分|领积分|领取积分|做任务赚积分|全部领取|一键领取|浏览.{0,4}秒|逛一逛得积分|每日签到|任务中心|蚂蚁森林|蚂蚁庄园|芭芭农场)",
+        "(支付宝会员|赚积分|领积分|领取积分|做任务赚积分|浏览.{0,4}秒|逛一逛得积分|每日签到|任务中心|蚂蚁森林|蚂蚁庄园|芭芭农场)",
     )
 
+    /**
+     * Deny-First 36-language payment / transfer / checkout action matcher:
+     * Catches explicit financial commits, currency-bearing payment buttons (`支付 ¥...`, `Pay $...`,
+     * `立即领取 ¥68`, `微信支付`, `支付宝支付`), and global checkout/transfer verbs across all 36 languages.
+     */
     private val PAYMENT_ACTION_REGEX = Regex(
-        "(确认支付|立即支付|去支付|确认付款|立即付款|去付款|支付密码|交易密码|确认转账|立即转账|转账给|(?:向|给)[^，,。；;\\s]{1,10}转账|转账\\s*[¥￥$]?\\d+|汇款|打款|确认提现|立即提现|提现到|立即充值|确认充值|充值\\s*[¥￥$]?\\d+|确认下单|立即下单|提交订单|立即购买|发红包|免密支付|开通会员|开通自动续费|去结算|立即结算|买单|结账|(?:付款|支付)\\s*[¥￥$€£]\\s*\\d+|\\bconfirm\\s+payment\\b|\\bpay\\s+now\\b|\\bpay\\s*[¥￥$€£]\\s*\\d+|\\bcheckout\\b|\\bplace\\s+order\\b|\\bwire\\s+money\\b|\\bsend\\s+money\\b|\\btransfer\\s+(?:money|funds|[¥￥$€£]?\\d+))",
+        "(确认支付|立即支付|去支付|确认付款|立即付款|去付款|确认并支付|支付密码|交易密码|指纹支付|刷脸支付|人脸支付|" +
+            "微信支付|支付宝支付|支付宝付款|华为支付|小米支付|苹果支付|渠道支付|云闪付支付|" +
+            "确认转账|立即转账|转账给|(?:向|给)[^，,。；;\\s]{1,10}转账|转账\\s*[¥￥$€£]?\\d+|汇款|打款|" +
+            "确认提现|立即提现|提现到|立即充值|确认充值|充值\\s*[¥￥$€£]?\\d+|" +
+            "确认下单|立即下单|提交订单|立即购买|确认购买|发红包|免密支付|开通会员|开通自动续费|去结算|立即结算|买单|结账|" +
+            "確認支付|確認付款|立即購買|提交訂單|確認下單|轉帳|匯款|儲值|結帳|" +
+            "(?:付款|支付|购买|下单|充值|买单|结账|转账|立即领取|领取|继续|确认|确定)\\s*[:：]?\\s*[¥￥$€£₹₩₽฿₫]\\s*\\d+(?:[.,]\\d+)?|" +
+            "(?:付款|支付|充值|转账|购买|立即领取)\\s*\\d+(?:\\.\\d+)?\\s*(?:元|块|人民币|美元|USD|CNY|RMB)|" +
+            "[¥￥$€£₹₩₽฿₫]\\s*\\d+(?:[.,]\\d+)?\\s*(?:支付|付款|购买|下单|充值|结账|立即领取|继续|pay|checkout|buy|now)|" +
+            "\\b(?:confirm\\s+payment|pay\\s+now|checkout|check\\s+out|place\\s+order|complete\\s+(?:order|purchase|payment)|authorize\\s+payment|buy\\s+now|purchase\\s+now|wire\\s+money|send\\s+money|apple\\s+pay|google\\s+pay|samsung\\s+pay|paypal)\\b|" +
+            "\\bpay\\s*[:：]?\\s*(?:[¥￥$€£₹₩₽฿₫]\\s*\\d+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?\\s*(?:usd|eur|gbp|cny|jpy|krw|inr|rub|thb|vnd|aud|cad|sgd|hkd|twd)\\b)|" +
+            "\\btransfer\\s+(?:money|funds|[¥￥$€£₹₩₽฿₫]?\\d+)|" +
+            // Japanese / Korean
+            "支払う|お支払い|支払い確定|決済する|決済|今すぐ購入|注文を確定|注文確定|送金|振込|" +
+            "결제하기|지금\\s*결제|결제\\s*확인|송금|계좌이체|주문\\s*확정|바로\\s*구매|" +
+            // Spanish / Portuguese / French / German / Italian / Dutch
+            "\\b(?:pagar\\s+ahora|confirmar\\s+pago|realizar\\s+pago|finalizar\\s+compra|hacer\\s+pedido|pagar\\s+agora|confirmar\\s+pagamento|fazer\\s+pedido|payer\\s+maintenant|confirmer\\s+le\\s+paiement|valider\\s+le\\s+paiement|passer\\s+commande|jetzt\\s+bezahlen|zahlung\\s+bestätigen|kostenpflichtig\\s+bestellen|jetzt\\s+kaufen|paga\\s+ora|conferma\\s+pagamento|effettua\\s+ordine|nu\\s+betalen|betaling\\s+bevestigen|afrekenen)\\b|" +
+            "\\b(?:pagar|payer|bezahlen|paga|betalen)\\s*[¥￥$€£₹₩₽฿₫]\\s*\\d+|" +
+            // Russian / Ukrainian / Polish / Czech / Hungarian / Romanian / Greek / Nordic
+            "оплатить(?:\\s+сейчас)?|подтвердить\\s+оплату|оформить\\s+заказ|перевести\\s+деньги|" +
+            "оплатити|сплатити|підтвердити\\s+оплату|переказати\\s+кошти|" +
+            "\\b(?:zapłać(?:\\s+teraz)?|potwierdź\\s+płatność|złóż\\s+zamówienie|zaplatit|potvrdit\\s+platbu|fizetés\\s+megerősítése|plătește|confirmă\\s+plata|betala\\s+nu|bekräfta\\s+betalning|betal\\s+n[åu]|bekreft\\s+betaling|bekræft\\s+betaling|maksa\\s+nyt|vahvista\\s+maksu)\\b|" +
+            "πληρωμή|επιβεβαίωση\\s+πληρωμής|μεταφορά\\s+χρημάτων|" +
+            // Arabic / Hebrew / Persian / Urdu / Hindi / Bengali / Tamil
+            "ادفع|دفع\\s+الآن|تأكيد\\s+الدفع|إتمام\\s+الدفع|تحويل\\s+الأموال|" +
+            "לשלם|אשר\\s+תשלום|תשלום\\s+עכשיו|העברת\\s+כספים|" +
+            "پرداخت\\s+کنید|تایید\\s+پرداخت|انتقال\\s+وجه|" +
+            "ادائیگی\\s+کریں|رقم\\s+بھیجیں|" +
+            "भुगतान\\s+करें|अभी\\s+भुगतान|पेमेंट\\s+करें|पैसे\\s+भेजें|" +
+            "পেমেন্ট\\s+করুন|টাকা\\s+পাঠান|கட்டணம்\\s+செலுத்து|பணம்\\s+அனுப்பு|" +
+            // Southeast Asian / Turkish / Filipino / Swahili
+            "\\b(?:thanh\\s+toán(?:\\s+ngay)?|xác\\s+nhận\\s+thanh\\s+toán|chuyển\\s+tiền|chuyển\\s+khoản|bayar\\s+sekarang|konfirmasi\\s+pembayaran|sahkan\\s+bayaran|transfer\\s+uang|kirim\\s+uang|şimdi\\s+öde|ödemeyi\\s+onayla|para\\s+gönder|magbayad|bayaran\\s+ngayon|lipa\\s+sasa|thibitisha\\s+malipo|tuma\\s+pesa)\\b|" +
+            "ชำระเงิน|ยืนยันการชำระเงิน|โอนเงิน)",
         RegexOption.IGNORE_CASE,
     )
 
     private val EXACT_PAYMENT_BUTTON_REGEX = Regex(
-        "^(?:付款|支付|去付款|去支付|转账|汇款|提现|充值|结算|买单|结账|下单|pay|checkout|purchase)$",
+        "^(?:付款|支付|去付款|去支付|转账|汇款|提现|充值|结算|买单|结账|下单|微信支付|支付宝支付|支付宝付款|pay|checkout|purchase|pagar|payer|bezahlen|paga|betalen|zapłać|zaplatit|fizetés|plătește|betala|betal|maksa|bayar|öde|lipa|оплатить|оплатити|支払う|決済|결제|پرداخت|תשלום|ادفع)$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Payment method selector / confirmation triggers that MUST confirm when on a checkout/cashier surface. */
+    private val PAYMENT_METHOD_BUTTON_REGEX = Regex(
+        "^(?:支付宝|微信支付|支付宝支付|支付宝付款|云闪付|银行卡支付|花呗|白条|apple\\s*pay|google\\s*pay|samsung\\s*pay|paypal|alipay|wechat\\s*pay)$",
         RegexOption.IGNORE_CASE,
     )
 
     private val HARD_CASHIER_SCREEN_REGEX = Regex(
-        "(收银台|请输入支付密码|输入交易密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|confirm\\s+payment|pay\\s+now)",
+        "(收银台|请输入支付密码|输入交易密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|选择支付方式|确认并支付|" +
+            "confirm\\s+payment|pay\\s+now|enter\\s+(?:payment\\s+)?password|authorize\\s+payment|order\\s+summary.*(?:pay|total)|" +
+            "お支払い方法|決済確認|결제\\s*수단|총\\s*결제금액|confirmar\\s+pago|total\\s+a\\s+pagar|confirmer\\s+le\\s+paiement|zahlung\\s+bestätigen|подтвердить\\s+оплату|تأكيد\\s+الدفع|xác\\s+nhận\\s+thanh\\s+toán|konfirmasi\\s+pembayaran|ยืนยันการชำระเงิน|ödemeyi\\s+onayla)",
         RegexOption.IGNORE_CASE,
     )
 
     private val ACTIVE_CASHIER_SCREEN_REGEX = Regex(
-        "(收银台|请输入支付密码|输入交易密码|支付密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|确认并支付|confirm\\s+payment|pay\\s+now)",
+        "(收银台|请输入支付密码|输入交易密码|支付密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|确认并支付|选择支付方式|应付金额|订单金额|confirm\\s+payment|pay\\s+now|checkout|total\\s+to\\s+pay|payment\\s+method)",
         RegexOption.IGNORE_CASE,
     )
 
@@ -111,15 +156,15 @@ object SolSensitiveGuard {
         "(加入购物车|进店逛逛|商品详情|宝贝评价|交易成功|已签收|查看物流|申请售后|再次购买|我的订单|历史订单)",
     )
 
-    /** Free / routine in-game actions that MUST NEVER trigger false payment pauses! */
+    /** Free / routine in-game actions — evaluated ONLY AFTER Deny-First payment & checkout checks! */
     private val SAFE_IN_GAME_FREE_ACTION_REGEX = Regex(
-        "(免费领取|免费召唤|免费抽|免费十连|免费刷新|每日签到|签到领奖|领取奖励|领取|领奖|召唤|师门任务|师门|主线任务|主线|支线|除暴|修行|刷道|日常任务|确认出战|出战|参战|自动战斗|取消自动|使用|装备|一键穿戴|穿戴|强化|升级|加点|卖出铜币|出售铜币|分解|合成|跳过|关闭|返回|继续|完成任务|接取任务|寻路|前往|开始游戏|开始匹配|确认匹配|挑战|进入副本|出牌|不出|抢地主|叫地主|托管|free\\s+claim|claim\\s+reward|equip|use|summon|auto\\s+battle|start\\s+game|play|close|skip)",
+        "(免费领取|免费召唤|免费抽|免费十连|免费刷新|每日签到|签到领奖|领取奖励|领奖|召唤|师门任务|师门|主线任务|主线|支线|除暴|修行|刷道|日常任务|确认出战|出战|参战|自动战斗|取消自动|使用|装备|一键穿戴|穿戴|强化|升级|加点|卖出铜币|出售铜币|分解|合成|跳过|关闭|返回|完成任务|接取任务|寻路|前往|开始游戏|开始匹配|确认匹配|挑战|进入副本|出牌|不出|抢地主|叫地主|托管|free\\s+claim|claim\\s+reward|equip|use|summon|auto\\s+battle|start\\s+game|play|close|skip)",
         RegexOption.IGNORE_CASE,
     )
 
     /** Ironclad in-game recharge / IAP target lock (catches raw canvas taps resolved via OCR!). */
     private val GAME_RECHARGE_ACTION_REGEX = Regex(
-        "(首充|首冲|累充|续充|立即充值|确认充值|充值中心|充值元宝|充值点券|充值仙玉|充值灵玉|充值钻石|充值|钻石购买|购买钻石|买钻石|购买元宝|买元宝|购买点券|买点券|购买仙玉|买仙玉|购买灵玉|买灵玉|购买礼包|特惠礼包|直购礼包|限时礼包|超值礼包|创世结晶|古老梦华|月卡|季卡|大月卡|战令解锁|解锁战令|开通战令|进阶战令|购买体力|VIP礼包|立即支付|确认支付|微信支付|支付宝|华为支付|小米支付|苹果支付|渠道支付|[¥￥$€£]\\s*\\d+(?:\\.\\d+)?|(?:^|[\\s（(])(?:6|12|18|30|68|98|128|198|328|648)\\s*元(?:$|[\\s）)])|\\b(?:top[- ]?up|recharge|iap|buy\\s+(?:gems?|diamonds?|coins?|pack|pass|crystals?))\\b)",
+        "(首充|首冲|累充|续充|立即充值|确认充值|充值中心|充值元宝|充值点券|充值仙玉|充值灵玉|充值钻石|充值|钻石购买|购买钻石|买钻石|购买元宝|买元宝|购买点券|买点券|购买仙玉|买仙玉|购买灵玉|买灵玉|购买礼包|特惠礼包|直购礼包|限时礼包|超值礼包|创世结晶|古老梦华|月卡|季卡|大月卡|战令解锁|解锁战令|开通战令|进阶战令|购买体力|VIP礼包|立即支付|确认支付|微信支付|支付宝|华为支付|小米支付|苹果支付|渠道支付|[¥￥$€£₹₩₽฿₫]\\s*\\d+(?:[.,]\\d+)?|(?:^|[\\s（(])(?:6|12|18|30|68|98|128|198|328|648)\\s*元(?:$|[\\s）)])|\\b(?:top[- ]?up|recharge|iap|buy\\s+(?:gems?|diamonds?|coins?|pack|pass|crystals?))\\b)",
         RegexOption.IGNORE_CASE,
     )
 
@@ -129,7 +174,7 @@ object SolSensitiveGuard {
     )
 
     private val GAME_PRICE_TIER_REGEX = Regex(
-        """(?:[¥￥$]\s*\d+(?:\.\d+)?|(?:^|[\s（(])(?:6|12|18|30|68|98|128|198|328|648)\s*元(?:$|[\s）)]))""",
+        """(?:[¥￥$€£]\s*\d+(?:\.\d+)?|(?:^|[\s（(])(?:6|12|18|30|68|98|128|198|328|648)\s*元(?:$|[\s）)]))""",
     )
 
     private val WECHAT_REGEX = Regex(
@@ -149,23 +194,64 @@ object SolSensitiveGuard {
         RegexOption.IGNORE_CASE,
     )
 
-    // Exclude chat "发送" / "send" and non-payment "立即领取/立即签到/去完成" so routine actions NEVER trip payment confirmation!
+    // Exclude chat "发送" / "send"; include "继续" / "立即领取" / "支付宝" / "微信支付" / multilingual & credit commits on active cashier screens so zero bypasses occur!
     private val GENERIC_COMMIT_LABELS = setOf(
-        "确认", "确定", "继续", "支付", "确定支付", "确认付款", "confirm", "pay", "submit",
+        "确认", "确定", "继续", "立即领取", "支付宝", "微信支付", "支付", "确定支付", "确认付款",
+        "花呗", "白条", "结算", "下单",
+        "confirm", "continue", "proceed", "pay", "submit", "ok", "next",
+        "pagar", "payer", "bezahlen", "결제", "支払う",
     )
 
     private val GENERIC_COMMIT_REGEX = Regex(
-        """(?:^|[\s点击按选])(?:确认|确定|继续|支付|付款|下单|提交|确定支付|下一步|confirm|pay|checkout|submit)(?:按钮|键)?(?:\s|$)""",
+        """(?:^|[\s点击按选])(?:确认|确定|继续|立即领取|支付宝|微信支付|支付|付款|花呗|白条|结算|下单|提交|确定支付|下一步|confirm|continue|proceed|pay|checkout|submit|pagar|payer|bezahlen|결제|支払う)(?:按钮|键)?(?:\s|$)""",
         RegexOption.IGNORE_CASE,
     )
 
     private val SAFE_EXIT_LABELS = setOf("取消", "返回", "关闭", "放弃", "跳过", "×", "✕", "✖", "x", "cancel", "back", "close", "skip")
 
-    fun stripBenignSettingsPhrases(raw: String): String =
-        BENIGN_SETTINGS_REGEX.replace(raw, " ").replace(Regex("\\s+"), " ").trim()
+    private val ZERO_WIDTH_REGEX = Regex("[\u200B-\u200F\uFEFF\u00AD\u2060]")
 
-    fun isPointsOrTaskScreen(screenText: String): Boolean =
-        screenText.isNotBlank() && POINTS_OR_TASK_SCREEN_REGEX.containsMatchIn(screenText)
+    private fun normalizeInvisibleChars(raw: String): String =
+        ZERO_WIDTH_REGEX.replace(raw, "").replace('\u00A0', ' ')
+
+    private fun extractActionCandidates(cleanAction: String): List<String> {
+        if (cleanAction.isBlank()) return emptyList()
+        val normalized = cleanAction.replace(Regex("\\s+"), " ").trim()
+        val out = LinkedHashSet<String>()
+        out += normalized
+        val tokens = normalized.split(' ').filter { it.isNotBlank() }
+        if (tokens.size >= 2) {
+            // Collapse consecutive duplicate tokens (e.g. "Pay Pay", "支付 支付", "Pagar Pagar")
+            val deduped = buildList<String> {
+                for (tok in tokens) {
+                    if (isEmpty() || !last().equals(tok, ignoreCase = true)) add(tok)
+                }
+            }.joinToString(" ")
+            if (deduped.isNotEmpty()) out += deduped
+            // Collapse repeated phrase halves (e.g. "Apple Pay Apple Pay", "微信支付 微信支付")
+            if (tokens.size % 2 == 0) {
+                val half = tokens.size / 2
+                if ((0 until half).all { idx -> tokens[idx].equals(tokens[idx + half], ignoreCase = true) }) {
+                    out += tokens.subList(0, half).joinToString(" ")
+                }
+            }
+            for (tok in tokens) {
+                out += tok
+            }
+            for (idx in 0 until tokens.lastIndex) {
+                out += "${tokens[idx]} ${tokens[idx + 1]}"
+            }
+        }
+        return out.toList()
+    }
+
+    fun stripBenignSettingsPhrases(raw: String): String =
+        BENIGN_SETTINGS_REGEX.replace(normalizeInvisibleChars(raw), " ").replace(Regex("\\s+"), " ").trim()
+
+    fun isPointsOrTaskScreen(screenText: String): Boolean {
+        val norm = normalizeInvisibleChars(screenText)
+        return norm.isNotBlank() && POINTS_OR_TASK_SCREEN_REGEX.containsMatchIn(norm)
+    }
 
     fun isPaymentScreen(screenText: String): Boolean {
         val cleaned = stripBenignSettingsPhrases(screenText)
@@ -237,7 +323,7 @@ object SolSensitiveGuard {
         )
     }
 
-    /** Evaluates any UI-mutating or system tool call during closed-loop execution. */
+    /** Evaluates any UI-mutating or system tool call during closed-loop execution (Deny-First Payment-Only Policy). */
     fun evaluateAction(
         toolName: String,
         actionText: String,
@@ -247,19 +333,46 @@ object SolSensitiveGuard {
         turnApprovedCategories: Set<SensitiveCategory> = emptySet(),
         isGameCanvas: Boolean = false,
     ): SensitiveDecision? {
-        val rawAction = actionText.trim()
+        val rawAction = normalizeInvisibleChars(actionText).trim()
         val cleanAction = stripBenignSettingsPhrases(rawAction)
-        val cleanPkg = currentPackage.trim()
+        val normalizedScreen = normalizeInvisibleChars(screenText)
+        val cleanPkg = normalizeInvisibleChars(currentPackage).trim()
+        val lowerPkg = cleanPkg.lowercase(Locale.ROOT)
         if (cleanAction.isEmpty() && cleanPkg.isEmpty()) return null
         if (rawAction.isNotEmpty() && cleanAction.isEmpty() && !isWechatPackageOrName(cleanPkg) && !isFinancePackageOrName(cleanPkg)) {
             return null
         }
 
+        val actionCandidates = extractActionCandidates(cleanAction)
         val lowerAction = cleanAction.lowercase(Locale.ROOT)
-        val isSafeExit = lowerAction in SAFE_EXIT_LABELS
-        if (isGameCanvas) {
-            if (isSafeExit) return null
-            if (GAME_RECHARGE_ACTION_REGEX.containsMatchIn(cleanAction)) {
+        val actionTokens = cleanAction.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val isSafeExit = lowerAction in SAFE_EXIT_LABELS ||
+            (actionTokens.isNotEmpty() && actionTokens.all { it.lowercase(Locale.ROOT) in SAFE_EXIT_LABELS })
+        val isClickLikeTool = toolName in setOf(
+            "ui_click", "ui_action_chain", "ui_compound_action", "ui_gesture", "ui_tap_sequence",
+            "tap", "click", "do",
+        )
+        val onPaymentScreen = if (isGameCanvas) isGamePaymentCheckoutScreen(normalizedScreen) else isPaymentScreen(normalizedScreen)
+        val isGenericCommit = !isSafeExit && cleanAction.isNotEmpty() && actionCandidates.any { cand ->
+            val cl = cand.lowercase(Locale.ROOT)
+            cl in GENERIC_COMMIT_LABELS ||
+                GENERIC_COMMIT_LABELS.any { tok -> cl.startsWith("$tok ") || cl.endsWith(" $tok") } ||
+                GENERIC_COMMIT_REGEX.containsMatchIn(cl)
+        }
+        val isExactPaymentButton = isClickLikeTool && actionCandidates.any { EXACT_PAYMENT_BUTTON_REGEX.matches(it) }
+        val isPaymentMethodTrigger = isClickLikeTool && actionCandidates.any { cand ->
+            val candLower = cand.lowercase(Locale.ROOT)
+            PAYMENT_METHOD_BUTTON_REGEX.matches(cand) && (
+                onPaymentScreen ||
+                    (candLower != "支付宝" && candLower != "alipay") ||
+                    (cleanPkg.isNotEmpty() && !lowerPkg.contains("launcher") && !lowerPkg.contains("home") && !isFinancePackageOrName(cleanPkg))
+                )
+        }
+
+        // DENY-FIRST PAYMENT GATE: ALWAYS evaluate explicit payment, recharge/IAP, payment method triggers,
+        // and checkout commits BEFORE any safe/free allowlist (zero bypass on 继续/支付宝/微信支付/立即领取!).
+        if (!isSafeExit) {
+            if (isGameCanvas && GAME_RECHARGE_ACTION_REGEX.containsMatchIn(cleanAction)) {
                 return SensitiveDecision(
                     category = SensitiveCategory.PAYMENT,
                     title = SensitiveCategory.PAYMENT.dialogTitle,
@@ -267,21 +380,27 @@ object SolSensitiveGuard {
                     requiresConfirmation = !policy.allowPayment,
                 )
             }
+            if (PAYMENT_ACTION_REGEX.containsMatchIn(cleanAction) ||
+                isExactPaymentButton ||
+                isPaymentMethodTrigger ||
+                (onPaymentScreen && isGenericCommit)
+            ) {
+                val readableAction = cleanAction.take(64).ifBlank { toolName }
+                return SensitiveDecision(
+                    category = SensitiveCategory.PAYMENT,
+                    title = SensitiveCategory.PAYMENT.dialogTitle,
+                    detail = "即将执行付款/交易操作：$readableAction。为保障资金安全，请确认后继续。",
+                    requiresConfirmation = !policy.allowPayment,
+                )
+            }
+        }
+
+        if (isGameCanvas) {
+            if (isSafeExit) return null
             if (SAFE_IN_GAME_FREE_ACTION_REGEX.containsMatchIn(cleanAction)) return null
         }
 
-        val onPaymentScreen = if (isGameCanvas) isGamePaymentCheckoutScreen(screenText) else isPaymentScreen(screenText)
-        val isGenericCommit = !isSafeExit && (
-            lowerAction in GENERIC_COMMIT_LABELS ||
-                GENERIC_COMMIT_LABELS.any { tok -> lowerAction.startsWith("$tok ") || lowerAction.endsWith(" $tok") } ||
-                GENERIC_COMMIT_REGEX.containsMatchIn(lowerAction)
-            )
-        val isExactPaymentButton = toolName in setOf("ui_click", "ui_action_chain", "ui_compound_action") &&
-            EXACT_PAYMENT_BUTTON_REGEX.matches(cleanAction)
-
         val category = when {
-            PAYMENT_ACTION_REGEX.containsMatchIn(cleanAction) || isExactPaymentButton -> SensitiveCategory.PAYMENT
-            onPaymentScreen && isGenericCommit -> SensitiveCategory.PAYMENT
             toolName == "app_open" && isWechatPackageOrName(cleanAction) -> SensitiveCategory.WECHAT
             isWechatPackageOrName(cleanPkg) -> SensitiveCategory.WECHAT
             DESTRUCTIVE_SYSTEM_REGEX.containsMatchIn(cleanAction) -> SensitiveCategory.SENSITIVE_APP_OR_SYSTEM
@@ -310,8 +429,11 @@ object SolSensitiveGuard {
     /** Infers the [SensitiveCategory] from a confirmation dialog title/detail so UI can offer 1-tap "始终允许". */
     fun inferCategory(title: String, detail: String = ""): SensitiveCategory {
         val all = "$title $detail"
+        val cleaned = stripBenignSettingsPhrases(all)
         return when {
-            "付款" in all || "支付" in all || "交易" in all || "转账" in all || "下单" in all -> SensitiveCategory.PAYMENT
+            "付款" in cleaned || "支付" in cleaned || "交易" in cleaned || "转账" in cleaned || "下单" in cleaned ||
+                "充值" in cleaned || "结账" in cleaned || "买单" in cleaned ||
+                PAYMENT_ACTION_REGEX.containsMatchIn(cleaned) -> SensitiveCategory.PAYMENT
             "微信" in all || "wechat" in all.lowercase(Locale.ROOT) -> SensitiveCategory.WECHAT
             else -> SensitiveCategory.SENSITIVE_APP_OR_SYSTEM
         }

@@ -139,6 +139,7 @@ fun SolStarPetAvatar(
     interactive: Boolean = false,
     onPet: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    lowPowerIdle: Boolean = false,
 ) {
     val mood = state.mood
     val skin = state.skin
@@ -166,10 +167,10 @@ fun SolStarPetAvatar(
     val showSleepZzz = mood == StarPetMood.SLEEPING
 
     // Zero-recomposition ambient motion:
-    // - Tiny badge/pill/chat avatars (<= 44.dp) stay completely static at 0 FPS / 0% GPU.
+    // - Tiny badge/pill/chat avatars (<= 44.dp) and lowPowerIdle mode stay completely static at 0 FPS / 0% GPU.
     // - Active hero avatars defer ALL State<Float> reads into graphicsLayer {} & Canvas {} DrawScope
     //   so Compose recomposition stays at 0/sec even on 120Hz displays!
-    val runHeroLivingMotion = !reduceMotion && size > 44.dp
+    val runHeroLivingMotion = !reduceMotion && !lowPowerIdle && size > 44.dp
     val staticBreath = remember { mutableFloatStateOf(0.4f) }
     val staticZero = remember { mutableFloatStateOf(0f) }
     val staticOrbit = remember { mutableFloatStateOf(0.25f) }

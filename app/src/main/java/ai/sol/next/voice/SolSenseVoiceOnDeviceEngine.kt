@@ -244,6 +244,7 @@ object SolSenseVoiceModelManager {
     /** Cancels any active download and deletes all installed model files and `.part` caches. */
     fun deleteModel(context: Context): Boolean {
         cancelDownload()
+        SolSenseVoiceOnDeviceEngine.releaseSharedSession()
         val dir = modelDir(context)
         var allDeleted = true
         val targets = listOf(
@@ -578,12 +579,12 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
         val negMean560: FloatArray?,
         val invStd560: FloatArray?,
         val intraOpThreads: Int,
+        val modelPath: String,
+        val modelLastModified: Long,
+        val tokensLastModified: Long,
     )
 
     private val appContext = context.applicationContext
-    private val sessionLock = Any()
-    private val inferLock = Any()
-    @Volatile private var loadedSession: LoadedSession? = null
 
     private val partialInFlight = AtomicBoolean(false)
     private val lastPartialAtMs = AtomicLong(0L)
@@ -594,54 +595,94 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
         get() = SolSenseVoiceModelManager.isReady(appContext)
 
     val isLoaded: Boolean
-        get() = loadedSession != null
+        get() = sharedLoadedSession != null
 
     /** Loads the ONNX Runtime session, CMVN metadata (`neg_mean`, `inv_stddev`), and `tokens.txt` on a background thread. */
     suspend fun warmUp(): Boolean = withContext(Dispatchers.Default) {
         ensureLoaded()
     }
 
-    /** Thread-safe lazy initialization of the multi-core ONNX Runtime session & token vocabulary. */
+    /** Thread-safe lazy initialization of the process-wide shared multi-core ONNX Runtime session & token vocabulary. */
     fun ensureLoaded(): Boolean {
-        if (loadedSession != null) return true
-        synchronized(sessionLock) {
-            if (loadedSession != null) return true
+        val modelFile = SolSenseVoiceModelManager.modelFile(appContext)
+        val tokensFile = SolSenseVoiceModelManager.tokensFile(appContext)
+        val existing = sharedLoadedSession
+        if (existing != null &&
+            existing.modelPath == modelFile.absolutePath &&
+            existing.modelLastModified == modelFile.lastModified() &&
+            existing.tokensLastModified == tokensFile.lastModified()
+        ) {
+            synchronized(sharedSessionLock) {
+                if (sharedLoadedSession === existing) {
+                    sharedSessionHolders.add(this)
+                    return true
+                }
+            }
+        }
+        synchronized(sharedSessionLock) {
             if (!SolSenseVoiceModelManager.isReady(appContext)) {
                 return false
             }
-            val modelFile = SolSenseVoiceModelManager.modelFile(appContext)
-            val tokensFile = SolSenseVoiceModelManager.tokensFile(appContext)
+            val modelPath = modelFile.absolutePath
+            val modelLastMod = modelFile.lastModified()
+            val tokensLastMod = tokensFile.lastModified()
+            val current = sharedLoadedSession
+            if (current != null) {
+                if (current.modelPath == modelPath &&
+                    current.modelLastModified == modelLastMod &&
+                    current.tokensLastModified == tokensLastMod
+                ) {
+                    sharedSessionHolders.add(this)
+                    return true
+                }
+                // Model or tokens changed on disk — retire stale shared session cleanly before reloading.
+                synchronized(sharedInferLock) {
+                    val stale = sharedLoadedSession
+                    sharedLoadedSession = null
+                    if (stale != null) {
+                        runCatching { stale.session.close() }
+                    }
+                }
+            }
             val t0 = System.nanoTime()
+            var createdSession: OrtSession? = null
             return try {
                 val env = OrtEnvironment.getEnvironment()
                 val intraThreads = ai.sol.next.os.SolSocProfileEngine.current.onnxIntraThreads
                 val opts = OrtSession.SessionOptions()
-                val session = try {
+                createdSession = try {
                     ai.sol.next.os.SolSocProfileEngine.configureOrtSessionOptions(opts)
-                    env.createSession(modelFile.absolutePath, opts)
+                    env.createSession(modelPath, opts)
                 } finally {
                     runCatching { opts.close() }
                 }
 
+                val session = createdSession
                 val customMeta = runCatching { session.metadata.customMetadata }.getOrDefault(emptyMap())
                 val negMean = parseCmvnVector(customMeta[META_NEG_MEAN], LFR_DIM)
                 val invStd = parseCmvnVector(customMeta[META_INV_STDDEV], LFR_DIM)
                 val vocab = parseTokensTable(tokensFile.readText(Charsets.UTF_8), VOCAB_SIZE)
 
-                loadedSession = LoadedSession(
+                sharedLoadedSession = LoadedSession(
                     session = session,
                     vocab = vocab,
                     negMean560 = negMean,
                     invStd560 = invStd,
                     intraOpThreads = intraThreads,
+                    modelPath = modelPath,
+                    modelLastModified = modelLastMod,
+                    tokensLastModified = tokensLastMod,
                 )
+                createdSession = null
+                sharedSessionHolders.add(this)
                 val loadMs = (System.nanoTime() - t0) / 1_000_000L
                 safeLogI(
-                    "SenseVoice-Small Pro ONNX loaded in ${loadMs}ms " +
+                    "SenseVoice-Small Pro ONNX shared session loaded in ${loadMs}ms " +
                         "(threads=$intraThreads, vocab=${vocab.size}, cmvn=${negMean != null && invStd != null})",
                 )
                 true
             } catch (t: Throwable) {
+                runCatching { createdSession?.close() }
                 safeLogW("Failed to initialize SenseVoice ONNX session: ${t.message}")
                 false
             }
@@ -678,8 +719,8 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
             emptyList()
         }
 
-        return synchronized(inferLock) {
-            val current = loadedSession ?: return@synchronized emptyResult(0L, audioDurationMs)
+        return synchronized(sharedInferLock) {
+            val current = sharedLoadedSession ?: return@synchronized emptyResult(0L, audioDurationMs)
             runInferenceLocked(
                 loaded = current,
                 pcmF32 = pcmF32,
@@ -811,14 +852,17 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
     fun shutdown() = close()
 
     override fun close() {
-        synchronized(sessionLock) {
-            synchronized(inferLock) {
-                val active = loadedSession
-                loadedSession = null
-                lastPartialResult = null
-                lastPartialAtMs.set(0L)
-                if (active != null) {
-                    runCatching { active.session.close() }
+        lastPartialResult = null
+        lastPartialAtMs.set(0L)
+        synchronized(sharedSessionLock) {
+            sharedSessionHolders.remove(this)
+            if (sharedSessionHolders.isEmpty()) {
+                synchronized(sharedInferLock) {
+                    val active = sharedLoadedSession
+                    sharedLoadedSession = null
+                    if (active != null) {
+                        runCatching { active.session.close() }
+                    }
                 }
             }
         }
@@ -1326,6 +1370,26 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
 
         private fun elapsedMs(startNano: Long): Long =
             ((System.nanoTime() - startNano) / 1_000_000L).coerceAtLeast(0L)
+
+        private val sharedSessionLock = Any()
+        private val sharedInferLock = Any()
+        @Volatile private var sharedLoadedSession: LoadedSession? = null
+        private val sharedSessionHolders: MutableSet<SolSenseVoiceOnDeviceEngine> =
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+        /** Releases the process-wide shared ONNX session immediately (e.g. before model deletion). */
+        fun releaseSharedSession() {
+            synchronized(sharedSessionLock) {
+                sharedSessionHolders.clear()
+                synchronized(sharedInferLock) {
+                    val active = sharedLoadedSession
+                    sharedLoadedSession = null
+                    if (active != null) {
+                        runCatching { active.session.close() }
+                    }
+                }
+            }
+        }
 
         private fun safeLogI(msg: String) {
             runCatching { Log.i(TAG, msg) }

@@ -117,6 +117,13 @@ class SolRoutineStore internal constructor(
     private val cipher = SolLocalCipher(cipherAlias)
     private val lock = Any()
 
+    @Volatile
+    var loadFailed: Boolean = false
+        private set
+
+    private val _keyStoreLocked = MutableStateFlow(false)
+    val keyStoreLocked: StateFlow<Boolean> = _keyStoreLocked.asStateFlow()
+
     private val _routines = MutableStateFlow<List<SolRoutine>>(loadOrSeedInternal())
     val routines: StateFlow<List<SolRoutine>> = _routines.asStateFlow()
 
@@ -150,6 +157,9 @@ class SolRoutineStore internal constructor(
         )
 
         val saved = synchronized(lock) {
+            if (loadFailed && !tryRecoverIfLoadFailedLocked()) {
+                return UpsertResult.Rejected("定时任务加密库暂时无法解锁，已阻止覆写以保护原有任务")
+            }
             val current = _routines.value
             val idx = current.indexOfFirst { it.id == normalized.id }
             val updated = if (idx >= 0) {
@@ -157,7 +167,9 @@ class SolRoutineStore internal constructor(
             } else {
                 (listOf(normalized) + current).take(MAX_ROUTINES)
             }
-            persistInternal(updated)
+            if (!persistInternal(updated)) {
+                return UpsertResult.Rejected("定时任务加密写入失败，已保留原有任务")
+            }
             _routines.value = updated
             normalized
         }
@@ -165,6 +177,7 @@ class SolRoutineStore internal constructor(
     }
 
     fun toggle(id: String, enabled: Boolean): SolRoutine? = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
         val current = _routines.value
         val idx = current.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null
@@ -174,16 +187,17 @@ class SolRoutineStore internal constructor(
         }
         val updatedItem = target.copy(enabled = enabled)
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
-        persistInternal(updated)
+        if (!persistInternal(updated)) return@synchronized null
         _routines.value = updated
         updatedItem
     }
 
     fun delete(id: String): Boolean = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized false
         val current = _routines.value
         val updated = current.filterNot { it.id == id }
         if (updated.size == current.size) return@synchronized false
-        persistInternal(updated)
+        if (!persistInternal(updated)) return@synchronized false
         _routines.value = updated
         true
     }
@@ -194,6 +208,7 @@ class SolRoutineStore internal constructor(
         ranAtMs: Long = System.currentTimeMillis(),
         disableIfOneShot: Boolean = false,
     ): SolRoutine? = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
         val current = _routines.value
         val idx = current.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null
@@ -226,13 +241,14 @@ class SolRoutineStore internal constructor(
             checkpointMemory = nextCheckpoint,
         )
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
-        persistInternal(updated)
+        if (!persistInternal(updated)) return@synchronized null
         _routines.value = updated
         updatedItem
     }
 
     /** Persists the exact scheduled AlarmManager trigger epoch so 6h watchdog preserves >=6h interval countdowns. */
     fun updateNextTriggerAt(id: String, triggerAtMs: Long): SolRoutine? = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
         val current = _routines.value
         val idx = current.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null
@@ -240,7 +256,7 @@ class SolRoutineStore internal constructor(
         if (target.nextTriggerAtMs == triggerAtMs) return@synchronized target
         val updatedItem = target.copy(nextTriggerAtMs = triggerAtMs.coerceAtLeast(0L))
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
-        persistInternal(updated)
+        if (!persistInternal(updated)) return@synchronized null
         _routines.value = updated
         updatedItem
     }
@@ -251,6 +267,7 @@ class SolRoutineStore internal constructor(
         reason: String,
         atMs: Long = System.currentTimeMillis(),
     ): SolRoutine? = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
         val current = _routines.value
         val idx = current.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null
@@ -262,21 +279,44 @@ class SolRoutineStore internal constructor(
             retryCount = (target.retryCount + 1).coerceAtMost(9),
         )
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
-        persistInternal(updated)
+        if (!persistInternal(updated)) return@synchronized null
         _routines.value = updated
         updatedItem
     }
 
+    private fun tryRecoverIfLoadFailedLocked(): Boolean {
+        val reloaded = loadOrSeedInternal()
+        if (loadFailed) return false
+        _routines.value = reloaded
+        return true
+    }
+
     private fun loadOrSeedInternal(): List<SolRoutine> = synchronized(lock) {
         if (!file.isFile) {
+            loadFailed = false
+            _keyStoreLocked.value = false
+            val templates = defaultStarterTemplates()
+            persistInternal(templates)
+            return@synchronized templates
+        }
+        val rawBytes = try {
+            file.readBytes()
+        } catch (_: Throwable) {
+            loadFailed = true
+            _keyStoreLocked.value = true
+            return@synchronized emptyList()
+        }
+        if (rawBytes.isEmpty()) {
+            loadFailed = false
+            _keyStoreLocked.value = false
             val templates = defaultStarterTemplates()
             persistInternal(templates)
             return@synchronized templates
         }
         runCatching {
-            val plain = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
+            val plain = cipher.decrypt(rawBytes).toString(Charsets.UTF_8)
             val arr: JsonArray = routineJson.parseToJsonElement(plain).jsonArray
-            buildList(arr.size) {
+            val parsed = buildList(arr.size) {
                 for (i in arr.indices) {
                     val obj: JsonObject = runCatching { arr[i].jsonObject }.getOrNull() ?: continue
                     val prompt = (obj["prompt"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
@@ -307,13 +347,20 @@ class SolRoutineStore internal constructor(
                     )
                 }
             }
+            loadFailed = false
+            _keyStoreLocked.value = false
+            parsed
         }.getOrElse {
-            defaultStarterTemplates()
+            // Existing non-empty encrypted routines file failed to decrypt/parse — fail CLOSED and block overwrites!
+            loadFailed = true
+            _keyStoreLocked.value = true
+            emptyList()
         }
     }
 
-    private fun persistInternal(items: List<SolRoutine>) {
-        runCatching {
+    private fun persistInternal(items: List<SolRoutine>): Boolean {
+        if (loadFailed) return false
+        return runCatching {
             val arr = buildJsonArray {
                 for (item in items) {
                     add(
@@ -344,7 +391,8 @@ class SolRoutineStore internal constructor(
             }
             val enc = cipher.encrypt(arr.toString().toByteArray(Charsets.UTF_8))
             SolLocalCipher.writeBytesAtomically(file, enc)
-        }
+            true
+        }.getOrDefault(false)
     }
 
     companion object {

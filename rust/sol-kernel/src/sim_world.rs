@@ -51,17 +51,19 @@ fn u(team: u8, row: i32, col: i32, hp: f32, ad: f32, ap: f32, as_rate: f32, res:
 }
 
 fn build_ally(carry_role: u32, formation: u32, item_flags: u32) -> [Unit; 5] {
-    let (t1, t2, s1, c1, b1) = match formation {
-        0 => ((4, 2), (4, 4), (5, 1), (7, 0), (7, 1)),
-        1 => ((4, 2), (4, 4), (5, 5), (7, 6), (7, 5)),
-        2 => ((6, 1), (6, 2), (6, 0), (7, 0), (7, 1)),
-        3 => ((4, 1), (4, 5), (5, 3), (7, 0), (7, 6)),
-        _ => ((4, 3), (5, 1), (5, 5), (7, 1), (7, 5)),
+    // Each tuple provides 5 distinct baseline hexes plus 2 distinct frontline carry hexes
+    // so carry_role 2 (tank carry) and 3 (bruiser carry) NEVER spawn on the same hex as ally[0]/ally[1].
+    let (t1, t2, s1, c1, b1, fc_tank, fc_bruiser) = match formation {
+        0 => ((4, 2), (4, 4), (5, 1), (7, 0), (7, 1), (4, 3), (5, 4)),
+        1 => ((4, 2), (4, 4), (5, 5), (7, 6), (7, 5), (4, 3), (5, 2)),
+        2 => ((6, 1), (6, 2), (6, 0), (7, 0), (7, 1), (5, 1), (5, 2)),
+        3 => ((4, 1), (4, 5), (5, 3), (7, 0), (7, 6), (4, 3), (4, 2)),
+        _ => ((4, 3), (5, 1), (5, 5), (7, 1), (7, 5), (4, 2), (4, 4)),
     };
     let mut carry = match carry_role {
         1 => u(0, c1.0, c1.1, 1380.0, 72.0, 215.0, 0.85, 35.0, 4, if (item_flags & 2) != 0 { 45.0 } else { 65.0 }, true, false, false),
-        2 => u(0, t1.0, t1.1, 2450.0, 125.0, 110.0, 0.90, 95.0, 1, 60.0, false, false, true),
-        3 => u(0, t2.0, t2.1, 2100.0, 155.0, 115.0, 1.02, 70.0, 1, 55.0, false, false, false),
+        2 => u(0, fc_tank.0, fc_tank.1, 2450.0, 125.0, 110.0, 0.90, 95.0, 1, 60.0, false, false, true),
+        3 => u(0, fc_bruiser.0, fc_bruiser.1, 2100.0, 155.0, 115.0, 1.02, 70.0, 1, 55.0, false, false, false),
         _ => u(0, c1.0, c1.1, 1420.0, 165.0, 100.0, 1.15, 35.0, 4, if (item_flags & 2) != 0 { 45.0 } else { 65.0 }, false, false, false),
     };
     if (item_flags & 1) != 0 { carry.crit = 0.65; }
@@ -209,7 +211,11 @@ pub fn simulate_hex_positioning(carry_role: u32, enemy_type: u32, item_flags: u3
     let mut step = 0u32;
     for f in 0..5usize {
         for _ in 0..3 {
-            let seed = 0x9E37_79B9u32 ^ (carry_role * 977) ^ (enemy_type * 313) ^ (step * 7919) ^ ((f as u32) * 17);
+            let seed = 0x9E37_79B9u32
+                ^ carry_role.wrapping_mul(977)
+                ^ enemy_type.wrapping_mul(313)
+                ^ step.wrapping_mul(7919)
+                ^ (f as u32).wrapping_mul(17);
             if battle(allies[f], enemy, seed) {
                 wins[f] += 1.0;
             }
@@ -232,7 +238,11 @@ pub fn simulate_hex_positioning(carry_role: u32, enemy_type: u32, item_flags: u3
                 selected = f;
             }
         }
-        let seed = 0x9E37_79B9u32 ^ (carry_role * 977) ^ (enemy_type * 313) ^ (step * 7919) ^ ((selected as u32) * 17);
+        let seed = 0x9E37_79B9u32
+            ^ carry_role.wrapping_mul(977)
+            ^ enemy_type.wrapping_mul(313)
+            ^ step.wrapping_mul(7919)
+            ^ (selected as u32).wrapping_mul(17);
         if battle(allies[selected], enemy, seed) {
             wins[selected] += 1.0;
         }
@@ -272,5 +282,25 @@ mod tests {
         for &r in &vs_assassin[2..7] {
             assert!((0.0..=1.0).contains(&r));
         }
+    }
+
+    #[test]
+    fn ally_units_spawn_on_distinct_hexes_and_extreme_u32_inputs_never_overflow() {
+        for role in 0..=4u32 {
+            for form in 0..=4u32 {
+                let team = build_ally(role, form, 0b1111);
+                let mut coords = std::collections::HashSet::new();
+                for unit in &team {
+                    assert!(
+                        coords.insert((unit.row, unit.col)),
+                        "duplicate hex ({}, {}) for role={role}, formation={form}",
+                        unit.row,
+                        unit.col
+                    );
+                }
+            }
+        }
+        let extreme = simulate_hex_positioning(u32::MAX, u32::MAX, u32::MAX, 12);
+        assert!(extreme.iter().all(|v| v.is_finite()));
     }
 }

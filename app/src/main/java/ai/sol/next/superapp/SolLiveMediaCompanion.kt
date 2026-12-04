@@ -96,7 +96,7 @@ class SolLiveMediaCompanion(private val app: SolNextApp) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val asr by lazy { SolLocalNeuralAsr(app) }
+    private val asr: SolLocalNeuralAsr get() = app.sharedLocalNeuralAsr
     private val http by lazy {
         SolSharedHttp.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)

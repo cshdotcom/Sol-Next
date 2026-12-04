@@ -20,8 +20,8 @@ android {
         applicationId = if (solPublicEdition) "ai.sol.next" else "ai.sol.next.dev"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1012
-        versionName = "0.3.1"
+        versionCode = 1013
+        versionName = "0.3.2"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -62,28 +62,52 @@ android {
         manifestPlaceholders["appName"] = "Sol Next"
     }
 
+    val solKeystorePassword: String = providers.gradleProperty("solKeystorePassword")
+        .orElse(providers.environmentVariable("SOL_KEYSTORE_PASSWORD"))
+        .orElse("").get().trim()
+    val solKeyAliasValue: String = providers.gradleProperty("solKeyAlias")
+        .orElse(providers.environmentVariable("SOL_KEY_ALIAS"))
+        .orElse("sol").get().trim()
+    val solKeyPasswordValue: String = providers.gradleProperty("solKeyPassword")
+        .orElse(providers.environmentVariable("SOL_KEY_PASSWORD"))
+        .orElse(solKeystorePassword).get().trim()
+
+    val isReleaseArtifactTask = gradle.startParameter.taskNames.any {
+        Regex("(?i)(assemble|bundle|package).*release").containsMatchIn(it)
+    }
+    if (solKeystorePath != null) {
+        val ksFile = file(solKeystorePath)
+        require(ksFile.isFile) {
+            "Signing guard: configured solKeystore does not exist: ${ksFile.absolutePath}"
+        }
+        require(solKeystorePassword.isNotEmpty()) {
+            "Signing guard: solKeystore is set but solKeystorePassword / SOL_KEYSTORE_PASSWORD is missing!"
+        }
+    }
+    require(!(solPublicEdition && solKeystorePath == null)) {
+        "Security guard: solPublicEdition=true MUST provide a release keystore (-PsolKeystore / SOL_KEYSTORE) and never fall back to debug signing!"
+    }
+    require(!(isReleaseArtifactTask && solKeystorePath == null)) {
+        "Signing guard: release packaging requires a release keystore (-PsolKeystore / SOL_KEYSTORE); refusing silent debug signing fallback!"
+    }
+
     signingConfigs {
         if (solKeystorePath != null) {
             create("solRelease") {
                 storeFile = file(solKeystorePath)
-                storePassword = providers.gradleProperty("solKeystorePassword")
-                    .orElse(providers.environmentVariable("SOL_KEYSTORE_PASSWORD"))
-                    .orElse("").get()
-                keyAlias = providers.gradleProperty("solKeyAlias")
-                    .orElse(providers.environmentVariable("SOL_KEY_ALIAS"))
-                    .orElse("sol").get()
-                keyPassword = providers.gradleProperty("solKeyPassword")
-                    .orElse(providers.environmentVariable("SOL_KEY_PASSWORD"))
-                    .orElse(storePassword ?: "").get()
+                storePassword = solKeystorePassword
+                keyAlias = solKeyAliasValue.ifEmpty { "sol" }
+                keyPassword = solKeyPasswordValue.ifEmpty { solKeystorePassword }
             }
         }
     }
 
-    val effectiveReleaseSigning = if (solKeystorePath != null) {
+    val releaseSigningConfig = if (solKeystorePath != null) {
         signingConfigs.getByName("solRelease")
     } else {
-        signingConfigs.getByName("debug")
+        null
     }
+    val devProfileSigningConfig = releaseSigningConfig ?: signingConfigs.getByName("debug")
 
     buildTypes {
         release {
@@ -93,17 +117,19 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = effectiveReleaseSigning
+            if (releaseSigningConfig != null) {
+                signingConfig = releaseSigningConfig
+            }
         }
         create("perf") {
             initWith(getByName("release"))
-            signingConfig = effectiveReleaseSigning
+            signingConfig = devProfileSigningConfig
             isProfileable = true
             matchingFallbacks += "release"
         }
         create("alpha") {
             initWith(getByName("release"))
-            signingConfig = effectiveReleaseSigning
+            signingConfig = devProfileSigningConfig
             isProfileable = true
             matchingFallbacks += "release"
         }
@@ -207,11 +233,18 @@ dependencies {
 val buildRustSolKernel by tasks.registering(Exec::class) {
     val crate = rootProject.file("rust/sol-kernel")
     val builderCrate = rootProject.file("rust/sol-builder")
+    val protoCrate = rootProject.file("rust/sol-proto")
+    val safetyCrate = rootProject.file("rust/sol-safety")
+    val groundingCrate = rootProject.file("rust/sol-grounding")
     val output = layout.buildDirectory.dir("generated/solKernelJni")
     val appId = android.defaultConfig.applicationId ?: "ai.sol.next"
     val editionTag = if (solPublicEdition) "public" else "private"
+    inputs.files(rootProject.file("rust/Cargo.toml"), rootProject.file("rust/Cargo.lock"))
     inputs.files(fileTree(crate) { include("src/**", "shaders/**", "build.rs", "Cargo.toml", "Cargo.lock") })
     inputs.files(fileTree(builderCrate) { include("src/**", "Cargo.toml", "Cargo.lock") })
+    inputs.files(fileTree(protoCrate) { include("src/**", "Cargo.toml") })
+    inputs.files(fileTree(safetyCrate) { include("src/**", "Cargo.toml") })
+    inputs.files(fileTree(groundingCrate) { include("src/**", "Cargo.toml") })
     inputs.property("editionTag", editionTag)
     inputs.property("appId", appId)
     inputs.property("certSha256", solCertSha256)

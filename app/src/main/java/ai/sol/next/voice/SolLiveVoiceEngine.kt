@@ -292,7 +292,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     }
     private val asrClient by lazy { SolCloudAsrClient() }
     private val cloudAsrEngine by lazy { SolCloudAsrEngine() }
-    private val localNeuralAsr by lazy { SolLocalNeuralAsr(app) }
+    private val localNeuralAsr: SolLocalNeuralAsr get() = app.sharedLocalNeuralAsr
     private val localNeuralTts by lazy { SolLocalNeuralTts(app) }
     private val localNeuralVad by lazy { SolLocalNeuralVad(app) }
     private val localNeuralDenoiser by lazy { SolLocalNeuralDenoiser(app) }
@@ -724,7 +724,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     fun shutdown() {
         stop()
         runCatching { tts.shutdown() }
-        runCatching { localNeuralAsr.shutdown() }
+        runCatching { localNeuralAsr.releaseIdleOnDeviceEngine() }
         runCatching { localNeuralTts.shutdown() }
         runCatching { localNeuralVad.shutdown() }
         runCatching { localNeuralDenoiser.shutdown() }
@@ -1126,10 +1126,11 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 val endpoint = target.endpoint.ifBlank {
                     if (protocol == CallVoiceProtocol.OPENAI_REALTIME) OpenAiCallProtocol.ENDPOINT else VolcRealtimeProtocol.ENDPOINT
                 }
+                val activeLang = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
                 session = VolcRealtimeClient(realtimeHttp, endpoint, connectTimeoutMs = 8_000L).connect(
                     credentials = target.creds,
                     config = VolcRealtimeConfig(
-                        systemPrompt = REALTIME_VOICE_SYSTEM_PROMPT,
+                        systemPrompt = "$REALTIME_VOICE_SYSTEM_PROMPT\n${ai.sol.next.i18n.SolI18n.llmLanguageDirective(activeLang)}",
                         speaker = target.speaker,
                         model = target.model,
                         enablePhoneDtmf = false,
@@ -1804,13 +1805,13 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                         continue
                     }
 
-                    val off = samplesRead * 2
                     shortsToLittleEndianBytes(frameShorts, samplesRead, frame)
                     val activeShorts = if (hwNsEnabled) frameShorts else acousticVad.denoisePcm16(frameShorts, samplesRead)
+                    val sampleCount = minOf(samplesRead, activeShorts.size)
                     if (activeShorts === frameShorts) {
-                        pcm.write(frame, 0, off)
+                        pcm.write(frame, 0, sampleCount * 2)
                     } else {
-                        for (i in 0 until activeShorts.size) {
+                        for (i in 0 until sampleCount) {
                             val v = activeShorts[i].toInt()
                             pcm.write(v and 0xFF)
                             pcm.write((v ushr 8) and 0xFF)
@@ -2459,6 +2460,8 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
         fun abortActiveStream() {
             streamGen.incrementAndGet()
+            ttsPulseJob?.cancel()
+            publishAiAmplitude(0f, force = true)
             val activeHandle = synchronized(clauseLock) { streamHandle.also { streamHandle = null } }
             if (activeHandle != null) {
                 activeHandle.finish()
@@ -2574,23 +2577,16 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         }
     }
 
-    private fun findStreamingClauseBoundary(buf: StringBuilder, isFirstClause: Boolean = false): Int {
-        val softMin = if (isFirstClause) 3 else 7
-        val maxLen = if (isFirstClause) 10 else 22
-        for (i in 0 until buf.length) {
-            val ch = buf[i]
-            val hard = ch == '。' || ch == '！' || ch == '？' || ch == '!' || ch == '?' || ch == '\n'
-            val soft = (ch == '，' || ch == ',' || ch == '；' || ch == ';' || ch == '：' || ch == ':') && i >= softMin
-            if (hard || soft || i >= maxLen) return i
-        }
-        return -1
-    }
+    private fun findStreamingClauseBoundary(buf: StringBuilder, isFirstClause: Boolean = false): Int =
+        Companion.findStreamingClauseBoundary(buf, isFirstClause)
 
     /** Fallback when the session hub can't start a chat turn: direct streamed mesh completion straight into TTS. */
     private fun answerViaMeshDirect(spoken: String, token: Int) {
         chatJob?.cancel()
         chatJob = scope.launch(Dispatchers.IO) {
             val history = synchronized(chatHistory) { chatHistory.toList().takeLast(4) }
+            val activeLang = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value)
+            val systemPrompt = buildVoiceChatSystemPrompt(activeLang)
             val streamed = StringBuilder()
             val clauseLock = Any()
             val clauseBuf = StringBuilder()
@@ -2601,6 +2597,8 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
             fun abortDirectStream() {
                 streamGen.incrementAndGet()
+                ttsPulseJob?.cancel()
+                publishAiAmplitude(0f, force = true)
                 val activeHandle = synchronized(clauseLock) { streamHandle.also { streamHandle = null } }
                 if (activeHandle != null) {
                     activeHandle.finish()
@@ -2618,10 +2616,22 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                         micAmplitude = 0f,
                     )
                 }
+                ttsPulseJob?.cancel()
+                ttsPulseJob = scope.launch {
+                    var t = 0f
+                    while (isActive && token == runToken.get() && _state.value.phase == VoicePhase.SPEAKING) {
+                        t += 0.35f
+                        val amp = 0.35f + 0.3f * ((sin(t) + 1f) * 0.5f) + 0.15f * ((sin(t * 2.3f) + 1f) * 0.5f)
+                        publishAiAmplitude(amp)
+                        delay(33L)
+                    }
+                    if (token == runToken.get()) publishAiAmplitude(0f, force = true)
+                }
                 val myStreamGen = streamGen.incrementAndGet()
                 streamHandle = tts.startStreamingSession {
                     if (streamGen.get() != myStreamGen) return@startStreamingSession
                     lastTtsEndedAtMs = SystemClock.elapsedRealtime()
+                    ttsPulseJob?.cancel()
                     publishAiAmplitude(0f, force = true)
                     if (token == runToken.get()) afterTurnFinished(token, postTts = true)
                 }
@@ -2630,7 +2640,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             val reply = runCatching {
                 withTimeoutOrNull(CHAT_TIMEOUT_MS) {
                     app.mesh.quickChat(
-                        systemPrompt = VOICE_CHAT_SYSTEM_PROMPT,
+                        systemPrompt = systemPrompt,
                         userText = spoken,
                         history = history,
                         onToken = { tok ->
@@ -2658,6 +2668,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             }.getOrNull()?.trim().orEmpty().ifEmpty { streamed.toString().trim() }
             if (token != runToken.get()) {
                 streamGen.incrementAndGet()
+                ttsPulseJob?.cancel()
                 synchronized(clauseLock) { streamHandle }?.finish()
                 return@launch
             }
@@ -3341,9 +3352,98 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 "只有纯闲聊或知识问答时，才用 1~2 句简洁自然地回答。"
 
         internal const val VOICE_CHAT_SYSTEM_PROMPT =
-            "你是 Sol Next，用户的语音 AI 伙伴，你的回答会被直接朗读出来。用自然口语化的简体中文回答，" +
+            "你是 Sol Next，用户的语音 AI 伙伴，你的回答会被直接朗读出来。用自然口语化的语言回答，" +
                 "简洁有温度（通常 1~2 句，不超过 60 字），不要使用 Markdown、列表、表情符号、代码或链接。" +
                 "如果用户的问题需要操作手机，就简短告诉他你可以帮他去做。"
+
+        internal fun buildVoiceChatSystemPrompt(language: ai.sol.next.i18n.SolLanguage): String =
+            "$VOICE_CHAT_SYSTEM_PROMPT\n${ai.sol.next.i18n.SolI18n.llmLanguageDirective(language)}"
+
+        private fun isCjkChar(ch: Char): Boolean {
+            val code = ch.code
+            return code in 0x4E00..0x9FFF ||
+                code in 0x3400..0x4DBF ||
+                code in 0x3040..0x30FF ||
+                code in 0xAC00..0xD7AF
+        }
+
+        private fun isAsciiWordChar(ch: Char): Boolean =
+            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '\'' || ch == '-' || ch == '_'
+
+        /**
+         * Script-aware streaming TTS clause splitter:
+         * - Splits immediately on hard sentence terminators (`。！？!?\\n`, plus `.` followed by whitespace).
+         * - Splits on soft clauses (`，；：` and non-numeric `,;:`) once minimum clause length is reached.
+         * - For Latin / English / spaced scripts, NEVER chops words in half: splits only on whitespace boundaries
+         *   (up to a generous hard cap for unbroken tokens like long URLs).
+         */
+        internal fun findStreamingClauseBoundary(buf: CharSequence, isFirstClause: Boolean = false): Int {
+            if (buf.isEmpty()) return -1
+            var hasCjk = false
+            for (i in 0 until buf.length) {
+                if (isCjkChar(buf[i])) {
+                    hasCjk = true
+                    break
+                }
+            }
+            val softMin = if (hasCjk) {
+                if (isFirstClause) 3 else 7
+            } else {
+                if (isFirstClause) 10 else 22
+            }
+            val softMax = if (hasCjk) {
+                if (isFirstClause) 10 else 22
+            } else {
+                if (isFirstClause) 32 else 64
+            }
+            val hardCap = if (hasCjk) softMax + 14 else (if (isFirstClause) 56 else 96)
+
+            for (i in 0 until buf.length) {
+                val ch = buf[i]
+                val prev = if (i > 0) buf[i - 1] else '\u0000'
+                val next = if (i + 1 < buf.length) buf[i + 1] else '\u0000'
+                val isPeriodBoundary = ch == '.' &&
+                    !(prev.isDigit() && next.isDigit()) &&
+                    i + 1 < buf.length && next.isWhitespace()
+                val hard = ch == '。' || ch == '！' || ch == '？' || ch == '!' || ch == '?' || ch == '\n' || isPeriodBoundary
+                val isNumericSeparator = (ch == ',' || ch == ':') && prev.isDigit() && next.isDigit()
+                val soft = !isNumericSeparator &&
+                    (ch == '，' || ch == ',' || ch == '；' || ch == ';' || ch == '：' || ch == ':') &&
+                    i >= softMin &&
+                    (hasCjk || i + 1 >= buf.length || next.isWhitespace())
+                if (hard || soft) return i
+
+                if (hasCjk && i >= softMax) {
+                    // In mixed CJK + English/numbers, avoid cutting in the middle of an ASCII word or number.
+                    if (isAsciiWordChar(ch)) {
+                        if (i + 1 < buf.length && !isAsciiWordChar(next)) return i
+                        var wordStart = i
+                        while (wordStart > 0 && isAsciiWordChar(buf[wordStart - 1])) wordStart--
+                        if (wordStart > softMin) return wordStart - 1
+                        if (i >= hardCap) return i
+                        continue
+                    }
+                    return i
+                }
+            }
+
+            if (!hasCjk && buf.length >= softMax) {
+                val scanFrom = minOf(buf.lastIndex, hardCap)
+                for (j in scanFrom downTo softMin) {
+                    if (buf[j].isWhitespace()) return j
+                }
+                if (buf.length > hardCap) return hardCap
+            }
+            return -1
+        }
+
+        private val MSI_TO_WECHAT_PREFIX_REGEX = Regex(
+            """(打开|启动|进入|切到|切换|回到|退出|关闭|发|发个|发条|发一条|回复|回个|看看|查看|登|登录|用)\s*微星(?!\s*(?:主板|显卡|笔记本|电脑|显示器|电源|机箱|散热|水冷|官网|旗舰店|硬件|整机|RTX|GTX|MSI|\d{4}))""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val MSI_TO_WECHAT_SUFFIX_REGEX = Regex(
+            """微星(?=\s*(?:发消息|发给|聊天|好友|群|朋友圈|语音|视频通话|公众号|小程序|支付|红包|转账|扫一扫|收款码|付款码|消息|联系))""",
+        )
 
         private val STOP_VOICE_REGEX = Regex("""^(?:停|停下|停止|别点了|先别动|取消任务|中止|暂停|别弄了|不用了)[。！!，,]?$""")
 
@@ -3410,7 +3510,10 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             s = s.replace("卫信", "微信")
                 .replace("微兴", "微信")
                 .replace("威信", "微信")
-                .replace("微星", "微信")
+                .let { text ->
+                    val afterPrefix = MSI_TO_WECHAT_PREFIX_REGEX.replace(text) { m -> "${m.groupValues[1]}微信" }
+                    MSI_TO_WECHAT_SUFFIX_REGEX.replace(afterPrefix, "微信")
+                }
                 .replace("豆音", "抖音")
                 .replace("斗音", "抖音")
                 .replace("抖阴", "抖音")

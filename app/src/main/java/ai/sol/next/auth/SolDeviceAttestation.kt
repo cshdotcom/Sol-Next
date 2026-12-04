@@ -65,12 +65,16 @@ object SolDeviceAttestation {
         val sig: String,
     )
 
-    fun ensureDeviceKeyPair(): Boolean = runCatching {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        if (ks.containsAlias(DEVICE_KEY_ALIAS)) return@runCatching true
-        generateEcKey(DEVICE_KEY_ALIAS, challenge = null, tryStrongBox = true)
-        true
-    }.getOrDefault(false)
+    private val keyLock = Any()
+
+    fun ensureDeviceKeyPair(): Boolean = synchronized(keyLock) {
+        runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (ks.containsAlias(DEVICE_KEY_ALIAS)) return@runCatching true
+            generateEcKey(DEVICE_KEY_ALIAS, challenge = null, tryStrongBox = true)
+            true
+        }.getOrDefault(false)
+    }
 
     private fun generateEcKey(alias: String, challenge: ByteArray?, tryStrongBox: Boolean) {
         val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE_PROVIDER)
@@ -101,26 +105,27 @@ object SolDeviceAttestation {
     }
 
     /** Generates an attestation certificate chain bound to the server's one-time challenge nonce. */
-    fun collectAttestationChainB64(challengeNonce: String): List<String> = runCatching {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        if (ks.containsAlias(ATTEST_EPHEMERAL_ALIAS)) {
-            runCatching { ks.deleteEntry(ATTEST_EPHEMERAL_ALIAS) }
-        }
-        generateEcKey(
-            alias = ATTEST_EPHEMERAL_ALIAS,
-            challenge = challengeNonce.toByteArray(Charsets.UTF_8),
-            tryStrongBox = true,
-        )
-        val chain = ks.getCertificateChain(ATTEST_EPHEMERAL_ALIAS) ?: return@runCatching emptyList()
-        chain.map { cert -> Base64.encodeToString(cert.encoded, Base64.NO_WRAP) }
-    }.getOrDefault(emptyList())
-
-    private val keyLock = Any()
+    fun collectAttestationChainB64(challengeNonce: String): List<String> = synchronized(keyLock) {
+        runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (ks.containsAlias(ATTEST_EPHEMERAL_ALIAS)) {
+                runCatching { ks.deleteEntry(ATTEST_EPHEMERAL_ALIAS) }
+            }
+            generateEcKey(
+                alias = ATTEST_EPHEMERAL_ALIAS,
+                challenge = challengeNonce.toByteArray(Charsets.UTF_8),
+                tryStrongBox = true,
+            )
+            val chain = ks.getCertificateChain(ATTEST_EPHEMERAL_ALIAS) ?: return@runCatching emptyList()
+            chain.map { cert -> Base64.encodeToString(cert.encoded, Base64.NO_WRAP) }
+        }.getOrDefault(emptyList())
+    }
 
     /**
      * Ensures a hardware-backed ECDSA device keypair exists and exports its X.509 attestation chain.
-     * When [challengeNonce] is non-blank, ALWAYS rotates/regenerates the key bound directly to
-     * `setAttestationChallenge(challengeNonce)` (never reusing an old unchallenged key alias!).
+     * When [challengeNonce] is non-blank, rotates/regenerates [DEVICE_KEY_ALIAS] bound directly to
+     * `setAttestationChallenge(challengeNonce)` so the exported certificate chain's leaf public key
+     * ALWAYS matches the [DEVICE_KEY_ALIAS] signing key used by [signMessage] and [devicePublicKeySpkiB64].
      */
     fun ensureKeyAndExportCertChain(challengeNonce: String? = null): List<String> = synchronized(keyLock) {
         runCatching {
@@ -129,7 +134,7 @@ object SolDeviceAttestation {
             if (cleanNonce.isNotEmpty()) {
                 val nonceBytes = cleanNonce.toByteArray(Charsets.UTF_8)
                 // Rotate device key alias bound directly to the fresh server challenge nonce so both
-                // the exported attestation chain AND subsequent PoP signatures use the attested hardware key.
+                // the exported attestation chain AND subsequent PoP signatures use the exact same hardware key.
                 if (ks.containsAlias(DEVICE_KEY_ALIAS)) {
                     runCatching { ks.deleteEntry(DEVICE_KEY_ALIAS) }
                 }
@@ -141,13 +146,10 @@ object SolDeviceAttestation {
                     )
                     true
                 }.getOrDefault(false)
-                if (!rotatedOk) {
-                    // Fallback on devices whose Keystore rejects attestation challenge on permanent alias
-                    if (!ks.containsAlias(DEVICE_KEY_ALIAS)) {
-                        generateEcKey(alias = DEVICE_KEY_ALIAS, challenge = null, tryStrongBox = true)
-                    }
-                    val ephemeralChain = collectAttestationChainB64(cleanNonce)
-                    if (ephemeralChain.isNotEmpty()) return@runCatching ephemeralChain
+                if (!rotatedOk && !ks.containsAlias(DEVICE_KEY_ALIAS)) {
+                    // Fallback on devices whose Keystore rejects attestation challenge: generate DEVICE_KEY_ALIAS
+                    // without challenge and export its own chain so leaf cert public key ALWAYS matches signing key.
+                    generateEcKey(alias = DEVICE_KEY_ALIAS, challenge = null, tryStrongBox = true)
                 }
             } else if (!ks.containsAlias(DEVICE_KEY_ALIAS)) {
                 generateEcKey(
@@ -157,26 +159,35 @@ object SolDeviceAttestation {
                 )
             }
             val chain = ks.getCertificateChain(DEVICE_KEY_ALIAS) ?: return@runCatching emptyList()
+            val signingCert = ks.getCertificate(DEVICE_KEY_ALIAS) ?: return@runCatching emptyList()
+            val leafCert = chain.firstOrNull() ?: return@runCatching emptyList()
+            if (!MessageDigest.isEqual(leafCert.publicKey.encoded, signingCert.publicKey.encoded)) {
+                return@runCatching emptyList()
+            }
             chain.map { cert -> Base64.encodeToString(cert.encoded, Base64.NO_WRAP) }
         }.getOrDefault(emptyList())
     }
 
-    fun devicePublicKeySpkiB64(): String = runCatching {
-        ensureDeviceKeyPair()
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val cert = ks.getCertificate(DEVICE_KEY_ALIAS) ?: return@runCatching ""
-        Base64.encodeToString(cert.publicKey.encoded, Base64.NO_WRAP)
-    }.getOrDefault("")
+    fun devicePublicKeySpkiB64(): String = synchronized(keyLock) {
+        runCatching {
+            ensureDeviceKeyPair()
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val cert = ks.getCertificate(DEVICE_KEY_ALIAS) ?: return@runCatching ""
+            Base64.encodeToString(cert.publicKey.encoded, Base64.NO_WRAP)
+        }.getOrDefault("")
+    }
 
-    fun signMessage(message: String): String = runCatching {
-        ensureDeviceKeyPair()
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val priv = ks.getKey(DEVICE_KEY_ALIAS, null) as? PrivateKey ?: return@runCatching ""
-        val sig = Signature.getInstance("SHA256withECDSA")
-        sig.initSign(priv)
-        sig.update(message.toByteArray(Charsets.UTF_8))
-        Base64.encodeToString(sig.sign(), Base64.NO_WRAP)
-    }.getOrDefault("")
+    fun signMessage(message: String): String = synchronized(keyLock) {
+        runCatching {
+            ensureDeviceKeyPair()
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val priv = ks.getKey(DEVICE_KEY_ALIAS, null) as? PrivateKey ?: return@runCatching ""
+            val sig = Signature.getInstance("SHA256withECDSA")
+            sig.initSign(priv)
+            sig.update(message.toByteArray(Charsets.UTF_8))
+            Base64.encodeToString(sig.sign(), Base64.NO_WRAP)
+        }.getOrDefault("")
+    }
 
     /**
      * Signs per-request Proof-of-Possession headers:
@@ -263,23 +274,25 @@ object SolDeviceAttestation {
         }
     }.getOrDefault("")
 
-    private fun detectKeystoreSecurityLevel(): String = runCatching {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val priv = ks.getKey(DEVICE_KEY_ALIAS, null) as? PrivateKey ?: return@runCatching "unknown"
-        val factory = KeyFactory.getInstance(priv.algorithm, KEYSTORE_PROVIDER)
-        val info = factory.getKeySpec(priv, KeyInfo::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            when (info.securityLevel) {
-                KeyProperties.SECURITY_LEVEL_STRONGBOX -> "strongbox"
-                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "tee"
-                KeyProperties.SECURITY_LEVEL_SOFTWARE -> "software"
-                else -> "unknown"
+    private fun detectKeystoreSecurityLevel(): String = synchronized(keyLock) {
+        runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val priv = ks.getKey(DEVICE_KEY_ALIAS, null) as? PrivateKey ?: return@runCatching "unknown"
+            val factory = KeyFactory.getInstance(priv.algorithm, KEYSTORE_PROVIDER)
+            val info = factory.getKeySpec(priv, KeyInfo::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                when (info.securityLevel) {
+                    KeyProperties.SECURITY_LEVEL_STRONGBOX -> "strongbox"
+                    KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "tee"
+                    KeyProperties.SECURITY_LEVEL_SOFTWARE -> "software"
+                    else -> "unknown"
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                if (info.isInsideSecureHardware) "tee" else "software"
             }
-        } else {
-            @Suppress("DEPRECATION")
-            if (info.isInsideSecureHardware) "tee" else "software"
-        }
-    }.getOrDefault("unknown")
+        }.getOrDefault("unknown")
+    }
 
     private fun detectEmulator(): Boolean {
         val fp = Build.FINGERPRINT.orEmpty().lowercase()

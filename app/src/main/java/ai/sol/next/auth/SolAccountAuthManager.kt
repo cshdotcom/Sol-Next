@@ -92,7 +92,8 @@ class SolAccountAuthManager internal constructor(
         val wechatReady: Boolean = false,
         val qqReady: Boolean = false,
         val feishuReady: Boolean = false,
-        val googleReady: Boolean = true,
+        val googleReady: Boolean = false,
+        val googleWebReady: Boolean = false,
         val smsGatewayName: String = "",
     )
 
@@ -148,6 +149,9 @@ class SolAccountAuthManager internal constructor(
     val account: StateFlow<SolUserAccount?> = _account.asStateFlow()
 
     val isSignedIn: Boolean get() = _account.value != null
+
+    /** Returns the active Bearer session token, or empty string when signed out. */
+    fun sessionToken(): String = synchronized(accountLock) { _account.value?.sessionToken.orEmpty() }
 
     /** Registers a new account with phone/email + password and signs the user in immediately. */
     suspend fun registerWithPassword(
@@ -601,12 +605,11 @@ class SolAccountAuthManager internal constructor(
         val display = ghObj.str("name").ifBlank { login }.take(28)
         val email = ghObj.str("email")
 
-        // Exchange with Sol cloud `/oauth` endpoint so the user gets a real Sol cloud session + DeepSeek entitlement
+        // Exchange with Sol cloud `/oauth` endpoint using the REAL GitHub OAuth access_token
+        // so the server verifies identity directly against GitHub (never trusting a self-asserted subject!).
         val body = buildJsonObject {
             put("provider", "github")
-            put("subject", "gh_$ghId")
-            put("display_name", display)
-            if (email.isNotBlank()) put("email", email)
+            put("access_token", tok)
         }
         val (code, obj, netErr) = executeJsonCall(path = "/oauth", method = "POST", bearerToken = null, body = body)
         val cloudToken = if (netErr == null && obj != null && code in 200..299 && obj.bool("ok") != false) {
@@ -679,13 +682,19 @@ class SolAccountAuthManager internal constructor(
         if (netErr != null || obj == null || code !in 200..299) {
             return@withContext AuthCapabilities()
         }
+        val googleWeb = obj.bool("google_web")
+        val googleIdToken = obj.bool("google") == true
+        // Honor `google_web` explicitly when present so browser OAuth never fires blindly when
+        // only ID-token auth is configured; fall back to `google` on older servers omitting `google_web`.
+        val googleWebReady = googleWeb ?: googleIdToken
         AuthCapabilities(
             phoneOtpReady = obj.bool("phone_otp") == true,
             emailOtpReady = obj.bool("email_otp") == true,
             wechatReady = obj.bool("wechat") == true,
             qqReady = obj.bool("qq") == true,
             feishuReady = obj.bool("feishu") == true,
-            googleReady = obj.bool("google") != false,
+            googleReady = googleWebReady || googleIdToken,
+            googleWebReady = googleWebReady,
             smsGatewayName = obj.str("sms_gateway"),
         )
     }
@@ -774,7 +783,7 @@ class SolAccountAuthManager internal constructor(
             AuthProvider.WECHAT -> caps.wechatReady
             AuthProvider.QQ -> caps.qqReady
             AuthProvider.FEISHU -> caps.feishuReady
-            AuthProvider.GOOGLE -> caps.googleReady
+            AuthProvider.GOOGLE -> caps.googleWebReady
             else -> false
         }
         if (!ready) {

@@ -26,10 +26,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.InetAddress
+import java.net.UnknownHostException
 
 /**
  * Zero-GUI Direct Android ContentProvider + App Shortcuts + MCP Web-API Bridge (`能调接口绝不碰界面`).
@@ -50,6 +54,8 @@ class SolZeroGuiContentProvider(
         ai.sol.next.core.net.SolSharedHttp.newBuilder()
             .connectTimeout(2_500L, TimeUnit.MILLISECONDS)
             .readTimeout(6_000L, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -270,23 +276,50 @@ class SolZeroGuiContentProvider(
         "未找到 $targetPkg 匹配「$shortcutQuery」的 App Shortcut（提示：非默认启动器时需 Shell 权限或改用 Deep-Link）"
     }
 
-    /** Lightweight JSON-RPC 2.0 direct MCP / Web-API bridge (zero screen touch, SSRF-hardened). */
+    /** Lightweight JSON-RPC 2.0 direct MCP / Web-API bridge (zero screen touch, SSRF & HTTPS-downgrade hardened). */
     suspend fun callMcpWebApi(endpointUrl: String, toolName: String, argumentsJson: String = "{}"): String =
         withContext(Dispatchers.IO) {
             val url = endpointUrl.trim()
-            val parsedUri = runCatching { java.net.URI(url) }.getOrNull()
-            val scheme = parsedUri?.scheme?.lowercase(Locale.ROOT).orEmpty()
-            val host = parsedUri?.host?.lowercase(Locale.ROOT).orEmpty()
+            val parsedUrl = url.toHttpUrlOrNull()
+                ?: return@withContext "MCP Web-API 地址无效：$url"
+            val scheme = parsedUrl.scheme.lowercase(Locale.ROOT)
+            val host = parsedUrl.host
+                .removePrefix("[")
+                .removeSuffix("]")
+                .substringBefore('%')
+                .trimEnd('.')
+                .lowercase(Locale.ROOT)
             if (host.isBlank() || (scheme != "https" && scheme != "http")) {
                 return@withContext "MCP Web-API 地址无效：$url"
             }
             val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
-            // Block cleartext remote calls and private-network SSRF (RFC1918 / link-local / cloud metadata 169.254.x.x).
+            // Block cleartext remote calls and private-network SSRF (RFC1918 / link-local / CGNAT / ULA / IPv4-mapped IPv6 / DNS rebinding).
             if (scheme == "http" && !isLoopback) {
                 return@withContext "安全策略已拦截非 HTTPS 的远程 MCP 请求：$url"
             }
-            if (!isLoopback && (ai.sol.next.core.net.SolMeshClient.isPrivateHost(host) || host.startsWith("169.254.") || host == "0.0.0.0")) {
-                return@withContext "安全策略已拦截指向内网地址的 MCP 请求：$host"
+            if (!isLoopback) {
+                val guardBlocker = ai.sol.next.core.hyper.SolBrowserSafetyGuard.validateUrl(url)
+                if (guardBlocker != null) {
+                    return@withContext "安全策略已拦截指向内网或非法地址的 MCP 请求：${guardBlocker.reason}"
+                }
+            }
+            val resolvedAddrs = runCatching { InetAddress.getAllByName(host).toList() }.getOrElse {
+                return@withContext "MCP Web-API 域名解析失败：$host"
+            }
+            if (resolvedAddrs.isEmpty()) {
+                return@withContext "MCP Web-API 域名未解析到有效地址：$host"
+            }
+            val pinnedAddrs = if (isLoopback) {
+                val loopbackOnly = resolvedAddrs.filter { it.isLoopbackAddress }
+                if (loopbackOnly.isEmpty()) {
+                    return@withContext "安全策略已拦截异常环回解析地址：$host"
+                }
+                loopbackOnly
+            } else {
+                if (resolvedAddrs.any { isBlockedPrivateOrSpecialAddress(it) }) {
+                    return@withContext "安全策略已拦截解析到内网/保留 IP 的 MCP 请求：$host"
+                }
+                resolvedAddrs
             }
             val parsedArgs = runCatching { Json.parseToJsonElement(argumentsJson.ifBlank { "{}" }) as? JsonObject }.getOrNull()
                 ?: buildJsonObject {}
@@ -299,19 +332,97 @@ class SolZeroGuiContentProvider(
                     put("arguments", parsedArgs)
                 })
             }.toString()
-            val req = Request.Builder()
-                .url(url)
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("Accept", "application/json")
+            // Pin validated DNS answers into the per-call client and keep redirects disabled so
+            // neither DNS rebinding nor 3xx HTTPS->HTTP downgrade / redirect-SSRF can bypass checks.
+            val pinnedClient = http.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val norm = hostname.removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(Locale.ROOT)
+                        if (norm != host) {
+                            throw UnknownHostException("Blocked unexpected DNS lookup for $hostname")
+                        }
+                        return pinnedAddrs
+                    }
+                })
                 .build()
             runCatching {
-                http.newCall(req).execute().use { resp ->
+                val req = Request.Builder()
+                    .url(parsedUrl)
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("Accept", "application/json")
+                    .build()
+                pinnedClient.newCall(req).execute().use { resp ->
+                    if (resp.isRedirect) {
+                        val location = resp.header("Location").orEmpty()
+                        val downgraded = location.startsWith("http://", ignoreCase = true)
+                        return@withContext if (downgraded) {
+                            "安全策略已拦截 MCP HTTPS→HTTP 降级重定向（HTTP ${resp.code}）"
+                        } else {
+                            "安全策略已拦截 MCP 响应重定向（HTTP ${resp.code}），请配置最终直连地址"
+                        }
+                    }
                     val body = resp.body?.string().orEmpty().take(1200)
                     if (resp.isSuccessful) "✓ MCP Web-API 直连成功($toolName)：$body"
                     else "MCP Web-API 调用失败 HTTP ${resp.code}：${body.take(200)}"
                 }
             }.getOrElse { "MCP Web-API 异常：${it.message}" }
         }
+
+    private fun isBlockedPrivateOrSpecialAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val b = addr.address
+        return when (b.size) {
+            4 -> isBlockedIpv4Bytes(
+                b[0].toInt() and 0xFF,
+                b[1].toInt() and 0xFF,
+                b[2].toInt() and 0xFF,
+            )
+            16 -> {
+                val b0 = b[0].toInt() and 0xFF
+                val b1 = b[1].toInt() and 0xFF
+                // IPv6 ULA fc00::/7, link-local fe80::/10, site-local fec0::/10, multicast ff00::/8
+                if ((b0 and 0xFE) == 0xFC) return true
+                if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+                if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return true
+                if (b0 == 0xFF) return true
+                // IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d)
+                val prefixZero10 = (0 until 10).all { b[it] == 0.toByte() }
+                val isMapped = prefixZero10 && b[10] == 0xFF.toByte() && b[11] == 0xFF.toByte()
+                val isCompat = prefixZero10 && b[10] == 0.toByte() && b[11] == 0.toByte()
+                if (isMapped || isCompat) {
+                    isBlockedIpv4Bytes(
+                        b[12].toInt() and 0xFF,
+                        b[13].toInt() and 0xFF,
+                        b[14].toInt() and 0xFF,
+                    )
+                } else {
+                    false
+                }
+            }
+            else -> true
+        }
+    }
+
+    private fun isBlockedIpv4Bytes(b0: Int, b1: Int, b2: Int): Boolean =
+        b0 == 0 ||
+            b0 == 10 ||
+            b0 == 127 ||
+            (b0 == 100 && b1 in 64..127) || // CGNAT 100.64.0.0/10
+            (b0 == 169 && b1 == 254) || // Link-local / cloud metadata 169.254.0.0/16
+            (b0 == 172 && b1 in 16..31) || // RFC1918
+            (b0 == 192 && b1 == 168) || // RFC1918
+            (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) || // IETF protocol / TEST-NET-1
+            (b0 == 198 && b1 in 18..19) || // Benchmark 198.18.0.0/15
+            b0 >= 224 // Multicast & reserved
 
     private fun resolvePackageName(appQuery: String): String {
         val clean = appQuery.trim()

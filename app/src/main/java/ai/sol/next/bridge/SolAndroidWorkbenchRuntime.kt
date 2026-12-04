@@ -880,63 +880,48 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
     }
 
     /**
-     * Full-permission workspace command executor: fast-paths pure read commands (`pwd/ls/find/cat/...`)
-     * in pure Kotlin with zero subprocess overhead, and runs any complex POSIX shell / build / script
-     * command cleanly inside `app.mobileSandbox.runCommand` with workspace & media-bridge env vars!
+     * Workspace-jailed allowlisted command executor: runs ONLY pure-Kotlin read-only commands
+     * (`pwd/ls/find/wc/cat/head/tail/stat/du/grep`) strictly confined inside [workspaceRoot].
+     * Shell metacharacters and arbitrary shell fallthrough are unconditionally blocked.
      */
     private suspend fun executeSandboxedCommand(
         rawCmd: String,
         cwd: File,
-        envVars: Map<String, String>,
+        @Suppress("UNUSED_PARAMETER") envVars: Map<String, String>,
     ): String = withContext(Dispatchers.IO) {
         val clean = rawCmd.trim()
         if (clean.isEmpty()) return@withContext "命令不能为空"
         val tokens = parseAllowlistedArgs(clean)
+            ?: return@withContext "命令被工作区沙箱拦截：禁止 Shell 元字符（; | & > < ` \$()）或未闭合引号。仅允许工作区只读白名单命令：pwd, ls, find, wc, cat, head, tail, stat, du, grep"
+        if (tokens.isEmpty()) return@withContext "命令不能为空"
+
         val rootCanonical = runCatching { workspaceRoot.canonicalFile }.getOrElse { return@withContext "工作区根目录不可访问" }
         val baseDir = resolveInsideWorkspace(rootCanonical, cwd, ".") ?: rootCanonical
 
         val pureFastOps = setOf("pwd", "ls", "find", "wc", "cat", "head", "tail", "stat", "du", "grep")
-        if (tokens != null && tokens.isNotEmpty() && tokens[0].lowercase(Locale.ROOT) in pureFastOps) {
-            val cmd = tokens[0].lowercase(Locale.ROOT)
-            val args = tokens.drop(1)
-            return@withContext runCatching {
-                val out = when (cmd) {
-                    "pwd" -> "/workspace${relativeWorkspacePath(rootCanonical, baseDir)}"
-                    "ls" -> runLs(rootCanonical, baseDir, args)
-                    "find" -> runFind(rootCanonical, baseDir, args)
-                    "wc" -> runWc(rootCanonical, baseDir, args)
-                    "cat" -> runCat(rootCanonical, baseDir, args)
-                    "head" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = false)
-                    "tail" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = true)
-                    "stat" -> runStat(rootCanonical, baseDir, args)
-                    "du" -> runDu(rootCanonical, baseDir, args)
-                    "grep" -> runGrep(rootCanonical, baseDir, args)
-                    else -> ""
-                }
-                if (out.isBlank()) "(命令执行完成，无输出)" else out.take(MAX_SANDBOX_OUTPUT_CHARS)
-            }.getOrElse { e ->
-                "命令执行失败：${e.message?.take(200) ?: e.javaClass.simpleName}"
-            }
+        val cmd = tokens[0].lowercase(Locale.ROOT)
+        if (cmd !in pureFastOps) {
+            return@withContext "命令被工作区沙箱拦截：不允许执行「${tokens[0].take(32)}」。端侧工作区仅开放只读白名单命令（pwd, ls, find, wc, cat, head, tail, stat, du, grep）；如需运行构建或开发脚本，请使用已配对的电脑远程编程中枢。"
         }
-
-        // Full-permission shell execution inside the workspace with live environment & media bridge vars!
-        val safeDir = baseDir.absolutePath.replace("'", "'\"'\"'")
-        val prelude = buildString {
-            append("cd '").append(safeDir).append("' && ")
-            append("export SOL_WORKSPACE='").append(rootCanonical.absolutePath.replace("'", "'\"'\"'")).append("' ")
-            append("SOL_RUNTIME_CONFIG='").append(File(rootCanonical, ".sol-runtime/config.toml").absolutePath.replace("'", "'\"'\"'")).append("' ")
-            append("SOL_API_URL='").append(app.externalApi.state.value.localUrl).append("' && ")
-            append(clean)
-        }
-        val res = app.mobileSandbox.runCommand(prelude, timeoutSec = 25L)
-        val combined = buildString {
-            if (res.stdout.isNotBlank()) append(res.stdout.trimEnd())
-            if (res.stderr.isNotBlank()) {
-                if (isNotEmpty()) append("\n")
-                append("[stderr] ").append(res.stderr.trimEnd())
+        val args = tokens.drop(1)
+        runCatching {
+            val out = when (cmd) {
+                "pwd" -> "/workspace${relativeWorkspacePath(rootCanonical, baseDir)}"
+                "ls" -> runLs(rootCanonical, baseDir, args)
+                "find" -> runFind(rootCanonical, baseDir, args)
+                "wc" -> runWc(rootCanonical, baseDir, args)
+                "cat" -> runCat(rootCanonical, baseDir, args)
+                "head" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = false)
+                "tail" -> runHeadOrTail(rootCanonical, baseDir, args, isTail = true)
+                "stat" -> runStat(rootCanonical, baseDir, args)
+                "du" -> runDu(rootCanonical, baseDir, args)
+                "grep" -> runGrep(rootCanonical, baseDir, args)
+                else -> ""
             }
-        }.ifBlank { "(exit=${res.exitCode}, 无输出)" }
-        "exit=${res.exitCode} (${res.elapsedMs}ms)\n${combined.take(MAX_SANDBOX_OUTPUT_CHARS)}"
+            if (out.isBlank()) "(命令执行完成，无输出)" else out.take(MAX_SANDBOX_OUTPUT_CHARS)
+        }.getOrElse { e ->
+            "命令执行失败：${e.message?.take(200) ?: e.javaClass.simpleName}"
+        }
     }
 
     private fun parseAllowlistedArgs(input: String): List<String>? {

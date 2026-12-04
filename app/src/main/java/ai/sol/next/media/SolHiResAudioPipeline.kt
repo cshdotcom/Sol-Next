@@ -264,6 +264,10 @@ class SolHiResAudioPipeline(context: Context) {
 
     private val lifecycleLock = Any()
     private val sessionLock = Any()
+    private val hardwareRackLock = Any()
+    @Volatile private var hardwareRackOwnerSessionId: Long = 0L
+    @Volatile private var hardwareRackAudioSessionId: Int = 0
+    @Volatile private var hardwareRackBitPerfect: Boolean = false
     private val sessionCounter = AtomicLong(0L)
     @Volatile private var activeSession: PlaybackSession? = null
     @Volatile private var released: Boolean = false
@@ -285,7 +289,56 @@ class SolHiResAudioPipeline(context: Context) {
     fun updateAdaptiveSolution(solution: AdaptiveMasteringSolution) {
         latestSolution = solution
         configVersion.incrementAndGet()
-        runCatching { hardwareMasteringRack.apply(solution) }
+        synchronized(hardwareRackLock) {
+            val active = synchronized(sessionLock) { activeSession }
+            if (active != null && !active.stopped && hardwareRackOwnerSessionId == active.id) {
+                if (!hardwareRackBitPerfect) {
+                    val sid = runCatching { active.audioTrack?.audioSessionId ?: 0 }.getOrDefault(0)
+                    if (sid > 0) {
+                        if (hardwareRackAudioSessionId != sid) {
+                            runCatching { hardwareMasteringRack.attach(sid, solution, applyInlineEq = false) }
+                            hardwareRackAudioSessionId = sid
+                        } else {
+                            runCatching { hardwareMasteringRack.apply(solution) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun bindHardwareRackForSession(session: PlaybackSession, track: AudioTrack?, isBitPerfect: Boolean) {
+        synchronized(hardwareRackLock) {
+            val isOwner = synchronized(sessionLock) { activeSession === session } && !session.stopped
+            if (!isOwner) return
+            hardwareRackOwnerSessionId = session.id
+            hardwareRackBitPerfect = isBitPerfect
+            if (!isBitPerfect && track != null) {
+                val sol = latestSolution
+                val sid = runCatching { track.audioSessionId }.getOrDefault(0)
+                if (sol != null && sid > 0) {
+                    runCatching { hardwareMasteringRack.attach(sid, sol, applyInlineEq = false) }
+                    hardwareRackAudioSessionId = sid
+                } else {
+                    runCatching { hardwareMasteringRack.release() }
+                    hardwareRackAudioSessionId = 0
+                }
+            } else {
+                runCatching { hardwareMasteringRack.release() }
+                hardwareRackAudioSessionId = 0
+            }
+        }
+    }
+
+    private fun releaseHardwareRackForSession(sessionId: Long) {
+        synchronized(hardwareRackLock) {
+            if (hardwareRackOwnerSessionId == sessionId) {
+                runCatching { hardwareMasteringRack.release() }
+                hardwareRackOwnerSessionId = 0L
+                hardwareRackAudioSessionId = 0
+                hardwareRackBitPerfect = false
+            }
+        }
     }
 
     /** Returns whether the direct Hi-Res pipeline currently has an active decoding session. */
@@ -452,6 +505,12 @@ class SolHiResAudioPipeline(context: Context) {
         synchronized(lifecycleLock) {
             released = true
             stopInternalLocked(emitSilentTelemetry = true)
+            synchronized(hardwareRackLock) {
+                runCatching { hardwareMasteringRack.release() }
+                hardwareRackOwnerSessionId = 0L
+                hardwareRackAudioSessionId = 0
+                hardwareRackBitPerfect = false
+            }
             mainHandler.removeCallbacksAndMessages(null)
             val cb = deviceCallback
             deviceCallback = null
@@ -488,11 +547,13 @@ class SolHiResAudioPipeline(context: Context) {
             }
             val worker = prev.workerThread
             if (worker != null && worker !== Thread.currentThread()) {
-                runCatching { worker.join(260L) }
+                runCatching { worker.join(500L) }
                 if (worker.isAlive) {
                     runCatching { worker.interrupt() }
+                    runCatching { worker.join(250L) }
                 }
             }
+            releaseHardwareRackForSession(prev.id)
         }
         abandonAudioFocus()
         if (emitSilentTelemetry) {
@@ -912,6 +973,7 @@ class SolHiResAudioPipeline(context: Context) {
                 }
 
                 // Tear down previous AudioTrack & DSP handle cleanly on sample-rate change
+                releaseHardwareRackForSession(session.id)
                 audioTrack?.let { old ->
                     runCatching { old.pause() }
                     runCatching { old.flush() }
@@ -943,20 +1005,12 @@ class SolHiResAudioPipeline(context: Context) {
                 applyDspConfigLocked(dspHandle, latestConfig)
 
                 // Attach hardware MBC + Dolby Spatial Virtualizer on non-Bit-Perfect outputs (no double EQ!)
-                if (!dacResult.isBitPerfect) {
-                    val sol = latestSolution
-                    val sid = runCatching { audioTrack?.audioSessionId ?: 0 }.getOrDefault(0)
-                    if (sol != null && sid > 0) {
-                        hardwareMasteringRack.attach(sid, sol, applyInlineEq = false)
-                    }
-                } else {
-                    hardwareMasteringRack.release()
-                }
+                bindHardwareRackForSession(session, audioTrack, dacResult.isBitPerfect)
 
                 runCatching {
                     audioTrack?.setVolume(effectiveVolume())
                     applyTrackSpeed(audioTrack!!, currentSpeed, shouldBePlaying = !session.paused)
-                    if (!session.paused) {
+                    if (!session.paused && !session.stopped) {
                         audioTrack?.play()
                     }
                 }
@@ -965,6 +1019,8 @@ class SolHiResAudioPipeline(context: Context) {
             }
 
             fun rebuildAudioTrack(safeRate: Int): Boolean {
+                // Release hardware effects bound to the old AudioTrack session before replacing the track
+                releaseHardwareRackForSession(session.id)
                 audioTrack?.let { old ->
                     runCatching { old.pause() }
                     runCatching { old.flush() }
@@ -983,10 +1039,13 @@ class SolHiResAudioPipeline(context: Context) {
                 session.audioTrack = audioTrack
                 resetHeadTracking()
 
+                // Re-bind hardware mastering rack to the newly allocated AudioTrack audioSessionId
+                bindHardwareRackForSession(session, audioTrack, dacResult.isBitPerfect)
+
                 runCatching {
                     audioTrack?.setVolume(effectiveVolume())
                     applyTrackSpeed(audioTrack!!, currentSpeed, shouldBePlaying = !session.paused)
-                    if (!session.paused) {
+                    if (!session.paused && !session.stopped) {
                         audioTrack?.play()
                     }
                 }
@@ -1380,7 +1439,8 @@ class SolHiResAudioPipeline(context: Context) {
             if (dspHandle != 0L) {
                 runCatching { SolNativeKernel.destroyAudioDsp(dspHandle) }
             }
-            hardwareMasteringRack.release()
+            // Only release the shared hardware mastering rack if this session still owns it
+            releaseHardwareRackForSession(session.id)
             audioTrack?.let { tr ->
                 if (!drainedNaturally) {
                     runCatching { tr.pause() }

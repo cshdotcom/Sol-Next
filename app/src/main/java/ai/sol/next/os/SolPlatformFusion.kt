@@ -974,6 +974,7 @@ class SolQuickTileService : TileService() {
             val intent = Intent(this, SolCanvasActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(SolCanvasActivity.EXTRA_VOICE_TRIGGER, true)
+                putExtra(SolCanvasActivity.EXTRA_INTERNAL_NONCE, SolCanvasActivity.INTERNAL_PROCESS_NONCE)
             }
             if (Build.VERSION.SDK_INT >= 34) {
                 val pi = PendingIntent.getActivity(this, 9001, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -1009,6 +1010,10 @@ class SolNextWidgetProvider : AppWidgetProvider() {
                 val open = Intent(context, SolCanvasActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     putExtra(SolCanvasActivity.EXTRA_VOICE_TRIGGER, true)
+                    putExtra(
+                        SolCanvasActivity.EXTRA_INTERNAL_NONCE,
+                        SolCanvasActivity.getOrCreatePersistentIntentToken(context),
+                    )
                 }
                 val pi = PendingIntent.getActivity(context, 9002, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 setOnClickPendingIntent(R.id.widget_next_root, pi)

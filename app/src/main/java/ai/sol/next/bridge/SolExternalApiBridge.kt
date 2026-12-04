@@ -9,6 +9,7 @@ import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.auto.SolCarAutoConnectEngine
 import ai.sol.next.core.net.SolSharedHttp
+import ai.sol.next.personal.SolLocalCipher
 import ai.sol.next.superapp.SolInteractiveBrowserController
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -37,6 +38,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -44,6 +47,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -74,18 +78,16 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * 1. **1-Tap HTTP REST + OpenAI-Compatible Server** (default port `18790`, configurable):
  *    - `GET  /health` / `GET /v1/ping` — live status & endpoints
- *    - `GET  /run?q=...&sync=1&speak=0` — ultra-simple 1-line GET trigger
  *    - `POST /v1/run` (JSON, form-urlencoded, or raw `text/plain`) — run any Sol task/chat/browser/car command
  *    - `GET  /v1/status` / `GET /v1/tasks/{id}` — check live result or recent external calls
  *    - `POST /v1/stop` / `POST /v1/pause` / `POST /v1/resume` — stop or AI↔Human handoff control
  *    - `POST /v1/browser` — open URL / switch desktop-mobile UA / run built-in browser task
  *    - `POST /v1/car/connect` / `GET /v1/car/status` — auto-detect & connect Baidu CarLife / OEM Car-Link
  *    - `POST /v1/chat/completions` — OpenAI-compatible endpoint (`base_url = http://<ip>:18790/v1`)
- * 2. **Zero-Friction Local Auth**:
- *    - Same-phone `127.0.0.1` calls work out of the box with zero token when `allowLocalNoAuth` is ON.
- *    - LAN/PC calls authenticate with a simple readable token (`Authorization: Bearer`, `X-Sol-Token`,
- *      `?token=`, or JSON `"token"`), protected with constant-time compare + per-IP brute-force lockout.
- * 3. **Android Broadcast (`ai.sol.next.ACTION_RUN`) & Deep Link (`solnext://run?q=...`)** support.
+ * 2. **Authenticated Local & LAN Access**:
+ *    - Requires a valid Bearer / `X-Sol-Token` token by default (`allowLocalNoAuth = false`) with
+ *      constant-time comparison + per-IP brute-force lockout + strict Origin / SSRF checks.
+ * 3. **Internal Broadcast (`ai.sol.next.ACTION_RUN`, `exported="false"`) & Deep Link (`solnext://run?q=...`)** support.
  */
 class SolExternalApiBridge(private val app: SolNextApp) {
 
@@ -117,8 +119,8 @@ class SolExternalApiBridge(private val app: SolNextApp) {
         val enabled: Boolean = false,
         val running: Boolean = false,
         val port: Int = DEFAULT_PORT,
-        val allowLan: Boolean = true,
-        val allowLocalNoAuth: Boolean = true,
+        val allowLan: Boolean = false,
+        val allowLocalNoAuth: Boolean = false,
         val apiToken: String = "",
         val localUrl: String = "http://127.0.0.1:$DEFAULT_PORT",
         val lanUrls: List<String> = emptyList(),
@@ -133,9 +135,13 @@ class SolExternalApiBridge(private val app: SolNextApp) {
     private data class AuthFailureWindow(
         var failedCount: Int = 0,
         var lockedUntilMs: Long = 0L,
+        var lastAttemptMs: Long = 0L,
     )
 
     private val prefs by lazy { app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    private val tokenCipher by lazy { SolLocalCipher(TOKEN_CIPHER_ALIAS) }
+    private val tokenLock = Any()
+    @Volatile private var tokenLoadFailed: Boolean = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val serverLock = Any()
@@ -149,7 +155,8 @@ class SolExternalApiBridge(private val app: SolNextApp) {
 
     private val tasksById = ConcurrentHashMap<String, ExternalTaskRecord>()
     private val taskOrder = java.util.concurrent.CopyOnWriteArrayList<String>()
-    private val authFailuresByIp = ConcurrentHashMap<String, AuthFailureWindow>()
+    private val authFailuresLock = Any()
+    private val authFailuresByIp = LinkedHashMap<String, AuthFailureWindow>(32, 0.75f, true)
 
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<ExternalApiState> = _state.asStateFlow()
@@ -195,7 +202,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
             it.copy(
                 port = safePort,
                 localUrl = "http://127.0.0.1:$safePort",
-                lanUrls = discoverLanUrls(safePort),
+                lanUrls = if (it.allowLan) discoverLanUrls(safePort) else emptyList(),
             )
         }
         return if (_state.value.enabled) {
@@ -207,8 +214,8 @@ class SolExternalApiBridge(private val app: SolNextApp) {
 
     fun regenerateToken(): String {
         val fresh = generateReadableToken()
-        prefs.edit().putString(KEY_TOKEN, fresh).apply()
-        authFailuresByIp.clear()
+        persistEncryptedToken(fresh)
+        synchronized(authFailuresLock) { authFailuresByIp.clear() }
         _state.update { it.copy(apiToken = fresh) }
         return fresh
     }
@@ -216,15 +223,26 @@ class SolExternalApiBridge(private val app: SolNextApp) {
     fun setCustomToken(token: String): Boolean {
         val clean = token.trim()
         if (clean.length < 4 || clean.length > 64) return false
-        prefs.edit().putString(KEY_TOKEN, clean).apply()
-        authFailuresByIp.clear()
+        if (!persistEncryptedToken(clean)) return false
+        synchronized(authFailuresLock) { authFailuresByIp.clear() }
         _state.update { it.copy(apiToken = clean) }
         return true
     }
 
+    private fun persistEncryptedToken(token: String): Boolean = synchronized(tokenLock) {
+        val enc = runCatching { tokenCipher.encryptStringToBase64(token) }.getOrNull().orEmpty()
+        if (enc.isBlank()) return@synchronized false
+        prefs.edit()
+            .putString(KEY_TOKEN_ENC, enc)
+            .remove(KEY_TOKEN)
+            .apply()
+        tokenLoadFailed = false
+        true
+    }
+
     fun refreshEndpoints() {
         val st = _state.value
-        val urls = discoverLanUrls(st.port)
+        val urls = if (st.allowLan) discoverLanUrls(st.port) else emptyList()
         _state.update {
             it.copy(
                 localUrl = "http://127.0.0.1:${st.port}",
@@ -526,8 +544,21 @@ class SolExternalApiBridge(private val app: SolNextApp) {
             val input = BufferedInputStream(socket.getInputStream())
             val rawReq = readHttpRequest(input) ?: return
 
+            val requestOrigin = rawReq.headers["origin"].orEmpty().trim()
+            val allowedCorsOrigin = requestOrigin.takeIf { isSafeLoopbackOrigin(it) }
+
             if (rawReq.method == "OPTIONS") {
-                sendCorsPreflight(socket)
+                if (requestOrigin.isNotEmpty() && allowedCorsOrigin == null) {
+                    sendJson(socket, 403, "Forbidden", """{"ok":false,"error":"forbidden_origin"}""")
+                } else {
+                    sendCorsPreflight(socket, allowedCorsOrigin)
+                }
+                return
+            }
+
+            // Block cross-site browser CSRF against mutating endpoints from non-loopback origins.
+            if (rawReq.method != "GET" && rawReq.method != "HEAD" && requestOrigin.isNotEmpty() && allowedCorsOrigin == null) {
+                sendJson(socket, 403, "Forbidden", """{"ok":false,"error":"forbidden_origin"}""")
                 return
             }
 
@@ -551,7 +582,6 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                     put("active_car_protocol", carSt.activeProtocolName)
                     put("endpoints", buildJsonArray {
                         add(JsonPrimitive("GET /health"))
-                        add(JsonPrimitive("GET /run?q=...&sync=1"))
                         add(JsonPrimitive("POST /v1/run"))
                         add(JsonPrimitive("GET /v1/status"))
                         add(JsonPrimitive("GET /v1/tasks/{id}"))
@@ -564,34 +594,47 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                         add(JsonPrimitive("POST /v1/chat/completions"))
                     })
                 }.toString()
-                sendJson(socket, 200, "OK", payload)
+                sendJson(socket, 200, "OK", payload, corsOrigin = allowedCorsOrigin)
                 return
             }
 
-            // 2. Authenticate all operational endpoints
-            val providedToken = extractProvidedToken(rawReq.headers, queryParams, rawReq.bodyText)
-            if (!isLoopback) {
-                val retryAfter = checkAuthLockout(remoteIp)
-                if (retryAfter > 0) {
-                    sendJson(socket, 429, "Too Many Requests", """{"ok":false,"error":"too_many_attempts","retry_after_sec":$retryAfter}""")
-                    return
-                }
+            // Disallow state-mutating GET /run or GET /v1/run (prevents CSRF / accidental link triggers).
+            if (rawReq.method == "GET" && (path == "/run" || path == "/v1/run")) {
+                sendJson(
+                    socket,
+                    405,
+                    "Method Not Allowed",
+                    """{"ok":false,"error":"method_not_allowed","hint":"Use POST /v1/run with Authorization: Bearer <token>"}""",
+                    corsOrigin = allowedCorsOrigin,
+                    extraHeaders = listOf("Allow" to "POST"),
+                )
+                return
             }
+
+            // 2. Authenticate all operational endpoints (enforce brute-force lockout on loopback too)
+            val ipKey = remoteIp.trim().ifBlank { "unknown" }
+            val retryAfter = checkAuthLockout(ipKey)
+            if (retryAfter > 0) {
+                sendJson(socket, 429, "Too Many Requests", """{"ok":false,"error":"too_many_attempts","retry_after_sec":$retryAfter}""", corsOrigin = allowedCorsOrigin)
+                return
+            }
+            val providedToken = extractProvidedToken(rawReq.headers)
             if (!verifyToken(providedToken, isLoopback)) {
-                if (!isLoopback) recordAuthFailure(remoteIp)
+                recordAuthFailure(ipKey)
                 sendJson(
                     socket,
                     401,
                     "Unauthorized",
-                    """{"ok":false,"error":"unauthorized","hint":"Pass Authorization: Bearer <token>, X-Sol-Token header, or ?token=<token>"}""",
+                    """{"ok":false,"error":"unauthorized","hint":"Pass Authorization: Bearer <token> or X-Sol-Token header"}""",
+                    corsOrigin = allowedCorsOrigin,
                 )
                 return
             }
-            if (!isLoopback) authFailuresByIp.remove(remoteIp)
+            clearAuthFailures(ipKey)
 
             when {
-                // Simple 1-line GET /run or POST /run or POST /v1/run
-                (path == "/run" || path == "/v1/run") && (rawReq.method == "GET" || rawReq.method == "POST") -> {
+                // State-mutating command trigger: POST only
+                (path == "/run" || path == "/v1/run") && rawReq.method == "POST" -> {
                     val runReq = parseRunRequest(
                         method = rawReq.method,
                         queryParams = queryParams,
@@ -599,7 +642,11 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                         rawBody = rawReq.bodyText,
                     )
                     if (runReq.query.isBlank() && runReq.mode != "car" && runReq.url.isBlank()) {
-                        sendJson(socket, 400, "Bad Request", """{"ok":false,"error":"missing_query","hint":"Provide q, prompt, command, or text"}""")
+                        sendJson(socket, 400, "Bad Request", """{"ok":false,"error":"missing_query","hint":"Provide q, prompt, command, or text"}""", corsOrigin = allowedCorsOrigin)
+                        return
+                    }
+                    if (runReq.callbackUrl.isNotBlank() && validateSafeOutboundUrl(runReq.callbackUrl, allowLoopback = false) == null) {
+                        sendJson(socket, 400, "Bad Request", """{"ok":false,"error":"invalid_callback_url","hint":"callback_url must be a public HTTPS URL"}""", corsOrigin = allowedCorsOrigin)
                         return
                     }
                     val rec = dispatchExternalCommand(
@@ -608,7 +655,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                     )
                     val code = if (runReq.sync) 200 else 202
                     val statusText = if (runReq.sync) "OK" else "Accepted"
-                    sendJson(socket, code, statusText, taskRecordToJson(rec).toString())
+                    sendJson(socket, code, statusText, taskRecordToJson(rec).toString(), corsOrigin = allowedCorsOrigin)
                 }
 
                 // Task status / recent calls
@@ -621,9 +668,9 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                     if (requestedId.isNotBlank()) {
                         val rec = tasksById[requestedId]
                         if (rec == null) {
-                            sendJson(socket, 404, "Not Found", """{"ok":false,"error":"task_not_found"}""")
+                            sendJson(socket, 404, "Not Found", """{"ok":false,"error":"task_not_found"}""", corsOrigin = allowedCorsOrigin)
                         } else {
-                            sendJson(socket, 200, "OK", taskRecordToJson(rec).toString())
+                            sendJson(socket, 200, "OK", taskRecordToJson(rec).toString(), corsOrigin = allowedCorsOrigin)
                         }
                     } else {
                         val turn = app.session.liveTurn.value
@@ -637,7 +684,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                                 _state.value.recentTasks.take(15).forEach { add(taskRecordToJson(it)) }
                             })
                         }.toString()
-                        sendJson(socket, 200, "OK", payload)
+                        sendJson(socket, 200, "OK", payload, corsOrigin = allowedCorsOrigin)
                     }
                 }
 
@@ -645,7 +692,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                 rawReq.method == "POST" && (path == "/v1/stop" || path == "/stop") -> {
                     app.session.stopCurrent()
                     app.interactiveBrowser.requestAgentTakeover()
-                    sendJson(socket, 200, "OK", """{"ok":true,"action":"stopped"}""")
+                    sendJson(socket, 200, "OK", """{"ok":true,"action":"stopped"}""", corsOrigin = allowedCorsOrigin)
                 }
 
                 rawReq.method == "POST" && (path == "/v1/pause" || path == "/pause") -> {
@@ -654,7 +701,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                     if (app.interactiveBrowser.state.value.agentRunning) {
                         app.interactiveBrowser.pauseForHumanTakeover(note)
                     }
-                    sendJson(socket, 200, "OK", """{"ok":true,"action":"paused_for_human"}""")
+                    sendJson(socket, 200, "OK", """{"ok":true,"action":"paused_for_human"}""", corsOrigin = allowedCorsOrigin)
                 }
 
                 rawReq.method == "POST" && (path == "/v1/resume" || path == "/resume") -> {
@@ -663,15 +710,19 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                     if (app.interactiveBrowser.state.value.humanTakeover) {
                         app.interactiveBrowser.handBackToAgent(note)
                     }
-                    sendJson(socket, 200, "OK", """{"ok":true,"action":"resumed"}""")
+                    sendJson(socket, 200, "OK", """{"ok":true,"action":"resumed"}""", corsOrigin = allowedCorsOrigin)
                 }
 
                 // Direct built-in browser invocation
                 rawReq.method == "POST" && (path == "/v1/browser" || path == "/browser") -> {
                     val parsed = parseRunRequest("POST", queryParams, rawReq.headers["content-type"].orEmpty(), rawReq.bodyText)
                         .copy(mode = "browser")
+                    if (parsed.callbackUrl.isNotBlank() && validateSafeOutboundUrl(parsed.callbackUrl, allowLoopback = false) == null) {
+                        sendJson(socket, 400, "Bad Request", """{"ok":false,"error":"invalid_callback_url","hint":"callback_url must be a public HTTPS URL"}""", corsOrigin = allowedCorsOrigin)
+                        return
+                    }
                     val rec = dispatchExternalCommand(parsed, if (isLoopback) "本机浏览器 API" else "电脑浏览器 API ($remoteIp)")
-                    sendJson(socket, if (parsed.sync) 200 else 202, if (parsed.sync) "OK" else "Accepted", taskRecordToJson(rec).toString())
+                    sendJson(socket, if (parsed.sync) 200 else 202, if (parsed.sync) "OK" else "Accepted", taskRecordToJson(rec).toString(), corsOrigin = allowedCorsOrigin)
                 }
 
                 // Baidu CarLife & Domestic Car-Link status / auto-connect
@@ -686,7 +737,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                         put("installed_car_apps", buildJsonArray { car.installedCarApps.forEach { add(JsonPrimitive(it)) } })
                         put("status_message", car.statusMessage)
                     }.toString()
-                    sendJson(socket, 200, "OK", payload)
+                    sendJson(socket, 200, "OK", payload, corsOrigin = allowedCorsOrigin)
                 }
 
                 rawReq.method == "POST" && path == "/v1/car/connect" -> {
@@ -696,13 +747,13 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                         put("message", msg)
                         put("active_protocol", SolCarAutoConnectEngine.state.value.activeProtocolName)
                     }.toString()
-                    sendJson(socket, 200, "OK", payload)
+                    sendJson(socket, 200, "OK", payload, corsOrigin = allowedCorsOrigin)
                 }
 
                 // OpenAI-Compatible Chat Completions Endpoint!
                 // Any PC/Phone app, gsh, Go SDK, Python openai SDK, or WeChat bot works with base_url=http://<ip>:18790/v1
                 rawReq.method == "POST" && path == "/v1/chat/completions" -> {
-                    handleOpenAiChatCompletions(socket, rawReq.bodyText, isLoopback, remoteIp)
+                    handleOpenAiChatCompletions(socket, rawReq.bodyText, isLoopback, remoteIp, allowedCorsOrigin)
                 }
 
                 rawReq.method == "GET" && path == "/v1/models" -> {
@@ -721,11 +772,16 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                             })
                         })
                     }.toString()
-                    sendJson(socket, 200, "OK", payload)
+                    sendJson(socket, 200, "OK", payload, corsOrigin = allowedCorsOrigin)
                 }
 
                 else -> {
-                    sendJson(socket, 404, "Not Found", """{"ok":false,"error":"not_found","path":"$path"}""")
+                    val notFoundJson = buildJsonObject {
+                        put("ok", false)
+                        put("error", "not_found")
+                        put("path", path)
+                    }.toString()
+                    sendJson(socket, 404, "Not Found", notFoundJson, corsOrigin = allowedCorsOrigin)
                 }
             }
         } catch (_: Throwable) {
@@ -740,10 +796,11 @@ class SolExternalApiBridge(private val app: SolNextApp) {
         rawBody: String,
         isLoopback: Boolean,
         remoteIp: String,
+        corsOrigin: String? = null,
     ) {
         val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
         if (root == null) {
-            sendJson(socket, 400, "Bad Request", """{"error":{"message":"Invalid JSON body","type":"invalid_request_error"}}""")
+            sendJson(socket, 400, "Bad Request", """{"error":{"message":"Invalid JSON body","type":"invalid_request_error"}}""", corsOrigin = corsOrigin)
             return
         }
         val model = root["model"]?.jsonPrimitive?.contentOrNull?.ifBlank { "sol-next-agent" } ?: "sol-next-agent"
@@ -753,7 +810,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
         }?.let { extractOpenAiMessageContent(it.jsonObject["content"]) }.orEmpty().trim()
 
         if (lastUserText.isBlank()) {
-            sendJson(socket, 400, "Bad Request", """{"error":{"message":"Missing user message in messages[]","type":"invalid_request_error"}}""")
+            sendJson(socket, 400, "Bad Request", """{"error":{"message":"Missing user message in messages[]","type":"invalid_request_error"}}""", corsOrigin = corsOrigin)
             return
         }
         val speak = model.contains("voice", ignoreCase = true) ||
@@ -788,7 +845,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
             })
             put("sol_task", taskRecordToJson(rec))
         }.toString()
-        sendJson(socket, 200, "OK", respJson)
+        sendJson(socket, 200, "OK", respJson, corsOrigin = corsOrigin)
     }
 
     private fun extractOpenAiMessageContent(el: kotlinx.serialization.json.JsonElement?): String {
@@ -805,8 +862,8 @@ class SolExternalApiBridge(private val app: SolNextApp) {
     private fun deliverWebhookIfNeeded(callbackUrl: String, record: ExternalTaskRecord) {
         val clean = callbackUrl.trim()
         if (clean.isEmpty()) return
-        val parsed = runCatching { clean.toHttpUrlOrNull() }.getOrNull() ?: return
-        if (parsed.scheme != "http" && parsed.scheme != "https") return
+        val validated = validateSafeOutboundUrl(clean, allowLoopback = false) ?: return
+        val (parsed, pinnedAddrs) = validated
         runCatching {
             val body = taskRecordToJson(record).toString()
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -815,7 +872,18 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                 .post(body)
                 .header("User-Agent", "SolNext-ExternalApi/${BuildConfig.VERSION_NAME}")
                 .build()
+            val pinnedDns = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    if (hostname.equals(parsed.host, ignoreCase = true)) {
+                        pinnedAddrs
+                    } else {
+                        throw java.net.UnknownHostException("Unexpected webhook host: $hostname")
+                    }
+            }
             SolSharedHttp.baseClient.newBuilder()
+                .dns(pinnedDns)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .build()
@@ -878,41 +946,51 @@ class SolExternalApiBridge(private val app: SolNextApp) {
         put("status_url", "/v1/tasks/${rec.id}")
     }
 
-    private fun checkAuthLockout(ip: String): Int {
-        val win = authFailuresByIp[ip] ?: return 0
+    private fun checkAuthLockout(ip: String): Int = synchronized(authFailuresLock) {
+        val win = authFailuresByIp[ip] ?: return@synchronized 0
         val now = System.currentTimeMillis()
-        return if (win.lockedUntilMs > now) {
+        if (win.lockedUntilMs > now) {
             ((win.lockedUntilMs - now) / 1000L).toInt().coerceAtLeast(1)
         } else {
             0
         }
     }
 
-    private fun recordAuthFailure(ip: String) {
-        val win = authFailuresByIp.computeIfAbsent(ip) { AuthFailureWindow() }
-        synchronized(win) {
-            win.failedCount++
-            if (win.failedCount >= 10) {
-                win.lockedUntilMs = System.currentTimeMillis() + 300_000L
-                win.failedCount = 0
+    private fun clearAuthFailures(ip: String) = synchronized(authFailuresLock) {
+        authFailuresByIp.remove(ip)
+    }
+
+    private fun recordAuthFailure(ip: String) = synchronized(authFailuresLock) {
+        val now = System.currentTimeMillis()
+        var win = authFailuresByIp[ip]
+        if (win == null) {
+            while (authFailuresByIp.size >= MAX_AUTH_FAILURE_IPS) {
+                val expiredKey = authFailuresByIp.entries.firstOrNull { (_, v) ->
+                    v.lockedUntilMs in 1L..now || (v.lockedUntilMs == 0L && now - v.lastAttemptMs > 300_000L)
+                }?.key
+                val evictKey = expiredKey ?: authFailuresByIp.keys.firstOrNull() ?: break
+                authFailuresByIp.remove(evictKey)
             }
+            win = AuthFailureWindow()
+            authFailuresByIp[ip] = win
+        }
+        win.lastAttemptMs = now
+        win.failedCount++
+        if (win.failedCount >= 10) {
+            win.lockedUntilMs = now + 300_000L
+            win.failedCount = 0
         }
     }
 
     private fun extractProvidedToken(
         headers: Map<String, String>,
-        queryParams: Map<String, String>,
-        bodyText: String,
     ): String {
         val auth = headers["authorization"].orEmpty().trim()
         if (auth.startsWith("Bearer ", ignoreCase = true)) {
             return auth.substring(7).trim()
         }
         headers["x-sol-token"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        headers["x-api-key"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        queryParams["token"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        queryParams["key"]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        return extractJsonField(bodyText, "token", "api_key")
+        return ""
     }
 
     private fun extractJsonField(body: String, vararg keys: String): String {
@@ -928,11 +1006,10 @@ class SolExternalApiBridge(private val app: SolNextApp) {
 
     private fun loadInitialState(): ExternalApiState {
         val enabled = prefs.getBoolean(KEY_ENABLED, false)
-        val allowLan = prefs.getBoolean(KEY_ALLOW_LAN, true)
-        val allowLocalNoAuth = prefs.getBoolean(KEY_LOCAL_NO_AUTH, true)
+        val allowLan = prefs.getBoolean(KEY_ALLOW_LAN, false)
+        val allowLocalNoAuth = prefs.getBoolean(KEY_LOCAL_NO_AUTH, false)
         val port = prefs.getInt(KEY_PORT, DEFAULT_PORT).coerceIn(1024, 65535)
-        val savedToken = prefs.getString(KEY_TOKEN, null)?.takeIf { it.length >= 4 }
-            ?: generateReadableToken().also { prefs.edit().putString(KEY_TOKEN, it).apply() }
+        val savedToken = loadOrMigrateEncryptedToken()
         return ExternalApiState(
             enabled = enabled,
             running = false,
@@ -941,8 +1018,39 @@ class SolExternalApiBridge(private val app: SolNextApp) {
             allowLocalNoAuth = allowLocalNoAuth,
             apiToken = savedToken,
             localUrl = "http://127.0.0.1:$port",
-            lanUrls = discoverLanUrls(port),
+            lanUrls = if (allowLan) discoverLanUrls(port) else emptyList(),
         )
+    }
+
+    private fun loadOrMigrateEncryptedToken(): String = synchronized(tokenLock) {
+        val enc = prefs.getString(KEY_TOKEN_ENC, null)?.trim().orEmpty()
+        if (enc.isNotEmpty()) {
+            val decrypted = runCatching { tokenCipher.decryptStringFromBase64(enc) }.getOrNull().orEmpty()
+            if (decrypted.length >= 4) {
+                if (prefs.contains(KEY_TOKEN)) prefs.edit().remove(KEY_TOKEN).apply()
+                tokenLoadFailed = false
+                return@synchronized decrypted
+            }
+            // Fail closed on transient Keystore decrypt failure: preserve KEY_TOKEN_ENC untouched.
+            tokenLoadFailed = true
+            return@synchronized ""
+        }
+        val legacyPlain = prefs.getString(KEY_TOKEN, null)?.trim()?.takeIf { it.length >= 4 }
+        if (legacyPlain != null) {
+            val migrated = runCatching { tokenCipher.encryptStringToBase64(legacyPlain) }.getOrNull().orEmpty()
+            if (migrated.isNotBlank()) {
+                prefs.edit().putString(KEY_TOKEN_ENC, migrated).remove(KEY_TOKEN).apply()
+            }
+            tokenLoadFailed = false
+            return@synchronized legacyPlain
+        }
+        val fresh = generateReadableToken()
+        val freshEnc = runCatching { tokenCipher.encryptStringToBase64(fresh) }.getOrNull().orEmpty()
+        if (freshEnc.isNotBlank()) {
+            prefs.edit().putString(KEY_TOKEN_ENC, freshEnc).remove(KEY_TOKEN).apply()
+        }
+        tokenLoadFailed = false
+        fresh
     }
 
     private data class ParsedHttpRequest(
@@ -1002,12 +1110,15 @@ class SolExternalApiBridge(private val app: SolNextApp) {
         return ParsedHttpRequest(method, path, queryString, headers, bodyText)
     }
 
-    private fun sendCorsPreflight(socket: Socket) {
+    private fun sendCorsPreflight(socket: Socket, allowedOrigin: String?) {
         val resp = buildString {
             append("HTTP/1.1 204 No Content\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token, X-Api-Key\r\n")
+            if (!allowedOrigin.isNullOrBlank()) {
+                append("Access-Control-Allow-Origin: ").append(allowedOrigin).append("\r\n")
+                append("Vary: Origin\r\n")
+                append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+                append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token\r\n")
+            }
             append("Content-Length: 0\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -1015,13 +1126,26 @@ class SolExternalApiBridge(private val app: SolNextApp) {
         socket.getOutputStream().flush()
     }
 
-    private fun sendJson(socket: Socket, code: Int, reason: String, jsonBody: String) {
+    private fun sendJson(
+        socket: Socket,
+        code: Int,
+        reason: String,
+        jsonBody: String,
+        corsOrigin: String? = null,
+        extraHeaders: List<Pair<String, String>> = emptyList(),
+    ) {
         val bodyBytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
         val header = buildString {
             append("HTTP/1.1 $code $reason\r\n")
             append("Content-Type: application/json; charset=utf-8\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token, X-Api-Key\r\n")
+            if (!corsOrigin.isNullOrBlank()) {
+                append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n")
+                append("Vary: Origin\r\n")
+                append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token\r\n")
+            }
+            for ((k, v) in extraHeaders) {
+                append(k).append(": ").append(v).append("\r\n")
+            }
             append("Cache-Control: no-store\r\n")
             append("Content-Length: ${bodyBytes.size}\r\n")
             append("Connection: close\r\n\r\n")
@@ -1036,12 +1160,15 @@ class SolExternalApiBridge(private val app: SolNextApp) {
         const val DEFAULT_PORT = 18790
         private const val MAX_BODY_BYTES = 256 * 1024
         private const val MAX_RECENT_TASKS = 40
+        private const val MAX_AUTH_FAILURE_IPS = 256
         private const val PREFS_NAME = "sol_external_api_v1"
+        private const val TOKEN_CIPHER_ALIAS = "sol_external_api_token_aes_v1"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_ALLOW_LAN = "allow_lan"
         private const val KEY_LOCAL_NO_AUTH = "local_no_auth"
         private const val KEY_PORT = "port"
         private const val KEY_TOKEN = "token"
+        private const val KEY_TOKEN_ENC = "token_enc"
 
         const val ACTION_EXTERNAL_RUN = "ai.sol.next.ACTION_RUN"
         const val ACTION_EXTERNAL_STOP = "ai.sol.next.ACTION_STOP"
@@ -1049,23 +1176,190 @@ class SolExternalApiBridge(private val app: SolNextApp) {
 
         private val parserJson = Json { ignoreUnknownKeys = true; isLenient = true }
         private val tokenRng = SecureRandom()
-        private const val TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+        // 55 unambiguous Base58-like characters -> 32 chars yields ~185 bits of cryptographic entropy.
+        private const val TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private const val GENERATED_TOKEN_CHARS = 32
 
         fun generateReadableToken(): String {
             val sb = StringBuilder("sol-")
-            repeat(8) {
+            repeat(GENERATED_TOKEN_CHARS) {
                 sb.append(TOKEN_ALPHABET[tokenRng.nextInt(TOKEN_ALPHABET.length)])
             }
             return sb.toString()
         }
 
         fun isLoopbackAddress(hostAddress: String): Boolean {
-            val clean = hostAddress.trim().lowercase(Locale.US)
-            return clean == "127.0.0.1" ||
-                clean == "::1" ||
-                clean == "0:0:0:0:0:0:0:1" ||
-                clean == "localhost" ||
-                clean.startsWith("127.")
+            val clean = hostAddress.trim().lowercase(Locale.US).removeSurrounding("[", "]")
+            if (clean == "localhost" || clean == "::1" || clean == "0:0:0:0:0:0:0:1") {
+                return true
+            }
+            val octets = clean.split('.')
+            if (octets.size != 4) return false
+            for (i in 0 until 4) {
+                val seg = octets[i]
+                if (seg.isEmpty() || seg.length > 3 || !seg.all { it in '0'..'9' }) return false
+                if (seg.length > 1 && seg[0] == '0') return false
+                val v = seg.toIntOrNull() ?: return false
+                if (v !in 0..255) return false
+                if (i == 0 && v != 127) return false
+            }
+            return true
+        }
+
+        /** Only loopback browser origins are permitted for cross-origin API access (never wildcard `*`). */
+        fun isSafeLoopbackOrigin(rawOrigin: String): Boolean {
+            val clean = rawOrigin.trim()
+            if (clean.isEmpty() || clean.equals("null", ignoreCase = true)) return false
+            val parsed = runCatching { clean.toHttpUrlOrNull() }.getOrNull() ?: return false
+            if (parsed.scheme != "http" && parsed.scheme != "https") return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+            if (parsed.encodedPath != "/" || parsed.query != null || parsed.fragment != null) return false
+            return isLoopbackAddress(parsed.host)
+        }
+
+        /**
+         * Validates an outbound URL (webhook `callback_url` or cloud relay URL) against SSRF:
+         * requires `https://` (or `http://` ONLY for loopback when [allowLoopback] is true),
+         * forbids embedded credentials and metadata/local hostnames, resolves all DNS records,
+         * and rejects loopback, RFC1918 private, link-local/metadata, CGNAT, multicast, ULA, and
+         * IPv4-mapped/NAT64 IPv6 addresses. Returns `(parsedUrl, validatedAddresses)` for DNS pinning.
+         */
+        fun validateSafeOutboundUrl(
+            rawUrl: String,
+            allowLoopback: Boolean = false,
+        ): Pair<HttpUrl, List<InetAddress>>? {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty() || clean.length > 2048) return null
+            val parsed = runCatching { clean.toHttpUrlOrNull() }.getOrNull() ?: return null
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+            val host = parsed.host.trim().lowercase(Locale.US).trimEnd('.')
+            if (host.isEmpty()) return null
+
+            val hostIsLoopback = isLoopbackAddress(host)
+            val schemeOk = when (parsed.scheme.lowercase(Locale.US)) {
+                "https" -> true
+                "http" -> allowLoopback && hostIsLoopback
+                else -> false
+            }
+            if (!schemeOk) return null
+
+            if (isForbiddenMetadataOrLocalHostname(host, allowLoopback)) return null
+
+            val resolved = runCatching { InetAddress.getAllByName(host).toList() }.getOrNull()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            if (resolved.any { isBlockedSsrfAddress(it, allowLoopback) }) return null
+            return parsed to resolved
+        }
+
+        fun isSafeOutboundUrl(rawUrl: String, allowLoopback: Boolean = false): Boolean =
+            validateSafeOutboundUrl(rawUrl, allowLoopback) != null
+
+        /** Validates a local LAN desktop bridge URL: permits ONLY private RFC1918 or loopback hosts, never metadata/public hosts. */
+        fun validatePrivateLanUrl(rawUrl: String): Pair<HttpUrl, List<InetAddress>>? {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty() || clean.length > 512) return null
+            val parsed = runCatching { clean.toHttpUrlOrNull() }.getOrNull() ?: return null
+            if (parsed.scheme != "http" && parsed.scheme != "https") return null
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+            val host = parsed.host.trim().lowercase(Locale.US).trimEnd('.')
+            if (host.isEmpty() || host.contains("metadata") || host == "169.254.169.254") return null
+            val resolved = runCatching { InetAddress.getAllByName(host).toList() }.getOrNull()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            val allPrivateOrLoopback = resolved.all { addr ->
+                if (addr.isLinkLocalAddress || addr.isMulticastAddress || addr.isAnyLocalAddress) return@all false
+                val ipv4 = extractIpv4Bytes(addr)
+                if (ipv4 != null) {
+                    val b0 = ipv4[0].toInt() and 0xFF
+                    val b1 = ipv4[1].toInt() and 0xFF
+                    val isLoopback = b0 == 127
+                    val isRfc1918 = b0 == 10 || (b0 == 172 && b1 in 16..31) || (b0 == 192 && b1 == 168)
+                    isLoopback || isRfc1918
+                } else {
+                    addr.isLoopbackAddress || ((addr.address[0].toInt() and 0xFE) == 0xFC) // IPv6 ULA
+                }
+            }
+            return if (allPrivateOrLoopback) parsed to resolved else null
+        }
+
+        private fun isForbiddenMetadataOrLocalHostname(host: String, allowLoopback: Boolean): Boolean {
+            if (!allowLoopback && (host == "localhost" || host.endsWith(".localhost"))) return true
+            if (host == "metadata.google.internal" ||
+                host == "metadata.goog" ||
+                host == "metadata" ||
+                host == "instance-data" ||
+                host.endsWith(".internal") ||
+                host.endsWith(".local") ||
+                host.endsWith(".home.arpa")
+            ) {
+                return true
+            }
+            return false
+        }
+
+        private fun isBlockedSsrfAddress(addr: InetAddress, allowLoopback: Boolean): Boolean {
+            if (addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isMulticastAddress || addr.isSiteLocalAddress) {
+                return true
+            }
+            if (addr.isLoopbackAddress) return !allowLoopback
+
+            val ipv4 = extractIpv4Bytes(addr)
+            if (ipv4 != null) {
+                val b0 = ipv4[0].toInt() and 0xFF
+                val b1 = ipv4[1].toInt() and 0xFF
+                val b2 = ipv4[2].toInt() and 0xFF
+                if (b0 == 0) return true // 0.0.0.0/8
+                if (b0 == 10) return true // 10.0.0.0/8
+                if (b0 == 100 && (b1 and 0xC0) == 64) return true // 100.64.0.0/10 CGNAT
+                if (b0 == 127) return !allowLoopback // 127.0.0.0/8
+                if (b0 == 169 && b1 == 254) return true // 169.254.0.0/16 cloud metadata / link-local
+                if (b0 == 172 && b1 in 16..31) return true // 172.16.0.0/12
+                if (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) return true // IETF / TEST-NET-1
+                if (b0 == 192 && b1 == 168) return true // 192.168.0.0/16
+                if (b0 == 198 && b1 in 18..19) return true // 198.18.0.0/15 benchmark
+                if (b0 == 198 && b1 == 51 && b2 == 100) return true // TEST-NET-2
+                if (b0 == 203 && b1 == 0 && b2 == 113) return true // TEST-NET-3
+                if (b0 >= 224) return true // Multicast + reserved
+                return false
+            }
+
+            if (addr is Inet6Address) {
+                val bytes = addr.address
+                if (bytes.size != 16) return true
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                if ((b0 and 0xFE) == 0xFC) return true // fc00::/7 ULA
+                if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true // fe80::/10 link-local
+                if (b0 == 0xFF) return true // ff00::/8 multicast
+                // Teredo (2001:0000::/32) & 6to4 (2002::/16) tunneling can smuggle private IPv4
+                if (b0 == 0x20 && b1 == 0x02) return true
+                if (b0 == 0x20 && b1 == 0x01 && (bytes[2].toInt() and 0xFF) == 0x00 && (bytes[3].toInt() and 0xFF) == 0x00) return true
+                return false
+            }
+            return true
+        }
+
+        private fun extractIpv4Bytes(addr: InetAddress): ByteArray? {
+            val raw = addr.address ?: return null
+            if (raw.size == 4) return raw
+            if (raw.size == 16) {
+                // IPv4-mapped IPv6 ::ffff:a.b.c.d
+                val isMapped = (0 until 10).all { raw[it].toInt() == 0 } &&
+                    (raw[10].toInt() and 0xFF) == 0xFF &&
+                    (raw[11].toInt() and 0xFF) == 0xFF
+                if (isMapped) return raw.copyOfRange(12, 16)
+                // IPv4-compatible ::a.b.c.d (excluding :: and ::1)
+                val isCompat = (0 until 12).all { raw[it].toInt() == 0 } &&
+                    !(raw[12].toInt() == 0 && raw[13].toInt() == 0 && raw[14].toInt() == 0 && (raw[15].toInt() == 0 || raw[15].toInt() == 1))
+                if (isCompat) return raw.copyOfRange(12, 16)
+                // NAT64 well-known prefix 64:ff9b::/96
+                val isNat64 = (raw[0].toInt() and 0xFF) == 0x00 &&
+                    (raw[1].toInt() and 0xFF) == 0x64 &&
+                    (raw[2].toInt() and 0xFF) == 0xFF &&
+                    (raw[3].toInt() and 0xFF) == 0x9B &&
+                    (4 until 12).all { raw[it].toInt() == 0 }
+                if (isNat64) return raw.copyOfRange(12, 16)
+            }
+            return null
         }
 
         fun isAuthorized(
@@ -1212,10 +1506,13 @@ class SolExternalApiBridge(private val app: SolNextApp) {
 
         /** Generates super-simple ready-to-paste snippets for phone scripts, Go/gsh, PC OpenAI tools, and Android Intents. */
         fun buildSnippet(kind: String, localUrl: String, pcUrl: String, token: String): String = when (kind) {
-            "curl" -> """# 本机免密一行调用（微信语音转发 / Shell 脚本 / 快捷指令）：
-curl -G "$localUrl/run" --data-urlencode "q=帮我查明天北京天气" --data-urlencode "sync=1"
+            "curl" -> """# 本机安全 POST 调用（需携带令牌）：
+curl -X POST "$localUrl/v1/run" \
+  -H "Authorization: Bearer $token" \
+  -H "Content-Type: application/json" \
+  -d '{"q":"帮我查明天北京天气","sync":true}'
 
-# 电脑局域网调用（带简易令牌）：
+# 电脑局域网调用（带令牌）：
 curl -X POST "$pcUrl/v1/run" \
   -H "Authorization: Bearer $token" \
   -H "Content-Type: application/json" \
@@ -1276,8 +1573,8 @@ am broadcast -a ai.sol.next.ACTION_CAR_CONNECT \
 }
 
 /**
- * Exported Android BroadcastReceiver enabling Tasker, MacroDroid, OEM Routines, Car Head Units,
- * and local `gsh` / shell scripts to trigger Sol Next tasks or car-link auto-projection with zero UI popups!
+ * Internal Android BroadcastReceiver (`android:exported="false"` in AndroidManifest.xml)
+ * requiring an enabled external API bridge and a valid constant-time verified API token.
  */
 class SolExternalApiReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -1289,9 +1586,9 @@ class SolExternalApiReceiver : BroadcastReceiver() {
             ?: intent.getStringExtra("api_key")
             ?: ""
 
-        // Require either interface enabled + (valid token or local no-auth enabled)
+        // Require interface enabled AND explicit constant-time verified token (never no-auth via broadcast)
         if (!api.isEnabled()) return
-        val authorized = api.verifyToken(token, isLoopback = true)
+        val authorized = api.verifyToken(token, isLoopback = false)
         if (!authorized) return
 
         when (action) {

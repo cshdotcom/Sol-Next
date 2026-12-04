@@ -1479,7 +1479,7 @@ private fun PairingTabContent(
             CleanTextFieldBox(
                 value = pairUriDraft,
                 onValueChange = onPairUriChange,
-                placeholder = "solbridge://v1?room=...&key=...",
+                placeholder = "solbridge://v2?room=...&secret_hex=...",
                 palette = palette,
                 monospace = true,
                 singleLine = true,

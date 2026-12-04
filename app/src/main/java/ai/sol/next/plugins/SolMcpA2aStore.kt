@@ -27,6 +27,7 @@ class SolMcpA2aStore(context: Context) {
     data class StateBlob(
         val mcpServers: List<SolMcpA2aClient.McpServerConfig> = emptyList(),
         val a2aPeers: List<SolMcpA2aClient.A2aPeerConfig> = emptyList(),
+        val lastSyncOkById: Map<String, Boolean> = emptyMap(),
     )
 
     private val lock = Any()
@@ -34,8 +35,22 @@ class SolMcpA2aStore(context: Context) {
     private val storeFile = File(File(context.applicationContext.filesDir, "plugins"), "mcp_a2a_v1.enc")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
 
+    @Volatile
+    var loadFailed: Boolean = false
+        private set
+
+    private val _keyStoreLocked = MutableStateFlow(false)
+    val keyStoreLocked: StateFlow<Boolean> = _keyStoreLocked.asStateFlow()
+
     private val _state = MutableStateFlow(load())
     val state: StateFlow<StateBlob> = _state.asStateFlow()
+
+    fun isLastSyncOk(serverId: String): Boolean {
+        val st = _state.value
+        st.lastSyncOkById[serverId]?.let { return it }
+        val srv = st.mcpServers.firstOrNull { it.id == serverId } ?: return false
+        return srv.enabled && srv.lastSyncMs > 0L
+    }
 
     fun summaryBadge(): String {
         val st = _state.value
@@ -56,48 +71,83 @@ class SolMcpA2aStore(context: Context) {
         bearerToken: String = "",
     ): Pair<Boolean, String> {
         val cleanUrl = endpointUrl.trim()
-        val res = SolMcpA2aClient.mcpListTools(cleanUrl, bearerToken.trim())
+        val cleanToken = bearerToken.trim()
+        val res = SolMcpA2aClient.mcpListTools(cleanUrl, cleanToken)
         val finalName = name.trim().ifBlank {
             runCatching { java.net.URI(cleanUrl).host.orEmpty() }.getOrDefault("").ifBlank { "MCP Server" }
         }.take(32)
+        val isAuthRejected = !res.ok && (
+            res.message.contains("HTTP 401", ignoreCase = true) ||
+                res.message.contains("HTTP 403", ignoreCase = true) ||
+                res.message.contains("unauthorized", ignoreCase = true) ||
+                res.message.contains("forbidden", ignoreCase = true)
+            )
+        val existingByUrl = _state.value.mcpServers.firstOrNull { it.endpointUrl.equals(cleanUrl, ignoreCase = true) }
+        val serverId = existingByUrl?.id ?: ("mcp_" + UUID.randomUUID().toString().replace("-", "").take(8))
+        // Never persist a failed 401/403 (or failed sync) MCP server as enabled = true!
         val cfg = SolMcpA2aClient.McpServerConfig(
-            id = "mcp_" + UUID.randomUUID().toString().replace("-", "").take(8),
+            id = serverId,
             name = finalName,
             endpointUrl = cleanUrl,
-            bearerToken = bearerToken.trim(),
-            enabled = true,
-            discoveredTools = res.tools,
+            bearerToken = cleanToken,
+            enabled = res.ok,
+            discoveredTools = if (res.ok) res.tools else existingByUrl?.discoveredTools.orEmpty(),
             lastSyncMs = System.currentTimeMillis(),
         )
-        update { prev ->
+        val saved = update { prev ->
+            val removedIds = prev.mcpServers
+                .filter { it.endpointUrl.equals(cleanUrl, ignoreCase = true) && it.id != serverId }
+                .map { it.id }
+                .toSet()
             val rest = prev.mcpServers.filterNot { it.endpointUrl.equals(cleanUrl, ignoreCase = true) }
-            prev.copy(mcpServers = listOf(cfg) + rest)
+            val nextSyncMap = (prev.lastSyncOkById - removedIds) + (serverId to res.ok)
+            prev.copy(mcpServers = listOf(cfg) + rest, lastSyncOkById = nextSyncMap)
         }
-        return res.ok to if (res.ok) "✓ 已接入 MCP「$finalName」· 发现 ${res.tools.size} 个工具" else "已保存配置，但测试连接失败：${res.message}"
+        if (!saved) {
+            return false to "加密存储暂时锁定，无法保存 MCP 配置，请解锁设备后重试"
+        }
+        return when {
+            res.ok -> true to "✓ 已接入 MCP「$finalName」· 发现 ${res.tools.size} 个工具"
+            isAuthRejected -> false to "已保存配置（鉴权未通过，未启用）：${res.message}"
+            else -> false to "已保存配置（未启用），测试连接失败：${res.message}"
+        }
     }
 
     suspend fun refreshMcpServer(id: String): Pair<Boolean, String> {
         val cur = _state.value.mcpServers.firstOrNull { it.id == id }
             ?: return false to "未找到该 MCP 服务器"
         val res = SolMcpA2aClient.mcpListTools(cur.endpointUrl, cur.bearerToken)
-        if (res.ok) {
-            update { prev ->
-                prev.copy(
-                    mcpServers = prev.mcpServers.map {
-                        if (it.id == id) it.copy(discoveredTools = res.tools, lastSyncMs = System.currentTimeMillis()) else it
-                    },
-                )
-            }
+        val isAuthRejected = !res.ok && (
+            res.message.contains("HTTP 401", ignoreCase = true) ||
+                res.message.contains("HTTP 403", ignoreCase = true)
+            )
+        update { prev ->
+            prev.copy(
+                mcpServers = prev.mcpServers.map {
+                    if (it.id != id) it
+                    else if (res.ok) it.copy(discoveredTools = res.tools, lastSyncMs = System.currentTimeMillis())
+                    else if (isAuthRejected) it.copy(enabled = false, lastSyncMs = System.currentTimeMillis())
+                    else it.copy(lastSyncMs = System.currentTimeMillis())
+                },
+                lastSyncOkById = prev.lastSyncOkById + (id to res.ok),
+            )
         }
         return res.ok to res.message
     }
 
-    fun toggleMcpServer(id: String, enabled: Boolean) = update { prev ->
-        prev.copy(mcpServers = prev.mcpServers.map { if (it.id == id) it.copy(enabled = enabled) else it })
+    fun toggleMcpServer(id: String, enabled: Boolean) {
+        update { prev ->
+            prev.copy(mcpServers = prev.mcpServers.map { if (it.id == id) it.copy(enabled = enabled) else it })
+        }
     }
 
-    fun deleteMcpServer(id: String) = update { prev ->
-        prev.copy(mcpServers = prev.mcpServers.filterNot { it.id == id })
+    fun deleteMcpServer(id: String) {
+        update { prev ->
+            prev.copy(
+                mcpServers = prev.mcpServers.filterNot { it.id == id },
+                lastSyncOkById = prev.lastSyncOkById - id,
+            )
+        }
     }
 
     /** Discovers a Google A2A v1.0 peer via `/.well-known/agent-card.json` and saves encrypted. */
@@ -118,19 +168,24 @@ class SolMcpA2aStore(context: Context) {
             enabled = true,
             lastSyncMs = System.currentTimeMillis(),
         )
-        update { prev ->
+        val saved = update { prev ->
             val rest = prev.a2aPeers.filterNot { it.baseUrl.equals(cfg.baseUrl, ignoreCase = true) }
             prev.copy(a2aPeers = listOf(cfg) + rest)
         }
+        if (!saved) return false to "加密存储暂时锁定，无法保存 A2A 智能体配置"
         return true to "✓ ${res.message}"
     }
 
-    fun toggleA2aPeer(id: String, enabled: Boolean) = update { prev ->
-        prev.copy(a2aPeers = prev.a2aPeers.map { if (it.id == id) it.copy(enabled = enabled) else it })
+    fun toggleA2aPeer(id: String, enabled: Boolean) {
+        update { prev ->
+            prev.copy(a2aPeers = prev.a2aPeers.map { if (it.id == id) it.copy(enabled = enabled) else it })
+        }
     }
 
-    fun deleteA2aPeer(id: String) = update { prev ->
-        prev.copy(a2aPeers = prev.a2aPeers.filterNot { it.id == id })
+    fun deleteA2aPeer(id: String) {
+        update { prev ->
+            prev.copy(a2aPeers = prev.a2aPeers.filterNot { it.id == id })
+        }
     }
 
     /** Formats a compact prompt catalog of active MCP tools & A2A peer agents for `SolGroundedAgent`. */
@@ -165,32 +220,59 @@ class SolMcpA2aStore(context: Context) {
         val st = _state.value
         val cleanMode = mode.trim().lowercase()
         val cleanTarget = target.trim()
+        val cleanTool = toolName.trim()
         return when (cleanMode) {
             "catalog", "list", "status" -> {
                 formatAgentCatalog().ifBlank { "当前尚未配置外部 MCP 服务器或 Google A2A 协作智能体（可在「前沿智核」中一键接入）。" }
             }
             "mcp_call" -> {
                 val active = st.mcpServers.filter { it.enabled }
-                val server = active.firstOrNull {
-                    it.id.equals(cleanTarget, true) || it.name.equals(cleanTarget, true) ||
-                        it.discoveredTools.any { t -> t.name.equals(toolName.trim(), true) }
-                } ?: active.firstOrNull()
-                    ?: return "未找到可用的 MCP 服务器（请在「前沿智核 › MCP·A2A」先接入）。"
+                if (active.isEmpty()) {
+                    return "未找到可用的 MCP 服务器（请在「前沿智核 › MCP·A2A」先接入）。"
+                }
+                // Strict target matching: NEVER silently fall back to an unrelated MCP server on target mismatch!
+                val server = if (cleanTarget.isNotEmpty()) {
+                    active.firstOrNull {
+                        it.id.equals(cleanTarget, ignoreCase = true) || it.name.equals(cleanTarget, ignoreCase = true)
+                    } ?: return "未找到名为「$cleanTarget」的已启用 MCP 服务器（当前已启用：${active.joinToString("、") { it.name }}）。"
+                } else if (cleanTool.isNotEmpty()) {
+                    val toolMatches = active.filter { srv ->
+                        srv.discoveredTools.any { t -> t.name.equals(cleanTool, ignoreCase = true) }
+                    }
+                    when {
+                        toolMatches.size == 1 -> toolMatches.first()
+                        toolMatches.size > 1 -> return "多个 MCP 服务器均包含工具「$cleanTool」，请指定 target：${toolMatches.joinToString("、") { it.name }}"
+                        active.size == 1 && active.first().discoveredTools.isEmpty() -> active.first()
+                        else -> return "未找到提供工具「$cleanTool」的已启用 MCP 服务器，请指定正确的 target。"
+                    }
+                } else {
+                    return "调用 mcp_call 必须指定 target 或 toolName。"
+                }
                 val res = SolMcpA2aClient.mcpCallTool(
                     endpointUrl = server.endpointUrl,
-                    toolName = toolName.trim(),
+                    toolName = cleanTool,
                     argumentsJson = argsJson.ifBlank { "{}" },
                     bearerToken = server.bearerToken,
                 )
-                if (res.ok) "✓ MCP「${server.name}/${toolName.trim()}」返回：\n${res.output}" else "失败：${res.output}"
+                if (res.ok) "✓ MCP「${server.name}/$cleanTool」返回：\n${res.output}" else "失败：${res.output}"
             }
             "a2a_delegate", "a2a_send" -> {
                 val active = st.a2aPeers.filter { it.enabled }
-                val peer = active.firstOrNull {
-                    it.id.equals(cleanTarget, true) || it.name.contains(cleanTarget, true)
-                } ?: active.firstOrNull()
-                    ?: return "未找到可用的 Google A2A 协作智能体（请在「前沿智核 › MCP·A2A」先发现并接入）。"
-                val prompt = argsJson.ifBlank { toolName }.trim()
+                if (active.isEmpty()) {
+                    return "未找到可用的 Google A2A 协作智能体（请在「前沿智核 › MCP·A2A」先发现并接入）。"
+                }
+                // Strict target matching: NEVER fall back to an unrelated A2A peer on target mismatch!
+                val peer = if (cleanTarget.isNotEmpty()) {
+                    active.firstOrNull {
+                        it.id.equals(cleanTarget, ignoreCase = true) || it.name.equals(cleanTarget, ignoreCase = true)
+                    } ?: active.filter { it.name.contains(cleanTarget, ignoreCase = true) }.singleOrNull()
+                        ?: return "未找到匹配的已启用 Google A2A 智能体「$cleanTarget」（当前已启用：${active.joinToString("、") { it.name }}）。"
+                } else if (active.size == 1) {
+                    active.first()
+                } else {
+                    return "当前已启用多个 A2A 智能体，请明确指定 target：${active.joinToString("、") { it.name }}"
+                }
+                val prompt = argsJson.ifBlank { cleanTool }.trim()
                 val res = SolMcpA2aClient.a2aSendTask(
                     rpcUrl = peer.baseUrl,
                     prompt = prompt,
@@ -202,35 +284,64 @@ class SolMcpA2aStore(context: Context) {
         }
     }
 
-    private fun update(transform: (StateBlob) -> StateBlob) {
-        synchronized(lock) {
-            val next = transform(_state.value)
-            _state.value = next
-            persistLocked(next)
+    private fun tryRecoverIfLoadFailedLocked(): Boolean {
+        val reloaded = loadLocked()
+        if (loadFailed) return false
+        _state.value = reloaded
+        return true
+    }
+
+    private fun update(transform: (StateBlob) -> StateBlob): Boolean = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized false
+        val next = transform(_state.value)
+        if (!persistLocked(next)) return@synchronized false
+        _state.value = next
+        true
+    }
+
+    private fun load(): StateBlob = synchronized(lock) { loadLocked() }
+
+    private fun loadLocked(): StateBlob {
+        if (!storeFile.exists()) {
+            loadFailed = false
+            _keyStoreLocked.value = false
+            return StateBlob()
+        }
+        val enc = try {
+            storeFile.readText(Charsets.UTF_8).trim()
+        } catch (_: Throwable) {
+            loadFailed = true
+            _keyStoreLocked.value = true
+            return StateBlob()
+        }
+        if (enc.isEmpty()) {
+            loadFailed = false
+            _keyStoreLocked.value = false
+            return StateBlob()
+        }
+        return runCatching {
+            val plain = cipher.decryptStringFromBase64(enc)
+            if (plain.isBlank()) throw IllegalStateException("Decrypted MCP/A2A store is blank")
+            val parsed = json.decodeFromString<StateBlob>(plain)
+            loadFailed = false
+            _keyStoreLocked.value = false
+            parsed
+        }.getOrElse {
+            // Existing non-empty encrypted MCP/A2A store failed to decrypt — fail CLOSED!
+            loadFailed = true
+            _keyStoreLocked.value = true
+            StateBlob()
         }
     }
 
-    private fun load(): StateBlob = synchronized(lock) {
-        if (!storeFile.exists()) return StateBlob()
-        runCatching {
-            val enc = storeFile.readText().trim()
-            if (enc.isEmpty()) return StateBlob()
-            val plain = cipher.decryptStringFromBase64(enc) ?: return StateBlob()
-            json.decodeFromString<StateBlob>(plain)
-        }.getOrDefault(StateBlob())
-    }
-
-    private fun persistLocked(blob: StateBlob) {
-        runCatching {
-            storeFile.parentFile?.mkdirs()
+    private fun persistLocked(blob: StateBlob): Boolean {
+        if (loadFailed) return false
+        return runCatching {
             val plain = json.encodeToString(blob)
             val enc = cipher.encryptStringToBase64(plain)
-            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-            tmp.writeText(enc)
-            if (!tmp.renameTo(storeFile)) {
-                storeFile.writeText(enc)
-                tmp.delete()
-            }
-        }
+            if (enc.isBlank()) return@runCatching false
+            SolLocalCipher.writeBytesAtomically(storeFile, enc.toByteArray(Charsets.UTF_8))
+            true
+        }.getOrDefault(false)
     }
 }

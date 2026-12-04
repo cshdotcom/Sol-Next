@@ -80,7 +80,8 @@ class SolOtaManager(private val app: SolNextApp) {
         val statusText: String? = null,
     ) {
         val hasAvailableUpdate: Boolean
-            get() = info != null && info.ok && info.isNewer && info.arm64DownloadUrl.isNotBlank()
+            get() = info != null && info.ok && info.isNewer &&
+                (info.arm64DownloadUrl.isNotBlank() || !downloadedApkPath.isNullOrBlank())
 
         val shouldShowBanner: Boolean
             get() {
@@ -115,6 +116,14 @@ class SolOtaManager(private val app: SolNextApp) {
     private var periodicStarted = false
 
     private val downloadGuard = AtomicBoolean(false)
+
+    private val pendingInstallOnComplete = AtomicBoolean(false)
+
+    @Volatile
+    private var pendingInstallContextRef: java.lang.ref.WeakReference<Context>? = null
+
+    @Volatile
+    private var lastInteractiveInstallAtMs = 0L
 
     @Volatile
     private var pendingAutoInstallAfterPermission = false
@@ -163,9 +172,10 @@ class SolOtaManager(private val app: SolNextApp) {
                 latestTag = "v$ver",
                 latestVersion = ver,
                 isNewer = true,
-                arm64DownloadUrl = dlUrl.ifBlank { "https://github.com/${BuildConfig.SOL_UPDATE_REPO}/releases/latest" },
+                arm64DownloadUrl = dlUrl.takeIf { isDirectApkDownloadUrl(it) }.orEmpty(),
                 arm64SizeBytes = apk.length(),
                 arm64Sha256 = sha,
+                releasePageUrl = "https://github.com/${BuildConfig.SOL_UPDATE_REPO}/releases/latest",
                 summary = notes.take(280),
                 releaseNotes = notes,
                 selectedAbi = abi,
@@ -250,7 +260,10 @@ class SolOtaManager(private val app: SolNextApp) {
             if (needsResumeDownload) {
                 val info = _state.value.info ?: return@launch
                 val err = downloadApkInternal(
-                    mirrors = info.downloadMirrors.ifEmpty { listOf(info.arm64DownloadUrl) },
+                    mirrors = filterDirectApkMirrors(
+                        mirrors = info.downloadMirrors.ifEmpty { listOf(info.arm64DownloadUrl) },
+                        releasePageUrl = info.releasePageUrl,
+                    ),
                     version = info.latestVersion,
                     versionCode = info.latestVersionCode,
                     expectedSha256 = info.arm64Sha256,
@@ -269,6 +282,12 @@ class SolOtaManager(private val app: SolNextApp) {
         val downloadedFile = _state.value.downloadedApkPath?.let { File(it) }
             ?.takeIf { it.isFile && it.length() >= MIN_APK_BYTES }
         persistUpdateMeta(info, downloadedFile?.absolutePath)
+        // If user already tapped "立即更新" during the background download and deferred install
+        // just ran on completion, do not double-trigger silent install or redundant notifications.
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (lastInteractiveInstallAtMs > 0L && nowMs - lastInteractiveInstallAtMs < 15_000L) {
+            return
+        }
         if (downloadedFile != null &&
             silentShellExecutor != null &&
             isAllAutomationIdle() &&
@@ -451,13 +470,21 @@ class SolOtaManager(private val app: SolNextApp) {
                     statusText = status,
                 )
             } else {
+                val expectedApkName = if (res.isNewer && res.latestVersion.isNotBlank()) {
+                    apkFileName(res.latestVersion, res.latestVersionCode)
+                } else null
+                val preservedPath = cachedApk?.absolutePath
+                    ?: it.downloadedApkPath?.takeIf { path ->
+                        expectedApkName != null &&
+                            File(path).let { f -> f.name == expectedApkName && f.isFile && f.length() >= MIN_APK_BYTES }
+                    }
                 it.copy(
                     checking = false,
                     info = res,
-                    downloadedApkPath = cachedApk?.absolutePath,
+                    downloadedApkPath = preservedPath,
                     bannerDismissedVersion = if (manual) null else it.bannerDismissedVersion,
                     popupDismissedVersion = if (manual) null else it.popupDismissedVersion,
-                    statusText = status,
+                    statusText = if (it.downloading) it.statusText else status,
                 )
             }
         }
@@ -465,15 +492,22 @@ class SolOtaManager(private val app: SolNextApp) {
         if (res.ok && !res.isNewer) {
             clearPersistedUpdateMeta()
         }
-        if (res.ok && res.isNewer && res.arm64DownloadUrl.isNotBlank()) {
-            persistUpdateMeta(res, cachedApk?.absolutePath)
+        val effectiveApkMirrors = if (res.ok && res.isNewer) {
+            filterDirectApkMirrors(
+                mirrors = res.downloadMirrors.ifEmpty { listOf(res.arm64DownloadUrl) },
+                releasePageUrl = res.releasePageUrl,
+            )
+        } else emptyList()
+        val effectiveCachedPath = _state.value.downloadedApkPath
+        if (res.ok && res.isNewer && (effectiveApkMirrors.isNotEmpty() || !effectiveCachedPath.isNullOrBlank())) {
+            persistUpdateMeta(res, effectiveCachedPath)
             val autoOn = app.settings.autoOtaUpdate.value
-            if (autoOn && cachedApk == null && hasValidatedInternet()) {
+            if (autoOn && effectiveCachedPath.isNullOrBlank() && effectiveApkMirrors.isNotEmpty() && hasValidatedInternet()) {
                 // Auto-download smoothly over BOTH Wi-Fi (8-stream) AND 4G/5G Mobile Data (4-stream)
                 // with full HTTP Range resume so upgrade is 1-tap instant (or auto-applies silently when idle!).
                 app.appScope.launch(Dispatchers.IO) {
                     val err = downloadApkInternal(
-                        mirrors = res.downloadMirrors.ifEmpty { listOf(res.arm64DownloadUrl) },
+                        mirrors = effectiveApkMirrors,
                         version = res.latestVersion,
                         versionCode = res.latestVersionCode,
                         expectedSha256 = res.arm64Sha256,
@@ -481,7 +515,7 @@ class SolOtaManager(private val app: SolNextApp) {
                     )
                     if (err == null) {
                         handleBackgroundDownloadReady(res)
-                    } else {
+                    } else if (err != DOWNLOAD_IN_PROGRESS_SENTINEL && err != DOWNLOAD_IN_PROGRESS_INSTALL_MSG) {
                         postUpdateNotification(res, readyToInstall = false)
                     }
                 }
@@ -500,7 +534,7 @@ class SolOtaManager(private val app: SolNextApp) {
                     postUpdateNotification(res, readyToInstall = true)
                 }
             } else {
-                postUpdateNotification(res, readyToInstall = cachedApk != null)
+                postUpdateNotification(res, readyToInstall = !effectiveCachedPath.isNullOrBlank())
             }
         }
         return res
@@ -508,7 +542,7 @@ class SolOtaManager(private val app: SolNextApp) {
 
     suspend fun downloadAndInstallNow(context: Context): String? {
         val info = _state.value.info ?: return "请先检查更新"
-        if (!info.ok || !info.isNewer || info.arm64DownloadUrl.isBlank()) return "当前无可用更新包"
+        if (!info.ok || !info.isNewer) return "当前无可用更新包"
 
         val existing = _state.value.downloadedApkPath?.let { File(it) }?.takeIf { it.exists() && it.length() > MIN_APK_BYTES }
         if (existing != null) {
@@ -524,7 +558,9 @@ class SolOtaManager(private val app: SolNextApp) {
                     }
                     _state.update { it.copy(statusText = "✓ v${info.latestVersion} 校验通过，正在调起系统安装器…") }
                 }
-                val launchErr = launchInstaller(context, existing)
+                val launchErr = withContext(Dispatchers.Main) {
+                    launchInstaller(context, existing)
+                }
                 if (launchErr != null) {
                     _state.update { it.copy(statusText = launchErr) }
                 }
@@ -534,8 +570,13 @@ class SolOtaManager(private val app: SolNextApp) {
                 _state.update { it.copy(downloadedApkPath = null) }
             }
         }
-        return downloadApkInternal(
+        val directMirrors = filterDirectApkMirrors(
             mirrors = info.downloadMirrors.ifEmpty { listOf(info.arm64DownloadUrl) },
+            releasePageUrl = info.releasePageUrl,
+        )
+        if (directMirrors.isEmpty()) return "当前无可用的 APK 直接下载链接"
+        return downloadApkInternal(
+            mirrors = directMirrors,
             version = info.latestVersion,
             versionCode = info.latestVersionCode,
             expectedSha256 = info.arm64Sha256,
@@ -552,11 +593,22 @@ class SolOtaManager(private val app: SolNextApp) {
         installContext: Context = app,
         versionCode: Int = 0,
     ): String? = withContext(Dispatchers.IO) {
-        if (!downloadGuard.compareAndSet(false, true)) return@withContext null
-        val httpsMirrors = mirrors.map { it.trim() }.filter { it.startsWith("https://", ignoreCase = true) }.distinct()
+        if (!downloadGuard.compareAndSet(false, true)) {
+            if (launchInstaller) {
+                pendingInstallContextRef = java.lang.ref.WeakReference(installContext)
+                pendingInstallOnComplete.set(true)
+                _state.update { it.copy(statusText = DOWNLOAD_IN_PROGRESS_INSTALL_MSG) }
+                return@withContext DOWNLOAD_IN_PROGRESS_INSTALL_MSG
+            }
+            return@withContext DOWNLOAD_IN_PROGRESS_SENTINEL
+        }
+        val releasePageUrl = _state.value.info?.releasePageUrl.orEmpty()
+        val httpsMirrors = filterDirectApkMirrors(mirrors, releasePageUrl)
         if (httpsMirrors.isEmpty()) {
+            pendingInstallOnComplete.set(false)
+            pendingInstallContextRef = null
             downloadGuard.set(false)
-            val msg = "更新链接非 HTTPS 安全协议，已拦截下载"
+            val msg = "更新链接无效或非 HTTPS 安装包直链，已拦截下载"
             _state.update { it.copy(statusText = "更新失败：$msg") }
             return@withContext msg
         }
@@ -590,7 +642,9 @@ class SolOtaManager(private val app: SolNextApp) {
                 SolReleaseUpdater.resolvePrivateAssetSignedUrl(privateApiUrl, ghToken)
             } else null
             val effectiveMirrors = buildList {
-                if (!signedPrivateUrl.isNullOrBlank()) add(signedPrivateUrl)
+                if (!signedPrivateUrl.isNullOrBlank() && isDirectApkDownloadUrl(signedPrivateUrl, releasePageUrl)) {
+                    add(signedPrivateUrl)
+                }
                 addAll(httpsMirrors)
             }.distinct()
 
@@ -673,7 +727,13 @@ class SolOtaManager(private val app: SolNextApp) {
                     statusText = "✓ v$version 校验通过，准备安装",
                 )
             }
-            if (launchInstaller) {
+            val deferredInstall = pendingInstallOnComplete.getAndSet(false)
+            val deferredCtx = pendingInstallContextRef?.get()
+            pendingInstallContextRef = null
+            val shouldInstall = launchInstaller || deferredInstall
+            val targetInstallCtx = if (launchInstaller) installContext else (deferredCtx ?: app)
+            if (shouldInstall) {
+                lastInteractiveInstallAtMs = android.os.SystemClock.elapsedRealtime()
                 if (silentShellExecutor != null) {
                     _state.update { it.copy(statusText = "正在通过后台安全通道静默更新 v$version…") }
                     if (trySilentShellInstall(finalFile)) {
@@ -682,7 +742,9 @@ class SolOtaManager(private val app: SolNextApp) {
                     }
                     _state.update { it.copy(statusText = "✓ v$version 校验通过，正在调起系统安装器…") }
                 }
-                val installErr = launchInstaller(installContext, finalFile)
+                val installErr = withContext(Dispatchers.Main) {
+                    launchInstaller(targetInstallCtx, finalFile)
+                }
                 if (installErr != null) {
                     errMsg = installErr
                 }
@@ -695,6 +757,10 @@ class SolOtaManager(private val app: SolNextApp) {
             errMsg = t.message ?: "下载失败"
             errMsg
         } finally {
+            if (!finishedCleanly) {
+                pendingInstallOnComplete.set(false)
+                pendingInstallContextRef = null
+            }
             downloadGuard.set(false)
             // Guaranteed unlock even on early returns or cancellation (prevents permanent downloading deadlock!)
             if (!finishedCleanly) {
@@ -765,11 +831,12 @@ class SolOtaManager(private val app: SolNextApp) {
             return "更新包文件损坏或体积异常"
         }
         val cleanExpected = expectedSha256.trim().lowercase()
-        if (cleanExpected.length == 64) {
-            val actual = runCatching { sha256Hex(apkFile) }.getOrNull().orEmpty()
-            if (!actual.equals(cleanExpected, ignoreCase = true)) {
-                return "更新包 SHA-256 校验不匹配，已拒绝安装"
-            }
+        if (!SHA256_HEX_REGEX.matches(cleanExpected)) {
+            return "更新包缺少有效 SHA-256 校验摘要，已拒绝安装"
+        }
+        val actual = runCatching { sha256Hex(apkFile) }.getOrNull().orEmpty()
+        if (!actual.equals(cleanExpected, ignoreCase = true)) {
+            return "更新包 SHA-256 校验不匹配，已拒绝安装"
         }
         val pm = app.packageManager
         @Suppress("DEPRECATION")
@@ -1029,6 +1096,33 @@ class SolOtaManager(private val app: SolNextApp) {
         private const val NETWORK_RESUME_DEBOUNCE_MS = 12_000L
         internal const val RESUME_CHECK_COOLDOWN_MS = 10L * 60L * 1_000L
         private const val STAGED_SELF_OTA_FILENAME = "sol-next-self-ota.apk"
+        private const val DOWNLOAD_IN_PROGRESS_SENTINEL = "DOWNLOAD_IN_PROGRESS"
+        private const val DOWNLOAD_IN_PROGRESS_INSTALL_MSG = "更新包正在后台高速下载中，完成后将自动调起安装…"
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+
+        internal fun isDirectApkDownloadUrl(url: String, releasePageUrl: String = ""): Boolean {
+            val clean = url.trim()
+            if (!clean.startsWith("https://", ignoreCase = true)) return false
+            val normalizedReleasePage = releasePageUrl.trim().trimEnd('/')
+            if (normalizedReleasePage.isNotEmpty() && clean.trimEnd('/').equals(normalizedReleasePage, ignoreCase = true)) {
+                return false
+            }
+            val lowerPath = clean.substringBefore('?').substringBefore('#').lowercase()
+            if (lowerPath.endsWith("/releases/latest") ||
+                lowerPath.endsWith("/releases") ||
+                lowerPath.contains("/releases/tag/") ||
+                lowerPath.endsWith(".html") ||
+                lowerPath.endsWith(".htm")
+            ) {
+                return false
+            }
+            return true
+        }
+
+        internal fun filterDirectApkMirrors(mirrors: List<String>, releasePageUrl: String = ""): List<String> =
+            mirrors.map { it.trim() }
+                .filter { isDirectApkDownloadUrl(it, releasePageUrl) }
+                .distinct()
 
         internal fun releaseKey(version: String, versionCode: Int): String =
             if (versionCode > 0) "$version#$versionCode" else version

@@ -368,11 +368,14 @@ object SolProviderGateway {
                 break
             }
         }
-        val uri = runCatching { URI(u) }.getOrNull()
+        val uri = runCatching {
+            URI(u.replace("{", "%7B").replace("}", "%7D"))
+        }.getOrNull()
         val host = uri?.host.orEmpty().lowercase(Locale.ROOT)
         val path = uri?.path?.trimEnd('/').orEmpty()
         if (path.isEmpty()) {
             u = when {
+                host == "api.perplexity.ai" -> u
                 host == "open.bigmodel.cn" || host.endsWith(".bigmodel.cn") -> "$u/api/paas/v4"
                 host == "dashscope.aliyuncs.com" || host == "dashscope-intl.aliyuncs.com" -> "$u/compatible-mode/v1"
                 host == "openrouter.ai" || host.endsWith(".openrouter.ai") -> "$u/api/v1"
@@ -579,8 +582,13 @@ object SolProviderGateway {
                 .header("Accept", "application/json")
             if (cleanKey.isNotEmpty()) {
                 val wire = resolveWireProtocol(cleanBase, protocol)
+                val reqHost = httpUrl.host.lowercase(Locale.ROOT)
+                val isAnthropicOfficial = reqHost == "api.anthropic.com" || reqHost.endsWith(".anthropic.com")
                 if (wire == PROTO_GEMINI) {
                     reqBuilder.header("x-goog-api-key", cleanKey)
+                } else if (isAnthropicOfficial) {
+                    reqBuilder.header("x-api-key", cleanKey)
+                    reqBuilder.header("anthropic-version", "2023-06-01")
                 } else {
                     reqBuilder.header("Authorization", "Bearer $cleanKey")
                     if (normalizeProtocol(protocol) in setOf(PROTO_ANTHROPIC, PROTO_SUB2API, PROTO_AUTO)) {
@@ -676,11 +684,27 @@ object SolProviderGateway {
             .readTimeout(6, TimeUnit.SECONDS)
             .build()
 
-        val uri = runCatching { URI(cleanBase) }.getOrNull()
+        val uri = runCatching { URI(cleanBase.replace("{", "%7B").replace("}", "%7D")) }.getOrNull()
         val host = uri?.host.orEmpty().lowercase(Locale.ROOT)
         val isLocalMock = host == "127.0.0.1" || host == "localhost"
+        // Early-return for official vendors that do NOT expose a public balance API (avoids 22s hangs & key leaks).
+        val isOfficialNoBalanceVendor = !isLocalMock && (
+            host == "api.openai.com" ||
+                host == "api.anthropic.com" || host.endsWith(".anthropic.com") ||
+                host == "generativelanguage.googleapis.com" || host.endsWith(".googleapis.com") ||
+                host == "dashscope.aliyuncs.com" || host == "dashscope-intl.aliyuncs.com" ||
+                host.endsWith(".volces.com") ||
+                host == "api.cloudflare.com" ||
+                host == "open.bigmodel.cn" || host.endsWith(".bigmodel.cn") ||
+                host == "api.groq.com" ||
+                host == "api.x.ai" ||
+                host == "api.together.xyz" ||
+                host == "api.perplexity.ai"
+            )
+        if (isOfficialNoBalanceVendor) return BalanceProbeResult(false)
+
         val origin = runCatching {
-            val u = uri ?: URI(cleanBase)
+            val u = uri ?: URI(cleanBase.replace("{", "%7B").replace("}", "%7D"))
             val portPart = if (u.port > 0) ":${u.port}" else ""
             if (u.scheme.isNullOrBlank() || u.host.isNullOrBlank()) "" else "${u.scheme}://${u.host}$portPart"
         }.getOrDefault("")
@@ -696,7 +720,28 @@ object SolProviderGateway {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    lenientJson.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject
+                    val obj = lenientJson.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject
+                        ?: return@use null
+                    // Reject HTTP 200 error envelopes (`success == false`, `status == false`, non-200 `code`, etc.)
+                    val successStr = (obj["success"] as? JsonPrimitive)?.contentOrNull
+                    val statusStr = (obj["status"] as? JsonPrimitive)?.contentOrNull
+                    val okStr = (obj["ok"] as? JsonPrimitive)?.contentOrNull
+                    if (successStr.equals("false", ignoreCase = true) ||
+                        statusStr.equals("false", ignoreCase = true) ||
+                        okStr.equals("false", ignoreCase = true)
+                    ) {
+                        return@use null
+                    }
+                    if (obj["error"] != null && obj["error"] !is kotlinx.serialization.json.JsonNull) {
+                        return@use null
+                    }
+                    val codeNum = (obj["code"] as? JsonPrimitive)?.longOrNull
+                    val explicitlyOk = successStr.equals("true", ignoreCase = true) ||
+                        statusStr.equals("true", ignoreCase = true)
+                    if (codeNum != null && codeNum != 200L && !(explicitlyOk && (codeNum == 0L || codeNum == 20000L))) {
+                        return@use null
+                    }
+                    obj
                 }
             }.getOrNull()
         }
@@ -714,17 +759,23 @@ object SolProviderGateway {
         if (origin.isNotBlank() && (host.contains("deepseek.com") || isLocalMock)) {
             fetchJsonObject("$origin/user/balance")?.let { obj ->
                 val infos = obj["balance_infos"] as? JsonArray
-                val first = infos?.firstOrNull() as? JsonObject
-                val totalStr = (first?.get("total_balance") as? JsonPrimitive)?.contentOrNull
-                val totalNum = totalStr?.toDoubleOrNull() ?: (first?.get("total_balance") as? JsonPrimitive)?.doubleOrNull
-                if (totalNum != null) {
-                    val currency = (first?.get("currency") as? JsonPrimitive)?.contentOrNull ?: "CNY"
+                val parsedInfos = infos?.mapNotNull { el ->
+                    val entry = el as? JsonObject ?: return@mapNotNull null
+                    val totalNum = (entry["total_balance"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                        ?: (entry["total_balance"] as? JsonPrimitive)?.doubleOrNull
+                        ?: return@mapNotNull null
+                    val currency = (entry["currency"] as? JsonPrimitive)?.contentOrNull ?: "CNY"
+                    currency to totalNum
+                }.orEmpty()
+                val chosen = parsedInfos.firstOrNull { it.second > 0.0 } ?: parsedInfos.firstOrNull()
+                if (chosen != null) {
                     return BalanceProbeResult(
                         available = true,
-                        summary = "余额 ${formatCurrency(currency, totalNum)}",
+                        summary = "余额 ${formatCurrency(chosen.first, chosen.second)}",
                     )
                 }
             }
+            if (!isLocalMock && host.contains("deepseek.com")) return BalanceProbeResult(false)
         }
 
         // 2. OpenRouter official `/api/v1/credits` (and fallback `/api/v1/auth/key`)
@@ -758,6 +809,7 @@ object SolProviderGateway {
                         )
                     }
                 }
+                if (!isLocalMock) return BalanceProbeResult(false)
             }
         }
 
@@ -777,6 +829,7 @@ object SolProviderGateway {
                     )
                 }
             }
+            if (!isLocalMock && host.contains("siliconflow.")) return BalanceProbeResult(false)
         }
 
         // 4. Moonshot / Kimi `/v1/users/me/balance`
@@ -793,14 +846,30 @@ object SolProviderGateway {
                     )
                 }
             }
+            if (!isLocalMock && host.contains("moonshot.")) return BalanceProbeResult(false)
         }
 
         // 5. OpenAI / New API / Sub2API compatible `/dashboard/billing/subscription` (+ optional usage diff)
         fetchJsonObject("${cleanBase.trimEnd('/')}/dashboard/billing/subscription")?.let { obj ->
+            val unlimited = (obj["unlimited_quota"] as? JsonPrimitive)?.contentOrNull.equals("true", ignoreCase = true)
             val limitUsd = (obj["hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
                 ?: (obj["system_hard_limit_usd"] as? JsonPrimitive)?.doubleOrNull
+            if (unlimited || (limitUsd != null && limitUsd >= 99_999_999.0)) {
+                return BalanceProbeResult(available = true, summary = "无限额度")
+            }
             if (limitUsd != null && limitUsd >= 0.0) {
-                val usageObj = fetchJsonObject("${cleanBase.trimEnd('/')}/dashboard/billing/usage")
+                val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                val calStart = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                    add(java.util.Calendar.DAY_OF_YEAR, -90)
+                }
+                val calEnd = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                    add(java.util.Calendar.DAY_OF_YEAR, 1)
+                }
+                val startDate = fmt.format(calStart.time)
+                val endDate = fmt.format(calEnd.time)
+                val usageObj = fetchJsonObject("${cleanBase.trimEnd('/')}/dashboard/billing/usage?start_date=$startDate&end_date=$endDate")
                 val usedCents = (usageObj?.get("total_usage") as? JsonPrimitive)?.doubleOrNull
                 val summary = if (usedCents != null && usedCents >= 0.0) {
                     val usedUsd = usedCents / 100.0
@@ -817,7 +886,11 @@ object SolProviderGateway {
         if (origin.isNotBlank()) {
             fetchJsonObject("$origin/api/user/self")?.let { root ->
                 val data = root["data"] as? JsonObject ?: root
+                val unlimited = (data["unlimited_quota"] as? JsonPrimitive)?.contentOrNull.equals("true", ignoreCase = true)
                 val quota = (data["quota"] as? JsonPrimitive)?.longOrNull
+                if (unlimited || (quota != null && quota.toDouble() / 500_000.0 >= 99_999_999.0)) {
+                    return BalanceProbeResult(available = true, summary = "无限额度")
+                }
                 val used = (data["used_quota"] as? JsonPrimitive)?.longOrNull
                 if (quota != null && quota >= 0L) {
                     val usd = quota.toDouble() / 500_000.0
@@ -833,6 +906,9 @@ object SolProviderGateway {
                 }
                 val directBal = (data["balance"] as? JsonPrimitive)?.doubleOrNull
                 if (directBal != null) {
+                    if (directBal >= 99_999_999.0) {
+                        return BalanceProbeResult(available = true, summary = "无限额度")
+                    }
                     return BalanceProbeResult(
                         available = true,
                         summary = String.format(Locale.US, "余额 \$%.2f", directBal),

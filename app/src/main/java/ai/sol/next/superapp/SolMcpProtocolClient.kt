@@ -6,6 +6,7 @@
 package ai.sol.next.superapp
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.bridge.SolExternalApiBridge
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -14,18 +15,26 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -63,12 +72,37 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
     private val lock = Any()
     private val http by lazy {
         SolSharedHttp.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(28, TimeUnit.SECONDS)
             .build()
     }
 
     private var servers: MutableList<McpServerConfig> = mutableListOf()
+    @Volatile private var serversLoadFailed: Boolean = false
+
+    private fun buildPinnedClient(expectedHost: String, pinnedAddrs: List<InetAddress>): OkHttpClient =
+        http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        if (hostname.equals(expectedHost, ignoreCase = true)) {
+                            pinnedAddrs
+                        } else {
+                            throw UnknownHostException("Unexpected MCP host redirect: $hostname")
+                        }
+                },
+            )
+            .build()
+
+    private fun validateMcpEndpoint(rawUrl: String): Pair<okhttp3.HttpUrl, List<InetAddress>>? {
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return null
+        val explicitLoopback = SolExternalApiBridge.isLoopbackAddress(parsed.host)
+        return SolExternalApiBridge.validateSafeOutboundUrl(rawUrl, allowLoopback = explicitLoopback)
+    }
 
     init {
         loadServers()
@@ -86,10 +120,11 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
         bearerToken: String = "",
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanUrl = sanitizeUrl(endpointUrl)
-        val parsedHttpUrl = cleanUrl.toHttpUrlOrNull()
-        if (parsedHttpUrl == null || (!parsedHttpUrl.scheme.equals("https", true) && !parsedHttpUrl.scheme.equals("http", true))) {
-            return@withContext false to "MCP 服务地址格式无效，请提供合法的 `https://` 或 `http://` 地址。"
+        val validatedEndpoint = validateMcpEndpoint(cleanUrl)
+        if (validatedEndpoint == null) {
+            return@withContext false to "安全拦截：MCP 服务地址必须为公网 HTTPS 地址（或本机明确环回地址），且禁止指向内网/云元数据服务。"
         }
+        val parsedHttpUrl = validatedEndpoint.first
         val safeToken = sanitizeHeaderToken(bearerToken)
         val initPayload = buildJsonObject {
             put("jsonrpc", "2.0")
@@ -164,8 +199,15 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
         }
         val (ok, body, _, err) = sendJsonRpc(targetServer.url, callPayload.toString(), targetServer.bearerToken, targetServer.sessionId)
         if (!ok) return@withContext false to "调用 MCP 工具 `$toolName` 失败：$err"
-        val extracted = extractCallResultText(body)
-        true to extracted.ifBlank { body.take(2000) }
+        val isToolError = runCatching {
+            val root = json.parseToJsonElement(body) as? JsonObject
+            ((root?.get("result") as? JsonObject)?.get("isError") as? JsonPrimitive)?.booleanOrNull == true
+        }.getOrDefault(false)
+        val extracted = extractCallResultText(body).ifBlank { body.take(2000) }
+        if (isToolError) {
+            return@withContext false to "MCP 工具 `$toolName` 返回错误：$extracted"
+        }
+        true to extracted
     }
 
     /**
@@ -176,13 +218,24 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
         val rawUrl = toRawGitHubUrl(sanitizeUrl(url))
         val httpUrl = rawUrl.toHttpUrlOrNull()
             ?: return@withContext false to "GitHub 技能链接格式无效：`$rawUrl`"
+        val allowedHosts = setOf("raw.githubusercontent.com", "github.com", "gist.githubusercontent.com")
+        if (!httpUrl.scheme.equals("https", true) || httpUrl.host.lowercase(Locale.US) !in allowedHosts) {
+            return@withContext false to "安全拦截：GitHub 技能导入仅允许 HTTPS 的 github.com / raw.githubusercontent.com 链接。"
+        }
+        val validated = SolExternalApiBridge.validateSafeOutboundUrl(rawUrl, allowLoopback = false)
+            ?: return@withContext false to "安全拦截：GitHub 技能链接未通过 DNS 公网 SSRF 校验。"
+        val (validatedUrl, pinnedAddrs) = validated
+        val pinnedClient = buildPinnedClient(validatedUrl.host, pinnedAddrs)
         runCatching {
             val req = Request.Builder()
-                .url(httpUrl)
+                .url(validatedUrl)
                 .header("User-Agent", "Sol-Next-Android/0.3")
                 .get()
                 .build()
-            http.newCall(req).execute().use { resp ->
+            pinnedClient.newCall(req).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    return@withContext false to "安全拦截：GitHub 技能导入禁止跨站重定向（HTTP ${resp.code}）。"
+                }
                 if (!resp.isSuccessful) {
                     return@withContext false to "无法拉取 GitHub 技能文件（HTTP ${resp.code}）：`$rawUrl`"
                 }
@@ -247,8 +300,10 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
 
     private fun sendJsonRpc(url: String, payload: String, bearer: String, sessionId: String): RpcResponse {
         val cleanUrl = sanitizeUrl(url)
-        val httpUrl = cleanUrl.toHttpUrlOrNull()
-            ?: return RpcResponse(false, "", "", "MCP URL 格式无效：$cleanUrl")
+        val validated = validateMcpEndpoint(cleanUrl)
+            ?: return RpcResponse(false, "", "", "安全拦截：MCP URL 未通过 SSRF 公网/环回校验：$cleanUrl")
+        val (httpUrl, pinnedAddrs) = validated
+        val pinnedClient = buildPinnedClient(httpUrl.host, pinnedAddrs)
         val safeBearer = sanitizeHeaderToken(bearer)
         val safeSessionId = sanitizeHeaderToken(sessionId)
 
@@ -261,13 +316,29 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
             if (safeBearer.isNotBlank()) rb.header("Authorization", "Bearer $safeBearer")
             if (safeSessionId.isNotBlank()) rb.header("Mcp-Session-Id", safeSessionId)
 
-            http.newCall(rb.build()).execute().use { resp ->
+            pinnedClient.newCall(rb.build()).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    return RpcResponse(false, "", "", "安全拦截：MCP 服务禁止跨站重定向（HTTP ${resp.code}）")
+                }
                 val sid = resp.header("Mcp-Session-Id").orEmpty()
+                val contentType = resp.header("Content-Type").orEmpty()
                 val raw = readBoundedResponseText(resp, MAX_RPC_RESPONSE_BYTES)
                 if (!resp.isSuccessful) {
                     return RpcResponse(false, "", sid, "HTTP ${resp.code}: ${raw.take(160)}")
                 }
-                val normalized = if (raw.contains("data:")) extractSseJsonPayload(raw) else raw
+                val isSse = contentType.contains("text/event-stream", ignoreCase = true) || looksLikeSseStream(raw)
+                val normalized = if (isSse) extractSseJsonPayload(raw) else raw.trim()
+                if (normalized.isBlank()) {
+                    return RpcResponse(false, "", sid, "MCP 服务返回空响应或仅包含心跳帧")
+                }
+                val parsedObj = runCatching { json.parseToJsonElement(normalized) as? JsonObject }.getOrNull()
+                    ?: return RpcResponse(false, normalized, sid, "MCP 返回内容不是有效的 JSON-RPC 2.0 响应：${normalized.take(160)}")
+                // Strictly check JSON-RPC 2.0 "error" field — NEVER treat JSON-RPC error objects as success!
+                val rpcErrorEl = parsedObj["error"]
+                if (rpcErrorEl != null && rpcErrorEl !is JsonNull) {
+                    val errMsg = formatJsonRpcError(rpcErrorEl)
+                    return RpcResponse(false, normalized, sid, errMsg)
+                }
                 RpcResponse(true, normalized, sid, "")
             }
         }.getOrElse { err ->
@@ -276,12 +347,83 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
         }
     }
 
+    private fun looksLikeSseStream(raw: String): Boolean {
+        val trimmed = raw.trimStart()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) return false
+        return trimmed.startsWith("event:") ||
+            trimmed.startsWith("data:") ||
+            trimmed.startsWith("id:") ||
+            trimmed.startsWith(":")
+    }
+
+    /**
+     * Spec-compliant W3C SSE / MCP Streamable HTTP parser:
+     *  - Splits events on blank lines (`\n\n` / `\r\n\r\n`)
+     *  - Concatenates multi-line `data:` fields within the same event using `\n`
+     *  - Ignores comment lines (`:...`) and empty keepalive frames
+     *  - Selects the JSON-RPC response object (preferring an event containing `"result"` or `"error"`)
+     */
     private fun extractSseJsonPayload(sse: String): String {
-        val lines = sse.lines()
-            .filter { it.startsWith("data:") }
-            .map { it.removePrefix("data:").trim() }
-            .filter { it.startsWith("{") }
-        return lines.lastOrNull().orEmpty().ifBlank { sse }
+        val events = mutableListOf<String>()
+        val dataBuf = StringBuilder()
+
+        fun flushEvent() {
+            if (dataBuf.isNotEmpty()) {
+                val payload = dataBuf.toString().trim()
+                dataBuf.setLength(0)
+                if (payload.isNotEmpty()) {
+                    events += payload
+                }
+            }
+        }
+
+        val normalizedNewlines = sse.replace("\r\n", "\n").replace('\r', '\n')
+        for (line in normalizedNewlines.split('\n')) {
+            if (line.isEmpty()) {
+                flushEvent()
+                continue
+            }
+            if (line.startsWith(":")) {
+                // SSE comment / keepalive ping
+                continue
+            }
+            val colonIdx = line.indexOf(':')
+            val field = if (colonIdx >= 0) line.substring(0, colonIdx) else line
+            var value = if (colonIdx >= 0) line.substring(colonIdx + 1) else ""
+            if (value.startsWith(" ")) value = value.substring(1)
+            if (field == "data") {
+                if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                dataBuf.append(value)
+            }
+        }
+        flushEvent()
+
+        var fallbackJsonObj: String? = null
+        var rpcResponseJson: String? = null
+        for (payload in events) {
+            val obj = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: continue
+            fallbackJsonObj = payload
+            if (obj.containsKey("result") || obj.containsKey("error")) {
+                rpcResponseJson = payload
+            }
+        }
+        return rpcResponseJson ?: fallbackJsonObj.orEmpty()
+    }
+
+    private fun formatJsonRpcError(errorEl: kotlinx.serialization.json.JsonElement): String {
+        val errObj = errorEl as? JsonObject
+        if (errObj != null) {
+            val code = (errObj["code"] as? JsonPrimitive)?.intOrNull
+            val message = (errObj["message"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "JSON-RPC 错误" }
+            val data = errObj["data"]?.takeIf { it !is JsonNull }?.toString()?.take(180).orEmpty()
+            return buildString {
+                append("JSON-RPC Error")
+                if (code != null) append(" (").append(code).append(")")
+                append(": ").append(message)
+                if (data.isNotBlank()) append(" — ").append(data)
+            }
+        }
+        return "JSON-RPC Error: ${errorEl.toString().take(200)}"
     }
 
     private fun parseToolList(rawJson: String): List<McpToolSpec> = runCatching {
@@ -313,19 +455,29 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
                     if (plain.isNotBlank()) {
                         servers = json.decodeFromString<List<McpServerConfig>>(plain).toMutableList()
                     }
+                    serversLoadFailed = false
+                }.onFailure {
+                    // Fail closed so transient Keystore decrypt failure can NEVER overwrite sol_mcp_servers_v1.enc!
+                    serversLoadFailed = true
                 }
             } else if (legacyPlaintextFile.isFile) {
                 // One-time secure migration from legacy plaintext JSON to AES-256-GCM encrypted vault
                 runCatching {
                     servers = json.decodeFromString<List<McpServerConfig>>(legacyPlaintextFile.readText(Charsets.UTF_8)).toMutableList()
+                    serversLoadFailed = false
                     persistLocked()
                     legacyPlaintextFile.delete()
+                }.onFailure {
+                    serversLoadFailed = true
                 }
+            } else {
+                serversLoadFailed = false
             }
         }
     }
 
     private fun persistLocked() {
+        if (serversLoadFailed) return
         runCatching {
             val encrypted = cipher.encrypt(json.encodeToString(servers).toByteArray(Charsets.UTF_8))
             ai.sol.next.personal.SolLocalCipher.writeBytesAtomically(storeFile, encrypted)

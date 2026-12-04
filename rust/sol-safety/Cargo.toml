@@ -1,0 +1,11 @@
+[package]
+name = "sol-safety"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+url.workspace = true
+sol-proto = { path = "../sol-proto" }

@@ -5,6 +5,7 @@
 
 package ai.sol.next.core.vision
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -153,10 +154,10 @@ object SolUniversalVisualCore {
                         }
                         appendLine("二维空间图（前缀R红/B黑/W白/L蓝/G绿/Y金/P紫，`.`=空位，r0顶..r${lattice.rows - 1}底）:")
                         append("   ")
-                        for (c in 0 until lattice.cols) append(String.format("%3d ", c))
+                        for (c in 0 until lattice.cols) append(String.format(Locale.US, "%3d ", c))
                         append('\n')
                         for (r in 0 until lattice.rows) {
-                            append(String.format("%2d ", r))
+                            append(String.format(Locale.US, "%2d ", r))
                             for (c in 0 until lattice.cols) {
                                 val tok = cellMap[r * lattice.cols + c]?.compactCellTag() ?: " . "
                                 append(tok.padEnd(3, ' '))
@@ -268,15 +269,18 @@ object SolUniversalVisualCore {
             var accB = 0f
             for (sx in xScanStart until xScanEnd) {
                 val c = luma[row + sx]
-                val bg = (luma[rowUp + sx] + luma[rowDn + sx]) ushr 1
-                val signed = bg - c // > 0 means dark thin line on lighter background
-                val mag = abs(signed)
-                if (mag >= 12) {
+                val dUp = luma[rowUp + sx] - c
+                val dDn = luma[rowDn + sx] - c
+                // True thin-line ridge requires BOTH sides (above & below) to contrast with the same polarity,
+                // eliminating step-edge false peaks from card/board outer borders!
+                if (dUp >= 12 && dDn >= 12) {
+                    val mag = min(dUp, dDn)
                     val hDiff = abs(luma[row + sx + 1] - c)
-                    if (hDiff <= mag) {
-                        val w = min(mag, 64).toFloat()
-                        if (signed > 0) accD += w else accB += w
-                    }
+                    if (hDiff <= mag) accD += min(mag, 64).toFloat()
+                } else if (dUp <= -12 && dDn <= -12) {
+                    val mag = min(-dUp, -dDn)
+                    val hDiff = abs(luma[row + sx + 1] - c)
+                    if (hDiff <= mag) accB += min(mag, 64).toFloat()
                 }
             }
             darkY[sy] = accD / xScanLen
@@ -295,22 +299,65 @@ object SolUniversalVisualCore {
 
         data class AxisCand(val count: Int, val start: Float, val spacing: Float, val score: Float)
 
-        fun localPeak(arr: FloatArray, pos: Float): Float {
+        fun localPeak(arr: FloatArray, pos: Float, radius: Int = 1): Float {
             val i = pos.roundToInt()
-            if (i !in 1 until (arr.size - 1)) return 0f
-            return max(arr[i], max(arr[i - 1], arr[i + 1]))
+            if (i < 1 || i >= arr.size - 1) return 0f
+            val lo = max(0, i - radius)
+            val hi = min(arr.size - 1, i + radius)
+            var m = arr[lo]
+            for (k in (lo + 1)..hi) {
+                if (arr[k] > m) m = arr[k]
+            }
+            return m
         }
 
-        // Search candidate row spacings dy (keeping the single best (y0, rows) per dy so distinct periods compete fairly!)
+        fun evaluateAxisComb(
+            proj: FloatArray,
+            noiseFloor: Float,
+            peakVal: Float,
+            minLinePeak: Float,
+            minContrast: Float,
+            minMeanLine: Float,
+            lineCount: Int,
+            startPos: Float,
+            spacing: Float,
+            peakRadius: Int,
+        ): Float {
+            val limit = proj.size
+            var sumExcess = 0f
+            var hitLines = 0
+            val hitThresh = max(minLinePeak, peakVal * 0.16f)
+            for (k in 0 until lineCount) {
+                val v = localPeak(proj, startPos + k * spacing, peakRadius)
+                val ex = (v - noiseFloor).coerceAtLeast(0f)
+                sumExcess += ex
+                if (v >= hitThresh) hitLines++
+            }
+            val minHits = max(4, (lineCount * 0.65f).roundToInt())
+            if (hitLines < minHits) return -1f
+            var valleySum = 0f
+            for (k in 0 until (lineCount - 1)) {
+                val i1 = (startPos + (k + 0.30f) * spacing).roundToInt().coerceIn(0, limit - 1)
+                val i2 = (startPos + (k + 0.70f) * spacing).roundToInt().coerceIn(0, limit - 1)
+                valleySum += (proj[i1] + proj[i2]) * 0.5f
+            }
+            val meanLine = sumExcess / lineCount
+            val meanValley = valleySum / max(1, lineCount - 1)
+            val contrastRatio = (meanLine + 0.2f) / (meanValley + 0.4f)
+            if (contrastRatio < minContrast || meanLine < minMeanLine) return -1f
+            return (meanLine - meanValley * 0.65f) * kotlin.math.sqrt(lineCount.toFloat())
+        }
+
+        // Stage 1 (Coarse 4px stride on y0, 1px stride on dy) -> discover top candidate spacings dy.
+        // Stage 2 (Targeted fine refinement with peakRadius=1 around peak starts) -> exact accuracy in <10ms CPU!
         val minDim = min(sw, sh).toFloat()
         val minDy = max(9f, minDim * 0.062f)
         val maxDy = min(sh / 4.2f, minDim * 0.22f)
-        val yCands = ArrayList<AxisCand>(32)
+        val coarseDyScores = ArrayList<Pair<Float, Float>>(32)
 
         var dy = minDy
         while (dy <= maxDy) {
-            var bestForDy: AxisCand? = null
-            // Test all common grid line counts that fit inside viewport (from 12 down to 5)
+            var bestScoreForDy = 0f
             val maxLines = min(13, ((sh - 8f) / dy).toInt() + 1)
             for (lineCount in maxLines downTo 5) {
                 val span = (lineCount - 1) * dy
@@ -318,45 +365,96 @@ object SolUniversalVisualCore {
                 if (maxY0 < 3f) continue
                 var y0 = 3f
                 while (y0 <= maxY0) {
-                    var sumExcess = 0f
-                    var hitLines = 0
-                    for (r in 0 until lineCount) {
-                        val v = localPeak(projY, y0 + r * dy)
-                        val ex = (v - yNoiseFloor).coerceAtLeast(0f)
-                        sumExcess += ex
-                        if (v >= max(1.4f, projYPeak * 0.16f)) hitLines++
+                    val score = evaluateAxisComb(
+                        proj = projY,
+                        noiseFloor = yNoiseFloor,
+                        peakVal = projYPeak,
+                        minLinePeak = 1.4f,
+                        minContrast = 1.35f,
+                        minMeanLine = 1.0f,
+                        lineCount = lineCount,
+                        startPos = y0,
+                        spacing = dy,
+                        peakRadius = 2,
+                    )
+                    if (score > bestScoreForDy) bestScoreForDy = score
+                    y0 += 4.0f
+                }
+            }
+            if (bestScoreForDy > 0f) coarseDyScores += (dy to bestScoreForDy)
+            dy += 1.0f
+        }
+        if (coarseDyScores.isEmpty()) return null
+
+        // Select top distinct coarse dy periods and build fine-refinement dy grid (0.5px step around coarse winners)
+        val selectedCoarseDys = coarseDyScores.sortedByDescending { it.second }
+            .fold(mutableListOf<Float>()) { acc, (candDy, _) ->
+                if (acc.size < 8 && acc.none { abs(it - candDy) < 1.5f }) acc += candDy
+                acc
+            }
+        val fineDys = LinkedHashSet<Float>()
+        for (cdy in selectedCoarseDys) {
+            var rDy = max(minDy, cdy - 1.0f)
+            val endDy = min(maxDy, cdy + 1.0f)
+            while (rDy <= endDy + 1e-3f) {
+                fineDys += (rDy * 2f).roundToInt() / 2f
+                rDy += 0.5f
+            }
+        }
+        val yHitThresh = max(1.4f, projYPeak * 0.16f)
+        val yPeakStarts = ArrayList<Float>(48)
+        for (y in 3 until (sh - 3)) {
+            if (projY[y] >= yHitThresh && projY[y] >= projY[y - 1] && projY[y] >= projY[y + 1]) {
+                yPeakStarts += y.toFloat()
+            }
+        }
+        if (yPeakStarts.isEmpty()) return null
+
+        val yCands = ArrayList<AxisCand>(32)
+        for (rDy in fineDys) {
+            var bestForDy: AxisCand? = null
+            val maxLines = min(13, ((sh - 8f) / rDy).toInt() + 1)
+            // Build deduplicated integer candidate y0 starts anchored on observed peaks (allowing 1 occluded first row)
+            val candStarts = LinkedHashSet<Int>(yPeakStarts.size * 3)
+            for (pk in yPeakStarts) {
+                val pInt = pk.roundToInt()
+                candStarts += pInt
+                if (pInt - 1 >= 3) candStarts += (pInt - 1)
+                if (pInt + 1 < sh - 3) candStarts += (pInt + 1)
+                val prevRow = (pk - rDy).roundToInt()
+                if (prevRow >= 3) candStarts += prevRow
+            }
+            for (lineCount in maxLines downTo 5) {
+                val span = (lineCount - 1) * rDy
+                val maxY0 = sh - 3f - span
+                if (maxY0 < 3f) continue
+                for (y0Int in candStarts) {
+                    val y0 = y0Int.toFloat()
+                    if (y0 < 3f || y0 > maxY0) continue
+                    val score = evaluateAxisComb(
+                        proj = projY,
+                        noiseFloor = yNoiseFloor,
+                        peakVal = projYPeak,
+                        minLinePeak = 1.4f,
+                        minContrast = 1.55f,
+                        minMeanLine = 1.2f,
+                        lineCount = lineCount,
+                        startPos = y0,
+                        spacing = rDy,
+                        peakRadius = 1,
+                    )
+                    if (score > 0f && (bestForDy == null || score > bestForDy.score)) {
+                        bestForDy = AxisCand(lineCount, y0, rDy, score)
                     }
-                    // Require at least 65% of lines to show strong line signal (handles piece-covered baseline rows!)
-                    val minHits = max(4, (lineCount * 0.65f).roundToInt())
-                    if (hitLines >= minHits) {
-                        // Prefer crisp periodicity: check average valley near quarter-cells (0.28 & 0.72, away from both line & piece rim!)
-                        var valleySum = 0f
-                        for (r in 0 until (lineCount - 1)) {
-                            valleySum += (projY[(y0 + (r + 0.30f) * dy).roundToInt().coerceIn(0, sh - 1)] +
-                                projY[(y0 + (r + 0.70f) * dy).roundToInt().coerceIn(0, sh - 1)]) * 0.5f
-                        }
-                        val meanLine = sumExcess / lineCount
-                        val meanValley = valleySum / max(1, lineCount - 1)
-                        val contrastRatio = (meanLine + 0.2f) / (meanValley + 0.4f)
-                        if (contrastRatio >= 1.55f && meanLine >= 1.2f) {
-                            // Slightly favor full-grid coverage (e.g. 10 lines over a 5-line subset of the same 10-line grid!)
-                            val score = (meanLine - meanValley * 0.65f) * kotlin.math.sqrt(lineCount.toFloat())
-                            if (bestForDy == null || score > bestForDy.score) {
-                                bestForDy = AxisCand(lineCount, y0, dy, score)
-                            }
-                        }
-                    }
-                    y0 += 1.0f
                 }
             }
             if (bestForDy != null) yCands += bestForDy
-            dy += 0.5f
         }
         if (yCands.isEmpty()) return null
 
         val topY = yCands.sortedByDescending { it.score }
             .fold(mutableListOf<AxisCand>()) { acc, c ->
-                if (acc.size < 8 && acc.none { abs(it.spacing - c.spacing) < 2.2f && abs(it.start - c.start) < 6f }) {
+                if (acc.size < 6 && acc.none { abs(it.spacing - c.spacing) < 2.2f && abs(it.start - c.start) < 6f }) {
                     acc += c
                 }
                 acc
@@ -377,11 +475,16 @@ object SolUniversalVisualCore {
                 val row = sy * sw
                 for (sx in 2 until (sw - 2)) {
                     val c = luma[row + sx]
-                    val bg = (luma[row + sx - 2] + luma[row + sx + 2]) ushr 1
-                    val signed = if (useDarkPolarity) bg - c else c - bg
-                    if (signed >= 12) {
+                    val dL = luma[row + sx - 2] - c
+                    val dR = luma[row + sx + 2] - c
+                    val mag = if (useDarkPolarity) {
+                        if (dL >= 12 && dR >= 12) min(dL, dR) else 0
+                    } else {
+                        if (dL <= -12 && dR <= -12) min(-dL, -dR) else 0
+                    }
+                    if (mag >= 12) {
                         val vDiff = abs(luma[row + sw + sx] - c)
-                        if (vDiff <= signed) projX[sx] += min(signed, 64).toFloat()
+                        if (vDiff <= mag) projX[sx] += min(mag, 64).toFloat()
                     }
                 }
             }
@@ -390,11 +493,13 @@ object SolUniversalVisualCore {
             if (projXPeak < 1.8f) continue
             val xNoiseFloor = percentileFloat(projX, 0.55f)
 
-            // Search nearly-square column spacing dx ∈ [0.82 * dy, 1.22 * dy]
+            // Stage 1 Coarse X search (4px stride on x0, 1px stride on dx)
             val minDx = max(8f, yc.spacing * 0.82f)
             val maxDx = min((sw - 6f) / 3.5f, yc.spacing * 1.22f)
+            val coarseDxScores = ArrayList<Pair<Float, Float>>(16)
             var dx = minDx
             while (dx <= maxDx) {
+                var bestForDx = 0f
                 val maxCols = min(13, ((sw - 6f) / dx).toInt() + 1)
                 for (colCount in maxCols downTo 4) {
                     val spanX = (colCount - 1) * dx
@@ -402,49 +507,101 @@ object SolUniversalVisualCore {
                     if (maxX0 < 3f) continue
                     var x0 = 3f
                     while (x0 <= maxX0) {
-                        var sumExcess = 0f
-                        var hitCols = 0
-                        for (c in 0 until colCount) {
-                            val v = localPeak(projX, x0 + c * dx)
-                            sumExcess += (v - xNoiseFloor).coerceAtLeast(0f)
-                            if (v >= max(1.2f, projXPeak * 0.16f)) hitCols++
-                        }
-                        val minHits = max(4, (colCount * 0.65f).roundToInt())
-                        if (hitCols >= minHits) {
-                            var valleySum = 0f
-                            for (c in 0 until (colCount - 1)) {
-                                valleySum += (projX[(x0 + (c + 0.30f) * dx).roundToInt().coerceIn(0, sw - 1)] +
-                                    projX[(x0 + (c + 0.70f) * dx).roundToInt().coerceIn(0, sw - 1)]) * 0.5f
-                            }
-                            val meanLine = sumExcess / colCount
-                            val meanValley = valleySum / max(1, colCount - 1)
-                            val contrastRatio = (meanLine + 0.2f) / (meanValley + 0.4f)
-                            if (contrastRatio >= 1.45f && meanLine >= 1.1f) {
-                                val xScore = (meanLine - meanValley * 0.65f) * kotlin.math.sqrt(colCount.toFloat())
-                                val aspectWeight = 1f - min(0.22f, abs(dx - yc.spacing) / max(dx, yc.spacing))
-                                val totalScore = (yc.score + xScore) * aspectWeight
-                                if (totalScore > bestTotalScore) {
-                                    bestTotalScore = totalScore
-                                    val scaleF = step.toFloat()
-                                    bestLattice = VisualLattice(
-                                        cols = colCount,
-                                        rows = yc.count,
-                                        x0Px = x0 * scaleF,
-                                        y0Px = yc.start * scaleF,
-                                        dxPx = dx * scaleF,
-                                        dyPx = yc.spacing * scaleF,
-                                        widthPx = width,
-                                        heightPx = height,
-                                        isIntersectionMode = true,
-                                        confidence = (totalScore / 40f).coerceIn(0.4f, 1.0f),
-                                    )
-                                }
-                            }
-                        }
-                        x0 += 0.75f
+                        val xScore = evaluateAxisComb(
+                            proj = projX,
+                            noiseFloor = xNoiseFloor,
+                            peakVal = projXPeak,
+                            minLinePeak = 1.2f,
+                            minContrast = 1.25f,
+                            minMeanLine = 0.95f,
+                            lineCount = colCount,
+                            startPos = x0,
+                            spacing = dx,
+                            peakRadius = 2,
+                        )
+                        if (xScore > bestForDx) bestForDx = xScore
+                        x0 += 4.0f
                     }
                 }
-                dx += 0.25f
+                if (bestForDx > 0f) coarseDxScores += (dx to bestForDx)
+                dx += 1.0f
+            }
+            if (coarseDxScores.isEmpty()) continue
+
+            // Stage 2 Targeted fine X refinement around top coarse dx periods using observed X peaks
+            val xHitThresh = max(1.2f, projXPeak * 0.16f)
+            val xPeakStarts = ArrayList<Float>(32)
+            for (x in 3 until (sw - 3)) {
+                if (projX[x] >= xHitThresh && projX[x] >= projX[x - 1] && projX[x] >= projX[x + 1]) {
+                    xPeakStarts += x.toFloat()
+                }
+            }
+            if (xPeakStarts.isEmpty()) continue
+
+            val selectedCoarseDxs = coarseDxScores.sortedByDescending { it.second }
+                .fold(mutableListOf<Float>()) { acc, (candDx, _) ->
+                    if (acc.size < 4 && acc.none { abs(it - candDx) < 1.2f }) acc += candDx
+                    acc
+                }
+            val fineDxs = LinkedHashSet<Float>()
+            for (cdx in selectedCoarseDxs) {
+                var rDx = max(minDx, cdx - 1.0f)
+                val endDx = min(maxDx, cdx + 1.0f)
+                while (rDx <= endDx + 1e-3f) {
+                    fineDxs += (rDx * 4f).roundToInt() / 4f
+                    rDx += 0.25f
+                }
+            }
+            for (rDx in fineDxs) {
+                val maxCols = min(13, ((sw - 6f) / rDx).toInt() + 1)
+                val candXStarts = LinkedHashSet<Float>(xPeakStarts.size * 4)
+                for (pk in xPeakStarts) {
+                    candXStarts += pk
+                    if (pk - 0.75f >= 3f) candXStarts += (pk - 0.75f)
+                    if (pk + 0.75f < sw - 3f) candXStarts += (pk + 0.75f)
+                    val prevCol = pk - rDx
+                    if (prevCol >= 3f) candXStarts += prevCol
+                }
+                for (colCount in maxCols downTo 4) {
+                    val spanX = (colCount - 1) * rDx
+                    val maxX0 = sw - 3f - spanX
+                    if (maxX0 < 3f) continue
+                    for (rX0 in candXStarts) {
+                        if (rX0 < 3f || rX0 > maxX0) continue
+                        val xScore = evaluateAxisComb(
+                            proj = projX,
+                            noiseFloor = xNoiseFloor,
+                            peakVal = projXPeak,
+                            minLinePeak = 1.2f,
+                            minContrast = 1.45f,
+                            minMeanLine = 1.1f,
+                            lineCount = colCount,
+                            startPos = rX0,
+                            spacing = rDx,
+                            peakRadius = 1,
+                        )
+                        if (xScore > 0f) {
+                            val aspectWeight = 1f - min(0.22f, abs(rDx - yc.spacing) / max(rDx, yc.spacing))
+                            val totalScore = (yc.score + xScore) * aspectWeight
+                            if (totalScore > bestTotalScore) {
+                                bestTotalScore = totalScore
+                                val scaleF = step.toFloat()
+                                bestLattice = VisualLattice(
+                                    cols = colCount,
+                                    rows = yc.count,
+                                    x0Px = rX0 * scaleF,
+                                    y0Px = yc.start * scaleF,
+                                    dxPx = rDx * scaleF,
+                                    dyPx = yc.spacing * scaleF,
+                                    widthPx = width,
+                                    heightPx = height,
+                                    isIntersectionMode = true,
+                                    confidence = (totalScore / 40f).coerceIn(0.4f, 1.0f),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -479,34 +636,95 @@ object SolUniversalVisualCore {
         height: Int,
         base: VisualLattice,
     ): VisualLattice {
+        // Compute interior board background color from base lattice mid-cells so we NEVER extend
+        // into an outer dark bezel / frame border outside the board!
+        val bgRs = IntArray(48); val bgGs = IntArray(48); val bgBs = IntArray(48)
+        var bgN = 0
+        for (r in 0 until max(1, base.rows - 1)) {
+            for (c in 0 until max(1, base.cols - 1)) {
+                if (bgN >= 48) break
+                val mx = (base.x0Px + (c + 0.5f) * base.dxPx).roundToInt().coerceIn(0, width - 1)
+                val my = (base.y0Px + (r + 0.5f) * base.dyPx).roundToInt().coerceIn(0, height - 1)
+                val px = argb[my * width + mx]
+                bgRs[bgN] = (px ushr 16) and 0xFF
+                bgGs[bgN] = (px ushr 8) and 0xFF
+                bgBs[bgN] = px and 0xFF
+                bgN++
+            }
+        }
+        val bgR = medianOf(bgRs, bgN); val bgG = medianOf(bgGs, bgN); val bgB = medianOf(bgBs, bgN)
+
+        fun matchesBoardBg(pxX: Int, pxY: Int): Boolean {
+            if (pxX !in 0 until width || pxY !in 0 until height) return false
+            val px = argb[pxY * width + pxX]
+            val r = (px ushr 16) and 0xFF; val g = (px ushr 8) and 0xFF; val b = px and 0xFF
+            return (abs(r - bgR) + abs(g - bgG) + abs(b - bgB)) / 3 <= 42
+        }
+
+        fun rowSitsInsideBoard(lat: VisualLattice, probeY: Float, outwardDir: Int): Boolean {
+            val yIn = probeY.roundToInt()
+            val yOut = (probeY + outwardDir * max(4f, lat.dyPx * 0.22f)).roundToInt()
+            var ok = 0
+            val total = max(1, lat.cols - 1)
+            for (c in 0 until total) {
+                val mx = (lat.x0Px + (c + 0.5f) * lat.dxPx).roundToInt()
+                if (matchesBoardBg(mx, yIn) && matchesBoardBg(mx, yOut)) ok++
+            }
+            return ok * 2 >= total
+        }
+
+        fun colSitsInsideBoard(lat: VisualLattice, probeX: Float, outwardDir: Int): Boolean {
+            val xIn = probeX.roundToInt()
+            val xOut = (probeX + outwardDir * max(4f, lat.dxPx * 0.22f)).roundToInt()
+            var ok = 0
+            val total = max(1, lat.rows - 1)
+            for (r in 0 until total) {
+                val my = (lat.y0Px + (r + 0.5f) * lat.dyPx).roundToInt()
+                if (matchesBoardBg(xIn, my) && matchesBoardBg(xOut, my)) ok++
+            }
+            return ok * 2 >= total
+        }
+
         var cur = base
         val marginPx = max(6f, min(cur.dxPx, cur.dyPx) * 0.35f)
-        // Extend top row (-1) if densely occupied by tokens (max 1 step)
+        // Extend top row (-1) if inside the board AND densely occupied by tokens (max 1 step)
         if (cur.rows < 13 && (cur.y0Px - cur.dyPx) >= marginPx) {
-            val probe = cur.copy(rows = 1, y0Px = cur.y0Px - cur.dyPx)
-            if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.cols / 3)) {
-                cur = cur.copy(rows = cur.rows + 1, y0Px = cur.y0Px - cur.dyPx)
+            val topY = cur.y0Px - cur.dyPx
+            if (rowSitsInsideBoard(cur, topY, outwardDir = -1)) {
+                val probe = cur.copy(rows = 1, y0Px = topY)
+                if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.cols / 3)) {
+                    cur = cur.copy(rows = cur.rows + 1, y0Px = topY)
+                }
             }
         }
-        // Extend bottom row (+rows) if densely occupied by tokens (max 1 step)
+        // Extend bottom row (+rows) if inside the board AND densely occupied by tokens (max 1 step)
         if (cur.rows < 13 && (cur.y0Px + cur.rows * cur.dyPx) <= (height - marginPx)) {
-            val probe = cur.copy(rows = 1, y0Px = cur.y0Px + cur.rows * cur.dyPx)
-            if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.cols / 3)) {
-                cur = cur.copy(rows = cur.rows + 1)
+            val botY = cur.y0Px + cur.rows * cur.dyPx
+            if (rowSitsInsideBoard(cur, botY, outwardDir = +1)) {
+                val probe = cur.copy(rows = 1, y0Px = botY)
+                if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.cols / 3)) {
+                    cur = cur.copy(rows = cur.rows + 1)
+                }
             }
         }
-        // Extend left col (-1) if densely occupied by tokens (max 1 step)
+        // Extend left col (-1) if inside the board AND densely occupied by tokens (max 1 step)
         if (cur.cols < 13 && (cur.x0Px - cur.dxPx) >= marginPx) {
-            val probe = cur.copy(cols = 1, x0Px = cur.x0Px - cur.dxPx)
-            if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.rows / 3)) {
-                cur = cur.copy(cols = cur.cols + 1, x0Px = cur.x0Px - cur.dxPx)
+            val leftX = cur.x0Px - cur.dxPx
+            if (colSitsInsideBoard(cur, leftX, outwardDir = -1)) {
+                val probe = cur.copy(cols = 1, x0Px = leftX)
+                if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.rows / 3)) {
+                    cur = cur.copy(cols = cur.cols + 1, x0Px = leftX)
+                }
             }
         }
-        // Extend right col (+cols) if densely occupied by tokens (max 1 step)
+        // Extend right col (+cols) if inside the board AND densely occupied by tokens (max 1 step)
         if (cur.cols < 13 && (cur.x0Px + cur.cols * cur.dxPx) <= (width - marginPx)) {
-            val probe = cur.copy(cols = 1, x0Px = cur.x0Px + cur.cols * cur.dxPx)
-            if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.rows / 3)) {
-                cur = cur.copy(cols = cur.cols + 1)
+            val rightX = cur.x0Px + cur.cols * cur.dxPx
+            if (colSitsInsideBoard(cur, rightX, outwardDir = +1)) {
+                val probe = cur.copy(cols = 1, x0Px = rightX)
+                if (countOccupiedPoints(argb, width, height, probe) >= max(2, cur.rows / 3)) {
+                    cur = cur.copy(cols = cur.cols + 1)
+                }
             }
         }
         return cur

@@ -52,16 +52,19 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -172,8 +175,22 @@ class SolOpenMediaEngine(private val context: Context) {
             .writeTimeout(10, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (isBlockedHostLiteral(hostname)) {
+                        throw UnknownHostException("SSRF 安全策略已拦截内网或本机地址：$hostname")
+                    }
+                    val addrs = Dns.SYSTEM.lookup(hostname)
+                    if (addrs.isEmpty() || addrs.any { isBlockedInetAddress(it) }) {
+                        throw UnknownHostException("SSRF 安全策略已拦截解析到内网/环回段的域名：$hostname")
+                    }
+                    return addrs
+                }
+            })
             .build()
     }
+
+    private val videoSelectionGeneration = AtomicLong(0L)
 
     private var mediaPlayer: MediaPlayer? = null
     private val mediaMasteringRack = SolHardwareMasteringRack()
@@ -466,31 +483,87 @@ class SolOpenMediaEngine(private val context: Context) {
         )
     }
 
-    /** Follows HTTP 301/302/307/308 redirects on IO thread so Android MediaPlayer never stalls on redirect chains. */
+    /**
+     * Resolves a remote media URL while enforcing fail-closed SSRF URL, DNS, and redirect validation
+     * on every hop using actual `GET` (`Range: bytes=0-0`) probes (up to 5 hops). Non-SSRF errors NEVER
+     * bypass redirect validation. Returns `Pair(finalUrl, null)` on success, or `Pair(null, errorMessage)`.
+     */
+    private suspend fun resolveValidatedRemoteMediaUrl(rawUrl: String): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val clean = rawUrl.trim()
+        val initUrlErr = validatePublicHttpUrl(clean)
+        if (initUrlErr != null) return@withContext null to initUrlErr
+        val initDnsErr = validateResolvedPublicHost(clean)
+        if (initDnsErr != null) return@withContext null to initDnsErr
+
+        var current = clean
+        for (hop in 0..MAX_MEDIA_REDIRECT_HOPS) {
+            val req = Request.Builder()
+                .url(current)
+                .header("User-Agent", MEDIA_USER_AGENT)
+                .header("Range", "bytes=0-0")
+                .get()
+                .build()
+            var redirectLocation: String? = null
+            var blockedError: String? = null
+            try {
+                crawlerHttpClient.newCall(req).execute().use { resp ->
+                    when {
+                        resp.code in 300..399 -> {
+                            redirectLocation = resp.header("Location")?.trim()
+                            if (redirectLocation.isNullOrBlank()) {
+                                blockedError = "SSRF 安全策略已拦截缺少目标地址的重定向响应（HTTP ${resp.code}）"
+                            }
+                        }
+                        resp.code in 200..299 || resp.code == 416 -> {
+                            // Validated non-redirect media endpoint (200/206/416).
+                        }
+                        else -> {
+                            blockedError = "远端媒体地址校验失败（HTTP ${resp.code}），已拒绝直接传递给播放器"
+                        }
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (uhe: UnknownHostException) {
+                val msg = uhe.message.orEmpty()
+                blockedError = if (msg.contains("SSRF")) msg else "远端媒体域名解析校验失败：${msg.ifBlank { current }}"
+            } catch (t: Throwable) {
+                // Fail closed: NEVER allow probe errors to bypass redirect SSRF validation!
+                blockedError = "远端媒体重定向安全校验失败：${t.message?.take(80) ?: t.javaClass.simpleName}"
+            }
+            if (blockedError != null) return@withContext null to blockedError
+            val nextLoc = redirectLocation
+            if (nextLoc.isNullOrBlank()) return@withContext current to null
+            if (hop >= MAX_MEDIA_REDIRECT_HOPS) {
+                return@withContext null to "SSRF 安全策略已拦截过多重定向跳转（超过 $MAX_MEDIA_REDIRECT_HOPS 跳）：$clean"
+            }
+            val resolved = resolveRelativeUrl(current, nextLoc)
+                ?: return@withContext null to "SSRF 安全策略已拦截非法重定向目标"
+            val hopUrlErr = validatePublicHttpUrl(resolved)
+            if (hopUrlErr != null) return@withContext null to hopUrlErr
+            val hopDnsErr = validateResolvedPublicHost(resolved)
+            if (hopDnsErr != null) return@withContext null to hopDnsErr
+            current = resolved
+        }
+        null to "SSRF 安全策略已拦截过多重定向跳转：$clean"
+    }
+
+    /**
+     * Follows HTTP 301/302/307/308 redirects on IO thread so Android MediaPlayer never stalls on redirect chains,
+     * while strictly enforcing fail-closed SSRF URL, DNS, and redirect validation on every hop.
+     * Returns empty string when blocked so MediaPlayer fails locally without touching blocked targets.
+     */
     suspend fun resolvePlayableVideoUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
         val clean = rawUrl.trim()
         if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
             return@withContext clean
         }
-        var current = clean
-        for (hop in 0 until MAX_REDIRECTS) {
-            if (validatePublicHttpUrl(current) != null) return@withContext clean
-            val req = Request.Builder()
-                .url(current)
-                .header("User-Agent", MEDIA_USER_AGENT)
-                .head()
-                .build()
-            val nextLoc = runCatching {
-                crawlerHttpClient.newCall(req).execute().use { resp ->
-                    if (resp.code in 300..399) resp.header("Location")?.trim() else null
-                }
-            }.getOrNull()
-            if (nextLoc.isNullOrBlank()) break
-            val resolved = resolveRelativeUrl(current, nextLoc) ?: break
-            if (validatePublicHttpUrl(resolved) != null) break
-            current = resolved
+        val (resolved, err) = resolveValidatedRemoteMediaUrl(clean)
+        if (err != null || resolved.isNullOrBlank()) {
+            _state.update { it.copy(statusMessage = err ?: "SSRF 安全策略已拦截该视频地址") }
+            return@withContext ""
         }
-        current
+        resolved
     }
 
     private fun recomputeAndApplyAdaptiveMastering(
@@ -970,22 +1043,31 @@ class SolOpenMediaEngine(private val context: Context) {
             releaseCurrentPlayerLocked()
             if (playbackGeneration.get() != gen) return@launch
 
+            var effectiveItem = item
             if (!isLocalSource) {
-                val dnsBlock = validateResolvedPublicHost(item.uri)
-                if (dnsBlock != null) {
+                val (resolvedUrl, blockErr) = resolveValidatedRemoteMediaUrl(item.uri)
+                if (blockErr != null || resolvedUrl.isNullOrBlank()) {
                     if (playbackGeneration.get() == gen) {
-                        _state.update { it.copy(isAudioPlaying = false, statusMessage = dnsBlock) }
+                        _state.update {
+                            it.copy(
+                                isAudioPlaying = false,
+                                statusMessage = blockErr ?: "SSRF 安全策略已拦截该音频地址",
+                            )
+                        }
                     }
                     return@launch
+                }
+                if (resolvedUrl != item.uri) {
+                    effectiveItem = item.copy(uri = resolvedUrl)
                 }
             }
 
             if (playbackGeneration.get() != gen) return@launch
 
             if (isLocalSource) {
-                startLocalHiResAudio(item, gen)
+                startLocalHiResAudio(effectiveItem, gen)
             } else {
-                startMediaPlayerAudio(item, gen)
+                startMediaPlayerAudio(effectiveItem, gen)
             }
         }
     }
@@ -1080,11 +1162,60 @@ class SolOpenMediaEngine(private val context: Context) {
         val player = MediaPlayer()
         try {
             player.setAudioAttributes(buildMusicAudioAttributes())
-            val parsedUri = Uri.parse(item.uri)
-            if (item.isLocal || item.uri.startsWith("content://", ignoreCase = true) || item.uri.startsWith("file://", ignoreCase = true)) {
-                player.setDataSource(appContext, parsedUri)
-            } else {
-                player.setDataSource(appContext, parsedUri, mapOf("User-Agent" to MEDIA_USER_AGENT))
+            val rawUri = item.uri.trim()
+            when {
+                rawUri.startsWith("/") -> {
+                    val file = File(rawUri)
+                    if (!file.isFile) {
+                        throw java.io.FileNotFoundException("本地音频文件不存在：$rawUri")
+                    }
+                    runCatching {
+                        FileInputStream(file).use { fis -> player.setDataSource(fis.fd) }
+                    }.onFailure {
+                        player.setDataSource(appContext, Uri.fromFile(file))
+                    }
+                }
+                rawUri.startsWith("file://", ignoreCase = true) -> {
+                    val parsedUri = Uri.parse(rawUri)
+                    val path = parsedUri.path
+                    val file = if (!path.isNullOrBlank()) File(path) else null
+                    if (file != null && file.isFile) {
+                        runCatching {
+                            FileInputStream(file).use { fis -> player.setDataSource(fis.fd) }
+                        }.onFailure {
+                            player.setDataSource(appContext, Uri.fromFile(file))
+                        }
+                    } else {
+                        player.setDataSource(appContext, parsedUri)
+                    }
+                }
+                rawUri.startsWith("content://", ignoreCase = true) -> {
+                    val parsedUri = Uri.parse(rawUri)
+                    val opened = runCatching {
+                        appContext.contentResolver.openFileDescriptor(parsedUri, "r")?.use { pfd ->
+                            player.setDataSource(pfd.fileDescriptor)
+                            true
+                        } ?: false
+                    }.getOrDefault(false)
+                    if (!opened) {
+                        player.setDataSource(appContext, parsedUri)
+                    }
+                }
+                item.isLocal -> {
+                    val file = File(rawUri)
+                    if (file.isFile) {
+                        FileInputStream(file).use { fis -> player.setDataSource(fis.fd) }
+                    } else {
+                        player.setDataSource(appContext, Uri.parse(rawUri))
+                    }
+                }
+                else -> {
+                    val blocked = validatePublicHttpUrl(rawUri)
+                    if (blocked != null) {
+                        throw SecurityException(blocked)
+                    }
+                    player.setDataSource(appContext, Uri.parse(rawUri), mapOf("User-Agent" to MEDIA_USER_AGENT))
+                }
             }
 
             player.setOnPreparedListener { mp ->
@@ -2072,6 +2203,7 @@ class SolOpenMediaEngine(private val context: Context) {
     }
 
     fun selectVideo(item: OpenMediaItem?) {
+        val selGen = videoSelectionGeneration.incrementAndGet()
         if (item != null) {
             val isLocalPath = item.isLocal ||
                 item.uri.startsWith("content://", ignoreCase = true) ||
@@ -2083,6 +2215,29 @@ class SolOpenMediaEngine(private val context: Context) {
                     _state.update { it.copy(statusMessage = blocked) }
                     return
                 }
+                // Pause background music so video audio doesn't clash
+                pauseAudioIfPlaying()
+                _state.update { it.copy(statusMessage = "正在安全校验视频链接：${item.title}…") }
+                scope.launch(Dispatchers.IO) {
+                    val (resolvedUrl, err) = resolveValidatedRemoteMediaUrl(item.uri)
+                    if (videoSelectionGeneration.get() != selGen) return@launch
+                    if (err != null || resolvedUrl.isNullOrBlank()) {
+                        _state.update {
+                            it.copy(
+                                currentVideo = null,
+                                statusMessage = err ?: "SSRF 安全策略已拦截该视频地址",
+                            )
+                        }
+                        return@launch
+                    }
+                    _state.update {
+                        it.copy(
+                            currentVideo = item.copy(uri = resolvedUrl),
+                            statusMessage = "正在载入视频：${item.title}",
+                        )
+                    }
+                }
+                return
             }
             // Pause background music so video audio doesn't clash
             pauseAudioIfPlaying()
@@ -3326,7 +3481,10 @@ class SolOpenMediaEngine(private val context: Context) {
         val host = parsed.host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
         if (host.isEmpty()) return "链接缺少主机名"
         if (isBlockedHostLiteral(host)) return "SSRF 安全策略已拦截内网或本机地址：$host"
-        val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return null
+        val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+        if (addrs == null || addrs.isEmpty()) {
+            return "无法解析主机域名或 DNS 不可达：$host"
+        }
         for (addr in addrs) {
             if (isBlockedInetAddress(addr)) {
                 return "SSRF 安全策略已拦截解析到内网/环回段的域名：$host"
@@ -3402,6 +3560,19 @@ class SolOpenMediaEngine(private val context: Context) {
                 val first = b[0].toInt() and 0xFF
                 // fc00::/7 Unique Local Address
                 if ((first and 0xFE) == 0xFC) return true
+                // ::ffff:0:0/96 IPv4-mapped IPv6 address
+                val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                    (b[10].toInt() and 0xFF) == 0xFF &&
+                    (b[11].toInt() and 0xFF) == 0xFF
+                if (isV4Mapped) {
+                    val o1 = b[12].toInt() and 0xFF
+                    val o2 = b[13].toInt() and 0xFF
+                    if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                    if (o1 == 169 && o2 == 254) return true
+                    if (o1 == 192 && o2 == 168) return true
+                    if (o1 == 172 && o2 in 16..31) return true
+                    if (o1 == 100 && o2 in 64..127) return true
+                }
             }
         }
         return false
@@ -3686,6 +3857,7 @@ class SolOpenMediaEngine(private val context: Context) {
         private const val MAX_CRAWL_BYTES = 512 * 1024
         private const val MAX_CRAWL_RESULTS = 40
         private const val MAX_REDIRECTS = 4
+        private const val MAX_MEDIA_REDIRECT_HOPS = 5
         private const val REDIRECT_SENTINEL = "__SOL_REDIRECT__"
 
         private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "ogg", "opus", "m4a", "wav", "aac")

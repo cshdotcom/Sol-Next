@@ -697,7 +697,8 @@ class SolWakeWordController(private val app: SolNextApp) {
 
     @SuppressLint("MissingPermission")
     private suspend fun runWakeLoop(gen: Long) {
-        val cloudAsr = SolLocalNeuralAsr(app)
+        // Strictly on-device SenseVoice ASR for wake-word standby — NEVER upload ambient room audio to Cloud ASR!
+        val onDeviceAsr = SolSenseVoiceOnDeviceEngine(app)
         val am = runCatching { app.getSystemService(AudioManager::class.java) }.getOrNull()
 
         val deviceCallback = am?.let { mgr ->
@@ -745,8 +746,8 @@ class SolWakeWordController(private val app: SolNextApp) {
                     delay(350L)
                 }
 
-                // Allow wake-word listening whenever On-Device SenseVoice ONNX is ready (100% offline!)
-                // OR a BYOK Cloud ASR provider is configured.
+                // Wake-word standby runs STRICTLY on-device (offline SenseVoice ONNX) so ambient room speech
+                // is never uploaded to any cloud ASR endpoint.
                 if (!hasWakeAsrBackendReady()) {
                     _state.value = _state.value.copy(
                         wakePhrase = loopCfg.wakePhrase,
@@ -895,7 +896,16 @@ class SolWakeWordController(private val app: SolNextApp) {
                                 burstSamples = 0
 
                                 if (combined.size >= MIN_WAKE_AUDIO_SAMPLES) {
-                                    val transcript = runCatching { cloudAsr.transcribePcm16(combined) }.getOrDefault("")
+                                    val langId = SolSenseVoiceOnDeviceEngine.languageIdForCode(cfg.asrLanguage)
+                                    val transcript = runCatching {
+                                        val res = onDeviceAsr.transcribe(
+                                            pcm16 = combined,
+                                            languageId = langId,
+                                            withItn = false,
+                                            applyHotwords = true,
+                                        )
+                                        SolLocalNeuralAsr.cleanDecodedText(res.text)
+                                    }.getOrDefault("")
                                     if (transcript.isNotBlank()) {
                                         val hit = SolWakeWordMatcher.match(transcript, cfg.wakePhrase)
                                         if (hit.matched) {
@@ -948,8 +958,8 @@ class SolWakeWordController(private val app: SolNextApp) {
                 delay(220L)
             }
         } finally {
-            // Release ~240MB ONNX OrtSession native memory whenever a wake loop stops or restarts.
-            runCatching { cloudAsr.shutdown() }
+            // Release this controller's handle on the shared ONNX session cleanly (only frees native memory when no other holder is active).
+            runCatching { onDeviceAsr.close() }
             if (am != null && deviceCallback != null) {
                 runCatching { am.unregisterAudioDeviceCallback(deviceCallback) }
             }
@@ -964,7 +974,7 @@ class SolWakeWordController(private val app: SolNextApp) {
     }
 
     private fun hasWakeAsrBackendReady(): Boolean =
-        SolSenseVoiceModelManager.isReady(app) || SolCloudAsrEngine.hasCloudAsrConfigured(app)
+        SolSenseVoiceModelManager.isReady(app)
 
     private fun triggerWakeSuccess(alias: String, followUpCommand: String) {
         val normalizedFollowUp = SolLiveVoiceEngine.normalizeVoiceUtterance(followUpCommand)

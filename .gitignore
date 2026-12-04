@@ -37,3 +37,8 @@ app/src/main/assets/sol_neural_voice/denoise/
 # OS & editor junk
 .DS_Store
 Thumbs.db
+
+rust/target/
+rust/target-linux-musl/
+rust/dist/
+**/vault_blob_sealed.rs

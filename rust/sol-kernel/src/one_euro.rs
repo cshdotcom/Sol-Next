@@ -34,22 +34,38 @@ impl OneEuro1D {
     }
 
     pub fn filter(&mut self, x: f32, dt: f32) -> f32 {
-        let safe_dt = dt.clamp(0.002, 0.25);
+        if !x.is_finite() {
+            return if self.initialized && self.x_prev.is_finite() {
+                self.x_prev
+            } else {
+                0.0
+            };
+        }
+        let safe_dt = if dt.is_finite() { dt.clamp(0.002, 0.25) } else { 0.016 };
         if !self.initialized {
             self.initialized = true;
             self.x_prev = x;
             self.dx_prev = 0.0;
             return x;
         }
-        let dx = (x - self.x_prev) / safe_dt;
-        let ad = Self::alpha(self.d_cutoff, safe_dt);
+        let min_cutoff = if self.min_cutoff.is_finite() { self.min_cutoff.max(0.05) } else { 1.0 };
+        let beta = if self.beta.is_finite() { self.beta.max(0.0) } else { 0.0 };
+        let d_cutoff = if self.d_cutoff.is_finite() { self.d_cutoff.max(1e-4) } else { 1.0 };
+
+        let raw_dx = (x - self.x_prev) / safe_dt;
+        let dx = if raw_dx.is_finite() { raw_dx } else { 0.0 };
+        let ad = Self::alpha(d_cutoff, safe_dt);
         let dx_hat = ad * dx + (1.0 - ad) * self.dx_prev;
-        let cutoff = self.min_cutoff.max(0.05) + self.beta.max(0.0) * dx_hat.abs();
+        let cutoff = min_cutoff + beta * dx_hat.abs();
         let a = Self::alpha(cutoff, safe_dt);
         let x_hat = a * x + (1.0 - a) * self.x_prev;
-        self.x_prev = x_hat;
-        self.dx_prev = dx_hat;
-        x_hat
+        if x_hat.is_finite() && dx_hat.is_finite() {
+            self.x_prev = x_hat;
+            self.dx_prev = dx_hat;
+            x_hat
+        } else {
+            self.x_prev
+        }
     }
 }
 
@@ -85,5 +101,21 @@ mod tests {
             cur = f.filter(-1.0, dt);
         }
         assert!(cur < -0.70, "cur={cur}");
+    }
+
+    #[test]
+    fn ignores_nan_and_inf_without_poisoning_state() {
+        let mut f = OneEuro1D::new(1.6, 0.45, 1.0);
+        let first = f.filter(f32::NAN, 0.016);
+        assert_eq!(first, 0.0);
+        assert!((f.filter(10.0, 0.016) - 10.0).abs() < 1e-5);
+        // NaN x returns last valid value and never poisons state
+        let after_nan_x = f.filter(f32::NAN, 0.016);
+        assert!(after_nan_x.is_finite() && (after_nan_x - 10.0).abs() < 1e-5);
+        // NaN dt uses safe default and remains finite
+        let after_nan_dt = f.filter(12.0, f32::NAN);
+        assert!(after_nan_dt.is_finite() && after_nan_dt > 10.0 && after_nan_dt <= 12.0);
+        let after_inf = f.filter(f32::INFINITY, f32::INFINITY);
+        assert!(after_inf.is_finite());
     }
 }

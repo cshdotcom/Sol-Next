@@ -95,6 +95,11 @@ class SolOsAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Defensively detach any prior overlays if Android reconnects without invoking onDestroy().
+        runCatching { capsuleOverlay?.detach() }
+        capsuleOverlay = null
+        runCatching { touchGuardOverlay?.detach() }
+        touchGuardOverlay = null
         instance = this
         _connected.value = true
         refreshInstalledImePackages(force = true)
@@ -519,7 +524,51 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun recycleNodesExcluding(
+        nodes: Iterable<AccessibilityNodeInfo?>,
+        keep: AccessibilityNodeInfo? = null,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
+        if (keep != null) seen.add(keep)
+        for (n in nodes) {
+            if (n != null && seen.add(n)) {
+                safeRecycleNode(n)
+            }
+        }
+    }
+
+    private fun teardownOverlaysAndCaches() {
+        runCatching { capsuleOverlay?.detach() }
+        capsuleOverlay = null
+        runCatching { touchGuardOverlay?.detach() }
+        touchGuardOverlay = null
+        indexedNodesByDisplay.clear()
+        cachedHashByDisplay.clear()
+        val oldMaps = ArrayList<Map<Int, LiveElementHandle>>()
+        val keys = groundedHandlesByDisplay.keys().toList()
+        for (k in keys) {
+            groundedHandlesByDisplay.remove(k)?.let(oldMaps::add)
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && oldMaps.isNotEmpty()) {
+            val toRecycle = ArrayList<AccessibilityNodeInfo>()
+            for (m in oldMaps) {
+                for (h in m.values) {
+                    h.node?.let(toRecycle::add)
+                }
+            }
+            recycleNodesExcluding(toRecycle)
+        }
+        if (instance === this) instance = null
+        _connected.value = false
+    }
+
     override fun onInterrupt() {}
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        teardownOverlaysAndCaches()
+        return super.onUnbind(intent)
+    }
 
     override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
         val solApp = application as? SolNextApp
@@ -536,12 +585,7 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        runCatching { capsuleOverlay?.detach() }
-        capsuleOverlay = null
-        runCatching { touchGuardOverlay?.detach() }
-        touchGuardOverlay = null
-        if (instance === this) instance = null
-        _connected.value = false
+        teardownOverlaysAndCaches()
         super.onDestroy()
     }
 
@@ -837,48 +881,60 @@ class SolOsAccessibilityService : AccessibilityService() {
     private fun formatNodeTree(root: AccessibilityNodeInfo, w: Int, h: Int, displayId: Int): String {
         val rawTsv = StringBuilder(6144)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        // Include top-most dialog/overlay windows on the same display so modals/bottom-sheets are NEVER invisible!
-        val roots = allAppRootsOnDisplay(displayId).take(3).ifEmpty { listOf(root) }
+        val rootPkg = root.packageName?.toString()?.takeIf { it.isNotBlank() }
+            ?: foregroundPackageForDisplay(displayId).ifBlank { _foregroundPkg.value }
+        val allRoots = allAppRootsOnDisplay(displayId)
+        val roots = allRoots.take(3).ifEmpty { listOf(root) }
+        val allocated = ArrayList<AccessibilityNodeInfo>(128)
+        allocated.add(root)
+        allocated.addAll(allRoots)
         roots.forEach(queue::addLast)
         var seen = 0
         val rect = Rect()
-        while (queue.isNotEmpty() && seen < 720) {
-            val node = queue.removeFirst()
-            seen++
-            val cls = node.className?.toString()?.replace('\t', ' ')?.replace('\n', ' ').orEmpty()
-            val visible = node.isVisibleToUser
-            val password = node.isPassword
-            val txt = if (password) "" else node.text?.toString()?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
-            val desc = if (password) "" else node.contentDescription?.toString()?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
-            val hint = if (!password && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                node.hintText?.toString()?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
-            } else ""
-            val viewId = node.viewIdResourceName?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
-            node.getBoundsInScreen(rect)
-            val area = if (!rect.isEmpty) rect.width().coerceAtLeast(0) * rect.height().coerceAtLeast(0) else 0
-            val spanW = (w - 1).coerceAtLeast(1).toDouble()
-            val spanH = (h - 1).coerceAtLeast(1).toDouble()
-            val cx = if (area > 0) ((rect.centerX().toDouble() / spanW) * 999.0).roundToInt().coerceIn(0, 999) else -1
-            val cy = if (area > 0) ((rect.centerY().toDouble() / spanH) * 999.0).roundToInt().coerceIn(0, 999) else -1
-            rawTsv.append(cls).append('\t')
-                .append(txt).append('\t')
-                .append(desc).append('\t')
-                .append(hint).append('\t')
-                .append(viewId).append('\t')
-                .append(if (node.isClickable) '1' else '0').append('\t')
-                .append(if (node.isEditable) '1' else '0').append('\t')
-                .append(if (node.isCheckable) '1' else '0').append('\t')
-                .append(if (isNodeCheckedCompat(node)) '1' else '0').append('\t')
-                .append(if (node.isScrollable) '1' else '0').append('\t')
-                .append(if (node.isSelected) '1' else '0').append('\t')
-                .append(if (visible) '1' else '0').append('\t')
-                .append(if (password) '1' else '0').append('\t')
-                .append(cx).append('\t')
-                .append(cy).append('\t')
-                .append(area).append('\n')
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
+        try {
+            while (queue.isNotEmpty() && seen < 720) {
+                val node = queue.removeFirst()
+                seen++
+                val cls = node.className?.toString()?.replace('\t', ' ')?.replace('\n', ' ').orEmpty()
+                val visible = node.isVisibleToUser
+                val password = node.isPassword
+                val txt = if (password) "" else node.text?.toString()?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
+                val desc = if (password) "" else node.contentDescription?.toString()?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
+                val hint = if (!password && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    node.hintText?.toString()?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
+                } else ""
+                val viewId = node.viewIdResourceName?.replace('\t', ' ')?.replace('\n', ' ')?.trim().orEmpty()
+                node.getBoundsInScreen(rect)
+                val area = if (!rect.isEmpty) rect.width().coerceAtLeast(0) * rect.height().coerceAtLeast(0) else 0
+                val spanW = (w - 1).coerceAtLeast(1).toDouble()
+                val spanH = (h - 1).coerceAtLeast(1).toDouble()
+                val cx = if (area > 0) ((rect.centerX().toDouble() / spanW) * 999.0).roundToInt().coerceIn(0, 999) else -1
+                val cy = if (area > 0) ((rect.centerY().toDouble() / spanH) * 999.0).roundToInt().coerceIn(0, 999) else -1
+                rawTsv.append(cls).append('\t')
+                    .append(txt).append('\t')
+                    .append(desc).append('\t')
+                    .append(hint).append('\t')
+                    .append(viewId).append('\t')
+                    .append(if (node.isClickable) '1' else '0').append('\t')
+                    .append(if (node.isEditable) '1' else '0').append('\t')
+                    .append(if (node.isCheckable) '1' else '0').append('\t')
+                    .append(if (isNodeCheckedCompat(node)) '1' else '0').append('\t')
+                    .append(if (node.isScrollable) '1' else '0').append('\t')
+                    .append(if (node.isSelected) '1' else '0').append('\t')
+                    .append(if (visible) '1' else '0').append('\t')
+                    .append(if (password) '1' else '0').append('\t')
+                    .append(cx).append('\t')
+                    .append(cy).append('\t')
+                    .append(area).append('\n')
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
+                }
             }
+        } finally {
+            recycleNodesExcluding(allocated)
         }
 
         // Optimization #2A: Rust v3.10 extreme UI tree pruning + short numeric indices [1], [2]...
@@ -896,7 +952,7 @@ class SolOsAccessibilityService : AccessibilityService() {
 
         val out = StringBuilder(pruned.compactChars + 96)
         out.append("d=").append(displayId)
-            .append(" pkg=").append(root.packageName ?: foregroundPackageForDisplay(displayId).ifBlank { _foregroundPkg.value })
+            .append(" pkg=").append(rootPkg)
             .append(' ').append(w).append('x').append(h)
             .append(" (Rust剪枝 ").append(pruned.rawNodes).append("->").append(pruned.keptNodes)
             .append(" -").append(pruned.savedPct).append('%')
@@ -1368,137 +1424,162 @@ class SolOsAccessibilityService : AccessibilityService() {
      *     or an OCR handle's foreground package changed, returns an **empty `Rect()`** so the driver REFUSES to
      *     blind-tap stale pixels on whatever random button is now underneath!
      */
+    private data class ResolvedGroundedHandle(
+        val node: AccessibilityNodeInfo?,
+        val liveRect: Rect,
+        val handle: LiveElementHandle,
+        val ownedByCaller: Boolean,
+    )
+
     private fun resolveLiveGroundedHandle(
         displayId: Int,
         id: Int,
-    ): Triple<AccessibilityNodeInfo?, Rect, LiveElementHandle>? {
+    ): ResolvedGroundedHandle? {
         val handle = groundedHandlesByDisplay[displayId]?.get(id) ?: return null
         val (dw, dh) = displaySizeFor(displayId)
         val roots = allAppRootsOnDisplay(displayId)
-        val topRoot = roots.firstOrNull()
-        val topWinBounds = Rect().also { b ->
-            if (topRoot != null) {
-                val gotWin = runCatching { topRoot.window?.getBoundsInScreen(b) }.getOrNull() != null
-                if (!gotWin || b.isEmpty) runCatching { topRoot.getBoundsInScreen(b) }
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
+        var keptFreshNode: AccessibilityNodeInfo? = null
+        try {
+            val topRoot = roots.firstOrNull()
+            val topWinBounds = Rect().also { b ->
+                if (topRoot != null) {
+                    val topWin = runCatching { topRoot.window }.getOrNull()
+                    val gotWin = try {
+                        if (topWin != null) {
+                            runCatching { topWin.getBoundsInScreen(b); true }.getOrDefault(false)
+                        } else {
+                            false
+                        }
+                    } finally {
+                        safeRecycleWindow(topWin)
+                    }
+                    if (!gotWin || b.isEmpty) runCatching { topRoot.getBoundsInScreen(b) }
+                }
             }
-        }
-        val liveNode = handle.node
-        if (liveNode != null) {
-            val refreshed = runCatching { liveNode.refresh() }.getOrDefault(false)
-            if (refreshed && liveNode.isVisibleToUser) {
+            val liveNode = handle.node
+            if (liveNode != null) {
+                val refreshed = runCatching { liveNode.refresh() }.getOrDefault(false)
+                if (refreshed && liveNode.isVisibleToUser) {
+                    val r = Rect()
+                    liveNode.getBoundsInScreen(r)
+                    val coveredByNewModal = handle.windowId != -1 &&
+                        topRoot != null &&
+                        topRoot.windowId != -1 &&
+                        topRoot.windowId != handle.windowId &&
+                        !topWinBounds.isEmpty &&
+                        Rect.intersects(topWinBounds, r)
+                    if (coveredByNewModal) {
+                        return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
+                    }
+                    val onScreen = !r.isEmpty && r.right > 0 && r.bottom > 0 && r.left < dw && r.top < dh
+                    val drift = kotlin.math.abs(r.centerX() - handle.boundsPx.centerX()) +
+                        kotlin.math.abs(r.centerY() - handle.boundsPx.centerY())
+                    val curTxt = liveNode.text?.toString()?.trim().orEmpty()
+                    val curDesc = liveNode.contentDescription?.toString()?.trim().orEmpty()
+                    val curRid = liveNode.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                    val isStatefulControl = handle.element.editable || handle.element.checkable ||
+                        handle.element.role in setOf("switch", "check")
+                    if (onScreen && drift <= 84) {
+                        // Guard against recycled RecyclerView/LazyColumn nodes whose text mutated to an unrelated item!
+                        val origLabel = handle.element.label
+                        val curLabel = curTxt.ifEmpty { curDesc }
+                        val mutatedRecycled = !isStatefulControl &&
+                            origLabel.length >= 2 &&
+                            curLabel.isNotEmpty() &&
+                            !curLabel.equals(origLabel, ignoreCase = true) &&
+                            !curLabel.contains(origLabel, ignoreCase = true) &&
+                            !origLabel.contains(curLabel, ignoreCase = true) &&
+                            (handle.element.resourceId.isBlank() || curRid != handle.element.resourceId)
+                        if (!mutatedRecycled) {
+                            return ResolvedGroundedHandle(liveNode, r, handle, ownedByCaller = false)
+                        }
+                    }
+                    if (onScreen && drift <= 380) {
+                        val identityKept = (handle.element.label.isNotBlank() &&
+                            (curTxt.equals(handle.element.label, true) || curDesc.equals(handle.element.label, true))) ||
+                            (handle.element.resourceId.isNotBlank() && curRid == handle.element.resourceId)
+                        if (identityKept) {
+                            return ResolvedGroundedHandle(liveNode, r, handle, ownedByCaller = false)
+                        }
+                    }
+                }
+                // Re-locate by closest live screen Rect + matching resId/label (supports vertical layout shift up to 380px!)
+                var best: Pair<AccessibilityNodeInfo, Rect>? = null
+                var bestDist = Int.MAX_VALUE
+                var labelMatchCount = 0
                 val r = Rect()
-                liveNode.getBoundsInScreen(r)
-                val coveredByNewModal = handle.windowId != -1 &&
-                    topRoot != null &&
-                    topRoot.windowId != -1 &&
-                    topRoot.windowId != handle.windowId &&
-                    !topWinBounds.isEmpty &&
-                    Rect.intersects(topWinBounds, r)
-                if (coveredByNewModal) {
-                    return Triple(null, Rect(), handle)
-                }
-                val onScreen = !r.isEmpty && r.right > 0 && r.bottom > 0 && r.left < dw && r.top < dh
-                val drift = kotlin.math.abs(r.centerX() - handle.boundsPx.centerX()) +
-                    kotlin.math.abs(r.centerY() - handle.boundsPx.centerY())
-                val curTxt = liveNode.text?.toString()?.trim().orEmpty()
-                val curDesc = liveNode.contentDescription?.toString()?.trim().orEmpty()
-                val curRid = liveNode.viewIdResourceName?.substringAfterLast('/').orEmpty()
-                val isStatefulControl = handle.element.editable || handle.element.checkable ||
-                    handle.element.role in setOf("switch", "check")
-                if (onScreen && drift <= 84) {
-                    // Guard against recycled RecyclerView/LazyColumn nodes whose text mutated to an unrelated item!
-                    val origLabel = handle.element.label
-                    val curLabel = curTxt.ifEmpty { curDesc }
-                    val mutatedRecycled = !isStatefulControl &&
-                        origLabel.length >= 2 &&
-                        curLabel.isNotEmpty() &&
-                        !curLabel.equals(origLabel, ignoreCase = true) &&
-                        !curLabel.contains(origLabel, ignoreCase = true) &&
-                        !origLabel.contains(curLabel, ignoreCase = true) &&
-                        (handle.element.resourceId.isBlank() || curRid != handle.element.resourceId)
-                    if (!mutatedRecycled) {
-                        return Triple(liveNode, r, handle)
+                val q = ArrayDeque<AccessibilityNodeInfo>()
+                roots.take(2).forEach(q::addLast)
+                var seen = 0
+                while (q.isNotEmpty() && seen < 650) {
+                    val n = q.removeFirst()
+                    seen++
+                    for (i in 0 until n.childCount) {
+                        n.getChild(i)?.let { ch ->
+                            allocated.add(ch)
+                            q.addLast(ch)
+                        }
                     }
-                }
-                if (onScreen && drift <= 380) {
-                    val identityKept = (handle.element.label.isNotBlank() &&
-                        (curTxt.equals(handle.element.label, true) || curDesc.equals(handle.element.label, true))) ||
-                        (handle.element.resourceId.isNotBlank() && curRid == handle.element.resourceId)
-                    if (identityKept) {
-                        return Triple(liveNode, r, handle)
+                    if (!n.isVisibleToUser) continue
+                    if (topRoot != null && topRoot.windowId != -1 && n.windowId != -1 && n.windowId != topRoot.windowId && !topWinBounds.isEmpty) {
+                        n.getBoundsInScreen(r)
+                        if (Rect.intersects(topWinBounds, r)) continue
                     }
-                }
-            }
-            // Re-locate by closest live screen Rect + matching resId/label (supports vertical layout shift up to 380px!)
-            var best: Pair<AccessibilityNodeInfo, Rect>? = null
-            var bestDist = Int.MAX_VALUE
-            var labelMatchCount = 0
-            val r = Rect()
-            val q = ArrayDeque<AccessibilityNodeInfo>()
-            roots.take(2).forEach(q::addLast)
-            var seen = 0
-            while (q.isNotEmpty() && seen < 650) {
-                val n = q.removeFirst()
-                seen++
-                for (i in 0 until n.childCount) n.getChild(i)?.let(q::addLast)
-                if (!n.isVisibleToUser) continue
-                if (topRoot != null && topRoot.windowId != -1 && n.windowId != -1 && n.windowId != topRoot.windowId && !topWinBounds.isEmpty) {
+                    val rid = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                    val txt = n.text?.toString()?.trim().orEmpty()
+                    val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                    val sameId = handle.element.resourceId.isNotBlank() && rid == handle.element.resourceId
+                    val sameLabel = handle.element.label.isNotBlank() &&
+                        (txt.equals(handle.element.label, true) || desc.equals(handle.element.label, true))
+                    if (!sameId && !sameLabel) continue
                     n.getBoundsInScreen(r)
-                    if (Rect.intersects(topWinBounds, r)) continue
-                }
-                val rid = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
-                val txt = n.text?.toString()?.trim().orEmpty()
-                val desc = n.contentDescription?.toString()?.trim().orEmpty()
-                val sameId = handle.element.resourceId.isNotBlank() && rid == handle.element.resourceId
-                val sameLabel = handle.element.label.isNotBlank() &&
-                    (txt.equals(handle.element.label, true) || desc.equals(handle.element.label, true))
-                if (!sameId && !sameLabel) continue
-                n.getBoundsInScreen(r)
-                if (r.isEmpty || r.right <= 0 || r.bottom <= 0 || r.left >= dw || r.top >= dh) continue
-                val dist = kotlin.math.abs(r.centerX() - handle.boundsPx.centerX()) +
-                    kotlin.math.abs(r.centerY() - handle.boundsPx.centerY())
-                val maxAllowedDist = if (sameLabel) 380 else 150
-                if (dist <= maxAllowedDist) {
-                    if (sameLabel) labelMatchCount++
-                    if (dist < bestDist) {
-                        bestDist = dist
-                        best = n to Rect(r)
+                    if (r.isEmpty || r.right <= 0 || r.bottom <= 0 || r.left >= dw || r.top >= dh) continue
+                    val dist = kotlin.math.abs(r.centerX() - handle.boundsPx.centerX()) +
+                        kotlin.math.abs(r.centerY() - handle.boundsPx.centerY())
+                    val maxAllowedDist = if (sameLabel) 380 else 150
+                    if (dist <= maxAllowedDist) {
+                        if (sameLabel) labelMatchCount++
+                        if (dist < bestDist) {
+                            bestDist = dist
+                            best = n to Rect(r)
+                        }
                     }
                 }
+                if (best != null && (bestDist <= 160 || labelMatchCount == 1)) {
+                    keptFreshNode = best.first
+                    return ResolvedGroundedHandle(best.first, best.second, handle, ownedByCaller = true)
+                }
+                // Native handle vanished or page already changed -> signal STALE (empty Rect) to prevent blind misclicks!
+                return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
             }
-            if (best != null && (bestDist <= 160 || labelMatchCount == 1)) {
-                return Triple(best.first, best.second, handle)
+            // OCR / Visual handle validation:
+            val curTopPkg = topRoot?.packageName?.toString().orEmpty()
+                .ifBlank { foregroundPackageForDisplay(displayId) }
+            if (handle.pkg.isNotBlank() && curTopPkg.isNotBlank() && !curTopPkg.equals(handle.pkg, ignoreCase = true)) {
+                return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
             }
-            // Native handle vanished or page already changed -> signal STALE (empty Rect) to prevent blind misclicks!
-            return Triple(null, Rect(), handle)
-        }
-        // OCR / Visual handle validation:
-        // For OCR-augmented `#id` handles (`element.fromOcr`), validate foreground `pkg` + `activity`
-        // + freshness (`<= 15_000ms`) instead of exact `structuralHash` equality — live video tickers,
-        // progress bars, carousels, and countdowns mutate `structuralHash` every second while the LLM thinks!
-        val curTopPkg = topRoot?.packageName?.toString().orEmpty()
-            .ifBlank { foregroundPackageForDisplay(displayId) }
-        if (handle.pkg.isNotBlank() && curTopPkg.isNotBlank() && !curTopPkg.equals(handle.pkg, ignoreCase = true)) {
-            return Triple(null, Rect(), handle)
-        }
-        val maxAgeMs = if (handle.element.fromOcr) 15_000L else 20_000L
-        if (SystemClock.uptimeMillis() - handle.capturedAtMs > maxAgeMs) {
-            return Triple(null, Rect(), handle)
-        }
-        if (handle.element.fromOcr) {
-            if (handle.activity.isNotBlank()) {
-                val liveAct = foregroundActivityForDisplay(displayId)
-                if (liveAct.isNotBlank() && !liveAct.equals(handle.activity, ignoreCase = true)) {
-                    return Triple(null, Rect(), handle)
+            val maxAgeMs = if (handle.element.fromOcr) 15_000L else 20_000L
+            if (SystemClock.uptimeMillis() - handle.capturedAtMs > maxAgeMs) {
+                return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
+            }
+            if (handle.element.fromOcr) {
+                if (handle.activity.isNotBlank()) {
+                    val liveAct = foregroundActivityForDisplay(displayId)
+                    if (liveAct.isNotBlank() && !liveAct.equals(handle.activity, ignoreCase = true)) {
+                        return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
+                    }
+                }
+            } else if (handle.structuralHash.isNotBlank()) {
+                val liveHash = readActivityAndHierarchyHash(displayId, bypassCache = true).third
+                if (liveHash.isNotBlank() && liveHash != handle.structuralHash) {
+                    return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
                 }
             }
-        } else if (handle.structuralHash.isNotBlank()) {
-            val liveHash = readActivityAndHierarchyHash(displayId, bypassCache = true).third
-            if (liveHash.isNotBlank() && liveHash != handle.structuralHash) {
-                return Triple(null, Rect(), handle)
-            }
+            return ResolvedGroundedHandle(null, Rect(handle.boundsPx), handle, ownedByCaller = false)
+        } finally {
+            recycleNodesExcluding(allocated, keep = keptFreshNode)
         }
-        return Triple(null, Rect(handle.boundsPx), handle)
     }
 
     /** Executes native `ACTION_CLICK`/`ACTION_LONG_CLICK` on exact `#id` handle and computes occlusion-safe pixel center! */
@@ -1509,70 +1590,99 @@ class SolOsAccessibilityService : AccessibilityService() {
         preferEditable: Boolean = false,
     ): GroundedHandleClickAttempt? {
         val resolved = resolveLiveGroundedHandle(displayId, id) ?: return null
-        val (node, liveRect, handle) = resolved
-        val label = "#$id ${handle.element.displayName.take(24)}".trim()
-        if (liveRect.isEmpty) {
-            return GroundedHandleClickAttempt(
-                dispatched = false,
-                method = "stale_handle_blocked",
-                label = label,
-                centerPx = null,
-                centerNorm = null,
-                stale = true,
-            )
-        }
-        val (dw, dh) = displaySizeFor(displayId)
-        // Compute occlusion-aware interior safe tap point avoiding sibling clickable controls / delete buttons / edges!
-        val siblingOccluders = groundedHandlesByDisplay[displayId]?.values
-            ?.asSequence()
-            ?.filter { other ->
-                other.element.id != id &&
-                    !other.boundsPx.isEmpty &&
-                    (other.element.clickable || other.element.checkable || other.element.editable || other.element.longClickable)
-            }
-            ?.map {
-                ai.sol.next.core.agent.SolPrecisionGroundingEngine.IntBox(
-                    it.boundsPx.left,
-                    it.boundsPx.top,
-                    it.boundsPx.right,
-                    it.boundsPx.bottom,
+        val node = resolved.node
+        val liveRect = resolved.liveRect
+        val handle = resolved.handle
+        try {
+            val label = "#$id ${handle.element.displayName.take(24)}".trim()
+            if (liveRect.isEmpty) {
+                return GroundedHandleClickAttempt(
+                    dispatched = false,
+                    method = "stale_handle_blocked",
+                    label = label,
+                    centerPx = null,
+                    centerNorm = null,
+                    stale = true,
                 )
             }
-            ?.toList()
-            .orEmpty()
-        val safePt = ai.sol.next.core.agent.SolPrecisionGroundingEngine.computeSafeTapPoint(
-            target = ai.sol.next.core.agent.SolPrecisionGroundingEngine.IntBox(
-                liveRect.left,
-                liveRect.top,
-                liveRect.right,
-                liveRect.bottom,
-            ),
-            occluders = siblingOccluders,
-            screenW = dw,
-            screenH = dh,
-        )
-        val cxPx = safePt.x.coerceIn(2, (dw - 2).coerceAtLeast(2))
-        val cyPx = safePt.y.coerceIn(2, (dh - 2).coerceAtLeast(2))
-        val cxNorm = ((cxPx.toDouble() / (dw - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
-        val cyNorm = ((cyPx.toDouble() / (dh - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
+            val (dw, dh) = displaySizeFor(displayId)
+            // Compute occlusion-aware interior safe tap point avoiding sibling clickable controls / delete buttons / edges!
+            val siblingOccluders = groundedHandlesByDisplay[displayId]?.values
+                ?.asSequence()
+                ?.filter { other ->
+                    other.element.id != id &&
+                        !other.boundsPx.isEmpty &&
+                        (other.element.clickable || other.element.checkable || other.element.editable || other.element.longClickable)
+                }
+                ?.map {
+                    ai.sol.next.core.agent.SolPrecisionGroundingEngine.IntBox(
+                        it.boundsPx.left,
+                        it.boundsPx.top,
+                        it.boundsPx.right,
+                        it.boundsPx.bottom,
+                    )
+                }
+                ?.toList()
+                .orEmpty()
+            val safePt = ai.sol.next.core.agent.SolPrecisionGroundingEngine.computeSafeTapPoint(
+                target = ai.sol.next.core.agent.SolPrecisionGroundingEngine.IntBox(
+                    liveRect.left,
+                    liveRect.top,
+                    liveRect.right,
+                    liveRect.bottom,
+                ),
+                occluders = siblingOccluders,
+                screenW = dw,
+                screenH = dh,
+            )
+            val cxPx = safePt.x.coerceIn(2, (dw - 2).coerceAtLeast(2))
+            val cyPx = safePt.y.coerceIn(2, (dh - 2).coerceAtLeast(2))
+            val cxNorm = ((cxPx.toDouble() / (dw - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
+            val cyNorm = ((cyPx.toDouble() / (dh - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
 
-        val preChecked = readNodeOrChildChecked(node)
-        val isToggle = handle.element.checkable || handle.element.role in setOf("switch", "check") || preChecked != null
+            val preChecked = readNodeOrChildChecked(node)
+            val isToggle = handle.element.checkable || handle.element.role in setOf("switch", "check") || preChecked != null
 
-        if (node != null) {
-            // On secondary VirtualDisplays, avoid unnecessary ACTION_FOCUS before ACTION_CLICK so Display 0's IME never collapses!
-            if (preferEditable && node.isEditable && displayId == Display.DEFAULT_DISPLAY) {
-                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            }
-            val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
-            val maxHops = if (displayId != Display.DEFAULT_DISPLAY) 7 else 5
-            var cur: AccessibilityNodeInfo? = node
-            var hops = 0
-            while (cur != null && hops < maxHops) {
-                if (isActionClickCapable(cur, longPress) && cur.performAction(action)) {
+            if (node != null) {
+                // On secondary VirtualDisplays, avoid unnecessary ACTION_FOCUS before ACTION_CLICK so Display 0's IME never collapses!
+                if (preferEditable && node.isEditable && displayId == Display.DEFAULT_DISPLAY) {
+                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                }
+                val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+                val maxHops = if (displayId != Display.DEFAULT_DISPLAY) 7 else 5
+                var cur: AccessibilityNodeInfo? = node
+                var hops = 0
+                try {
+                    while (cur != null && hops < maxHops) {
+                        if (isActionClickCapable(cur, longPress) && cur.performAction(action)) {
+                            return GroundedHandleClickAttempt(
+                                dispatched = true,
+                                method = if (longPress) "a11y_handle_long_click" else "a11y_handle_click",
+                                label = label,
+                                centerPx = cxPx to cyPx,
+                                centerNorm = cxNorm to cyNorm,
+                                avoidedOcclusion = safePt.avoidedOcclusion,
+                                isToggle = isToggle,
+                                preChecked = preChecked,
+                            )
+                        }
+                        val next = cur.parent
+                        if (cur !== node) safeRecycleNode(cur)
+                        cur = next
+                        hops++
+                    }
+                } finally {
+                    if (cur != null && cur !== node) safeRecycleNode(cur)
+                }
+                if (displayId != Display.DEFAULT_DISPLAY &&
+                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
+                    !longPress &&
+                    handle.element.clickable &&
+                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                ) {
                     return GroundedHandleClickAttempt(
                         dispatched = true,
-                        method = if (longPress) "a11y_handle_long_click" else "a11y_handle_click",
+                        method = "a11y_handle_click_api33",
                         label = label,
                         centerPx = cxPx to cyPx,
                         centerNorm = cxNorm to cyNorm,
@@ -1581,40 +1691,20 @@ class SolOsAccessibilityService : AccessibilityService() {
                         preChecked = preChecked,
                     )
                 }
-                cur = cur.parent
-                hops++
             }
-            // Android 13 (API <= 33) VirtualDisplays lack OWN_FOCUS / STEAL_TOP_FOCUS_DISABLED:
-            // attempt pure ACTION_CLICK on handles marked clickable before falling back to MotionEvent coordinates
-            // (SolDualDisplayDriver verifies post-click UI change and escalates to coordinates if no-op).
-            if (displayId != Display.DEFAULT_DISPLAY &&
-                Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
-                !longPress &&
-                handle.element.clickable &&
-                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            ) {
-                return GroundedHandleClickAttempt(
-                    dispatched = true,
-                    method = "a11y_handle_click_api33",
-                    label = label,
-                    centerPx = cxPx to cyPx,
-                    centerNorm = cxNorm to cyNorm,
-                    avoidedOcclusion = safePt.avoidedOcclusion,
-                    isToggle = isToggle,
-                    preChecked = preChecked,
-                )
-            }
+            return GroundedHandleClickAttempt(
+                dispatched = false,
+                method = if (handle.element.fromOcr) "ocr_handle_coord" else "handle_coord_fallback",
+                label = label,
+                centerPx = cxPx to cyPx,
+                centerNorm = cxNorm to cyNorm,
+                avoidedOcclusion = safePt.avoidedOcclusion,
+                isToggle = isToggle,
+                preChecked = preChecked,
+            )
+        } finally {
+            if (resolved.ownedByCaller) safeRecycleNode(node)
         }
-        return GroundedHandleClickAttempt(
-            dispatched = false,
-            method = if (handle.element.fromOcr) "ocr_handle_coord" else "handle_coord_fallback",
-            label = label,
-            centerPx = cxPx to cyPx,
-            centerNorm = cxNorm to cyNorm,
-            avoidedOcclusion = safePt.avoidedOcclusion,
-            isToggle = isToggle,
-            preChecked = preChecked,
-        )
     }
 
     /**
@@ -1668,45 +1758,63 @@ class SolOsAccessibilityService : AccessibilityService() {
 
         if (id != null) {
             val resolved = resolveLiveGroundedHandle(displayId, id)
-            var cur = resolved?.first
+            val startNode = resolved?.node
+            var cur = startNode
             var hops = 0
-            while (cur != null && hops < 5) {
-                if (tryScrollNode(cur)) return true
-                cur = cur.parent
-                hops++
+            try {
+                while (cur != null && hops < 5) {
+                    if (tryScrollNode(cur)) return true
+                    val next = cur.parent
+                    if (cur !== startNode) safeRecycleNode(cur)
+                    cur = next
+                    hops++
+                }
+            } finally {
+                if (cur != null && cur !== startNode) safeRecycleNode(cur)
+                if (resolved?.ownedByCaller == true) safeRecycleNode(startNode)
             }
         }
         val (_, dh) = displaySizeFor(displayId)
         val minVertHeight = (dh / 5).coerceAtLeast(140)
         val roots = allAppRootsOnDisplay(displayId)
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
         val q = ArrayDeque<AccessibilityNodeInfo>()
         roots.take(2).forEach(q::addLast)
         var bestScroll: AccessibilityNodeInfo? = null
         var bestScore = -1L
         val r = Rect()
         var seen = 0
-        while (q.isNotEmpty() && seen < 480) {
-            val n = q.removeFirst()
-            seen++
-            for (i in 0 until n.childCount) n.getChild(i)?.let(q::addLast)
-            if (!n.isScrollable || !n.isVisibleToUser) continue
-            val cls = n.className?.toString()?.lowercase().orEmpty()
-            val isHorizontalWidget = "viewpager" in cls || "horizontalscroll" in cls
-            if (vertical && isHorizontalWidget) continue
-            n.getBoundsInScreen(r)
-            if (r.isEmpty || (vertical && r.height() < minVertHeight)) continue
-            val actions = n.actionList.map { it.id }.toSet()
-            val hasRequestedDir = directionalActionId in actions
-            val hasFallback = fallbackAction in actions
-            if (!hasRequestedDir && !hasFallback) continue
-            val area = r.width().toLong().coerceAtLeast(0L) * r.height().toLong().coerceAtLeast(0L)
-            val bonus = if (hasRequestedDir) 10_000_000L else 0L
-            if (area + bonus > bestScore) {
-                bestScore = area + bonus
-                bestScroll = n
+        try {
+            while (q.isNotEmpty() && seen < 480) {
+                val n = q.removeFirst()
+                seen++
+                for (i in 0 until n.childCount) {
+                    n.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        q.addLast(ch)
+                    }
+                }
+                if (!n.isScrollable || !n.isVisibleToUser) continue
+                val cls = n.className?.toString()?.lowercase().orEmpty()
+                val isHorizontalWidget = "viewpager" in cls || "horizontalscroll" in cls
+                if (vertical && isHorizontalWidget) continue
+                n.getBoundsInScreen(r)
+                if (r.isEmpty || (vertical && r.height() < minVertHeight)) continue
+                val actions = n.actionList.map { it.id }.toSet()
+                val hasRequestedDir = directionalActionId in actions
+                val hasFallback = fallbackAction in actions
+                if (!hasRequestedDir && !hasFallback) continue
+                val area = r.width().toLong().coerceAtLeast(0L) * r.height().toLong().coerceAtLeast(0L)
+                val bonus = if (hasRequestedDir) 10_000_000L else 0L
+                if (area + bonus > bestScore) {
+                    bestScore = area + bonus
+                    bestScroll = n
+                }
             }
+            return bestScroll?.let(::tryScrollNode) == true
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        return bestScroll?.let(::tryScrollNode) == true
     }
 
     /** Raw 0.0px precision tap on [displayId] (zero normalized quantization drift!). */
@@ -1765,25 +1873,33 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (q.isEmpty()) return null
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return null
-        val (dw, dh) = displaySizeFor(displayId)
-        val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable)
-        val target = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, dw, dh) ?: return null
-        // Only focus before click on Display 0; on VirtualDisplays avoid stealing Display-0 IME focus!
-        if (preferEditable && target.isEditable && displayId == Display.DEFAULT_DISPLAY) {
-            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        }
-        val maxHops = if (displayId != Display.DEFAULT_DISPLAY) 7 else 6
-        var cur: AccessibilityNodeInfo? = target
-        var hops = 0
-        while (cur != null && hops < maxHops) {
-            if (isActionClickCapable(cur, longPress = false) && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                val labelHint = cached?.let { "[${it.index}]${it.label}" } ?: q
-                return "已通过系统控件树直接点击「$labelHint」"
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 8).apply { addAll(roots) }
+        try {
+            val (dw, dh) = displaySizeFor(displayId)
+            val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable)
+            indexedLive?.let(allocated::add)
+            val target = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, dw, dh)?.also(allocated::add) ?: return null
+            // Only focus before click on Display 0; on VirtualDisplays avoid stealing Display-0 IME focus!
+            if (preferEditable && target.isEditable && displayId == Display.DEFAULT_DISPLAY) {
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             }
-            cur = cur.parent
-            hops++
+            val maxHops = if (displayId != Display.DEFAULT_DISPLAY) 7 else 6
+            var cur: AccessibilityNodeInfo? = target
+            var hops = 0
+            while (cur != null && hops < maxHops) {
+                if (isActionClickCapable(cur, longPress = false) && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    val labelHint = cached?.let { "[${it.index}]${it.label}" } ?: q
+                    return "已通过系统控件树直接点击「$labelHint」"
+                }
+                val next = cur.parent
+                next?.let(allocated::add)
+                cur = next
+                hops++
+            }
+            return null
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        return null
     }
 
     /** Pure zero-MotionEvent Accessibility ACTION_CLICK across candidate queries (never dispatches GestureDescription). */
@@ -1813,43 +1929,51 @@ class SolOsAccessibilityService : AccessibilityService() {
     ): String? {
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return null
-        val (dw, dh) = displaySizeFor(displayId)
-        val px = ((xNorm.coerceIn(0, 999) * (dw - 1)) / 999f).roundToInt().coerceIn(0, (dw - 1).coerceAtLeast(0))
-        val py = ((yNorm.coerceIn(0, 999) * (dh - 1)) / 999f).roundToInt().coerceIn(0, (dh - 1).coerceAtLeast(0))
-        val screenArea = dw.toLong().coerceAtLeast(1L) * dh.toLong().coerceAtLeast(1L)
-        val maxClickableArea = (screenArea * 75L) / 100L
-        val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
+        try {
+            val (dw, dh) = displaySizeFor(displayId)
+            val px = ((xNorm.coerceIn(0, 999) * (dw - 1)) / 999f).roundToInt().coerceIn(0, (dw - 1).coerceAtLeast(0))
+            val py = ((yNorm.coerceIn(0, 999) * (dh - 1)) / 999f).roundToInt().coerceIn(0, (dh - 1).coerceAtLeast(0))
+            val screenArea = dw.toLong().coerceAtLeast(1L) * dh.toLong().coerceAtLeast(1L)
+            val maxClickableArea = (screenArea * 75L) / 100L
+            val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
 
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        roots.take(2).forEach(queue::addLast)
-        val rect = Rect()
-        var seen = 0
-        var bestTarget: AccessibilityNodeInfo? = null
-        var bestArea = Long.MAX_VALUE
-        while (queue.isNotEmpty() && seen < 650) {
-            val node = queue.removeFirst()
-            seen++
-            if (!node.isVisibleToUser) continue
-            node.getBoundsInScreen(rect)
-            if (rect.isEmpty || !rect.contains(px, py)) continue
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.take(2).forEach(queue::addLast)
+            val rect = Rect()
+            var seen = 0
+            var bestTarget: AccessibilityNodeInfo? = null
+            var bestArea = Long.MAX_VALUE
+            while (queue.isNotEmpty() && seen < 650) {
+                val node = queue.removeFirst()
+                seen++
+                if (!node.isVisibleToUser) continue
+                node.getBoundsInScreen(rect)
+                if (rect.isEmpty || !rect.contains(px, py)) continue
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
+                }
+                val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
+                if (isActionClickCapable(node, longPress) && area in 100L..maxClickableArea && area < bestArea) {
+                    bestArea = area
+                    bestTarget = node
+                }
             }
-            val area = rect.width().toLong().coerceAtLeast(1L) * rect.height().toLong().coerceAtLeast(1L)
-            if (isActionClickCapable(node, longPress) && area in 100L..maxClickableArea && area < bestArea) {
-                bestArea = area
-                bestTarget = node
+            val target = bestTarget ?: return null
+            if (target.performAction(action)) {
+                val lbl = target.text?.toString()?.trim().orEmpty()
+                    .ifEmpty { target.contentDescription?.toString()?.trim().orEmpty() }
+                    .ifEmpty { target.viewIdResourceName?.substringAfterLast('/').orEmpty() }
+                    .ifEmpty { "($xNorm,$yNorm)" }
+                return "已免触控控件树精准点击「${lbl.take(28)}」"
             }
+            return null
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        val target = bestTarget ?: return null
-        if (target.performAction(action)) {
-            val lbl = target.text?.toString()?.trim().orEmpty()
-                .ifEmpty { target.contentDescription?.toString()?.trim().orEmpty() }
-                .ifEmpty { target.viewIdResourceName?.substringAfterLast('/').orEmpty() }
-                .ifEmpty { "($xNorm,$yNorm)" }
-            return "已免触控控件树精准点击「${lbl.take(28)}」"
-        }
-        return null
     }
 
     /**
@@ -1860,38 +1984,46 @@ class SolOsAccessibilityService : AccessibilityService() {
      */
     fun performPureBackClickOnDisplay(displayId: Int, widthPx: Int, heightPx: Int): String? {
         val root = rootOnDisplay(displayId) ?: return null
-        val maxX = (widthPx * 0.28f).roundToInt().coerceAtLeast(160)
-        val maxY = (heightPx * 0.16f).roundToInt().coerceAtLeast(220)
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var seen = 0
-        val r = Rect()
-        var fallbackIconNode: AccessibilityNodeInfo? = null
-        while (queue.isNotEmpty() && seen < 200) {
-            val node = queue.removeFirst()
-            seen++
-            if (node.isVisibleToUser && isActionClickCapable(node, longPress = false)) {
-                node.getBoundsInScreen(r)
-                if (!r.isEmpty && r.left < maxX && r.top < maxY && r.width() in 24..360 && r.height() in 24..260) {
-                    val label = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()} ${node.viewIdResourceName.orEmpty()}".lowercase()
-                    if ("返回" in label || "转到上一层级" in label || "navigate up" in label || "back" in label) {
-                        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                            return "已免触控点击左上角返回控件"
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { add(root) }
+        try {
+            val maxX = (widthPx * 0.28f).roundToInt().coerceAtLeast(160)
+            val maxY = (heightPx * 0.16f).roundToInt().coerceAtLeast(220)
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var seen = 0
+            val r = Rect()
+            var fallbackIconNode: AccessibilityNodeInfo? = null
+            while (queue.isNotEmpty() && seen < 200) {
+                val node = queue.removeFirst()
+                seen++
+                if (node.isVisibleToUser && isActionClickCapable(node, longPress = false)) {
+                    node.getBoundsInScreen(r)
+                    if (!r.isEmpty && r.left < maxX && r.top < maxY && r.width() in 24..360 && r.height() in 24..260) {
+                        val label = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()} ${node.viewIdResourceName.orEmpty()}".lowercase()
+                        if ("返回" in label || "转到上一层级" in label || "navigate up" in label || "back" in label) {
+                            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                return "已免触控点击左上角返回控件"
+                            }
+                        }
+                        if (fallbackIconNode == null && r.centerX() < (widthPx * 0.16f).roundToInt() && node.text.isNullOrBlank()) {
+                            fallbackIconNode = node
                         }
                     }
-                    if (fallbackIconNode == null && r.centerX() < (widthPx * 0.16f).roundToInt() && node.text.isNullOrBlank()) {
-                        fallbackIconNode = node
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
                     }
                 }
             }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
+            if (fallbackIconNode != null && fallbackIconNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return "已免触控点击左上角返回图标"
             }
+            return null
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        if (fallbackIconNode != null && fallbackIconNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            return "已免触控点击左上角返回图标"
-        }
-        return null
     }
 
     /** Direct native AccessibilityNodeInfo.ACTION_LONG_CLICK on [displayId] (~3ms, 100% widget precision). */
@@ -1900,45 +2032,61 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (q.isEmpty()) return null
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return null
-        val (dw, dh) = displaySizeFor(displayId)
-        val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q)
-        val target = indexedLive ?: findBestMatchingAcrossRoots(roots, q, false, dw, dh) ?: return null
-        var cur: AccessibilityNodeInfo? = target
-        var hops = 0
-        while (cur != null && hops < 6) {
-            if (cur.isLongClickable && cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
-                val labelHint = cached?.let { "[${it.index}]${it.label}" } ?: q
-                return "已通过系统控件树原生一步长按「$labelHint」"
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 8).apply { addAll(roots) }
+        try {
+            val (dw, dh) = displaySizeFor(displayId)
+            val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q)
+            indexedLive?.let(allocated::add)
+            val target = indexedLive ?: findBestMatchingAcrossRoots(roots, q, false, dw, dh)?.also(allocated::add) ?: return null
+            var cur: AccessibilityNodeInfo? = target
+            var hops = 0
+            while (cur != null && hops < 6) {
+                if (cur.isLongClickable && cur.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                    val labelHint = cached?.let { "[${it.index}]${it.label}" } ?: q
+                    return "已通过系统控件树原生一步长按「$labelHint」"
+                }
+                val next = cur.parent
+                next?.let(allocated::add)
+                cur = next
+                hops++
             }
-            cur = cur.parent
-            hops++
+            return null
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        return null
     }
 
     /** Direct native Accessibility Node Tree scroll on [displayId] without synthetic swipe latency. */
     fun performScrollOnDisplay(displayId: Int, forward: Boolean): Boolean {
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return false
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        roots.take(2).forEach(queue::addLast)
-        var seen = 0
-        while (queue.isNotEmpty() && seen < 420) {
-            val node = queue.removeFirst()
-            seen++
-            if (node.isScrollable && node.isVisibleToUser) {
-                val action = if (forward) {
-                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                } else {
-                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
+        try {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.take(2).forEach(queue::addLast)
+            var seen = 0
+            while (queue.isNotEmpty() && seen < 420) {
+                val node = queue.removeFirst()
+                seen++
+                if (node.isScrollable && node.isVisibleToUser) {
+                    val action = if (forward) {
+                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    } else {
+                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    }
+                    if (node.performAction(action)) return true
                 }
-                if (node.performAction(action)) return true
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
+                }
             }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
-            }
+            return false
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        return false
     }
 
     /** Finds a matching text/description/viewId or Rust `[1]`/`#1` index on [displayId] and returns EXACT raw pixel center `(px, py)` clamped inside display bounds. */
@@ -1951,47 +2099,61 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (q.isEmpty()) return null
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return null
-        val (dw, dh) = displaySizeFor(displayId)
-        val (indexedLive, _) = resolveIndexedNode(displayId, roots, q, preferEditable)
-        val best = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, dw, dh) ?: return null
-        val r = Rect()
-        best.getBoundsInScreen(r)
-        if (r.isEmpty) return null
-        val cx = r.centerX().coerceIn(2, (dw - 2).coerceAtLeast(2))
-        val cy = r.centerY().coerceIn(2, (dh - 2).coerceAtLeast(2))
-        return cx to cy
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 4).apply { addAll(roots) }
+        try {
+            val (dw, dh) = displaySizeFor(displayId)
+            val (indexedLive, _) = resolveIndexedNode(displayId, roots, q, preferEditable)
+            indexedLive?.let(allocated::add)
+            val best = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, dw, dh)?.also(allocated::add) ?: return null
+            val r = Rect()
+            best.getBoundsInScreen(r)
+            if (r.isEmpty) return null
+            val cx = r.centerX().coerceIn(2, (dw - 2).coerceAtLeast(2))
+            val cy = r.centerY().coerceIn(2, (dh - 2).coerceAtLeast(2))
+            return cx to cy
+        } finally {
+            recycleNodesExcluding(allocated)
+        }
     }
 
     /** Locates a visible top-left back button/affordance on [displayId] (HyperOS / Android 15-16 back fallback). */
     fun findBackAffordancePxOnDisplay(displayId: Int, widthPx: Int, heightPx: Int): Pair<Int, Int>? {
         val root = rootOnDisplay(displayId) ?: return null
-        val maxX = (widthPx * 0.28f).roundToInt().coerceAtLeast(160)
-        val maxY = (heightPx * 0.16f).roundToInt().coerceAtLeast(220)
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var seen = 0
-        val r = Rect()
-        var fallbackIconCenter: Pair<Int, Int>? = null
-        while (queue.isNotEmpty() && seen < 180) {
-            val node = queue.removeFirst()
-            seen++
-            if (node.isVisibleToUser && node.isClickable) {
-                node.getBoundsInScreen(r)
-                if (!r.isEmpty && r.left < maxX && r.top < maxY && r.width() in 24..360 && r.height() in 24..260) {
-                    val label = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()} ${node.viewIdResourceName.orEmpty()}".lowercase()
-                    if ("返回" in label || "转到上一层级" in label || "navigate up" in label || "back" in label || "关闭" in label || "close" in label) {
-                        return r.centerX() to r.centerY()
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { add(root) }
+        try {
+            val maxX = (widthPx * 0.28f).roundToInt().coerceAtLeast(160)
+            val maxY = (heightPx * 0.16f).roundToInt().coerceAtLeast(220)
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var seen = 0
+            val r = Rect()
+            var fallbackIconCenter: Pair<Int, Int>? = null
+            while (queue.isNotEmpty() && seen < 180) {
+                val node = queue.removeFirst()
+                seen++
+                if (node.isVisibleToUser && node.isClickable) {
+                    node.getBoundsInScreen(r)
+                    if (!r.isEmpty && r.left < maxX && r.top < maxY && r.width() in 24..360 && r.height() in 24..260) {
+                        val label = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()} ${node.viewIdResourceName.orEmpty()}".lowercase()
+                        if ("返回" in label || "转到上一层级" in label || "navigate up" in label || "back" in label || "关闭" in label || "close" in label) {
+                            return r.centerX() to r.centerY()
+                        }
+                        if (fallbackIconCenter == null && r.centerX() < (widthPx * 0.16f).roundToInt() && node.text.isNullOrBlank()) {
+                            fallbackIconCenter = r.centerX() to r.centerY()
+                        }
                     }
-                    if (fallbackIconCenter == null && r.centerX() < (widthPx * 0.16f).roundToInt() && node.text.isNullOrBlank()) {
-                        fallbackIconCenter = r.centerX() to r.centerY()
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
                     }
                 }
             }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
-            }
+            return fallbackIconCenter
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        return fallbackIconCenter
     }
 
     /** Finds a matching text/description/viewId or Rust `[1]`/`#1` index on [displayId] and returns normalized `(xNorm, yNorm)`. */
@@ -2006,104 +2168,149 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (q.isEmpty()) return null
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return null
-        val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable)
-        val best = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, widthPx, heightPx)
-        if (best == null) {
-            return cached?.let { it.cx to it.cy }
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 4).apply { addAll(roots) }
+        try {
+            val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable)
+            indexedLive?.let(allocated::add)
+            val best = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, widthPx, heightPx)?.also(allocated::add)
+            if (best == null) {
+                return cached?.let { it.cx to it.cy }
+            }
+            val r = Rect()
+            best.getBoundsInScreen(r)
+            if (r.isEmpty || widthPx <= 0 || heightPx <= 0) {
+                return cached?.let { it.cx to it.cy }
+            }
+            val spanW = (widthPx - 1).coerceAtLeast(1).toDouble()
+            val spanH = (heightPx - 1).coerceAtLeast(1).toDouble()
+            val nx = ((r.centerX().toDouble() / spanW) * 999.0).roundToInt().coerceIn(0, 999)
+            val ny = ((r.centerY().toDouble() / spanH) * 999.0).roundToInt().coerceIn(0, 999)
+            return nx to ny
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        val r = Rect()
-        best.getBoundsInScreen(r)
-        if (r.isEmpty || widthPx <= 0 || heightPx <= 0) {
-            return cached?.let { it.cx to it.cy }
-        }
-        val spanW = (widthPx - 1).coerceAtLeast(1).toDouble()
-        val spanH = (heightPx - 1).coerceAtLeast(1).toDouble()
-        val nx = ((r.centerX().toDouble() / spanW) * 999.0).roundToInt().coerceIn(0, 999)
-        val ny = ((r.centerY().toDouble() / spanH) * 999.0).roundToInt().coerceIn(0, 999)
-        return nx to ny
     }
 
     /** Finds the active focused (or visible) editable node across ALL application/dialog windows on [displayId]. */
-    private fun findFocusedEditorOnDisplay(displayId: Int): AccessibilityNodeInfo? =
-        allAppRootsOnDisplay(displayId).firstNotNullOfOrNull { root ->
-            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?.takeIf { it.isEditable && it.isVisibleToUser && !it.isPassword }
+    private fun findFocusedEditorOnDisplay(displayId: Int): AccessibilityNodeInfo? {
+        val roots = allAppRootsOnDisplay(displayId)
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 4).apply { addAll(roots) }
+        var kept: AccessibilityNodeInfo? = null
+        try {
+            for (root in roots) {
+                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: continue
+                allocated.add(focused)
+                if (focused.isEditable && focused.isVisibleToUser && !focused.isPassword) {
+                    kept = focused
+                    return focused
+                }
+            }
+            return null
+        } finally {
+            recycleNodesExcluding(allocated, keep = kept)
         }
+    }
 
     fun isSettingsSearchEditorFocused(displayId: Int): Boolean {
         val editor = findFocusedEditorOnDisplay(displayId) ?: return false
-        val pkg = editor.packageName?.toString().orEmpty()
-        if (pkg == "com.google.android.settings.intelligence" || pkg == "com.android.settings.intelligence") return true
-        if (pkg != "com.android.settings") return false
-        val hint = editor.hintText?.toString().orEmpty()
-        return hint.contains("Search settings", ignoreCase = true) || hint.contains("搜索设置") ||
-            editor.viewIdResourceName?.contains("search", ignoreCase = true) == true
+        return try {
+            val pkg = editor.packageName?.toString().orEmpty()
+            if (pkg == "com.google.android.settings.intelligence" || pkg == "com.android.settings.intelligence") return true
+            if (pkg != "com.android.settings") return false
+            val hint = editor.hintText?.toString().orEmpty()
+            hint.contains("Search settings", ignoreCase = true) || hint.contains("搜索设置") ||
+                editor.viewIdResourceName?.contains("search", ignoreCase = true) == true
+        } finally {
+            safeRecycleNode(editor)
+        }
     }
 
     private fun findEditableNodeOnDisplay(displayId: Int): AccessibilityNodeInfo? {
         findFocusedEditorOnDisplay(displayId)?.let { return it }
         val roots = allAppRootsOnDisplay(displayId)
-        val (dw, dh) = displaySizeFor(displayId)
-        val rect = Rect()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        roots.take(3).forEach(queue::addLast)
-        var seen = 0
-        while (queue.isNotEmpty() && seen < 520) {
-            val node = queue.removeFirst()
-            seen++
-            if (node.isEditable && node.isVisibleToUser && !node.isPassword) {
-                node.getBoundsInScreen(rect)
-                if (!rect.isEmpty && rect.right > 0 && rect.bottom > 0 && rect.left < dw && rect.top < dh) {
-                    return node
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
+        var kept: AccessibilityNodeInfo? = null
+        try {
+            val (dw, dh) = displaySizeFor(displayId)
+            val rect = Rect()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.take(3).forEach(queue::addLast)
+            var seen = 0
+            while (queue.isNotEmpty() && seen < 520) {
+                val node = queue.removeFirst()
+                seen++
+                if (node.isEditable && node.isVisibleToUser && !node.isPassword) {
+                    node.getBoundsInScreen(rect)
+                    if (!rect.isEmpty && rect.right > 0 && rect.bottom > 0 && rect.left < dw && rect.top < dh) {
+                        kept = node
+                        return node
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
                 }
             }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
-            }
+            return null
+        } finally {
+            recycleNodesExcluding(allocated, keep = kept)
         }
-        return null
     }
 
-    private fun resolveEditableTarget(displayId: Int, preferredHandleId: Int? = null): AccessibilityNodeInfo? {
-        findFocusedEditorOnDisplay(displayId)?.let { return it }
+    private fun resolveEditableTarget(displayId: Int, preferredHandleId: Int? = null): Pair<AccessibilityNodeInfo, Boolean>? {
+        findFocusedEditorOnDisplay(displayId)?.let { return it to true }
         if (preferredHandleId != null) {
-            val resolved = resolveLiveGroundedHandle(displayId, preferredHandleId)?.first
-            if (resolved != null && resolved.isEditable && resolved.isVisibleToUser && !resolved.isPassword) {
-                return resolved
+            val resolved = resolveLiveGroundedHandle(displayId, preferredHandleId)
+            val n = resolved?.node
+            if (n != null && n.isEditable && n.isVisibleToUser && !n.isPassword) {
+                return n to resolved.ownedByCaller
             }
+            if (resolved?.ownedByCaller == true) safeRecycleNode(n)
         }
-        return findUniqueVisibleEditableOnDisplay(displayId)
+        return findUniqueVisibleEditableOnDisplay(displayId)?.let { it to true }
     }
 
     /** Returns the visible editable node ONLY when there is strictly one non-password editor on screen (e.g. WeChat ChattingUI / FTSMainUI). */
     private fun findUniqueVisibleEditableOnDisplay(displayId: Int): AccessibilityNodeInfo? {
         val roots = allAppRootsOnDisplay(displayId)
-        val (dw, dh) = displaySizeFor(displayId)
-        val rect = Rect()
-        val rootSet = HashSet<AccessibilityNodeInfo>(roots.size * 2).apply { addAll(roots) }
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        roots.take(3).forEach(queue::addLast)
-        var seen = 0
-        var onlyMatch: AccessibilityNodeInfo? = null
-        while (queue.isNotEmpty() && seen < 900) {
-            val node = queue.removeFirst()
-            seen++
-            val isRoot = node in rootSet
-            node.getBoundsInScreen(rect)
-            if (!isRoot && !rect.isEmpty && (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)) {
-                continue
-            }
-            if (node.isEditable && node.isVisibleToUser && !node.isPassword) {
-                if (!rect.isEmpty && rect.right > 0 && rect.bottom > 0 && rect.left < dw && rect.top < dh) {
-                    if (onlyMatch != null) return null
-                    onlyMatch = node
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
+        var kept: AccessibilityNodeInfo? = null
+        try {
+            val (dw, dh) = displaySizeFor(displayId)
+            val rect = Rect()
+            val rootSet = HashSet<AccessibilityNodeInfo>(roots.size * 2).apply { addAll(roots) }
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.take(3).forEach(queue::addLast)
+            var seen = 0
+            var onlyMatch: AccessibilityNodeInfo? = null
+            while (queue.isNotEmpty() && seen < 900) {
+                val node = queue.removeFirst()
+                seen++
+                val isRoot = node in rootSet
+                node.getBoundsInScreen(rect)
+                if (!isRoot && !rect.isEmpty && (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)) {
+                    continue
+                }
+                if (node.isEditable && node.isVisibleToUser && !node.isPassword) {
+                    if (!rect.isEmpty && rect.right > 0 && rect.bottom > 0 && rect.left < dw && rect.top < dh) {
+                        if (onlyMatch != null) return null
+                        onlyMatch = node
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
                 }
             }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
-            }
+            kept = onlyMatch
+            return onlyMatch
+        } finally {
+            recycleNodesExcluding(allocated, keep = kept)
         }
-        return onlyMatch
     }
 
     data class DirectSetTextOutcome(
@@ -2140,33 +2347,41 @@ class SolOsAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         container.getBoundsInScreen(bounds)
         if (bounds.isEmpty || bounds.height() > maxToolbarHeightPx) return null
-        val q = ArrayDeque<AccessibilityNodeInfo>()
-        for (i in 0 until container.childCount.coerceAtMost(6)) {
-            container.getChild(i)?.let(q::addLast)
-        }
-        var seen = 0
-        var onlyEditable: AccessibilityNodeInfo? = null
-        while (q.isNotEmpty() && seen < 12) {
-            val child = q.removeFirst()
-            seen++
-            if (isGenuineDirectEditable(child)) {
-                if (onlyEditable != null) return null
-                onlyEditable = child
+        val allocated = ArrayList<AccessibilityNodeInfo>(16)
+        var kept: AccessibilityNodeInfo? = null
+        try {
+            val q = ArrayDeque<AccessibilityNodeInfo>()
+            for (i in 0 until container.childCount.coerceAtMost(6)) {
+                container.getChild(i)?.let { ch ->
+                    allocated.add(ch)
+                    q.addLast(ch)
+                }
             }
-            for (i in 0 until child.childCount.coerceAtMost(4)) {
-                child.getChild(i)?.let(q::addLast)
+            var seen = 0
+            var onlyEditable: AccessibilityNodeInfo? = null
+            while (q.isNotEmpty() && seen < 12) {
+                val child = q.removeFirst()
+                seen++
+                if (isGenuineDirectEditable(child)) {
+                    if (onlyEditable != null) return null
+                    onlyEditable = child
+                }
+                for (i in 0 until child.childCount.coerceAtMost(4)) {
+                    child.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        q.addLast(ch)
+                    }
+                }
             }
+            kept = onlyEditable
+            return onlyEditable
+        } finally {
+            recycleNodesExcluding(allocated, keep = kept)
         }
-        return onlyEditable
     }
 
     /**
      * Zero-MotionEvent, Zero-ACTION_FOCUS direct `ACTION_SET_TEXT` + live readback verification on [displayId].
-     *
-     * Crucial on Android 13 (`SDK_INT <= 33`) VirtualDisplays (which lack `OWN_FOCUS` / `STEAL_TOP_FOCUS_DISABLED`):
-     * skips `injectTap` completely when the target is already a genuine `isEditable == true` input (never matches
-     * non-editable fake search bars), preventing `InputDispatcher` from stealing `mTopFocusedDisplayId` and
-     * collapsing Display 0's active soft keyboard.
      */
     suspend fun tryDirectSetTextOnDisplay(
         displayId: Int,
@@ -2177,98 +2392,109 @@ class SolOsAccessibilityService : AccessibilityService() {
     ): DirectSetTextOutcome {
         if (text.isEmpty()) return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
         var resolvedLabel = ""
-        val editor: AccessibilityNodeInfo = when {
-            preferredHandleId != null -> {
-                val resolved = resolveLiveGroundedHandle(displayId, preferredHandleId)
-                    ?: return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
-                val (node, liveRect, handle) = resolved
-                resolvedLabel = "#$preferredHandleId ${handle.element.displayName.take(24)}".trim()
-                if (liveRect.isEmpty || !isGenuineDirectEditable(node)) {
-                    return DirectSetTextOutcome(targetFoundEditable = false, verified = false, label = resolvedLabel)
+        val ownedToRecycle = ArrayList<AccessibilityNodeInfo>(8)
+        try {
+            val editor: AccessibilityNodeInfo = when {
+                preferredHandleId != null -> {
+                    val resolved = resolveLiveGroundedHandle(displayId, preferredHandleId)
+                        ?: return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
+                    val node = resolved.node
+                    val liveRect = resolved.liveRect
+                    val handle = resolved.handle
+                    if (resolved.ownedByCaller && node != null) ownedToRecycle.add(node)
+                    resolvedLabel = "#$preferredHandleId ${handle.element.displayName.take(24)}".trim()
+                    if (liveRect.isEmpty || !isGenuineDirectEditable(node)) {
+                        return DirectSetTextOutcome(targetFoundEditable = false, verified = false, label = resolvedLabel)
+                    }
+                    node!!
                 }
-                node!!
+                !query.isNullOrBlank() -> {
+                    val q = query.trim()
+                    val roots = allAppRootsOnDisplay(displayId)
+                    ownedToRecycle.addAll(roots)
+                    if (roots.isEmpty()) return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
+                    val (dw, dh) = displaySizeFor(displayId)
+                    val isSettingsQuery = q.equals("Search Settings", ignoreCase = true) || q == "搜索设置"
+                    val focusedSettings = if (isSettingsQuery && isSettingsSearchEditorFocused(displayId)) {
+                        findFocusedEditorOnDisplay(displayId)?.also(ownedToRecycle::add)?.takeIf(::isGenuineDirectEditable)
+                    } else {
+                        null
+                    }
+                    val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable = true)
+                    indexedLive?.let(ownedToRecycle::add)
+                    val matched = focusedSettings
+                        ?: indexedLive
+                        ?: findBestMatchingAcrossRoots(roots, q, preferEditable = true, dw, dh)?.also(ownedToRecycle::add)
+                        ?: return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
+                    resolvedLabel = cached?.let { "[${it.index}]${it.label}" } ?: q
+                    when {
+                        isGenuineDirectEditable(matched) -> matched
+                        else -> findSingleDirectEditableDescendant(matched, maxToolbarHeightPx = (dh / 4).coerceAtLeast(220))
+                            ?.also(ownedToRecycle::add)
+                            ?: return DirectSetTextOutcome(targetFoundEditable = false, verified = false, label = resolvedLabel)
+                    }
+                }
+                else -> {
+                    val candidate = (findFocusedEditorOnDisplay(displayId) ?: findUniqueVisibleEditableOnDisplay(displayId))
+                        ?.also(ownedToRecycle::add)
+                    if (!isGenuineDirectEditable(candidate)) {
+                        return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
+                    }
+                    resolvedLabel = "当前输入框"
+                    candidate!!
+                }
             }
-            !query.isNullOrBlank() -> {
-                val q = query.trim()
-                val roots = allAppRootsOnDisplay(displayId)
-                if (roots.isEmpty()) return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
-                val (dw, dh) = displaySizeFor(displayId)
-                val isSettingsQuery = q.equals("Search Settings", ignoreCase = true) || q == "搜索设置"
-                val focusedSettings = if (isSettingsQuery && isSettingsSearchEditorFocused(displayId)) {
-                    findFocusedEditorOnDisplay(displayId)?.takeIf(::isGenuineDirectEditable)
-                } else {
-                    null
-                }
-                val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable = true)
-                val matched = focusedSettings
-                    ?: indexedLive
-                    ?: findBestMatchingAcrossRoots(roots, q, preferEditable = true, dw, dh)
-                    ?: return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
-                resolvedLabel = cached?.let { "[${it.index}]${it.label}" } ?: q
-                when {
-                    isGenuineDirectEditable(matched) -> matched
-                    else -> findSingleDirectEditableDescendant(matched, maxToolbarHeightPx = (dh / 4).coerceAtLeast(220))
-                        ?: return DirectSetTextOutcome(targetFoundEditable = false, verified = false, label = resolvedLabel)
-                }
-            }
-            else -> {
-                val candidate = findFocusedEditorOnDisplay(displayId) ?: findUniqueVisibleEditableOnDisplay(displayId)
-                if (!isGenuineDirectEditable(candidate)) {
-                    return DirectSetTextOutcome(targetFoundEditable = false, verified = false)
-                }
-                resolvedLabel = "当前输入框"
-                candidate!!
-            }
-        }
 
-        val existing = readNodeEffectiveText(editor)
-        val expectedText = composeTargetTextForSetText(editor, existing, text, clearFirst)
-        if (clearFirst && existing.isNotEmpty()) {
-            val emptyArgs = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+            val existing = readNodeEffectiveText(editor)
+            val expectedText = composeTargetTextForSetText(editor, existing, text, clearFirst)
+            if (clearFirst && existing.isNotEmpty()) {
+                val emptyArgs = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                }
+                editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
             }
-            editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
-        }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expectedText)
-        }
-        val dispatched = editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (!dispatched) {
-            return DirectSetTextOutcome(targetFoundEditable = true, verified = false, label = resolvedLabel)
-        }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expectedText)
+            }
+            val dispatched = editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (!dispatched) {
+                return DirectSetTextOutcome(targetFoundEditable = true, verified = false, label = resolvedLabel)
+            }
 
-        fun matchesExpected(actual: String): Boolean {
-            if (actual == expectedText) return true
-            val normActual = java.text.Normalizer.normalize(actual, java.text.Normalizer.Form.NFC)
-                .replace('\u00A0', ' ')
-            val normExpected = java.text.Normalizer.normalize(expectedText, java.text.Normalizer.Form.NFC)
-                .replace('\u00A0', ' ')
-            if (normActual == normExpected) return true
-            return normExpected == normExpected.trim() && normActual.trim() == normExpected
-        }
+            fun matchesExpected(actual: String): Boolean {
+                if (actual == expectedText) return true
+                val normActual = java.text.Normalizer.normalize(actual, java.text.Normalizer.Form.NFC)
+                    .replace('\u00A0', ' ')
+                val normExpected = java.text.Normalizer.normalize(expectedText, java.text.Normalizer.Form.NFC)
+                    .replace('\u00A0', ' ')
+                if (normActual == normExpected) return true
+                return normExpected == normExpected.trim() && normActual.trim() == normExpected
+            }
 
-        var actual = readNodeEffectiveText(editor)
-        if (!matchesExpected(actual)) {
-            // Allow Jetpack Compose BasicTextField / async state holders 1 frame (~22ms) to commit semantics text
-            kotlinx.coroutines.delay(22L)
-            actual = readNodeEffectiveText(editor)
+            var actual = readNodeEffectiveText(editor)
             if (!matchesExpected(actual)) {
-                val fallbackRb = readFocusedInputReadback(
-                    displayId = displayId,
-                    preferredHandleId = preferredHandleId,
-                    allowUniqueEditableFallback = query.isNullOrBlank(),
-                )
-                if (fallbackRb.available && matchesExpected(fallbackRb.text)) {
-                    actual = fallbackRb.text
+                kotlinx.coroutines.delay(22L)
+                actual = readNodeEffectiveText(editor)
+                if (!matchesExpected(actual)) {
+                    val fallbackRb = readFocusedInputReadback(
+                        displayId = displayId,
+                        preferredHandleId = preferredHandleId,
+                        allowUniqueEditableFallback = query.isNullOrBlank(),
+                    )
+                    if (fallbackRb.available && matchesExpected(fallbackRb.text)) {
+                        actual = fallbackRb.text
+                    }
                 }
             }
+            return DirectSetTextOutcome(
+                targetFoundEditable = true,
+                verified = matchesExpected(actual),
+                readback = actual,
+                label = resolvedLabel,
+            )
+        } finally {
+            recycleNodesExcluding(ownedToRecycle)
         }
-        return DirectSetTextOutcome(
-            targetFoundEditable = true,
-            verified = matchesExpected(actual),
-            readback = actual,
-            label = resolvedLabel,
-        )
     }
 
     /**
@@ -2303,48 +2529,48 @@ class SolOsAccessibilityService : AccessibilityService() {
         clearFirst: Boolean = false,
         preferredHandleId: Int? = null,
     ): Boolean {
-        val editor = resolveEditableTarget(displayId, preferredHandleId) ?: return false
-        val existing = readNodeEffectiveText(editor)
-        val hasExistingContent = existing.isNotEmpty()
-        val targetText = composeTargetTextForSetText(editor, existing, text, clearFirst)
-        val emptyArgs = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-        }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetText)
-        }
-        // On background VirtualDisplays (displayId > 0), write directly via ACTION_SET_TEXT WITHOUT calling
-        // ACTION_FOCUS first so Android's single-instance InputMethodManagerService never pulls/collapses Display 0's keyboard!
-        if (displayId != Display.DEFAULT_DISPLAY) {
+        val (editor, owned) = resolveEditableTarget(displayId, preferredHandleId) ?: return false
+        try {
+            val existing = readNodeEffectiveText(editor)
+            val hasExistingContent = existing.isNotEmpty()
+            val targetText = composeTargetTextForSetText(editor, existing, text, clearFirst)
+            val emptyArgs = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetText)
+            }
+            if (displayId != Display.DEFAULT_DISPLAY) {
+                if (clearFirst && hasExistingContent) {
+                    editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
+                }
+                if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    return true
+                }
+            }
+            if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
+                editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            }
             if (clearFirst && hasExistingContent) {
                 editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
             }
             if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
                 return true
             }
-        }
-        if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
-            editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        }
-        if (clearFirst && hasExistingContent) {
-            editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
-        }
-        if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            return true
-        }
-        // Last-resort fallback on stubborn custom EditTexts when focus-free ACTION_SET_TEXT was rejected
-        // Never fire ACTION_FOCUS on Android 13 VirtualDisplay while the user's Display 0 IME is open!
-        val blockFocusSteal = displayId != Display.DEFAULT_DISPLAY &&
-            Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
-            isDefaultDisplayImeVisible()
-        if (displayId != Display.DEFAULT_DISPLAY && !editor.isFocused && !blockFocusSteal) {
-            editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            if (clearFirst && hasExistingContent) {
-                editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
+            val blockFocusSteal = displayId != Display.DEFAULT_DISPLAY &&
+                Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
+                isDefaultDisplayImeVisible()
+            if (displayId != Display.DEFAULT_DISPLAY && !editor.isFocused && !blockFocusSteal) {
+                editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                if (clearFirst && hasExistingContent) {
+                    editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
+                }
+                return editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             }
-            return editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            return false
+        } finally {
+            if (owned) safeRecycleNode(editor)
         }
-        return false
     }
 
     /** Formal Contract Readback: reads live text & password flag from the currently focused (or explicit/unique) input node. */
@@ -2353,28 +2579,47 @@ class SolOsAccessibilityService : AccessibilityService() {
         preferredHandleId: Int? = null,
         allowUniqueEditableFallback: Boolean = false,
     ): ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback {
-        val editor = (
-            findFocusedEditorOnDisplay(displayId)
-                ?: preferredHandleId?.let { id ->
-                    resolveLiveGroundedHandle(displayId, id)?.first
-                        ?.takeIf { it.isEditable && it.isVisibleToUser && !it.isPassword }
+        var editor: AccessibilityNodeInfo? = null
+        var owned = false
+        try {
+            findFocusedEditorOnDisplay(displayId)?.let {
+                editor = it
+                owned = true
+            }
+            if (editor == null && preferredHandleId != null) {
+                val resolved = resolveLiveGroundedHandle(displayId, preferredHandleId)
+                val n = resolved?.node
+                if (n != null && n.isEditable && n.isVisibleToUser && !n.isPassword) {
+                    editor = n
+                    owned = resolved.ownedByCaller
+                } else if (resolved?.ownedByCaller == true) {
+                    safeRecycleNode(n)
                 }
-                ?: if (allowUniqueEditableFallback) findUniqueVisibleEditableOnDisplay(displayId) else null
-            ) ?: return ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(available = false)
-        runCatching { editor.refresh() }
-        val txt = editor.text?.toString().orEmpty()
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) editor.hintText?.toString().orEmpty() else ""
-        val effectiveText = if (hint.isNotEmpty() && txt == hint && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText) {
-            ""
-        } else {
-            txt
+            }
+            if (editor == null && allowUniqueEditableFallback) {
+                findUniqueVisibleEditableOnDisplay(displayId)?.let {
+                    editor = it
+                    owned = true
+                }
+            }
+            val target = editor ?: return ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(available = false)
+            runCatching { target.refresh() }
+            val txt = target.text?.toString().orEmpty()
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) target.hintText?.toString().orEmpty() else ""
+            val effectiveText = if (hint.isNotEmpty() && txt == hint && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText) {
+                ""
+            } else {
+                txt
+            }
+            return ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(
+                available = true,
+                text = effectiveText,
+                isPassword = target.isPassword,
+                isEditable = target.isEditable,
+            )
+        } finally {
+            if (owned) safeRecycleNode(editor)
         }
-        return ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(
-            available = true,
-            text = effectiveText,
-            isPassword = editor.isPassword,
-            isEditable = editor.isEditable,
-        )
     }
 
     /** Verify a unique visible editable field without forcing focus or popping open the keyboard. */
@@ -2385,36 +2630,47 @@ class SolOsAccessibilityService : AccessibilityService() {
     ): ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback {
         val unavailable = ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(available = false)
         if (expectedText.isEmpty() || expectedPackage.isEmpty()) return unavailable
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        allAppRootsOnDisplay(displayId)
-            .filter { it.packageName?.toString() == expectedPackage }
-            .forEach(queue::addLast)
-        val seen = HashSet<AccessibilityNodeInfo>()
-        val bounds = Rect()
-        val (width, height) = displaySizeFor(displayId)
-        var matchCount = 0
-        while (queue.isNotEmpty() && seen.size < 720) {
-            val node = queue.removeFirst()
-            if (!seen.add(node)) continue
-            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::addLast)
-            if (node.packageName?.toString() != expectedPackage || !node.isVisibleToUser || !node.isEnabled ||
-                !node.isEditable || node.isPassword ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) ||
-                node.text?.toString() != expectedText
-            ) continue
-            node.getBoundsInScreen(bounds)
-            if (bounds.isEmpty || bounds.right <= 0 || bounds.bottom <= 0 || bounds.left >= width || bounds.top >= height) continue
-            if (++matchCount > 1) return unavailable
-        }
-        return if (matchCount == 1) {
-            ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(
-                available = true,
-                text = expectedText,
-                isPassword = false,
-                isEditable = true,
-            )
-        } else {
-            unavailable
+        val roots = allAppRootsOnDisplay(displayId)
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
+        try {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots
+                .filter { it.packageName?.toString() == expectedPackage }
+                .forEach(queue::addLast)
+            val seen = HashSet<AccessibilityNodeInfo>()
+            val bounds = Rect()
+            val (width, height) = displaySizeFor(displayId)
+            var matchCount = 0
+            while (queue.isNotEmpty() && seen.size < 720) {
+                val node = queue.removeFirst()
+                if (!seen.add(node)) continue
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
+                }
+                if (node.packageName?.toString() != expectedPackage || !node.isVisibleToUser || !node.isEnabled ||
+                    !node.isEditable || node.isPassword ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) ||
+                    node.text?.toString() != expectedText
+                ) continue
+                node.getBoundsInScreen(bounds)
+                if (bounds.isEmpty || bounds.right <= 0 || bounds.bottom <= 0 || bounds.left >= width || bounds.top >= height) continue
+                if (++matchCount > 1) return unavailable
+            }
+            return if (matchCount == 1) {
+                ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(
+                    available = true,
+                    text = expectedText,
+                    isPassword = false,
+                    isEditable = true,
+                )
+            } else {
+                unavailable
+            }
+        } finally {
+            recycleNodesExcluding(allocated)
         }
     }
 
@@ -2422,62 +2678,69 @@ class SolOsAccessibilityService : AccessibilityService() {
      * Formal `click(发送)` Post-Condition Helper:
      * Counts visible text bubbles positioned on the right half of the chat area (`right >= 68%`,
      * `centerX >= 44%`, `bottom <= 88%`) and returns the bottom-most right bubble text for sent-message confirmation!
-     * Prunes off-screen ViewPager tabs (WeChat LauncherUI) so long chats never truncate before the latest bubble.
      */
     fun snapshotRightSideBubbles(displayId: Int): ai.sol.next.core.graph.SolActionContractVerifier.ChatBubbleSnapshot {
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return ai.sol.next.core.graph.SolActionContractVerifier.ChatBubbleSnapshot()
-        val (dw, dh) = displaySizeFor(displayId)
-        val rightEdgeThreshold = (dw * 0.68f).toInt()
-        val centerThreshold = (dw * 0.44f).toInt()
-        val bottomCutoff = (dh * 0.88f).toInt()
-        val topCutoff = (dh * 0.10f).toInt()
-        val rect = Rect()
-        val topRoots = roots.take(2)
-        val rootSet = HashSet<AccessibilityNodeInfo>(topRoots.size * 2).apply { addAll(topRoots) }
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        topRoots.forEach(queue::addLast)
-        var seen = 0
-        var count = 0
-        var bottomMostY = -1
-        var latestText = ""
-        while (queue.isNotEmpty() && seen < 1_200) {
-            val node = queue.removeFirst()
-            seen++
-            val isRoot = node in rootSet
-            node.getBoundsInScreen(rect)
-            if (!isRoot && !rect.isEmpty && (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)) {
-                continue
-            }
-            if (node.isVisibleToUser && !node.isEditable) {
-                val t = node.text?.toString()?.trim().orEmpty()
-                    .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
-                val isSendControlLabel = t.lowercase() in setOf("发送", "send", "发送消息", "发出", "更多功能按钮", "表情")
-                if (t.isNotEmpty() && !isSendControlLabel && t.length <= 4_000) {
-                    if (!rect.isEmpty &&
-                        rect.right >= rightEdgeThreshold &&
-                        rect.centerX() >= centerThreshold &&
-                        rect.top >= topCutoff &&
-                        rect.bottom <= bottomCutoff &&
-                        rect.width() >= 18 &&
-                        rect.height() >= 18
-                    ) {
-                        count++
-                        if (rect.bottom >= bottomMostY) {
-                            bottomMostY = rect.bottom
-                            latestText = t
+        val allocated = ArrayList<AccessibilityNodeInfo>(128).apply { addAll(roots) }
+        try {
+            val (dw, dh) = displaySizeFor(displayId)
+            val rightEdgeThreshold = (dw * 0.68f).toInt()
+            val centerThreshold = (dw * 0.44f).toInt()
+            val bottomCutoff = (dh * 0.88f).toInt()
+            val topCutoff = (dh * 0.10f).toInt()
+            val rect = Rect()
+            val topRoots = roots.take(2)
+            val rootSet = HashSet<AccessibilityNodeInfo>(topRoots.size * 2).apply { addAll(topRoots) }
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            topRoots.forEach(queue::addLast)
+            var seen = 0
+            var count = 0
+            var bottomMostY = -1
+            var latestText = ""
+            while (queue.isNotEmpty() && seen < 1_200) {
+                val node = queue.removeFirst()
+                seen++
+                val isRoot = node in rootSet
+                node.getBoundsInScreen(rect)
+                if (!isRoot && !rect.isEmpty && (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)) {
+                    continue
+                }
+                if (node.isVisibleToUser && !node.isEditable) {
+                    val t = node.text?.toString()?.trim().orEmpty()
+                        .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+                    val isSendControlLabel = t.lowercase() in setOf("发送", "send", "发送消息", "发出", "更多功能按钮", "表情")
+                    if (t.isNotEmpty() && !isSendControlLabel && t.length <= 4_000) {
+                        if (!rect.isEmpty &&
+                            rect.right >= rightEdgeThreshold &&
+                            rect.centerX() >= centerThreshold &&
+                            rect.top >= topCutoff &&
+                            rect.bottom <= bottomCutoff &&
+                            rect.width() >= 18 &&
+                            rect.height() >= 18
+                        ) {
+                            count++
+                            if (rect.bottom >= bottomMostY) {
+                                bottomMostY = rect.bottom
+                                latestText = t
+                            }
                         }
                     }
                 }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
+                }
             }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
-            }
+            return ai.sol.next.core.graph.SolActionContractVerifier.ChatBubbleSnapshot(
+                rightBubbleCount = count,
+                latestRightBubbleText = latestText,
+            )
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        return ai.sol.next.core.graph.SolActionContractVerifier.ChatBubbleSnapshot(
-            rightBubbleCount = count,
-            latestRightBubbleText = latestText,
-        )
     }
 
     private val cachedHashByDisplay = ConcurrentHashMap<Int, Pair<Long, Triple<String, String, String>>>()
@@ -2492,81 +2755,87 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Uncached `< 1.5ms` exact content + state + position 64-bit FNV-1a fingerprint:
-     * Unlike structural skeleton hashes (which strip numbers/positions for JIT skill matching),
-     * this hashes every visible node's label, checked/selected/focused/enabled bitmask, and quantized
-     * bounds (`16px` grid) across up to 120 nodes so switch toggles (including unlabeled switches)
-     * and subtle list scrolls are NEVER misclassified as silent no-ops!
+     * Uncached `< 1.5ms` exact content + state + position 64-bit FNV-1a fingerprint.
      */
     fun captureLiveStateFingerprint(displayId: Int): String {
         val roots = allAppRootsOnDisplay(displayId)
-        val pkg = roots.firstOrNull()?.packageName?.toString()?.takeIf { it.isNotBlank() }
-            ?: foregroundPackageForDisplay(displayId)
-        val act = foregroundActivityForDisplay(displayId)
-        if (roots.isEmpty()) return "$pkg|$act|empty"
-        val (dw, dh) = displaySizeFor(displayId)
-        val focusReadback = readFocusedInputReadback(displayId)
-        var h = 0xcbf29ce484222325UL
-        val prime = 0x100000001b3UL
-        fun mixStr(s: String) {
-            for (ch in s) {
-                h = (h xor ch.code.toULong()) * prime
+        val allocated = ArrayList<AccessibilityNodeInfo>(128).apply { addAll(roots) }
+        try {
+            val pkg = roots.firstOrNull()?.packageName?.toString()?.takeIf { it.isNotBlank() }
+                ?: foregroundPackageForDisplay(displayId)
+            val act = foregroundActivityForDisplay(displayId)
+            if (roots.isEmpty()) return "$pkg|$act|empty"
+            val (dw, dh) = displaySizeFor(displayId)
+            val focusReadback = readFocusedInputReadback(displayId)
+            var h = 0xcbf29ce484222325UL
+            val prime = 0x100000001b3UL
+            fun mixStr(s: String) {
+                for (ch in s) {
+                    h = (h xor ch.code.toULong()) * prime
+                }
+                h = (h xor 0x1fUL) * prime
             }
-            h = (h xor 0x1fUL) * prime
-        }
-        fun mixInt(v: Int) {
-            h = (h xor (v.toLong() and 0xffffffffL).toULong()) * prime
-        }
-        mixStr(pkg)
-        mixStr(act)
-        mixInt(roots.size)
-        mixStr(focusReadback.text.take(96))
-        mixInt(if (focusReadback.available) 1 else 0)
+            fun mixInt(v: Int) {
+                h = (h xor (v.toLong() and 0xffffffffL).toULong()) * prime
+            }
+            mixStr(pkg)
+            mixStr(act)
+            mixInt(roots.size)
+            mixStr(focusReadback.text.take(96))
+            mixInt(if (focusReadback.available) 1 else 0)
 
-        val topRoots = roots.take(3)
-        val rootSet = HashSet<AccessibilityNodeInfo>(topRoots.size * 2).apply { addAll(topRoots) }
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        topRoots.forEach(queue::addLast)
-        val rect = Rect()
-        var visited = 0
-        var kept = 0
-        while (queue.isNotEmpty() && visited < 640 && kept < 120) {
-            val n = queue.removeFirst()
-            visited++
-            val isRoot = n in rootSet
-            n.getBoundsInScreen(rect)
-            if (!isRoot && !rect.isEmpty && (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)) {
-                continue
+            val topRoots = roots.take(3)
+            val rootSet = HashSet<AccessibilityNodeInfo>(topRoots.size * 2).apply { addAll(topRoots) }
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            topRoots.forEach(queue::addLast)
+            val rect = Rect()
+            var visited = 0
+            var kept = 0
+            while (queue.isNotEmpty() && visited < 640 && kept < 120) {
+                val n = queue.removeFirst()
+                visited++
+                val isRoot = n in rootSet
+                n.getBoundsInScreen(rect)
+                if (!isRoot && !rect.isEmpty && (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)) {
+                    continue
+                }
+                for (i in 0 until n.childCount) {
+                    n.getChild(i)?.let { ch ->
+                        allocated.add(ch)
+                        queue.addLast(ch)
+                    }
+                }
+                if (!n.isVisibleToUser || rect.isEmpty) continue
+                val isPwd = n.isPassword
+                val txt = if (isPwd) {
+                    "pwd:${n.text?.length ?: 0}"
+                } else {
+                    n.text?.toString()?.trim()?.take(36).orEmpty()
+                }
+                val desc = if (!isPwd && txt.isEmpty()) n.contentDescription?.toString()?.trim()?.take(36).orEmpty() else ""
+                val label = txt.ifEmpty { desc }
+                if (label.isNotEmpty() || n.isCheckable || n.isSelected || n.isFocused || n.isEditable || n.isScrollable) {
+                    kept++
+                    val flags = (if (isNodeCheckedCompat(n)) 1 else 0) or
+                        (if (n.isSelected) 2 else 0) or
+                        (if (n.isFocused) 4 else 0) or
+                        (if (n.isEnabled) 8 else 0) or
+                        (if (n.isCheckable) 16 else 0)
+                    mixStr(n.className?.toString()?.substringAfterLast('.').orEmpty())
+                    mixStr(n.viewIdResourceName?.substringAfterLast('/').orEmpty())
+                    mixStr(label)
+                    mixInt(flags)
+                    mixInt(rect.left / 16)
+                    mixInt(rect.top / 16)
+                    mixInt(rect.right / 16)
+                    mixInt(rect.bottom / 16)
+                }
             }
-            for (i in 0 until n.childCount) n.getChild(i)?.let(queue::addLast)
-            if (!n.isVisibleToUser || rect.isEmpty) continue
-            val isPwd = n.isPassword
-            val txt = if (isPwd) {
-                "pwd:${n.text?.length ?: 0}"
-            } else {
-                n.text?.toString()?.trim()?.take(36).orEmpty()
-            }
-            val desc = if (!isPwd && txt.isEmpty()) n.contentDescription?.toString()?.trim()?.take(36).orEmpty() else ""
-            val label = txt.ifEmpty { desc }
-            if (label.isNotEmpty() || n.isCheckable || n.isSelected || n.isFocused || n.isEditable || n.isScrollable) {
-                kept++
-                val flags = (if (isNodeCheckedCompat(n)) 1 else 0) or
-                    (if (n.isSelected) 2 else 0) or
-                    (if (n.isFocused) 4 else 0) or
-                    (if (n.isEnabled) 8 else 0) or
-                    (if (n.isCheckable) 16 else 0)
-                mixStr(n.className?.toString()?.substringAfterLast('.').orEmpty())
-                mixStr(n.viewIdResourceName?.substringAfterLast('/').orEmpty())
-                mixStr(label)
-                mixInt(flags)
-                mixInt(rect.left / 16)
-                mixInt(rect.top / 16)
-                mixInt(rect.right / 16)
-                mixInt(rect.bottom / 16)
-            }
+            mixInt(kept)
+            return h.toString(16).padStart(16, '0')
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        mixInt(kept)
-        return h.toString(16).padStart(16, '0')
     }
 
     /**
@@ -2628,40 +2897,53 @@ class SolOsAccessibilityService : AccessibilityService() {
         val rid = resourceId.trim()
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return false
-        if (rid.isNotEmpty()) {
-            for (r in roots) {
-                val hits = runCatching { r.findAccessibilityNodeInfosByViewId(rid) }.getOrNull().orEmpty()
-                val target = hits.firstOrNull { it.isVisibleToUser && (it.isClickable || it.isEditable) }
-                    ?: hits.firstOrNull { it.isVisibleToUser }
-                if (target != null) {
-                    var cur: AccessibilityNodeInfo? = target
-                    repeat(4) {
-                        val c = cur ?: return@repeat
-                        if (c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                        cur = c.parent
+        val allocated = ArrayList<AccessibilityNodeInfo>(64).apply { addAll(roots) }
+        try {
+            if (rid.isNotEmpty()) {
+                for (r in roots) {
+                    val hits = runCatching { r.findAccessibilityNodeInfosByViewId(rid) }.getOrNull().orEmpty()
+                    allocated.addAll(hits)
+                    val target = hits.firstOrNull { it.isVisibleToUser && (it.isClickable || it.isEditable) }
+                        ?: hits.firstOrNull { it.isVisibleToUser }
+                    if (target != null) {
+                        var cur: AccessibilityNodeInfo? = target
+                        repeat(4) {
+                            val c = cur ?: return@repeat
+                            if (c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                            val next = c.parent
+                            next?.let(allocated::add)
+                            cur = next
+                        }
+                        if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
                     }
-                    if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
                 }
             }
-        }
-        val topo = relativeTopology.trim()
-        if (topo.isNotEmpty()) {
-            val shortRid = topo.substringAfter('#', "").trim()
-            if (shortRid.isNotEmpty()) {
-                val queue = ArrayDeque<AccessibilityNodeInfo>()
-                roots.take(2).forEach(queue::addLast)
-                var seen = 0
-                while (queue.isNotEmpty() && seen < 360) {
-                    val n = queue.removeFirst()
-                    seen++
-                    if (n.isVisibleToUser && n.viewIdResourceName?.endsWith("/$shortRid") == true) {
-                        if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            val topo = relativeTopology.trim()
+            if (topo.isNotEmpty()) {
+                val shortRid = topo.substringAfter('#', "").trim()
+                if (shortRid.isNotEmpty()) {
+                    val queue = ArrayDeque<AccessibilityNodeInfo>()
+                    roots.take(2).forEach(queue::addLast)
+                    var seen = 0
+                    while (queue.isNotEmpty() && seen < 360) {
+                        val n = queue.removeFirst()
+                        seen++
+                        if (n.isVisibleToUser && n.viewIdResourceName?.endsWith("/$shortRid") == true) {
+                            if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                        }
+                        for (i in 0 until n.childCount) {
+                            n.getChild(i)?.let { ch ->
+                                allocated.add(ch)
+                                queue.addLast(ch)
+                            }
+                        }
                     }
-                    for (i in 0 until n.childCount) n.getChild(i)?.let(queue::addLast)
                 }
             }
+            return false
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-        return false
     }
 
     private val clipboardLock = Any()
@@ -2678,90 +2960,104 @@ class SolOsAccessibilityService : AccessibilityService() {
         clearFirst: Boolean = false,
         preferredHandleId: Int? = null,
     ): Boolean {
-        val editor = resolveEditableTarget(displayId, preferredHandleId) ?: findEditableNodeOnDisplay(displayId) ?: return false
-        return runCatching {
-            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
-            val pasteToken: Long
-            synchronized(clipboardLock) {
-                // Only snapshot the user's clipboard when an earlier sol_input paste isn't still in flight!
-                if (!hasSavedUserClip && cm.primaryClipDescription?.label?.toString() != SOL_CLIP_LABEL) {
-                    savedUserClip = runCatching { cm.primaryClip }.getOrNull()
-                    hasSavedUserClip = true
-                }
-                pasteToken = clipboardPasteSeq.incrementAndGet()
-                val clip = android.content.ClipData.newPlainText(SOL_CLIP_LABEL, text)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    clip.description.extras = android.os.PersistableBundle().apply {
-                        putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        val targetPair = resolveEditableTarget(displayId, preferredHandleId)
+            ?: findEditableNodeOnDisplay(displayId)?.let { it to true }
+            ?: return false
+        val (editor, owned) = targetPair
+        return try {
+            runCatching {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
+                val pasteToken: Long
+                synchronized(clipboardLock) {
+                    // Only snapshot the user's clipboard when an earlier sol_input paste isn't still in flight!
+                    if (!hasSavedUserClip && cm.primaryClipDescription?.label?.toString() != SOL_CLIP_LABEL) {
+                        savedUserClip = runCatching { cm.primaryClip }.getOrNull()
+                        hasSavedUserClip = true
                     }
-                }
-                cm.setPrimaryClip(clip)
-            }
-            // On background VirtualDisplay (displayId > 0), paste WITHOUT stealing Display 0 IME focus first!
-            if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
-                editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            }
-            if (clearFirst) {
-                val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
-                val curLen = if (showingHint) 0 else (editor.text?.length ?: 0)
-                if (curLen > 0) {
-                    val emptyArgs = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-                    }
-                    val cleared = editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
-                    runCatching { editor.refresh() }
-                    val remShowingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
-                    val remLen = if (remShowingHint) 0 else (editor.text?.length ?: 0)
-                    if (!cleared || remLen > 0) {
-                        val selArgs = Bundle().apply {
-                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, remLen.coerceAtLeast(curLen))
+                    pasteToken = clipboardPasteSeq.incrementAndGet()
+                    val clip = android.content.ClipData.newPlainText(SOL_CLIP_LABEL, text)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        clip.description.extras = android.os.PersistableBundle().apply {
+                            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
                         }
-                        editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                    }
+                    cm.setPrimaryClip(clip)
+                }
+                // On background VirtualDisplay (displayId > 0), paste WITHOUT stealing Display 0 IME focus first!
+                if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
+                    editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                }
+                if (clearFirst) {
+                    val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
+                    val curLen = if (showingHint) 0 else (editor.text?.length ?: 0)
+                    if (curLen > 0) {
+                        val emptyArgs = Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                        }
+                        val cleared = editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
+                        runCatching { editor.refresh() }
+                        val remShowingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
+                        val remLen = if (remShowingHint) 0 else (editor.text?.length ?: 0)
+                        if (!cleared || remLen > 0) {
+                            val selArgs = Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, remLen.coerceAtLeast(curLen))
+                            }
+                            editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                        }
                     }
                 }
-            }
-            var pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-            val blockFocusSteal = displayId != Display.DEFAULT_DISPLAY &&
-                Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
-                isDefaultDisplayImeVisible()
-            if (!pasted && displayId != Display.DEFAULT_DISPLAY && !blockFocusSteal) {
-                editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-            }
-            // Restore the user's exact original clipboard (or clear if originally empty) once paste settles!
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-                {
-                    synchronized(clipboardLock) {
-                        if (clipboardPasteSeq.get() == pasteToken && hasSavedUserClip) {
-                            runCatching {
-                                if (cm.primaryClipDescription?.label?.toString() == SOL_CLIP_LABEL) {
-                                    val orig = savedUserClip
-                                    if (orig != null && orig.itemCount > 0) {
-                                        cm.setPrimaryClip(orig)
-                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                        cm.clearPrimaryClip()
+                var pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                val blockFocusSteal = displayId != Display.DEFAULT_DISPLAY &&
+                    Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
+                    isDefaultDisplayImeVisible()
+                if (!pasted && displayId != Display.DEFAULT_DISPLAY && !blockFocusSteal) {
+                    editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                }
+                // Restore the user's exact original clipboard (or clear if originally empty) once paste settles!
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    {
+                        synchronized(clipboardLock) {
+                            if (clipboardPasteSeq.get() == pasteToken && hasSavedUserClip) {
+                                runCatching {
+                                    if (cm.primaryClipDescription?.label?.toString() == SOL_CLIP_LABEL) {
+                                        val orig = savedUserClip
+                                        if (orig != null && orig.itemCount > 0) {
+                                            cm.setPrimaryClip(orig)
+                                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                            cm.clearPrimaryClip()
+                                        }
                                     }
                                 }
+                                savedUserClip = null
+                                hasSavedUserClip = false
                             }
-                            savedUserClip = null
-                            hasSavedUserClip = false
                         }
-                    }
-                },
-                380L,
-            )
-            pasted
-        }.getOrDefault(false)
+                    },
+                    380L,
+                )
+                pasted
+            }.getOrDefault(false)
+        } finally {
+            if (owned) safeRecycleNode(editor)
+        }
     }
 
     /** Submits the active editable field natively via `ACTION_IME_ENTER` (API 30+, Zero-ADB HarmonyOS compatible!). */
     fun performImeSubmitOnDisplay(displayId: Int, preferredHandleId: Int? = null): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
-        val editor = resolveEditableTarget(displayId, preferredHandleId) ?: findEditableNodeOnDisplay(displayId) ?: return false
-        return runCatching {
-            editor.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-        }.getOrDefault(false)
+        val targetPair = resolveEditableTarget(displayId, preferredHandleId)
+            ?: findEditableNodeOnDisplay(displayId)?.let { it to true }
+            ?: return false
+        val (editor, owned) = targetPair
+        return try {
+            runCatching {
+                editor.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }.getOrDefault(false)
+        } finally {
+            if (owned) safeRecycleNode(editor)
+        }
     }
 
     private fun canDispatchGestureOnDisplay(displayId: Int): Boolean =
@@ -3239,37 +3535,51 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (q.isEmpty()) return "未找到目标：点击关键词为空"
         val roots = allAppRootsOnDisplay(displayId)
         if (roots.isEmpty()) return "未找到目标：当前无活动窗口"
-        val (w, h) = displaySizeFor(displayId)
-        val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable)
-        val target = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, w, h)
-        if (target == null) {
-            if (cached != null) {
-                return performTapNorm(cached.cx, cached.cy, displayId) + " (Rust索引[${cached.index}]「${cached.label}」)"
+        val allocated = ArrayList<AccessibilityNodeInfo>(roots.size + 8).apply { addAll(roots) }
+        var fallbackNorm: Pair<Int, Int>? = null
+        var fallbackHint: String? = null
+        try {
+            val (w, h) = displaySizeFor(displayId)
+            val (indexedLive, cached) = resolveIndexedNode(displayId, roots, q, preferEditable)
+            indexedLive?.let(allocated::add)
+            val target = indexedLive ?: findBestMatchingAcrossRoots(roots, q, preferEditable, w, h)?.also(allocated::add)
+            if (target == null) {
+                if (cached != null) {
+                    fallbackNorm = cached.cx to cached.cy
+                    fallbackHint = " (Rust索引[${cached.index}]「${cached.label}」)"
+                } else {
+                    return "未找到包含「$q」的界面元素"
+                }
+            } else {
+                if (preferEditable && target.isEditable && displayId == Display.DEFAULT_DISPLAY) {
+                    target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                }
+                var cur: AccessibilityNodeInfo? = target
+                var hops = 0
+                while (cur != null && hops < 5) {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        val hint = cached?.let { "[${it.index}]${it.label}" } ?: q
+                        return "已原生点击「$hint」"
+                    }
+                    val next = cur.parent
+                    next?.let(allocated::add)
+                    cur = next
+                    hops++
+                }
+                val r = Rect()
+                target.getBoundsInScreen(r)
+                if (!r.isEmpty && w > 0 && h > 0) {
+                    val nx = ((r.centerX().toFloat() / (w - 1).coerceAtLeast(1)) * 999f).roundToInt().coerceIn(0, 999)
+                    val ny = ((r.centerY().toFloat() / (h - 1).coerceAtLeast(1)) * 999f).roundToInt().coerceIn(0, 999)
+                    fallbackNorm = nx to ny
+                    fallbackHint = " (元素「$q」)"
+                }
             }
-            return "未找到包含「$q」的界面元素"
+        } finally {
+            recycleNodesExcluding(allocated)
         }
-
-        if (preferEditable && target.isEditable && displayId == Display.DEFAULT_DISPLAY) {
-            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        }
-        var cur: AccessibilityNodeInfo? = target
-        var hops = 0
-        while (cur != null && hops < 5) {
-            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                val hint = cached?.let { "[${it.index}]${it.label}" } ?: q
-                return "已原生点击「$hint」"
-            }
-            cur = cur.parent
-            hops++
-        }
-        val r = Rect()
-        target.getBoundsInScreen(r)
-        if (!r.isEmpty && w > 0 && h > 0) {
-            val nx = ((r.centerX().toFloat() / (w - 1).coerceAtLeast(1)) * 999f).roundToInt().coerceIn(0, 999)
-            val ny = ((r.centerY().toFloat() / (h - 1).coerceAtLeast(1)) * 999f).roundToInt().coerceIn(0, 999)
-            return performTapNorm(nx, ny, displayId) + " (元素「$q」)"
-        }
-        return "未找到可点击坐标：「$q」"
+        val pt = fallbackNorm ?: return "未找到可点击坐标：「$q」"
+        return performTapNorm(pt.first, pt.second, displayId) + fallbackHint.orEmpty()
     }
 
     fun performTypeText(
@@ -3285,12 +3595,18 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (node.isClickable) return true
         var p = node.parent
         var hops = 0
-        while (p != null && hops < 3) {
-            if (p.isClickable) return true
-            p = p.parent
-            hops++
+        try {
+            while (p != null && hops < 3) {
+                if (p.isClickable) return true
+                val next = p.parent
+                safeRecycleNode(p)
+                p = next
+                hops++
+            }
+            return false
+        } finally {
+            safeRecycleNode(p)
         }
-        return false
     }
 
     private fun findBestMatchingAcrossRoots(
@@ -3300,6 +3616,8 @@ class SolOsAccessibilityService : AccessibilityService() {
         displayW: Int,
         displayH: Int,
     ): AccessibilityNodeInfo? {
+        val rootIdentity = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
+        roots.forEach(rootIdentity::add)
         var globalBest: AccessibilityNodeInfo? = null
         var globalBestScore = -1
         for ((winIdx, root) in roots.take(4).withIndex()) {
@@ -3307,8 +3625,14 @@ class SolOsAccessibilityService : AccessibilityService() {
             // Top-most focused/dialog window receives +12 tie-breaker so popup buttons beat background screen items!
             val weighted = if (node != null) score + (if (winIdx == 0) 12 else 0) else -1
             if (node != null && weighted > globalBestScore) {
+                val prev = globalBest
+                if (prev != null && prev !== node && prev !in rootIdentity) {
+                    safeRecycleNode(prev)
+                }
                 globalBestScore = weighted
                 globalBest = node
+            } else if (node != null && node !== globalBest && node !in rootIdentity) {
+                safeRecycleNode(node)
             }
         }
         return globalBest
@@ -3325,68 +3649,76 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (cleanQuery.isEmpty()) return null to -1
         val screenArea = if (displayW > 0 && displayH > 0) displayW.toLong() * displayH.toLong() else 0L
         val rect = Rect()
+        val allocatedChildren = ArrayList<AccessibilityNodeInfo>(64)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var bestNode: AccessibilityNodeInfo? = null
         var bestScore = -1
         var seen = 0
-        while (queue.isNotEmpty() && seen < 720) {
-            val node = queue.removeFirst()
-            seen++
-            if (node.isPassword || !node.isVisibleToUser) continue
-            val txt = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
-            val viewId = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
-            val baseScore = when {
-                txt.equals(cleanQuery, ignoreCase = true) || desc.equals(cleanQuery, ignoreCase = true) -> 130
-                viewId.equals(cleanQuery, ignoreCase = true) -> 122
-                hint.equals(cleanQuery, ignoreCase = true) -> if (preferEditable) 126 else 100
-                txt.startsWith(cleanQuery, ignoreCase = true) || desc.startsWith(cleanQuery, ignoreCase = true) -> 98
-                txt.contains(cleanQuery, ignoreCase = true) || desc.contains(cleanQuery, ignoreCase = true) -> {
-                    val matchedLen = if (txt.contains(cleanQuery, ignoreCase = true)) txt.length else desc.length
-                    // Concise label beats long body paragraph containing the keyword!
-                    if (matchedLen <= cleanQuery.length * 2 + 4) 84 else 58
-                }
-                hint.contains(cleanQuery, ignoreCase = true) -> if (preferEditable) 95 else 68
-                viewId.contains(cleanQuery, ignoreCase = true) -> 66
-                else -> {
-                    // Rust native zero-allocation fuzzy widget matcher (< 5 us in libsol_kernel.so)
-                    val cand = txt.ifEmpty { desc }.ifEmpty { hint }
-                    if (cand.length in 2..48) {
-                        val sim = SolNativeKernel.fuzzyScore(cleanQuery, cand)
-                        if (sim >= 0.74) (sim * 82.0).roundToInt() else -1
-                    } else -1
-                }
-            }
-            if (baseScore > 0) {
-                node.getBoundsInScreen(rect)
-                val validBounds = !rect.isEmpty && rect.width() >= 4 && rect.height() >= 4
-                val onScreen = if (validBounds && displayW > 0 && displayH > 0) {
-                    rect.right > 0 && rect.bottom > 0 && rect.left < displayW && rect.top < displayH
-                } else validBounds
-                if (onScreen) {
-                    var score = baseScore
-                    if (node.isClickable) score += 25
-                    else if (hasClickableAncestor(node)) score += 16
-                    if (node.isEnabled) score += 6
-                    if (preferEditable && node.isEditable) score += 38
-                    // Penalize huge container layouts (>60% screen area) so exact buttons win over wrapper frames
-                    if (screenArea > 0L) {
-                        val nodeArea = rect.width().toLong() * rect.height().toLong()
-                        if (nodeArea * 100L > screenArea * 60L) score -= 35
+        try {
+            while (queue.isNotEmpty() && seen < 720) {
+                val node = queue.removeFirst()
+                seen++
+                if (node.isPassword || !node.isVisibleToUser) continue
+                val txt = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
+                val viewId = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
+                val baseScore = when {
+                    txt.equals(cleanQuery, ignoreCase = true) || desc.equals(cleanQuery, ignoreCase = true) -> 130
+                    viewId.equals(cleanQuery, ignoreCase = true) -> 122
+                    hint.equals(cleanQuery, ignoreCase = true) -> if (preferEditable) 126 else 100
+                    txt.startsWith(cleanQuery, ignoreCase = true) || desc.startsWith(cleanQuery, ignoreCase = true) -> 98
+                    txt.contains(cleanQuery, ignoreCase = true) || desc.contains(cleanQuery, ignoreCase = true) -> {
+                        val matchedLen = if (txt.contains(cleanQuery, ignoreCase = true)) txt.length else desc.length
+                        // Concise label beats long body paragraph containing the keyword!
+                        if (matchedLen <= cleanQuery.length * 2 + 4) 84 else 58
                     }
-                    if (score > bestScore) {
-                        bestScore = score
-                        bestNode = node
+                    hint.contains(cleanQuery, ignoreCase = true) -> if (preferEditable) 95 else 68
+                    viewId.contains(cleanQuery, ignoreCase = true) -> 66
+                    else -> {
+                        // Rust native zero-allocation fuzzy widget matcher (< 5 us in libsol_kernel.so)
+                        val cand = txt.ifEmpty { desc }.ifEmpty { hint }
+                        if (cand.length in 2..48) {
+                            val sim = SolNativeKernel.fuzzyScore(cleanQuery, cand)
+                            if (sim >= 0.74) (sim * 82.0).roundToInt() else -1
+                        } else -1
                     }
                 }
+                if (baseScore > 0) {
+                    node.getBoundsInScreen(rect)
+                    val validBounds = !rect.isEmpty && rect.width() >= 4 && rect.height() >= 4
+                    val onScreen = if (validBounds && displayW > 0 && displayH > 0) {
+                        rect.right > 0 && rect.bottom > 0 && rect.left < displayW && rect.top < displayH
+                    } else validBounds
+                    if (onScreen) {
+                        var score = baseScore
+                        if (node.isClickable) score += 25
+                        else if (hasClickableAncestor(node)) score += 16
+                        if (node.isEnabled) score += 6
+                        if (preferEditable && node.isEditable) score += 38
+                        // Penalize huge container layouts (>60% screen area) so exact buttons win over wrapper frames
+                        if (screenArea > 0L) {
+                            val nodeArea = rect.width().toLong() * rect.height().toLong()
+                            if (nodeArea * 100L > screenArea * 60L) score -= 35
+                        }
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestNode = node
+                        }
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { ch ->
+                        allocatedChildren.add(ch)
+                        queue.addLast(ch)
+                    }
+                }
             }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
-            }
+            return bestNode to bestScore
+        } finally {
+            recycleNodesExcluding(allocatedChildren, keep = bestNode)
         }
-        return bestNode to bestScore
     }
 
     suspend fun captureScreenSnapshot(): ScreenSnapshot? {

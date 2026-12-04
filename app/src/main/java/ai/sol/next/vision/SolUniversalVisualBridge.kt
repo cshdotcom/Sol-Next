@@ -81,6 +81,12 @@ object SolUniversalVisualBridge {
         deltaByDisplay.remove(displayId)
     }
 
+    /** Clears BOTH per-display frame-delta state AND per-display incremental OCR cache on VirtualDisplay teardown. */
+    fun clearDisplayOcrCache(displayId: Int) {
+        deltaByDisplay.remove(displayId)
+        SolVisionEngine.clearDisplayOcrCache(displayId)
+    }
+
     /**
      * Ultra-fast (`< 0.8ms`) per-display 24×24 visual delta probe directly from [bitmap].
      * Enables BOTH:
@@ -361,14 +367,17 @@ object SolUniversalVisualBridge {
         } else {
             null
         }
-        deltaByDisplay[displayId] = DisplayDeltaState(cur, width, height, nowMs)
-        if (prev == null) return FrameDeltaResult("", 100, false, null)
+        if (prev == null) {
+            deltaByDisplay[displayId] = DisplayDeltaState(cur, width, height, nowMs)
+            return FrameDeltaResult("", 100, false, null)
+        }
 
         var changedCells = 0
         var minGx = g; var maxGx = -1; var minGy = g; var maxGy = -1
         val hotspots = ArrayList<Triple<Int, Int, Int>>(8)
-        for (gy in 1 until (g - 1)) {
-            for (gx in 1 until (g - 1)) {
+        // Scan ALL 24×24 cells including outer border rows/columns (0 and 23) so top bars & bottom nav never serve stale OCR!
+        for (gy in 0 until g) {
+            for (gx in 0 until g) {
                 val d = abs(cur[gy * g + gx] - prev[gy * g + gx])
                 if (d >= 24) {
                     changedCells++
@@ -383,17 +392,20 @@ object SolUniversalVisualBridge {
             }
         }
         if (changedCells == 0) {
+            // Preserve the baseline grid when changedPct == 0 to prevent gradual "boiling-frog" luminance drift!
             return FrameDeltaResult("⚡ 帧间视觉变化: 画面静止(0处变化)", 0, true, null)
         }
-        val pct = ((changedCells * 100f) / ((g - 2) * (g - 2))).roundToInt().coerceIn(1, 100)
+        val pct = ((changedCells * 100f) / (g * g)).roundToInt().coerceIn(1, 100)
+        deltaByDisplay[displayId] = DisplayDeltaState(cur, width, height, nowMs)
         if (pct >= 65) {
             return FrameDeltaResult("⚡ 帧间视觉变化: 页面已大幅切换(${pct}%区域更新)", pct, true, null)
         }
         val dirtyBounds = if (pct in 1..34 && maxGx >= minGx && maxGy >= minGy) {
-            val l = (((minGx.toFloat() / g) * 999f).roundToInt() - 32).coerceIn(0, 960)
-            val t = (((minGy.toFloat() / g) * 999f).roundToInt() - 32).coerceIn(0, 960)
-            val r = ((((maxGx + 1).toFloat() / g) * 999f).roundToInt() + 32).coerceIn(l + 32, 999)
-            val b = ((((maxGy + 1).toFloat() / g) * 999f).roundToInt() + 32).coerceIn(t + 32, 999)
+            val pad = 48
+            val l = (((minGx.toFloat() / g) * 999f).roundToInt() - pad).coerceIn(0, 960)
+            val t = (((minGy.toFloat() / g) * 999f).roundToInt() - pad).coerceIn(0, 960)
+            val r = ((((maxGx + 1).toFloat() / g) * 999f).roundToInt() + pad).coerceIn(l + 32, 999)
+            val b = ((((maxGy + 1).toFloat() / g) * 999f).roundToInt() + pad).coerceIn(t + 32, 999)
             intArrayOf(l, t, r, b)
         } else null
 

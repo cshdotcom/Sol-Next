@@ -8,6 +8,7 @@ package ai.sol.next.canvas.orbit
 import ai.sol.next.SolNextApp
 import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
+import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SolPermissionBootstrap
 import ai.sol.next.ui.theme.SolShapes
@@ -103,38 +104,40 @@ fun SolOrbitOnboardingScreen(
     val step3Granted = overlayGranted && batteryGranted
     val wirelessNeeded = !isHarmonySystem
     val wirelessGranted = !wirelessNeeded || bgConnected
+    // Core required permissions match SolPermissionBootstrap.audit(context): Microphone + Accessibility.
+    // Notifications / Calls / Overlay / Battery / Wireless ADB remain non-blocking recommendations.
+    val coreDone = micGranted && a11yGranted
     val mandatoryDone = step1Granted && a11yGranted && step3Granted
     val mandatoryRemainingCount = (if (step1Granted) 0 else 1) +
         (if (a11yGranted) 0 else 1) +
         (if (step3Granted) 0 else 1)
     val allDone = mandatoryDone && wirelessGranted
 
-    // Once mandatory permissions AND wireless helper are both satisfied during onboarding,
-    // record onboarding Step 4 completion so subsequent cold starts (before ADB socket reconnects)
+    // Once core permissions AND wireless helper are both satisfied during onboarding,
+    // record onboarding completion so subsequent cold starts (before ADB socket reconnects)
     // or outdoor 5G sessions NEVER re-trap the user in onboarding!
-    LaunchedEffect(mandatoryDone, bgConnected) {
-        if (mandatoryDone && bgConnected && !app.settings.onboardingWirelessSkipped.value) {
-            app.settings.setOnboardingWirelessSkipped(true)
+    LaunchedEffect(coreDone, bgConnected) {
+        if (coreDone && bgConnected) {
+            if (!app.settings.mandatoryPermsVerified.value) app.settings.setMandatoryPermsVerified(true)
+            if (!app.settings.onboardingWirelessSkipped.value) app.settings.setOnboardingWirelessSkipped(true)
+            if (!app.settings.onboardingCompletedOnce.value) app.settings.setOnboardingCompletedOnce(true)
         }
     }
 
     val step3Subtitle = when {
-        step3Granted -> if (isZh) "已就绪 · 悬浮操控与后台运行稳定" else "Ready · Overlay controls & background keep-alive active"
-        !overlayGranted && !batteryGranted -> if (isZh) {
-            "让任务切到后台时依然稳定不中断，并支持跨应用悬浮球随时操控"
-        } else {
-            "Keeps background tasks running reliably and enables cross-app floating controls"
-        }
-        !overlayGranted -> if (isZh) {
-            "还差「悬浮窗显示」，开启后可在任意应用上方随时查看或暂停任务"
-        } else {
-            "Overlay permission needed so you can monitor or pause tasks above any app"
-        }
-        else -> if (isZh) {
-            "还差「后台省电白名单」，开启后切屏聊天时后台代办不会被系统挂起"
-        } else {
-            "Battery optimization exemption needed so Android won't freeze background tasks"
-        }
+        step3Granted -> solTr("已就绪 · 悬浮操控与后台运行稳定", "Ready · Overlay controls & background keep-alive active")
+        !overlayGranted && !batteryGranted -> solTr(
+            "让任务切到后台时依然稳定不中断，并支持跨应用悬浮球随时操控",
+            "Keeps background tasks running reliably and enables cross-app floating controls",
+        )
+        !overlayGranted -> solTr(
+            "还差「悬浮窗显示」，开启后可在任意应用上方随时查看或暂停任务",
+            "Overlay permission needed so you can monitor or pause tasks above any app",
+        )
+        else -> solTr(
+            "还差「后台省电白名单」，开启后切屏聊天时后台代办不会被系统挂起",
+            "Battery optimization exemption needed so Android won't freeze background tasks",
+        )
     }
 
     fun openAccessibilitySettings() {
@@ -221,7 +224,7 @@ fun SolOrbitOnboardingScreen(
                         ) {
                             OrbitIcon(OrbitIconKind.CHECK, palette.green, 13.dp)
                             Text(
-                                text = if (isZh) "已登录：${currentAccount.displayName}" else "Signed in: ${currentAccount.displayName}",
+                                text = "${solTr("已登录", "Signed in")}: ${currentAccount.displayName}",
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink,
                             )
@@ -231,7 +234,7 @@ fun SolOrbitOnboardingScreen(
                                 color = palette.blueContainer.copy(alpha = 0.85f),
                             ) {
                                 Text(
-                                    text = if (isZh) "切换账号" else "Switch",
+                                    text = solTr("切换账号", "Switch"),
                                     style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.onBlueContainer,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -260,7 +263,7 @@ fun SolOrbitOnboardingScreen(
                 }
 
                 Text(
-                    text = if (isZh) "开启 Sol Next 旗舰体验" else "Unlock Sol Next",
+                    text = solTr("开启 Sol Next 旗舰体验", "Unlock Sol Next"),
                     style = SolType.Title.copy(
                         fontSize = 26.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -271,11 +274,10 @@ fun SolOrbitOnboardingScreen(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = if (isZh) {
-                        "全栈自研旗舰引擎与原生 AI 智能代办，开启核心权限即可步入你的专属工作台"
-                    } else {
-                        "Grant the essential permissions below to activate real-time voice and cross-app AI automation."
-                    },
+                    text = solTr(
+                        "全栈自研旗舰引擎与原生 AI 智能代办，开启核心权限即可步入你的专属工作台",
+                        "Grant the essential permissions below to activate real-time voice and cross-app AI automation.",
+                    ),
                     style = SolType.Body.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
                     color = palette.ink2,
                     textAlign = TextAlign.Center,
@@ -288,38 +290,35 @@ fun SolOrbitOnboardingScreen(
                 OrbitOnboardingCapabilityCard(
                     palette = palette,
                     icon = OrbitIconKind.MIC,
-                    title = if (isZh) "自研实时语音 · 64 位高解析音频" else "Real-Time Voice · 64-bit Studio Audio",
-                    subtitle = if (isZh) {
-                        "100% 纯自研 64-bit 高解析调音与超低延迟全双工实时语音交互"
-                    } else {
-                        "Low-latency full-duplex voice interaction with native 64-bit audio tuning"
-                    },
+                    title = solTr("自研实时语音 · 64 位高解析音频", "Real-Time Voice · 64-bit Studio Audio"),
+                    subtitle = solTr(
+                        "100% 纯自研 64-bit 高解析调音与超低延迟全双工实时语音交互",
+                        "Low-latency full-duplex voice interaction with native 64-bit audio tuning",
+                    ),
                 )
                 OrbitOnboardingCapabilityCard(
                     palette = palette,
                     icon = OrbitIconKind.FILE,
-                    title = if (isZh) "端侧沙盒工作台 · 闪应用与办公套件" else "On-Device Workbench · Flash Apps & Office",
-                    subtitle = if (isZh) {
-                        "一句话生成可安装闪应用，支持原生离线地图、公式表格与正式报价合同"
-                    } else {
-                        "Generate installable mini-apps, offline maps, spreadsheets, and documents in one prompt"
-                    },
+                    title = solTr("端侧沙盒工作台 · 闪应用与办公套件", "On-Device Workbench · Flash Apps & Office"),
+                    subtitle = solTr(
+                        "一句话生成可安装闪应用，支持原生离线地图、公式表格与正式报价合同",
+                        "Generate installable mini-apps, offline maps, spreadsheets, and documents in one prompt",
+                    ),
                 )
                 OrbitOnboardingCapabilityCard(
                     palette = palette,
                     icon = OrbitIconKind.GEM,
-                    title = if (isZh) "1080p 多虚拟屏并行 · 悬浮窗真屏接管" else "1080p Multi-Virtual-Screen · Seamless Takeover",
-                    subtitle = if (isZh) {
-                        "最多 4 个独立后台虚拟屏并发执行，主屏随时对话与丝滑一键接管"
-                    } else {
-                        "Run up to 4 background virtual screens while chatting freely on your main screen"
-                    },
+                    title = solTr("1080p 多虚拟屏并行 · 悬浮窗真屏接管", "1080p Multi-Virtual-Screen · Seamless Takeover"),
+                    subtitle = solTr(
+                        "最多 4 个独立后台虚拟屏并发执行，主屏随时对话与丝滑一键接管",
+                        "Run up to 4 background virtual screens while chatting freely on your main screen",
+                    ),
                 )
 
                 Spacer(Modifier.height(4.dp))
 
                 Text(
-                    text = if (isZh) "必选权限配置" else "Required Permissions",
+                    text = solTr("推荐权限配置（可随时在设置中调整）", "Recommended Permissions (adjustable anytime in Settings)"),
                     style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink3,
                     modifier = Modifier
@@ -330,48 +329,42 @@ fun SolOrbitOnboardingScreen(
                 OrbitOnboardingStepCard(
                     palette = palette,
                     index = 1,
-                    title = if (isZh) "语音对话、通知播报与电话代接" else "Voice, Notifications & AI Calls",
-                    subtitle = if (isZh) {
-                        "开启麦克风、通知与通话权限，享受实时语音交流、重要消息朗读与来电代接"
-                    } else {
-                        "Enable microphone, notifications, and call permissions for live voice, message readout, and AI calls"
-                    },
-                    grantedLabel = if (isZh) "已就绪 · 实时语音与通知服务可用" else "Ready · Voice & notifications active",
+                    title = solTr("语音对话、通知播报与电话代接", "Voice, Notifications & AI Calls"),
+                    subtitle = solTr(
+                        "开启麦克风、通知与通话权限，享受实时语音交流、重要消息朗读与来电代接",
+                        "Enable microphone, notifications, and call permissions for live voice, message readout, and AI calls",
+                    ),
+                    grantedLabel = solTr("已就绪 · 实时语音与通知服务可用", "Ready · Voice & notifications active"),
                     granted = step1Granted,
-                    requiredBadge = if (isZh) "必选" else "Required",
-                    actionLabel = if (isZh) "一键授权" else "Grant",
+                    requiredBadge = solTr("推荐", "Recommended"),
+                    actionLabel = solTr("一键授权", "Grant"),
                     onAction = onRequestAllRuntimePermissions,
                 )
 
                 OrbitOnboardingStepCard(
                     palette = palette,
                     index = 2,
-                    title = if (isZh) "跨应用智能代办（无障碍服务）" else "Cross-App Automation (Accessibility)",
-                    subtitle = if (isZh) {
-                        "让助手读懂屏幕内容，代你自动完成比价、查路线、点餐与日常繁琐操作"
-                    } else {
-                        "Lets Sol Next understand screen context and automate multi-app workflows for you"
-                    },
-                    grantedLabel = if (isZh) "已就绪 · 跨应用自动操作已启用" else "Ready · Cross-app automation enabled",
+                    title = solTr("跨应用智能代办（无障碍服务）", "Cross-App Automation (Accessibility)"),
+                    subtitle = solTr(
+                        "让助手读懂屏幕内容，代你自动完成比价、查路线、点餐与日常繁琐操作",
+                        "Lets Sol Next understand screen context and automate multi-app workflows for you",
+                    ),
+                    grantedLabel = solTr("已就绪 · 跨应用自动操作已启用", "Ready · Cross-app automation enabled"),
                     granted = a11yGranted,
-                    requiredBadge = if (isZh) "必选" else "Required",
-                    actionLabel = if (isZh) "去开启" else "Enable",
+                    requiredBadge = solTr("推荐", "Recommended"),
+                    actionLabel = solTr("去开启", "Enable"),
                     onAction = ::openAccessibilitySettings,
                 )
 
                 OrbitOnboardingStepCard(
                     palette = palette,
                     index = 3,
-                    title = if (isZh) "悬浮操控与后台稳定运行" else "Floating Overlay & Background Keep-Alive",
+                    title = solTr("悬浮操控与后台稳定运行", "Floating Overlay & Background Keep-Alive"),
                     subtitle = step3Subtitle,
-                    grantedLabel = if (isZh) "已就绪 · 悬浮球与后台运行稳定" else "Ready · Floating controls & keep-alive active",
+                    grantedLabel = solTr("已就绪 · 悬浮球与后台运行稳定", "Ready · Floating controls & keep-alive active"),
                     granted = step3Granted,
-                    requiredBadge = if (isZh) "必选" else "Required",
-                    actionLabel = if (isZh) {
-                        if (!overlayGranted) "开悬浮窗" else "允许后台"
-                    } else {
-                        if (!overlayGranted) "Overlay" else "Keep-Alive"
-                    },
+                    requiredBadge = solTr("可选", "Optional"),
+                    actionLabel = if (!overlayGranted) solTr("开悬浮窗", "Overlay") else solTr("允许后台", "Keep-Alive"),
                     onAction = ::openOverlayOrBattery,
                 )
 
@@ -379,36 +372,38 @@ fun SolOrbitOnboardingScreen(
                     OrbitOnboardingStepCard(
                         palette = palette,
                         index = 4,
-                        title = if (isZh) "独立后台副屏（无线调试）" else "Background Virtual Display (Wireless ADB)",
-                        subtitle = if (isZh) {
-                            if (bgConnected) "独立后台副屏已连接 · 执行任务不占用主屏幕" else "开启后助手可在独立副屏后台运行应用，完全不打扰你当前聊天与追剧"
+                        title = solTr("独立后台副屏（无线调试）", "Background Virtual Display (Wireless ADB)"),
+                        subtitle = if (bgConnected) {
+                            solTr(
+                                "独立后台副屏已连接 · 执行任务不占用主屏幕",
+                                "Connected · Tasks run on an independent virtual display without occupying your screen",
+                            )
                         } else {
-                            if (bgConnected) "Connected · Tasks run on an independent virtual display without occupying your screen" else "Runs apps on a hidden background virtual display without interrupting your current screen"
+                            solTr(
+                                "开启后助手可在独立副屏后台运行应用，完全不打扰你当前聊天与追剧",
+                                "Runs apps on a hidden background virtual display without interrupting your current screen",
+                            )
                         },
-                        grantedLabel = if (isZh) "已连接 · 独立后台副屏已就绪" else "Connected · Background virtual display ready",
+                        grantedLabel = solTr("已连接 · 独立后台副屏已就绪", "Connected · Background virtual display ready"),
                         granted = wirelessGranted,
-                        requiredBadge = if (isZh) "推荐" else "Recommended",
-                        actionLabel = if (isZh) {
-                            if (wirelessState.paired) "一键连接" else "去配对"
-                        } else {
-                            if (wirelessState.paired) "Connect" else "Pair"
-                        },
+                        requiredBadge = solTr("推荐", "Recommended"),
+                        actionLabel = if (wirelessState.paired) solTr("一键连接", "Connect") else solTr("去配对", "Pair"),
                         onAction = ::triggerWireless,
                     )
                 }
             }
 
-            // Generous 54dp Primary CTA Pill — strictly guides through every missing mandatory permission
+            // Generous 54dp Primary CTA Pill — guides through recommended permissions
             val primaryLabel = when {
-                allDone -> if (isZh) "全部就绪 · 进入 Sol Next" else "All Ready · Enter Sol Next"
-                !step1Granted -> if (isZh) "第 1 步：一键开启语音、通知与通话权限" else "Step 1: Grant Voice, Notifications & Calls"
-                !a11yGranted -> if (isZh) "第 2 步：开启跨应用智能代办（无障碍）" else "Step 2: Enable Cross-App Accessibility"
-                !overlayGranted -> if (isZh) "第 3 步：开启跨应用悬浮窗显示" else "Step 3: Allow Floating Overlay"
-                !batteryGranted -> if (isZh) "第 3 步：允许后台稳定运行（省电白名单）" else "Step 3: Allow Background Keep-Alive"
-                else -> if (isZh) {
-                    if (wirelessState.paired) "一键连接独立后台副屏" else "配对独立后台副屏（推荐）"
+                allDone -> solTr("全部就绪 · 进入 Sol Next", "All Ready · Enter Sol Next")
+                !step1Granted -> solTr("第 1 步：一键开启语音、通知与通话权限", "Step 1: Grant Voice, Notifications & Calls")
+                !a11yGranted -> solTr("第 2 步：开启跨应用智能代办（无障碍）", "Step 2: Enable Cross-App Accessibility")
+                !overlayGranted -> solTr("第 3 步：开启跨应用悬浮窗显示", "Step 3: Allow Floating Overlay")
+                !batteryGranted -> solTr("第 3 步：允许后台稳定运行（省电白名单）", "Step 3: Allow Background Keep-Alive")
+                else -> if (wirelessState.paired) {
+                    solTr("一键连接独立后台副屏", "Connect Virtual Display")
                 } else {
-                    if (wirelessState.paired) "Connect Virtual Display" else "Pair Virtual Display (Recommended)"
+                    solTr("配对独立后台副屏（推荐）", "Pair Virtual Display (Recommended)")
                 }
             }
             val primaryAction: () -> Unit = when {
@@ -440,34 +435,62 @@ fun SolOrbitOnboardingScreen(
                 )
             }
 
-            // ZERO bypass while any mandatory permission (Step 1, 2, or 3) is still missing!
+            // Allow users who decline optional permissions to enter cleanly without permanent soft-lock
             when {
                 !mandatoryDone -> {
                     Text(
-                        text = if (isZh) {
-                            "请先开启以上 3 项必选权限（还差 $mandatoryRemainingCount 项），完成后即可开始使用"
-                        } else {
-                            "Please enable the 3 required permissions above ($mandatoryRemainingCount remaining) to continue."
-                        },
+                        text = solTr(
+                            "开启以上推荐权限可解锁完整语音与跨应用自动化（还差 $mandatoryRemainingCount 项）",
+                            "Enable the recommended permissions above ($mandatoryRemainingCount remaining) for full voice & automation.",
+                        ),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 10.dp, bottom = 14.dp),
+                        modifier = Modifier.padding(top = 10.dp),
                     )
+                    TextButton(
+                        onClick = {
+                            if (coreDone) {
+                                app.settings.setMandatoryPermsVerified(true)
+                            }
+                            app.settings.setOnboardingCompletedOnce(true)
+                            app.settings.setOnboardingWirelessSkipped(true)
+                            onSkipWirelessStep()
+                            onEnterWorkspace()
+                            onManualRefresh()
+                        },
+                        modifier = Modifier
+                            .padding(bottom = 10.dp)
+                            .testTag("orbit-onboarding-skip-optional"),
+                    ) {
+                        Text(
+                            text = solTr(
+                                "暂不开启全部权限 · 稍后在设置中配置，先进入工作台 ›",
+                                "Skip optional permissions for now · Enter Workspace ›",
+                            ),
+                            style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            color = palette.blue,
+                        )
+                    }
                 }
                 !allDone -> {
                     TextButton(
-                        onClick = onSkipWirelessStep,
+                        onClick = {
+                            app.settings.setMandatoryPermsVerified(true)
+                            app.settings.setOnboardingCompletedOnce(true)
+                            app.settings.setOnboardingWirelessSkipped(true)
+                            onSkipWirelessStep()
+                            onEnterWorkspace()
+                        },
                         modifier = Modifier
                             .padding(top = 4.dp, bottom = 10.dp)
                             .testTag("orbit-onboarding-enter-after-mandatory"),
                     ) {
                         Text(
-                            text = if (isZh) {
-                                "基础权限已全部就绪，稍后再配对后台副屏 · 立即进入 ›"
-                            } else {
-                                "Required permissions ready · Pair virtual display later & Enter ›"
-                            },
+                            text = solTr(
+                                "基础权限已全部就绪，稍后再配对后台副屏 · 立即进入 ›",
+                                "Required permissions ready · Pair virtual display later & Enter ›",
+                            ),
                             style = SolType.Micro.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
                             color = palette.blue,
                         )

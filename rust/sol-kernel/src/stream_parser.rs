@@ -156,6 +156,30 @@ fn find_steps_array_start(bytes: &[u8]) -> Option<usize> {
     None
 }
 
+fn parse_hex4(chars: &mut std::str::Chars<'_>) -> Result<Option<u16>, [char; 4]> {
+    let mut raw = ['\0'; 4];
+    let mut count = 0usize;
+    let mut val = 0u16;
+    let mut valid = true;
+    for slot in &mut raw {
+        let Some(c) = chars.next() else {
+            return Ok(None); // truncated stream mid-\uXXXX
+        };
+        *slot = c;
+        count += 1;
+        if let Some(d) = c.to_digit(16) {
+            val = (val << 4) | (d as u16);
+        } else {
+            valid = false;
+        }
+    }
+    if valid && count == 4 {
+        Ok(Some(val))
+    } else {
+        Err(raw)
+    }
+}
+
 /// Extracts completed Micro-DSL statements from `"dsl": "o 微信; ct 搜索|张三|1; ..."` mid-SSE.
 /// Emits each statement as soon as `;` (or full-width `；`) or the closing `"` of the JSON string arrives,
 /// prefixed with `DSL:` so the Kotlin prefire worker executes it in microseconds without waiting for JSON braces.
@@ -164,83 +188,92 @@ pub fn extract_completed_dsl_statements(partial_json: &str) -> Vec<String> {
     let Some(str_start) = find_string_value_start(bytes, b"\"dsl\"") else {
         return Vec::new();
     };
+    // `str_start` points to ASCII `"` (0x22), so `str_start + 1` is guaranteed to be a UTF-8 char boundary.
     let mut out = Vec::new();
     let mut current = String::new();
-    let mut i = str_start + 1;
-    let len = bytes.len();
-    let mut escaped = false;
+    let mut chars = partial_json[str_start + 1..].chars();
 
-    while i < len {
-        let b = bytes[i];
-        if escaped {
-            match b {
-                b'"' => current.push('"'),
-                b'\\' => current.push('\\'),
-                b'n' | b'r' => {
-                    let t = current.trim();
-                    if !t.is_empty() {
-                        out.push(format!("DSL:{t}"));
+    let flush = |cur: &mut String, out: &mut Vec<String>| {
+        let t = cur.trim();
+        if !t.is_empty() {
+            out.push(format!("DSL:{t}"));
+        }
+        cur.clear();
+    };
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                let Some(esc) = chars.next() else {
+                    break; // truncated mid-escape at end of SSE chunk
+                };
+                match esc {
+                    '"' => current.push('"'),
+                    '\\' => current.push('\\'),
+                    '/' => current.push('/'),
+                    'n' | 'r' => flush(&mut current, &mut out),
+                    't' => current.push(' '),
+                    'b' => current.push('\u{0008}'),
+                    'f' => current.push('\u{000C}'),
+                    'u' => match parse_hex4(&mut chars) {
+                        Ok(None) => break, // truncated mid-\uXXXX
+                        Err(raw) => {
+                            current.push('\\');
+                            current.push('u');
+                            for c in raw {
+                                current.push(c);
+                            }
+                        }
+                        Ok(Some(unit)) => {
+                            let decoded = if (0xD800..=0xDBFF).contains(&unit) {
+                                // High surrogate: peek ahead for `\uYYYY` low surrogate
+                                let mut look = chars.clone();
+                                if look.next() == Some('\\') {
+                                    match look.next() {
+                                        None => break, // truncated mid-surrogate pair
+                                        Some('u') => match parse_hex4(&mut look) {
+                                            Ok(None) => break, // truncated mid-low-surrogate
+                                            Ok(Some(lo)) if (0xDC00..=0xDFFF).contains(&lo) => {
+                                                chars = look;
+                                                let cp = 0x10000
+                                                    + ((((unit as u32) - 0xD800) << 10)
+                                                        | ((lo as u32) - 0xDC00));
+                                                char::from_u32(cp).unwrap_or('\u{FFFD}')
+                                            }
+                                            _ => '\u{FFFD}',
+                                        },
+                                        _ => '\u{FFFD}',
+                                    }
+                                } else {
+                                    '\u{FFFD}'
+                                }
+                            } else {
+                                char::from_u32(unit as u32).unwrap_or('\u{FFFD}')
+                            };
+                            if matches!(decoded, '\n' | '\r' | ';' | '；') {
+                                flush(&mut current, &mut out);
+                            } else {
+                                current.push(decoded);
+                            }
+                        }
+                    },
+                    other => {
+                        current.push('\\');
+                        current.push(other);
                     }
-                    current.clear();
-                }
-                b't' => current.push(' '),
-                _ => {
-                    current.push('\\');
-                    current.push(b as char);
                 }
             }
-            escaped = false;
-            i += 1;
-            continue;
-        }
-        if b == b'\\' {
-            escaped = true;
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            let t = current.trim();
-            if !t.is_empty() {
-                out.push(format!("DSL:{t}"));
+            '"' => {
+                flush(&mut current, &mut out);
+                break;
             }
-            break;
-        }
-        if b == b';' {
-            let t = current.trim();
-            if !t.is_empty() {
-                out.push(format!("DSL:{t}"));
+            ';' | '；' | '\n' | '\r' => {
+                flush(&mut current, &mut out);
             }
-            current.clear();
-            i += 1;
-            continue;
-        }
-        // Full-width UTF-8 semicolon `；` = E3 80 80? No, EF BC 9B!
-        if i + 2 < len && b == 0xEF && bytes[i + 1] == 0xBC && bytes[i + 2] == 0x9B {
-            let t = current.trim();
-            if !t.is_empty() {
-                out.push(format!("DSL:{t}"));
-            }
-            current.clear();
-            i += 3;
-            continue;
-        }
-        // Decode valid UTF-8 char slice safely
-        if let Ok(rest) = std::str::from_utf8(&bytes[i..]) {
-            if let Some(ch) = rest.chars().next() {
-                if ch == '\n' || ch == '\r' {
-                    let t = current.trim();
-                    if !t.is_empty() {
-                        out.push(format!("DSL:{t}"));
-                    }
-                    current.clear();
-                } else {
-                    current.push(ch);
-                }
-                i += ch.len_utf8();
-                continue;
+            other => {
+                current.push(other);
             }
         }
-        break;
     }
     out
 }
@@ -347,5 +380,33 @@ mod tests {
         assert_eq!(lines[0], r#"{"tool":"os_open_app","query":"微信"}"#);
         assert_eq!(lines[1], r#"{"tool":"os_type","text":"第一行\n第二行 with spaces"}"#);
         assert!(lines.iter().all(|l| !l.contains('\n') && !l.contains('\r')));
+    }
+
+    #[test]
+    fn dsl_parser_decodes_unicode_escapes_handles_non_ascii_escape_and_is_linear_time() {
+        // \uXXXX CJK + surrogate-pair emoji + unknown escape before non-ASCII char
+        let json = r#"{"dsl":"o \u5fae\u4fe1; ct \uD83D\uDE00\中; c 确认"}"#;
+        let out = extract_completed_dsl_statements(json);
+        assert_eq!(out, vec!["DSL:o 微信", "DSL:ct 😀\\中", "DSL:c 确认"]);
+
+        // Truncated \uXX at SSE chunk boundary does not emit partial broken statement
+        let trunc = r#"{"dsl":"o 微信; ct \u5f"#;
+        assert_eq!(extract_completed_dsl_statements(trunc), vec!["DSL:o 微信"]);
+
+        // 200KB payload must run in O(N) (< 100ms even in debug mode)
+        let mut big = String::with_capacity(210_000);
+        big.push_str(r#"{"dsl":""#);
+        for _ in 0..10_000 {
+            big.push_str("c 测试按钮; ");
+        }
+        big.push_str(r#""}"#);
+        let started = std::time::Instant::now();
+        let stmts = extract_completed_dsl_statements(&big);
+        assert_eq!(stmts.len(), 10_000);
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "DSL parser took too long: {:?}",
+            started.elapsed()
+        );
     }
 }

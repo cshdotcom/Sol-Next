@@ -27,15 +27,21 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Locale
@@ -124,6 +130,20 @@ class SolMagnetTorrentEngine(context: Context) {
         SolSharedHttp.baseClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (isBlockedHostLiteral(hostname)) {
+                        throw UnknownHostException("SSRF blocked host: $hostname")
+                    }
+                    val addrs = Dns.SYSTEM.lookup(hostname)
+                    if (addrs.isEmpty() || addrs.any { isBlockedInetAddress(it) }) {
+                        throw UnknownHostException("SSRF blocked private/local IP for: $hostname")
+                    }
+                    return addrs
+                }
+            })
             .build()
     }
 
@@ -162,16 +182,25 @@ class SolMagnetTorrentEngine(context: Context) {
 
     /** Reads & parses a local `.torrent` file via Android ContentResolver (SAF), computes SHA-1 InfoHash & magnet URI. */
     suspend fun importLocalTorrentUri(uri: Uri): MagnetTorrentItem? = withContext(Dispatchers.IO) {
+        var exceededLimit = false
         val bytes = runCatching {
-            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                val result = readBoundedBytes(stream, MAX_TORRENT_BYTES)
+                if (result == null) exceededLimit = true
+                result
+            }
         }.getOrNull()
+        if (exceededLimit) {
+            _state.update { it.copy(statusMessage = "种子文件过大（超过 8 MB 安全上限），已拦截读取") }
+            return@withContext null
+        }
         if (bytes == null || bytes.isEmpty()) {
             _state.update { it.copy(statusMessage = "读取 .torrent 种子文件失败") }
             return@withContext null
         }
         val parsed = parseTorrentBytes(bytes, boostTrackers = true)
         if (parsed == null) {
-            _state.update { it.copy(statusMessage = "该文件不是有效的 Bencode .torrent 种子格式") }
+            _state.update { it.copy(statusMessage = "该文件不是有效的 Bencode .torrent 种子格式（或嵌套层数超过安全上限）") }
             return@withContext null
         }
         saveOrUpdateItem(parsed)
@@ -220,6 +249,13 @@ class SolMagnetTorrentEngine(context: Context) {
 
     fun setCustomIndexerUrl(url: String) {
         val clean = url.trim()
+        if (clean.isNotBlank()) {
+            val validationErr = validatePublicHttpUrl(clean)
+            if (validationErr != null) {
+                _state.update { it.copy(statusMessage = validationErr) }
+                return
+            }
+        }
         _state.update {
             it.copy(
                 customIndexerUrl = clean,
@@ -231,7 +267,9 @@ class SolMagnetTorrentEngine(context: Context) {
 
     /** Launches any installed BitTorrent / cloud-drive app (`ACTION_VIEW` `magnet:`). */
     fun openInExternalDownloader(context: Context, magnetUri: String): Boolean {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(magnetUri)).apply {
+        val clean = magnetUri.trim()
+        if (!clean.startsWith("magnet:", ignoreCase = true)) return false
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
@@ -425,11 +463,25 @@ class SolMagnetTorrentEngine(context: Context) {
     }
 
     private fun udpScrapeSingle(trackerUrl: String, infoHash20: ByteArray): Pair<Int, Int>? {
-        val stripped = trackerUrl.removePrefix("udp://").substringBefore('/')
-        val host = stripped.substringBefore(':')
-        val port = stripped.substringAfter(':', "80").toIntOrNull() ?: 80
+        val clean = trackerUrl.trim()
+        if (!clean.startsWith("udp://", ignoreCase = true)) return null
+        val authority = clean.substring(6).substringBefore('/').substringBefore('?')
+        val (rawHost, portStr) = if (authority.startsWith("[")) {
+            val endBracket = authority.indexOf(']')
+            if (endBracket <= 1) return null
+            val h = authority.substring(1, endBracket)
+            val rest = authority.substring(endBracket + 1)
+            h to if (rest.startsWith(":")) rest.substring(1) else "80"
+        } else {
+            authority.substringBefore(':') to authority.substringAfter(':', "80")
+        }
+        val host = rawHost.trim()
+        val port = portStr.toIntOrNull() ?: 80
         if (host.isBlank() || port !in 1..65535) return null
-        val addr = InetAddress.getByName(host)
+        if (isBlockedHostLiteral(host)) return null
+        val resolvedAddrs = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return null
+        if (resolvedAddrs.isEmpty() || resolvedAddrs.any { isBlockedInetAddress(it) }) return null
+        val addr = resolvedAddrs.first()
         DatagramSocket().use { sock ->
             sock.soTimeout = 2500
             val tx1 = Random.nextInt()
@@ -467,15 +519,33 @@ class SolMagnetTorrentEngine(context: Context) {
         }
     }
 
-    private fun fetchText(url: String): String {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", SolOpenMediaEngine.MEDIA_USER_AGENT)
-            .get()
-            .build()
-        return http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+    private fun fetchText(url: String, maxBytes: Int = MAX_HTTP_RESPONSE_BYTES): String {
+        var current = url.trim()
+        for (hop in 0..MAX_HTTP_REDIRECTS) {
+            if (validatePublicHttpUrl(current) != null) return ""
+            val req = Request.Builder()
+                .url(current)
+                .header("User-Agent", SolOpenMediaEngine.MEDIA_USER_AGENT)
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    if (loc.isBlank() || hop >= MAX_HTTP_REDIRECTS) return ""
+                    val base = current.toHttpUrlOrNull() ?: return ""
+                    val nextUrl = base.resolve(loc)?.toString() ?: return ""
+                    current = nextUrl
+                    return@use
+                }
+                if (!resp.isSuccessful) return ""
+                val contentLength = resp.body?.contentLength() ?: -1L
+                if (contentLength > maxBytes.toLong()) return ""
+                val stream = resp.body?.byteStream() ?: return ""
+                val data = readBoundedBytes(stream, maxBytes) ?: return ""
+                return String(data, Charsets.UTF_8)
+            }
         }
+        return ""
     }
 
     private fun loadLibrary(): PersistedMagnetLibrary = synchronized(storeLock) {
@@ -511,7 +581,121 @@ class SolMagnetTorrentEngine(context: Context) {
     }
 
     companion object {
+        private const val MAX_TORRENT_BYTES = 8 * 1024 * 1024 // 8 MB cap prevents OOM on arbitrary files
+        private const val MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB cap for RSS/Torznab/Archive responses
+        private const val MAX_HTTP_REDIRECTS = 4
+        private const val MAX_BENCODE_DEPTH = 64
+        private const val MAX_BENCODE_NODES = 100_000
+
         private val HEX40_REGEX = Regex("""^[0-9a-fA-F]{40}$""")
+
+        private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+
+        internal fun validatePublicHttpUrl(rawUrl: String): String? {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty()) return "链接为空，请输入有效的公开 HTTP/HTTPS 地址"
+            val lower = clean.lowercase(Locale.ROOT)
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                return "安全策略仅允许 http / https 公开磁力源地址"
+            }
+            val parsed = clean.toHttpUrlOrNull() ?: return "无法解析自定义磁力源链接格式"
+            val host = parsed.host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+            if (host.isEmpty() || isBlockedHostLiteral(host)) {
+                return "SSRF 安全策略已拦截内网或本机磁力源地址：$host"
+            }
+            return null
+        }
+
+        private fun isBlockedHostLiteral(host: String): Boolean {
+            val h = host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").substringBefore('%')
+            if (h.isEmpty()) return true
+            if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true
+            if (h == "0.0.0.0" || h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1") return true
+            if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.") || h.startsWith("0.")) {
+                return true
+            }
+            val ipv4 = h.split('.')
+            if (ipv4.size == 4 && ipv4.all { it.toIntOrNull() in 0..255 }) {
+                val a = ipv4[0].toInt()
+                val b = ipv4[1].toInt()
+                if (a == 172 && b in 16..31) return true
+                if (a == 100 && b in 64..127) return true
+            }
+            if (h.contains(':')) {
+                if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80") ||
+                    h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")
+                ) {
+                    return true
+                }
+                if (h.startsWith("::ffff:")) {
+                    val mapped = h.removePrefix("::ffff:")
+                    if (isBlockedHostLiteral(mapped)) return true
+                    val hexParts = mapped.split(':')
+                    if (hexParts.size == 2) {
+                        val hi = hexParts[0].toIntOrNull(16)
+                        val lo = hexParts[1].toIntOrNull(16)
+                        if (hi != null && lo != null) {
+                            val o1 = (hi ushr 8) and 0xFF
+                            val o2 = hi and 0xFF
+                            val o3 = (lo ushr 8) and 0xFF
+                            val o4 = lo and 0xFF
+                            if (isBlockedHostLiteral("$o1.$o2.$o3.$o4")) return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+
+        private fun isBlockedInetAddress(addr: InetAddress): Boolean {
+            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress || addr.isMulticastAddress
+            ) {
+                return true
+            }
+            when (addr) {
+                is Inet4Address -> {
+                    val b = addr.address
+                    val o1 = b[0].toInt() and 0xFF
+                    val o2 = b[1].toInt() and 0xFF
+                    if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                    if (o1 == 169 && o2 == 254) return true
+                    if (o1 == 192 && o2 == 168) return true
+                    if (o1 == 172 && o2 in 16..31) return true
+                    if (o1 == 100 && o2 in 64..127) return true
+                }
+                is Inet6Address -> {
+                    val b = addr.address
+                    val first = b[0].toInt() and 0xFF
+                    if ((first and 0xFE) == 0xFC) return true
+                    val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                        (b[10].toInt() and 0xFF) == 0xFF &&
+                        (b[11].toInt() and 0xFF) == 0xFF
+                    if (isV4Mapped) {
+                        val o1 = b[12].toInt() and 0xFF
+                        val o2 = b[13].toInt() and 0xFF
+                        if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                        if (o1 == 169 && o2 == 254) return true
+                        if (o1 == 192 && o2 == 168) return true
+                        if (o1 == 172 && o2 in 16..31) return true
+                        if (o1 == 100 && o2 in 64..127) return true
+                    }
+                }
+            }
+            return false
+        }
         private val BASE32_32_REGEX = Regex("""^[A-Z2-7]{32}$""", RegexOption.IGNORE_CASE)
         private val RSS_ITEM_RE = Regex("""<item\b[\s\S]*?</item>""", RegexOption.IGNORE_CASE)
         private val RSS_TITLE_RE = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
@@ -622,8 +806,9 @@ class SolMagnetTorrentEngine(context: Context) {
          * Extracts name, total size, complete file tree, embedded trackers, and `url-list` web seeds.
          */
         fun parseTorrentBytes(bytes: ByteArray, boostTrackers: Boolean = true): MagnetTorrentItem? {
+            if (bytes.isEmpty() || bytes.size > MAX_TORRENT_BYTES) return null
             val cursor = BencodeCursor(bytes)
-            val root = cursor.parseValue() as? BencodeDict ?: return null
+            val root = cursor.parseValue(depth = 0) as? BencodeDict ?: return null
             val infoRange = cursor.infoDictRange ?: return null
             val infoDict = root.entries["info"] as? BencodeDict ?: return null
 
@@ -792,13 +977,16 @@ class SolMagnetTorrentEngine(context: Context) {
         private class BencodeCursor(private val data: ByteArray) {
             var pos: Int = 0
             var infoDictRange: Pair<Int, Int>? = null
+            private var parsedNodes: Int = 0
 
-            fun parseValue(): BencodeVal? {
+            fun parseValue(depth: Int = 0): BencodeVal? {
+                if (depth > MAX_BENCODE_DEPTH) return null
+                if (++parsedNodes > MAX_BENCODE_NODES) return null
                 if (pos >= data.size) return null
                 return when (data[pos].toInt().toChar()) {
                     'i' -> parseInt()
-                    'l' -> parseList()
-                    'd' -> parseDict()
+                    'l' -> parseList(depth)
+                    'd' -> parseDict(depth)
                     in '0'..'9' -> parseBytes()
                     else -> null
                 }
@@ -820,17 +1008,18 @@ class SolMagnetTorrentEngine(context: Context) {
                 if (pos >= data.size) return null
                 val len = String(data, start, pos - start, Charsets.US_ASCII).toIntOrNull() ?: return null
                 pos++ // skip ':'
-                if (len < 0 || pos + len > data.size) return null
+                if (len < 0 || len > data.size - pos) return null
                 val slice = data.copyOfRange(pos, pos + len)
                 pos += len
                 return BencodeBytes(slice)
             }
 
-            private fun parseList(): BencodeList? {
+            private fun parseList(depth: Int): BencodeList? {
+                if (depth >= MAX_BENCODE_DEPTH) return null
                 pos++ // skip 'l'
                 val list = mutableListOf<BencodeVal>()
                 while (pos < data.size && data[pos].toInt().toChar() != 'e') {
-                    val v = parseValue() ?: return null
+                    val v = parseValue(depth + 1) ?: return null
                     list += v
                 }
                 if (pos >= data.size) return null
@@ -838,15 +1027,16 @@ class SolMagnetTorrentEngine(context: Context) {
                 return BencodeList(list)
             }
 
-            private fun parseDict(): BencodeDict? {
+            private fun parseDict(depth: Int): BencodeDict? {
+                if (depth >= MAX_BENCODE_DEPTH) return null
                 pos++ // skip 'd'
                 val map = LinkedHashMap<String, BencodeVal>()
                 while (pos < data.size && data[pos].toInt().toChar() != 'e') {
                     val key = parseBytes()?.asUtf8() ?: return null
                     val valStart = pos
-                    val value = parseValue() ?: return null
+                    val value = parseValue(depth + 1) ?: return null
                     val valEnd = pos
-                    if (key == "info" && infoDictRange == null) {
+                    if (depth == 0 && key == "info" && infoDictRange == null) {
                         infoDictRange = valStart to valEnd
                     }
                     map[key] = value

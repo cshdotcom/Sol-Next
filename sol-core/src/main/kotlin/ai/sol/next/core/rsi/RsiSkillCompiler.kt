@@ -5,16 +5,23 @@
 
 package ai.sol.next.core.rsi
 
+import ai.sol.next.core.agent.SolSensitiveGuard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -74,7 +81,7 @@ class RsiSkillCompiler(
         private val SLOT_PLACEHOLDER_REGEX = Regex("""\{slot_(\d+)\}""")
         private val DYNAMIC_TEXT_STRIP_REGEX = Regex("""["“”][^"“”]{0,80}["“”]|\b\d{1,4}[:：./-]\d{1,2}\b|\b\d{2,}\b""")
         private val SENSITIVE_NO_COMPILE_REGEX = Regex(
-            """(转账|汇款|付款|支付|扣款|买单|下单付款|确认支付|删库|删除全部|清空全部|注销账号|格式化|恢复出厂|密码|验证码|银行卡|cvv|pin码)""",
+            """(转账|汇款|付款|支付|扣款|买单|下单付款|确认支付|花呗|白条|删库|删除全部|清空全部|注销账号|格式化|恢复出厂|密码|验证码|银行卡|cvv|pin码|결제|支払う|\b(?:pay\s*now|checkout|place\s*order|pagar|payer|bezahlen)\b)""",
             RegexOption.IGNORE_CASE,
         )
         private val RESERVED_JSON_KEYS = setOf(
@@ -460,7 +467,11 @@ class RsiSkillCompiler(
         }
         if (noNoop.size <= 1) return noNoop
 
-        // Pass 2: Cycle / loop elimination over expectedHierarchyHash (preserve parameter-carrying input steps)
+        // Pass 2: Pre-state cycle / loop elimination over expectedHierarchyHash (preserve parameter-carrying input steps).
+        // Because `expectedHierarchyHash` records the pre-state BEFORE executing each step, when `noNoop[i]`
+        // and `noNoop[j]` (j > i + 1) share pre-state `h` across an intermediate detour, the detour was executing
+        // `[i until j]` which looped back to `h` right before `noNoop[j]`. Prune `[i until j]` (preserving any
+        // parameter-carrying input step) and keep `noNoop[j]` as the shortest exit transition from `h`!
         val acyclic = ArrayList<SkillStep>(noNoop.size)
         var i = 0
         while (i < noNoop.size) {
@@ -481,15 +492,16 @@ class RsiSkillCompiler(
                     }
                 }
             }
-            acyclic += cur
             if (cycleEnd > i + 1) {
-                for (k in (i + 1)..cycleEnd) {
+                for (k in i until cycleEnd) {
                     if (isParameterCarryingInputStep(noNoop[k])) {
                         acyclic += noNoop[k]
                     }
                 }
+                acyclic += noNoop[cycleEnd]
                 i = cycleEnd + 1
             } else {
+                acyclic += cur
                 i++
             }
         }
@@ -527,11 +539,11 @@ class RsiSkillCompiler(
                 prunedSteps = emptyList(),
             )
         }
-        if (SENSITIVE_NO_COMPILE_REGEX.containsMatchIn(rawIntent)) {
+        if (SENSITIVE_NO_COMPILE_REGEX.containsMatchIn(rawIntent) || containsPaymentOrSensitiveStep(rawIntent, pruned)) {
             return CriticVerdict(
                 approved = false,
                 score = 0f,
-                reason = "RRSI_REJECT_SENSITIVE: 敏感/资金/破坏性流程禁止编译为免确认 System-0 技能",
+                reason = "RRSI_REJECT_SENSITIVE: 敏感/资金/付款流程禁止编译为免确认 System-0 技能",
                 prunedSteps = pruned,
             )
         }
@@ -580,16 +592,84 @@ class RsiSkillCompiler(
             return CriticVerdict(
                 approved = false,
                 score = score,
-                reason = "RRSI_REJECT_LOW_GENERALIZATION: 复杂度正则评分过低(${"%.2f".format(score)} < $MIN_CRITIC_SCORE)",
+                reason = "RRSI_REJECT_LOW_GENERALIZATION: 复杂度正则评分过低(${"%.2f".format(Locale.US, score)} < $MIN_CRITIC_SCORE)",
                 prunedSteps = pruned,
             )
         }
         return CriticVerdict(
             approved = true,
             score = score,
-            reason = "RRSI_APPROVED: 语义稳健且路径精简(steps=${pruned.size}, score=${"%.2f".format(score)})",
+            reason = "RRSI_APPROVED: 语义稳健且路径精简(steps=${pruned.size}, score=${"%.2f".format(Locale.US, score)})",
             prunedSteps = pruned,
         )
+    }
+
+    private fun extractStepStringValues(argsJson: String): List<String> {
+        val out = LinkedHashSet<String>()
+        fun collectValue(raw: String) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return
+            out += trimmed
+            if ('\n' in trimmed || ';' in trimmed || '；' in trimmed || '|' in trimmed || '｜' in trimmed) {
+                trimmed.split('\n', ';', '；', '|', '｜').forEach { seg ->
+                    val cleanSeg = seg.trim()
+                    if (cleanSeg.isNotEmpty()) {
+                        out += cleanSeg
+                        val strippedDsl = cleanSeg.replace(Regex("""^(?:ct|wf|c|t|u)\s+""", RegexOption.IGNORE_CASE), "").trim()
+                        if (strippedDsl.isNotEmpty()) out += strippedDsl
+                    }
+                }
+            } else {
+                val strippedDsl = trimmed.replace(Regex("""^(?:ct|wf|c|t|u)\s+""", RegexOption.IGNORE_CASE), "").trim()
+                if (strippedDsl.isNotEmpty() && strippedDsl != trimmed) out += strippedDsl
+            }
+        }
+        fun walk(el: JsonElement) {
+            when (el) {
+                is JsonPrimitive -> if (el.isString) {
+                    el.contentOrNull?.let(::collectValue)
+                }
+                is JsonArray -> el.forEach(::walk)
+                is JsonObject -> el.values.forEach(::walk)
+            }
+        }
+        val parsed = runCatching { json.parseToJsonElement(argsJson) }.getOrNull()
+        if (parsed != null) {
+            walk(parsed)
+        } else {
+            Regex(""""([^"\\]*(?:\\.[^"\\]*)*)"""").findAll(argsJson).forEach { m ->
+                collectValue(m.groupValues[1])
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Fail-closed Deny-First payment & sensitive-step check across BOTH intent and every step payload
+     * (prevents compiling a checkout/payment button hidden under an innocuous intent title or JSON wrapper).
+     */
+    private fun containsPaymentOrSensitiveStep(rawIntent: String, steps: List<SkillStep>): Boolean {
+        val strictPolicy = SolSensitiveGuard.SensitivePolicy.paymentOnly()
+        val combinedSteps = steps.joinToString(" ") { "${it.tool} ${it.argsJson}" }
+        if (SENSITIVE_NO_COMPILE_REGEX.containsMatchIn(combinedSteps)) return true
+        for (st in steps) {
+            val screenCtx = "$rawIntent ${st.expectedActivity}"
+            val extractedValues = extractStepStringValues(st.argsJson)
+            val candidates = (extractedValues + st.argsJson).distinct()
+            for (cand in candidates) {
+                if (SENSITIVE_NO_COMPILE_REGEX.containsMatchIn(cand)) return true
+                val hit = SolSensitiveGuard.evaluateAction(
+                    toolName = "ui_click",
+                    actionText = cand,
+                    screenText = screenCtx,
+                    policy = strictPolicy,
+                )
+                if (hit != null && hit.category == SolSensitiveGuard.SensitiveCategory.PAYMENT) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /** RRSI ROI metric: `successRate * ln(1 + hits) / (1 + 0.12 * steps.size)`. */
@@ -611,9 +691,12 @@ class RsiSkillCompiler(
         forcePromote: Boolean = false,
     ): CompiledSkill? = synchronized(lock) {
         if (steps.isEmpty()) return null
-        if (!forcePromote && SENSITIVE_NO_COMPILE_REGEX.containsMatchIn(rawIntent)) return null
         val norm = normalizeIntent(rawIntent)
         if (norm.length < 2) return null
+        // Fail-closed: NEVER allow forcePromote or normal compile to cache a payment/transfer workflow!
+        if (SENSITIVE_NO_COMPILE_REGEX.containsMatchIn(rawIntent) || containsPaymentOrSensitiveStep(rawIntent, steps)) {
+            return null
+        }
         val cleanBucket = screenBucket.trim()
 
         val verdict = criticAuditSkillCandidate(rawIntent, steps)
@@ -676,6 +759,10 @@ class RsiSkillCompiler(
         screenBucket: String = "",
     ): CompiledSkill? = synchronized(lock) {
         if (newSteps.isEmpty()) return null
+        // Fail-closed: NEVER allow hotUpdateSkill to compile or update a payment/transfer/sensitive workflow!
+        if (SENSITIVE_NO_COMPILE_REGEX.containsMatchIn(rawIntent) || containsPaymentOrSensitiveStep(rawIntent, newSteps)) {
+            return null
+        }
         val compressedSteps = compressTrajectoryDreamRsi(newSteps).ifEmpty { newSteps }
         val prunedDelta = (newSteps.size - compressedSteps.size).coerceAtLeast(0)
         val existingEntry = state.skills.entries.firstOrNull { it.value.id == skillId }
@@ -704,7 +791,7 @@ class RsiSkillCompiler(
         state = state.copy(
             generation = state.generation + 1,
             promotions = state.promotions + 1,
-            skills = state.skills + (key to updated),
+            skills = trimSkillsMap(state.skills + (key to updated)),
             stepsPrunedCount = state.stepsPrunedCount + prunedDelta,
         )
         persistLocked()

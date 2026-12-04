@@ -469,9 +469,24 @@ class SolDeepResearchEngine(
         ""
     }
 
+    private fun isAllowedTestLoopbackUrl(url: String): Boolean {
+        val overrideUrl = searchEndpointOverride?.trim().orEmpty()
+        if (overrideUrl.isEmpty()) return false
+        val overrideUri = runCatching { URI(overrideUrl.replace("{query}", "q")) }.getOrNull() ?: return false
+        val targetUri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val oHost = overrideUri.host?.lowercase().orEmpty()
+        val tHost = targetUri.host?.lowercase().orEmpty()
+        if (oHost != "localhost" && oHost != "127.0.0.1") return false
+        return oHost == tHost && overrideUri.port == targetUri.port
+    }
+
     private suspend fun fetchCleanPageExcerptSuspend(url: String): String {
+        val cleanUrl = url.trim()
+        if (!isAllowedTestLoopbackUrl(cleanUrl)) {
+            return fetchPageExcerpt(cleanUrl)
+        }
         return try {
-            val httpUrl = url.trim().toHttpUrlOrNull() ?: return ""
+            val httpUrl = cleanUrl.toHttpUrlOrNull() ?: return ""
             val req = Request.Builder()
                 .url(httpUrl)
                 .get()
@@ -549,22 +564,52 @@ class SolDeepResearchEngine(
     }.getOrDefault(emptyList())
 
     internal fun fetchCleanPageExcerpt(url: String): String = runCatching {
-        val httpUrl = url.trim().toHttpUrlOrNull() ?: return@runCatching ""
-        val req = Request.Builder()
-            .url(httpUrl)
-            .get()
-            .header("User-Agent", MOBILE_USER_AGENT)
-            .build()
-        val client = if (httpClient === defaultHttp) pageExcerptHttp else httpClient
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use ""
-            val ct = resp.header("Content-Type").orEmpty().lowercase()
-            if (ct.isNotBlank() && !ct.contains("text/") && !ct.contains("html") && !ct.contains("xml") && !ct.contains("json")) {
-                return@use ""
-            }
-            val html = readBoundedText(resp, maxBytes = 128 * 1024)
-            stripHtmlToCleanText(html).take(1_400)
+        val allowTestLoopback = isAllowedTestLoopbackUrl(url)
+        val baseClient = if (allowTestLoopback) {
+            if (httpClient === defaultHttp) pageExcerptHttp else httpClient
+        } else {
+            if (httpClient === defaultHttp) safePageExcerptHttp else buildSsrfSafePageClient(httpClient)
         }
+        var currentUrl = url.trim()
+        for (hop in 0..MAX_SAFE_REDIRECTS) {
+            val parsed = runCatching { URI(currentUrl) }.getOrNull() ?: return@runCatching ""
+            val scheme = parsed.scheme?.lowercase().orEmpty()
+            val host = parsed.host?.lowercase().orEmpty()
+            if (scheme != "https" && scheme != "http") return@runCatching ""
+            if (!allowTestLoopback && (!parsed.rawUserInfo.isNullOrEmpty() || !isAllowedPublicHostName(host))) {
+                return@runCatching ""
+            }
+            val httpUrl = currentUrl.toHttpUrlOrNull() ?: return@runCatching ""
+            val req = Request.Builder()
+                .url(httpUrl)
+                .get()
+                .header("User-Agent", MOBILE_USER_AGENT)
+                .build()
+            val nextOrResult = baseClient.newCall(req).execute().use { resp ->
+                if (resp.code in REDIRECT_STATUS_CODES) {
+                    if (hop >= MAX_SAFE_REDIRECTS) return@use null to ""
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    if (loc.isBlank()) return@use null to ""
+                    val resolved = runCatching { parsed.resolve(loc).toString() }.getOrNull()
+                        ?: return@use null to ""
+                    return@use resolved to null
+                }
+                if (!resp.isSuccessful) return@use null to ""
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.isNotBlank() && !ct.contains("text/") && !ct.contains("html") && !ct.contains("xml") && !ct.contains("json")) {
+                    return@use null to ""
+                }
+                val html = readBoundedText(resp, maxBytes = 128 * 1024)
+                null to stripHtmlToCleanText(html).take(1_400)
+            }
+            val redirectTarget = nextOrResult.first
+            if (redirectTarget != null) {
+                currentUrl = redirectTarget
+                continue
+            }
+            return@runCatching nextOrResult.second.orEmpty()
+        }
+        ""
     }.getOrDefault("")
 
     private fun readBoundedText(resp: Response, maxBytes: Int): String {
@@ -600,57 +645,23 @@ class SolDeepResearchEngine(
             raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
 
         internal fun isAllowedPublicHostName(host: String): Boolean {
-            val h = host.trim().lowercase().trimEnd('.')
+            val h = host.trim()
+                .removePrefix("[")
+                .removeSuffix("]")
+                .substringBefore('%')
+                .lowercase()
+                .trimEnd('.')
             if (h.isBlank()) return false
-            if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h == "0.0.0.0") return false
+            if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "::" || h == "0.0.0.0") return false
             if (h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return false
+            if (h == "metadata.google.internal" || h == "metadata.goog" || h == "instance-data") return false
+            if (SolMeshClient.isPrivateHost(h)) return false
+            if (ai.sol.next.core.hyper.SolBrowserSafetyGuard.isBlockedIpLiteral(h)) return false
             return true
         }
 
-        internal fun isSafePublicAddress(addr: InetAddress): Boolean {
-            if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
-                addr.isSiteLocalAddress || addr.isMulticastAddress
-            ) {
-                return false
-            }
-            val raw = addr.address
-            if (raw.size == 4) {
-                val b0 = raw[0].toInt() and 0xFF
-                val b1 = raw[1].toInt() and 0xFF
-                if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224) return false
-                // CGNAT 100.64.0.0/10
-                if (b0 == 100 && (b1 and 0xC0) == 64) return false
-                // Link-local 169.254.0.0/16
-                if (b0 == 169 && b1 == 254) return false
-                // RFC 1918 172.16.0.0/12 & 192.168.0.0/16
-                if (b0 == 172 && b1 in 16..31) return false
-                if (b0 == 192 && b1 == 168) return false
-                // Benchmark/testing 198.18.0.0/15
-                if (b0 == 198 && (b1 == 18 || b1 == 19)) return false
-                return true
-            }
-            if (raw.size == 16) {
-                val b0 = raw[0].toInt() and 0xFF
-                val b1 = raw[1].toInt() and 0xFF
-                // IPv6 ULA fc00::/7
-                if ((b0 and 0xFE) == 0xFC) return false
-                // IPv6 link-local fe80::/10
-                if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false
-                // IPv6 multicast ff00::/8
-                if (b0 == 0xFF) return false
-                // IPv4-mapped IPv6 ::ffff:a.b.c.d
-                val isV4Mapped = (0 until 10).all { raw[it].toInt() == 0 } &&
-                    (raw[10].toInt() and 0xFF) == 0xFF &&
-                    (raw[11].toInt() and 0xFF) == 0xFF
-                if (isV4Mapped) {
-                    val v4 = runCatching { InetAddress.getByAddress(raw.copyOfRange(12, 16)) }.getOrNull()
-                        ?: return false
-                    return isSafePublicAddress(v4)
-                }
-                return true
-            }
-            return false
-        }
+        internal fun isSafePublicAddress(addr: InetAddress): Boolean =
+            ai.sol.next.core.hyper.SolBrowserSafetyGuard.isSafePublicAddress(addr)
 
         private fun buildSsrfSafePageClient(base: OkHttpClient): OkHttpClient {
             val delegateDns = base.dns

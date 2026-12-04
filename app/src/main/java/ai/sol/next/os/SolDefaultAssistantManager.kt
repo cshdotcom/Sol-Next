@@ -23,11 +23,12 @@ enum class SolDefaultAssistAction(
     val id: String,
     val labelZh: String,
     val descZh: String,
+    val labelEn: String = labelZh,
 ) {
-    LIVE_VOICE("live_voice", "实时语音对话", "秒开全双工语音光球，直接说话即刻响应"),
-    STAR_PET("star_pet", "星光小星人阿比比", "唤起小星人陪伴与快捷互动菜单"),
-    SCREEN_RADAR("screen_radar", "灵动识屏雷达", "智能极速读屏，一键总结、翻译、比价与提取待办"),
-    CHAT_HOME("chat_home", "直达主对话", "打开 Sol Next 极速输入与任务工作台"),
+    LIVE_VOICE("live_voice", "实时语音对话", "秒开全双工语音光球，直接说话即刻响应", "Live Voice"),
+    STAR_PET("star_pet", "星光小星人阿比比", "唤起小星人陪伴与快捷互动菜单", "3D Sol Pet"),
+    SCREEN_RADAR("screen_radar", "灵动识屏雷达", "智能极速读屏，一键总结、翻译、比价与提取待办", "Screen Radar"),
+    CHAT_HOME("chat_home", "直达主对话", "打开 Sol Next 极速输入与任务工作台", "Chat Home"),
     ;
 
     companion object {

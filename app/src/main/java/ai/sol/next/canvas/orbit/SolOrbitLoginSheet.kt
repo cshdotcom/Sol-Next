@@ -8,6 +8,7 @@ package ai.sol.next.canvas.orbit
 import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.auth.SolAccountAuthManager.PasswordStrength
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
+import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.graphics.Sol3DFloatingPill
 import ai.sol.next.ui.graphics.Sol3DSegmentedTrack
 import ai.sol.next.ui.graphics.Sol3DSpatialCard
@@ -369,7 +370,7 @@ fun SolOrbitLoginGateScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.navigationBarsPadding().height(16.dp))
         }
     }
 
@@ -436,7 +437,7 @@ internal fun OrbitLoginBottomSheet(
 
             if (currentAccount != null) {
                 Text(
-                    text = "Sol Next 账号中心",
+                    text = solTr("Sol Next 账号中心", "Sol Next Account Center"),
                     style = SolType.Title.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
@@ -486,7 +487,7 @@ internal fun OrbitLoginBottomSheet(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     Text(
-                                        text = currentAccount.provider.label,
+                                        text = solTr(currentAccount.provider.label, currentAccount.provider.label),
                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                         color = palette.onBlueContainer,
                                         modifier = Modifier
@@ -522,7 +523,10 @@ internal fun OrbitLoginBottomSheet(
                             ) {
                                 OrbitIcon(OrbitIconKind.CHECK, palette.green, 14.dp)
                                 Text(
-                                    text = "已登录 · 可在模型设置中自由接入自有模型或本地模型",
+                                    text = solTr(
+                                        "已登录 · 可在模型设置中自由接入自有模型或本地模型",
+                                        "Signed in · Connect BYOK APIs, subscriptions, or local models anytime",
+                                    ),
                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.green,
                                 )
@@ -537,14 +541,14 @@ internal fun OrbitLoginBottomSheet(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccountActionOutlinePill(
                         palette = palette,
-                        label = "修改昵称",
+                        label = solTr("修改昵称", "Edit Nickname"),
                         onClick = { editNameOpen = true },
                         modifier = Modifier.weight(1f).testTag("orbit-account-edit-name"),
                     )
                     if (isPasswordAccount) {
                         AccountActionOutlinePill(
                             palette = palette,
-                            label = "修改密码",
+                            label = solTr("修改密码", "Change Password"),
                             onClick = { changePasswordOpen = true },
                             modifier = Modifier.weight(1f).testTag("orbit-account-change-password"),
                         )
@@ -555,25 +559,26 @@ internal fun OrbitLoginBottomSheet(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccountActionOutlinePill(
                         palette = palette,
-                        label = "模型与订阅 ›",
+                        label = solTr("模型与订阅 ›", "Models & Subscriptions ›"),
                         onClick = { onDismiss(); onOpenModelSettings() },
                         modifier = Modifier.weight(1f),
                     )
                     AccountActionOutlinePill(
                         palette = palette,
-                        label = "应用设置 ›",
+                        label = solTr("应用设置 ›", "App Settings ›"),
                         onClick = { onDismiss(); onOpenSettings() },
                         modifier = Modifier.weight(1f),
                     )
                 }
 
                 // Primary Actions Row: 退出登录 | 完成
+                val signedOutMsg = solTr("已安全退出登录", "Signed out safely")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Sol3DFloatingPill(
                         onClick = {
                             authManager.signOut()
                             onDismiss()
-                            onSignedInToast("已安全退出登录")
+                            onSignedInToast(signedOutMsg)
                         },
                         containerColor = palette.redSoft,
                         contentColor = palette.red,
@@ -583,7 +588,7 @@ internal fun OrbitLoginBottomSheet(
                         modifier = Modifier.weight(1f).testTag("orbit-account-sign-out"),
                     ) {
                         Text(
-                            text = "退出登录",
+                            text = solTr("退出登录", "Sign Out"),
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                             textAlign = TextAlign.Center,
                         )
@@ -598,7 +603,7 @@ internal fun OrbitLoginBottomSheet(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = "完成",
+                            text = solTr("完成", "Done"),
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                             textAlign = TextAlign.Center,
                         )
@@ -610,7 +615,7 @@ internal fun OrbitLoginBottomSheet(
                     modifier = Modifier.testTag("orbit-account-delete"),
                 ) {
                     Text(
-                        text = "永久注销此账号",
+                        text = solTr("永久注销此账号", "Delete Account Permanently"),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                     )
@@ -621,12 +626,15 @@ internal fun OrbitLoginBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "登录或注册 Sol Next",
+                        text = solTr("登录或注册 Sol Next", "Sign in or Register Sol Next"),
                         style = SolType.Title.copy(fontSize = 21.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "支持手机号 / 邮箱安全注册登录，以及已就绪的快捷授权方式",
+                        text = solTr(
+                            "支持手机号 / 邮箱安全注册登录，以及已就绪的快捷授权方式",
+                            "Sign in securely with phone, email, or ready quick OAuth providers",
+                        ),
                         style = SolType.Micro.copy(fontSize = 13.sp, lineHeight = 19.sp),
                         color = palette.ink2,
                         textAlign = TextAlign.Center,
@@ -635,6 +643,10 @@ internal fun OrbitLoginBottomSheet(
 
                 DeepseekEntitlementBanner(palette = palette)
 
+                val googleFallbackText = solTr(
+                    "当前设备未登录系统 Google 账号，请使用上方手机号或邮箱注册/登录",
+                    "No system Google account found on this device. Please sign in with phone or email above.",
+                )
                 Sol3DSpatialCard(
                     shape = RoundedCornerShape(24.dp),
                     containerColor = if (palette.isDark) palette.surface else Color.White,
@@ -656,7 +668,7 @@ internal fun OrbitLoginBottomSheet(
                             onRequestGooglePicker = {
                                 googleFallbackNotice = null
                                 onRequestGooglePicker {
-                                    googleFallbackNotice = "当前设备未登录系统 Google 账号，请使用上方手机号或邮箱注册/登录"
+                                    googleFallbackNotice = googleFallbackText
                                 }
                             },
                             onSignedIn = { msg ->
@@ -667,6 +679,7 @@ internal fun OrbitLoginBottomSheet(
                     }
                 }
             }
+            Spacer(Modifier.navigationBarsPadding().height(12.dp))
         }
     }
 
@@ -815,7 +828,7 @@ private fun OrbitPasswordAuthForm(
     var displayName by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var confirmVisible by remember { mutableStateOf(false) }
-    var agreedLegal by remember { mutableStateOf(true) }
+    var agreedLegal by remember { mutableStateOf(false) }
     var legalDocDialog by remember { mutableStateOf<LegalDocKind?>(null) }
     var busy by remember { mutableStateOf(false) }
     var oauthBusyProvider by remember { mutableStateOf<SolAccountAuthManager.AuthProvider?>(null) }
@@ -910,14 +923,8 @@ private fun OrbitPasswordAuthForm(
             return
         }
         if (provider == SolAccountAuthManager.AuthProvider.GOOGLE) {
-            scope.launch {
-                oauthBusyProvider = provider
-                statusMessage = null
-                val res = authManager.startSocialOAuth(context, SolAccountAuthManager.AuthProvider.GOOGLE)
-                oauthBusyProvider = null
-                isError = !res.ok
-                statusMessage = res.message
-            }
+            statusMessage = null
+            onRequestGooglePicker()
             return
         }
         scope.launch {
@@ -932,12 +939,19 @@ private fun OrbitPasswordAuthForm(
 
     // Live server-verified capabilities: ONLY render genuinely working channels (zero dead buttons!)
     var authCaps by remember { mutableStateOf(SolAccountAuthManager.AuthCapabilities()) }
+    var userTouchedTab by remember { mutableStateOf(false) }
     LaunchedEffect(authManager) {
         val fetched = runCatching { authManager.fetchAuthCapabilities() }.getOrNull()
         if (fetched != null) {
             authCaps = fetched
-            // Auto-select OTP tab ONLY when the server has an active SMS or Email OTP gateway!
-            if ((fetched.phoneOtpReady || fetched.emailOtpReady) && activeTab == AuthFormTab.PASSWORD_LOGIN) {
+            // Auto-select OTP tab ONLY when the user hasn't interacted or started typing yet,
+            // so async capability loads NEVER hijack an active password/email form!
+            if ((fetched.phoneOtpReady || fetched.emailOtpReady) &&
+                activeTab == AuthFormTab.PASSWORD_LOGIN &&
+                !userTouchedTab &&
+                identifier.isBlank() &&
+                password.isBlank()
+            ) {
                 activeTab = AuthFormTab.OTP
             } else if (!fetched.phoneOtpReady && !fetched.emailOtpReady && activeTab == AuthFormTab.OTP) {
                 activeTab = AuthFormTab.PASSWORD_LOGIN
@@ -969,6 +983,7 @@ private fun OrbitPasswordAuthForm(
             Surface(
                 onClick = {
                     if (!busy) {
+                        userTouchedTab = true
                         activeTab = tab
                         statusMessage = null
                         onClearExternalNotice()
@@ -1526,11 +1541,14 @@ private fun OrbitPasswordAuthForm(
         AlertDialog(
             onDismissRequest = { if (!githubBusy) githubDialogOpen = false },
             containerColor = palette.sheetBg,
-            title = { Text("GitHub 账号快捷登录", style = SolType.Title.copy(fontSize = 17.sp), color = palette.ink) },
+            title = { Text(solTr("GitHub 账号快捷登录", "Sign In with GitHub"), style = SolType.Title.copy(fontSize = 17.sp), color = palette.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "粘贴你的 GitHub Personal Access Token（本地硬件级加密存储），一次登录同时打通 Sol Next 账号与 GitHub 仓库协作。",
+                        text = solTr(
+                            "粘贴你的 GitHub Personal Access Token（本地硬件级加密存储），一次登录同时打通 Sol Next 账号与 GitHub 仓库协作。",
+                            "Paste your GitHub Personal Access Token (hardware-encrypted on device) to sign in and connect GitHub repositories.",
+                        ),
                         style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                         color = palette.ink2,
                     )
@@ -1568,10 +1586,10 @@ private fun OrbitPasswordAuthForm(
                             }
                         }
                     },
-                ) { Text(if (githubBusy) "验证中…" else "登录") }
+                ) { Text(if (githubBusy) solTr("验证中…", "Verifying…") else solTr("登录", "Sign In")) }
             },
             dismissButton = {
-                TextButton(enabled = !githubBusy, onClick = { githubDialogOpen = false }) { Text("取消") }
+                TextButton(enabled = !githubBusy, onClick = { githubDialogOpen = false }) { Text(solTr("取消", "Cancel")) }
             },
         )
     }
@@ -1620,9 +1638,9 @@ private fun PasswordStrengthBar(
         }
         Text(
             text = when (strength) {
-                PasswordStrength.STRONG -> "密码强度：强（安全性高）"
-                PasswordStrength.MEDIUM -> "密码强度：中（可进一步加入大小写或符号）"
-                else -> "密码强度：弱（建议至少 8 位并包含字母与数字）"
+                PasswordStrength.STRONG -> solTr("密码强度：强（安全性高）", "Password strength: Strong")
+                PasswordStrength.MEDIUM -> solTr("密码强度：中（可进一步加入大小写或符号）", "Password strength: Medium (add mixed case or symbols)")
+                else -> solTr("密码强度：弱（建议至少 8 位并包含字母与数字）", "Password strength: Weak (use 8+ chars with letters & digits)")
             },
             style = SolType.Micro.copy(fontSize = 11.5.sp),
             color = activeColor,
@@ -1636,10 +1654,11 @@ private fun PasswordEyeButton(
     tint: Color,
     onToggle: () -> Unit,
 ) {
+    val toggleDesc = if (visible) solTr("隐藏密码", "Hide password") else solTr("显示密码", "Show password")
     IconButton(
         onClick = onToggle,
         modifier = Modifier.semantics {
-            contentDescription = if (visible) "隐藏密码" else "显示密码"
+            contentDescription = toggleDesc
         },
     ) {
         Canvas(Modifier.size(20.dp)) {
@@ -1692,39 +1711,86 @@ private fun LegalDocumentDialog(
     onDismiss: () -> Unit,
     onAgree: () -> Unit,
 ) {
-    val title = if (kind == LegalDocKind.TERMS) "Sol Next 用户服务协议" else "Sol Next 隐私保护政策"
-    val content = if (kind == LegalDocKind.TERMS) {
-        """
-        欢迎使用 Sol Next 智能个人助理与跨应用自动化服务。为保障您的合法权益，请在注册或登录前仔细阅读本协议：
-
-        一、账号注册与安全规范
-        1. 您可使用本人合法持有的手机号码、电子邮箱或系统授权的 Google 账号完成注册与登录。
-        2. 请妥善保管您的账号密码。云端仅保存加盐 PBKDF2-HMAC-SHA256 密码摘要，任何工作人员均无法获知您的明文密码。
-
-        二、自有模型与自动化服务
-        1. 您可在模型设置中自由接入第三方大模型 API Key、套餐服务或本地模型，随时切换与管理。
-        2. 跨应用自动化、AI 电话代接与定时任务功能均在您明确下达指令或手动开启开关后执行，涉及支付、转账、删除等敏感动作默认受安全护盾保护并需您本人确认。
-
-        三、合规使用承诺
-        1. 请勿利用本服务从事违反法律法规、侵害他人隐私、批量恶意骚扰或破坏计算机信息系统的行为。
-        2. 您可随时在「账号中心」修改昵称、修改登录密码、退出登录或一键永久注销账号。
-        """.trimIndent()
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
+    val isZh = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
+    val title = if (kind == LegalDocKind.TERMS) {
+        solTr("Sol Next 用户服务协议", "Sol Next Terms of Service")
     } else {
-        """
-        Sol Next 始终将用户隐私与端侧数据安全置于首位。我们严格遵循「最小必要、端侧优先、硬件加密、透明可控」原则：
+        solTr("Sol Next 隐私保护政策", "Sol Next Privacy Policy")
+    }
+    val rawContent = if (kind == LegalDocKind.TERMS) {
+        if (isZh) {
+            """
+            欢迎使用 Sol Next 智能个人助理与跨应用自动化服务。为保障您的合法权益，请在注册或登录前仔细阅读本协议：
 
-        一、我们收集与加密存储的信息
-        1. 账号基础凭证：仅保存您主动提供的手机号或邮箱标识、昵称及高强度单向哈希摘要；本机登录令牌采用 Android Keystore AES-256-GCM 硬件密钥加密保存。
-        2. 个人记忆与对话记录：对话历史、任务报告与个人偏好记忆默认保存在您的手机本地沙盒中（核心隐私库经 AES-256-GCM 加密），并在外发云端模型前经过本机隐私防火墙自动脱敏身份证号、银行卡号及密钥信息。
+            一、账号注册与安全规范
+            1. 您可使用本人合法持有的手机号码、电子邮箱或系统授权的 Google 账号完成注册与登录。
+            2. 请妥善保管您的账号密码。云端仅保存加盐 PBKDF2-HMAC-SHA256 密码摘要，任何工作人员均无法获知您的明文密码。
 
-        二、系统权限用途说明
-        1. 麦克风与语音：用于 24kHz 端侧神经网络语音识别与实时对话交互。
-        2. 无障碍服务与悬浮窗：仅在您发起跨应用任务时用于理解界面结构并完成操作，绝不采集密码输入框内容。
-        3. 通知与通话权限：仅在您主动开启通知播报或 AI 电话代接时在端侧工作，验证码数字播报时默认自动隐藏。
+            二、自有模型与自动化服务
+            1. 您可在模型设置中自由接入第三方大模型 API Key、套餐服务或本地模型，随时切换与管理。
+            2. 跨应用自动化、AI 电话代接与定时任务功能均在您明确下达指令或手动开启开关后执行，涉及支付、转账、删除等敏感动作默认受安全护盾保护并需您本人确认。
 
-        三、您的权利与账号注销
-        您可随时在「设置」或「账号中心」清空本地记忆、修改个人资料、修改密码，或点击「永久注销此账号」立即删除云端账号记录及全部会话。
-        """.trimIndent()
+            三、合规使用承诺
+            1. 请勿利用本服务从事违反法律法规、侵害他人隐私、批量恶意骚扰或破坏计算机信息系统的行为。
+            2. 您可随时在「账号中心」修改昵称、修改登录密码、退出登录或一键永久注销账号。
+            """.trimIndent()
+        } else {
+            """
+            Welcome to Sol Next AI Assistant and cross-app automation. Please review these Terms before signing in:
+
+            1. Account & Security
+            • You may register or sign in with your phone number, email address, or authorized OAuth provider.
+            • Passwords are stored exclusively as salted PBKDF2-HMAC-SHA256 hashes; plain-text passwords are never stored.
+
+            2. Custom Models & Automation
+            • You may connect your own third-party API keys, subscriptions, or local models anytime in Model Settings.
+            • Cross-app automation, AI calls, and scheduled routines run only at your explicit instruction or toggle; payments, transfers, and destructive actions are guarded by confirmation shields.
+
+            3. Acceptable Use & Account Control
+            • Do not use Sol Next for illegal activity, privacy violations, or abusive automation.
+            • You may update your display name, change your password, sign out, or permanently delete your account anytime in Account Center.
+            """.trimIndent()
+        }
+    } else {
+        if (isZh) {
+            """
+            Sol Next 始终将用户隐私与端侧数据安全置于首位。我们严格遵循「最小必要、端侧优先、硬件加密、透明可控」原则：
+
+            一、我们收集与加密存储的信息
+            1. 账号基础凭证：仅保存您主动提供的手机号或邮箱标识、昵称及高强度单向哈希摘要；本机登录令牌采用 Android Keystore AES-256-GCM 硬件密钥加密保存。
+            2. 个人记忆与对话记录：对话历史、任务报告与个人偏好记忆默认保存在您的手机本地沙盒中（核心隐私库经 AES-256-GCM 加密），并在外发云端模型前经过本机隐私防火墙自动脱敏身份证号、银行卡号及密钥信息。
+
+            二、系统权限用途说明
+            1. 麦克风与语音：用于 24kHz 端侧神经网络语音识别与实时对话交互。
+            2. 无障碍服务与悬浮窗：仅在您发起跨应用任务时用于理解界面结构并完成操作，绝不采集密码输入框内容。
+            3. 通知与通话权限：仅在您主动开启通知播报或 AI 电话代接时在端侧工作，验证码数字播报时默认自动隐藏。
+
+            三、您的权利与账号注销
+            您可随时在「设置」或「账号中心」清空本地记忆、修改个人资料、修改密码，或点击「永久注销此账号」立即删除云端账号记录及全部会话。
+            """.trimIndent()
+        } else {
+            """
+            Sol Next prioritizes your privacy and on-device data security under data-minimization and hardware-encryption principles:
+
+            1. Encrypted Data Storage
+            • Account credentials store only your chosen identifier, display name, and salted hash; local tokens are hardware-encrypted with Android Keystore AES-256-GCM.
+            • Chat history, reports, and personal memory stay in your local app sandbox by default, and sensitive identifiers/keys are redacted before outbound model requests.
+
+            2. Permission Usage
+            • Microphone: Used strictly for live voice dialogue and on-device speech recognition when activated.
+            • Accessibility & Overlay: Used only when you launch cross-app tasks; password fields are never captured.
+            • Notifications & Calls: Optional on-device features enabled only by your explicit toggle; OTP codes are masked during readout.
+
+            3. Your Rights
+            • You can clear local memory, edit profile details, change your password, or permanently delete your account and sessions anytime in Settings or Account Center.
+            """.trimIndent()
+        }
+    }
+    val content = if (activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW) {
+        ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, rawContent, rawContent)
+    } else {
+        rawContent
     }
 
     AlertDialog(
@@ -1749,12 +1815,12 @@ private fun LegalDocumentDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", color = palette.ink2)
+                Text(solTr("关闭", "Close"), color = palette.ink2)
             }
         },
         confirmButton = {
             TextButton(onClick = onAgree) {
-                Text("同意并继续", fontWeight = FontWeight.SemiBold, color = palette.blue)
+                Text(solTr("同意并继续", "Agree & Continue"), fontWeight = FontWeight.SemiBold, color = palette.blue)
             }
         },
     )
@@ -1776,13 +1842,13 @@ private fun EditDisplayNameDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = if (palette.isDark) palette.surface else Color.White,
-        title = { Text("修改账号昵称", style = SolType.Title.copy(fontSize = 18.sp), color = palette.ink) },
+        title = { Text(solTr("修改账号昵称", "Edit Display Name"), style = SolType.Title.copy(fontSize = 18.sp), color = palette.ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(24); err = null },
-                    label = { Text("新昵称（1–24 个字符）") },
+                    label = { Text(solTr("新昵称（1–24 个字符）", "New display name (1–24 chars)")) },
                     singleLine = true,
                     enabled = !busy,
                     colors = orbitLoginFieldColors(palette),
@@ -1794,7 +1860,7 @@ private fun EditDisplayNameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消", color = palette.ink2) }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(solTr("取消", "Cancel"), color = palette.ink2) }
         },
         confirmButton = {
             TextButton(
@@ -1808,7 +1874,7 @@ private fun EditDisplayNameDialog(
                     }
                 },
             ) {
-                Text(if (busy) "保存中…" else "保存", fontWeight = FontWeight.SemiBold, color = palette.blue)
+                Text(if (busy) solTr("保存中…", "Saving…") else solTr("保存", "Save"), fontWeight = FontWeight.SemiBold, color = palette.blue)
             }
         },
     )
@@ -1832,13 +1898,13 @@ private fun ChangePasswordDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = if (palette.isDark) palette.surface else Color.White,
-        title = { Text("修改登录密码", style = SolType.Title.copy(fontSize = 18.sp), color = palette.ink) },
+        title = { Text(solTr("修改登录密码", "Change Password"), style = SolType.Title.copy(fontSize = 18.sp), color = palette.ink) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = oldPwd,
                     onValueChange = { oldPwd = it.take(128); err = null },
-                    label = { Text("当前原密码") },
+                    label = { Text(solTr("当前原密码", "Current Password")) },
                     singleLine = true,
                     enabled = !busy,
                     visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1848,7 +1914,7 @@ private fun ChangePasswordDialog(
                 OutlinedTextField(
                     value = newPwd,
                     onValueChange = { newPwd = it.take(128); err = null },
-                    label = { Text("新密码（至少 6 位）") },
+                    label = { Text(solTr("新密码（至少 6 位）", "New Password (min 6 chars)")) },
                     singleLine = true,
                     enabled = !busy,
                     visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1861,7 +1927,7 @@ private fun ChangePasswordDialog(
                 OutlinedTextField(
                     value = confirmPwd,
                     onValueChange = { confirmPwd = it.take(128); err = null },
-                    label = { Text("确认新密码") },
+                    label = { Text(solTr("确认新密码", "Confirm New Password")) },
                     singleLine = true,
                     enabled = !busy,
                     visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1874,7 +1940,7 @@ private fun ChangePasswordDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消", color = palette.ink2) }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(solTr("取消", "Cancel"), color = palette.ink2) }
         },
         confirmButton = {
             TextButton(
@@ -1888,7 +1954,7 @@ private fun ChangePasswordDialog(
                     }
                 },
             ) {
-                Text(if (busy) "提交中…" else "确认修改", fontWeight = FontWeight.SemiBold, color = palette.blue)
+                Text(if (busy) solTr("提交中…", "Submitting…") else solTr("确认修改", "Update Password"), fontWeight = FontWeight.SemiBold, color = palette.blue)
             }
         },
     )
@@ -1911,11 +1977,14 @@ private fun DeleteAccountConfirmDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = if (palette.isDark) palette.surface else Color.White,
-        title = { Text("确认永久注销账号？", style = SolType.Title.copy(fontSize = 18.sp), color = palette.red) },
+        title = { Text(solTr("确认永久注销账号？", "Permanently Delete Account?"), style = SolType.Title.copy(fontSize = 18.sp), color = palette.red) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "注销后将立即永久删除您的云端账号资料与全部登录会话，并清除本机加密登录凭证。此操作不可恢复。",
+                    text = solTr(
+                        "注销后将立即永久删除您的云端账号资料与全部登录会话，并清除本机加密登录凭证。此操作不可恢复。",
+                        "Deleting your account permanently erases your cloud profile, all active sessions, and local encrypted credentials. This action cannot be undone.",
+                    ),
                     style = SolType.Body.copy(fontSize = 13.sp, lineHeight = 19.sp),
                     color = palette.ink2,
                 )
@@ -1923,7 +1992,7 @@ private fun DeleteAccountConfirmDialog(
                     OutlinedTextField(
                         value = pwd,
                         onValueChange = { pwd = it.take(128); err = null },
-                        label = { Text("输入当前登录密码确认注销") },
+                        label = { Text(solTr("输入当前登录密码确认注销", "Enter current password to confirm")) },
                         singleLine = true,
                         enabled = !busy,
                         visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1940,7 +2009,7 @@ private fun DeleteAccountConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("保留账号", color = palette.ink2) }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(solTr("保留账号", "Keep Account"), color = palette.ink2) }
         },
         confirmButton = {
             TextButton(
@@ -1954,7 +2023,7 @@ private fun DeleteAccountConfirmDialog(
                     }
                 },
             ) {
-                Text(if (busy) "正在注销…" else "确认永久注销", fontWeight = FontWeight.SemiBold, color = palette.red)
+                Text(if (busy) solTr("正在注销…", "Deleting…") else solTr("确认永久注销", "Delete Permanently"), fontWeight = FontWeight.SemiBold, color = palette.red)
             }
         },
     )

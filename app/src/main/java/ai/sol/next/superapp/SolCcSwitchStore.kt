@@ -135,6 +135,7 @@ class SolCcSwitchStore(
         Thread(r, "SolCcSwitchPersist").apply { isDaemon = true }
     }
     private val pendingPersistState = AtomicReference<CcSwitchState?>(null)
+    @Volatile private var loadFailed: Boolean = false
     private val http by lazy {
         SolSharedHttp.baseClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -548,10 +549,15 @@ class SolCcSwitchStore(
             )
             persistLocked(next)
             _state.value = next
-            // Atomically sync Settings: install a valid remaining configured profile if one exists,
-            // or clear the Settings custom route completely so deleted/signed-out credentials NEVER stay active!
-            if (deletingActive || matchedSettingsRoute) {
-                val settingsUsesCcSwitch = settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID
+            // CRITICAL P0: NEVER clear or overwrite SolSettingsStore when settings.activeModelProfileId
+            // already points to another valid custom profile still in settings.customModelProfiles!
+            val settingsActiveId = settings.activeModelProfileId.value.trim()
+            val settingsPointsToOtherValidCustom = settingsActiveId.isNotBlank() &&
+                settingsActiveId != SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID &&
+                settingsActiveId != "legacy_custom" &&
+                settings.customModelProfiles.value.any { it.id == settingsActiveId }
+            if (!settingsPointsToOtherValidCustom && (deletingActive || matchedSettingsRoute)) {
+                val settingsUsesCcSwitch = settingsActiveId == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID
                 if (configuredFallback != null && (matchedSettingsRoute || settingsUsesCcSwitch)) {
                     syncActiveChatToSettings(configuredFallback)
                 } else {
@@ -785,7 +791,7 @@ class SolCcSwitchStore(
         val effectiveOk = fetched.ok || localModelsFallback != null
         val effectiveModels = if (fetched.models.isNotEmpty()) fetched.models else localModelsFallback.orEmpty()
         val effectiveMs = fetched.latencyMs.takeIf { it > 0 } ?: ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-        val quota = if (prof.apiKey.isNotBlank() && (prof.kind == "newapi" || prof.kind == "sub2api")) {
+        val quota = if (prof.apiKey.isNotBlank() && !isLocal) {
             probeRelayQuota(prof.baseUrl, prof.apiKey)
         } else if (isLocal) {
             "本地 API · 0 费用"
@@ -917,36 +923,8 @@ class SolCcSwitchStore(
     fun snapshotJson(): String = json.encodeToString(toPublicView())
 
     private fun probeRelayQuota(baseUrl: String, apiKey: String): String {
-        val root = baseUrl.trimEnd('/').removeSuffix("/v1")
-        val endpoints = listOf(
-            "$root/v1/dashboard/billing/subscription",
-            "$root/api/user/self",
-        )
-        for (url in endpoints) {
-            val label = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Authorization", "Bearer $apiKey")
-                    .header("Accept", "application/json")
-                    .get()
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use ""
-                    val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    val hardLimit = obj["hard_limit_usd"]?.jsonPrimitive?.doubleOrNull
-                    val quota = obj["data"]?.jsonObject?.get("quota")?.jsonPrimitive?.doubleOrNull
-                    val plan = obj["plan"]?.jsonObject?.get("title")?.jsonPrimitive?.contentOrNull
-                    when {
-                        hardLimit != null -> "额度 \$${String.format("%.2f", hardLimit)}"
-                        quota != null -> "余额 \$${String.format("%.2f", quota / 500000.0)}"
-                        !plan.isNullOrBlank() -> plan
-                        else -> ""
-                    }
-                }
-            }.getOrDefault("")
-            if (label.isNotBlank()) return label
-        }
-        return ""
+        val probe = SolProviderGateway.probeGatewayBalance(baseUrl = baseUrl, apiKey = apiKey)
+        return if (probe.available) probe.summary else ""
     }
 
     private fun syncActiveChatToSettings(p: ProviderProfile) {
@@ -963,17 +941,54 @@ class SolCcSwitchStore(
 
     private fun mutate(transform: (CcSwitchState) -> CcSwitchState) {
         synchronized(lock) {
+            if (loadFailed) {
+                val retried = loadInitial()
+                if (!loadFailed) {
+                    _state.value = retried
+                }
+            }
             val next = transform(_state.value)
             persistLocked(next)
             _state.value = next
         }
     }
 
+    /** True when the encrypted store file existed on disk at load time but could not be decrypted. */
+    fun isStorageLoadFailed(): Boolean = loadFailed
+
+    /** Retries decrypting the persisted encrypted store after a transient Keystore failure. */
+    fun retryLoadFromDisk(): Boolean = synchronized(lock) {
+        if (!loadFailed) return@synchronized true
+        val reloaded = loadInitial()
+        if (!loadFailed) {
+            _state.value = reloaded
+            true
+        } else {
+            false
+        }
+    }
+
+    /** Explicitly clears a corrupted encrypted store file after user confirmation so writes can resume. */
+    fun resetCorruptedStorage() {
+        synchronized(lock) {
+            pendingPersistState.set(null)
+            runCatching { if (storeFile.exists()) storeFile.delete() }
+            loadFailed = false
+            _state.value = loadInitial()
+        }
+    }
+
     private fun persistLocked(st: CcSwitchState) {
+        if (loadFailed) {
+            Log.w("SolCcSwitchStore", "Skipping CC-Switch disk write because encrypted store failed to load (fail-closed)")
+            return
+        }
         pendingPersistState.set(st)
         runCatching {
             persistExecutor.execute {
+                if (loadFailed) return@execute
                 val latest = pendingPersistState.getAndSet(null) ?: return@execute
+                if (loadFailed) return@execute
                 runCatching {
                     val encoded = json.encodeToString(latest)
                     val enc = cipher.encryptStringToBase64(encoded)
@@ -992,12 +1007,31 @@ class SolCcSwitchStore(
     }
 
     private fun loadInitial(): CcSwitchState {
-        val loaded = runCatching {
-            if (!storeFile.exists()) return@runCatching null
-            val dec = cipher.decryptStringFromBase64(storeFile.readText())
-            if (dec.isBlank()) return@runCatching null
-            json.decodeFromString<CcSwitchState>(dec)
-        }.getOrNull()
+        val loaded = if (!storeFile.exists()) {
+            loadFailed = false
+            null
+        } else {
+            runCatching {
+                val raw = storeFile.readText()
+                if (raw.isBlank()) {
+                    loadFailed = false
+                    return@runCatching null
+                }
+                val dec = cipher.decryptStringFromBase64(raw)
+                if (dec.isBlank()) {
+                    throw IllegalStateException("Decrypted CC-Switch payload was blank")
+                }
+                val parsed = json.decodeFromString<CcSwitchState>(dec)
+                loadFailed = false
+                parsed
+            }.getOrElse { err ->
+                // Fail closed when encrypted store exists on disk and fails to decrypt/decode,
+                // blocking any disk overwrite until decryption succeeds or an explicit reset is invoked.
+                loadFailed = true
+                Log.w("SolCcSwitchStore", "CC-Switch encrypted store decryption failed (fail-closed): ${err.message}")
+                null
+            }
+        }
 
         val base = loaded ?: CcSwitchState()
         // Ensure built-in New API, Sub2API relays AND Local Model API presets always exist across upgrades

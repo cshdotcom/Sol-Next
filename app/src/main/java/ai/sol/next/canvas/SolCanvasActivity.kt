@@ -13,6 +13,7 @@ import ai.sol.next.ui.theme.solAnimationsOff
 import ai.sol.next.ui.theme.solSystemBarsFor
 import ai.sol.next.voice.SolLiveVoiceEngine
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -70,6 +71,23 @@ sealed interface SolPendingDeepLinkConfirm {
         val subtitle: String,
         val promptPreview: String,
     ) : SolPendingDeepLinkConfirm
+
+    data class PluginImport(
+        override val rawUri: String,
+        val pluginId: String,
+        val name: String,
+        val tagline: String,
+        val repoUrl: String,
+        val mcpEndpointUrl: String,
+    ) : SolPendingDeepLinkConfirm
+
+    data class FriendAdd(
+        override val rawUri: String,
+        val uid: String,
+        val displayName: String,
+        val handle: String,
+        val via: String,
+    ) : SolPendingDeepLinkConfirm
 }
 
 /**
@@ -101,6 +119,93 @@ class SolCanvasActivity : ComponentActivity() {
         /** Per-process runtime secret nonce proving an Intent originated inside Sol Next's process. */
         val INTERNAL_PROCESS_NONCE: String = java.util.UUID.randomUUID().toString()
 
+        private const val PERSISTENT_INTENT_TOKEN_CIPHER_ALIAS = "sol_next_internal_intent_tok_v1"
+        private const val PERSISTENT_INTENT_TOKEN_FILE = "internal_intent_tok_v1.enc"
+        private val persistentTokenLock = Any()
+        @Volatile
+        private var cachedPersistentIntentToken: String? = null
+        private val persistentTokenCipher by lazy {
+            ai.sol.next.personal.SolLocalCipher(PERSISTENT_INTENT_TOKEN_CIPHER_ALIAS)
+        }
+
+        /**
+         * Returns the install-scoped persisted secret token encrypted at rest via [ai.sol.next.personal.SolLocalCipher],
+         * used for long-lived OS-held intents (home-screen widgets & pinned mini-app shortcuts) that must
+         * survive process restarts and device reboots while remaining unforgeable to third-party apps.
+         */
+        fun getOrCreatePersistentIntentToken(context: Context): String {
+            cachedPersistentIntentToken?.takeIf { it.isNotEmpty() }?.let { return it }
+            return synchronized(persistentTokenLock) {
+                cachedPersistentIntentToken?.takeIf { it.isNotEmpty() }?.let { return@synchronized it }
+                val appCtx = context.applicationContext ?: context
+                val file = java.io.File(java.io.File(appCtx.filesDir, "personal"), PERSISTENT_INTENT_TOKEN_FILE)
+                if (file.isFile) {
+                    val existing = runCatching {
+                        persistentTokenCipher.decrypt(file.readBytes()).toString(Charsets.UTF_8).trim()
+                    }.getOrNull()
+                    if (!existing.isNullOrEmpty() && existing.length >= 32) {
+                        cachedPersistentIntentToken = existing
+                        return@synchronized existing
+                    }
+                    // Fail closed on transient Keystore decrypt failure so we never overwrite an existing token
+                    // and invalidate already-pinned shortcuts or widgets; fall back to process-scoped nonce.
+                    return@synchronized INTERNAL_PROCESS_NONCE
+                }
+                val raw = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+                val generated = raw.joinToString("") { "%02x".format(it) }
+                val persisted = runCatching {
+                    val encrypted = persistentTokenCipher.encrypt(generated.toByteArray(Charsets.UTF_8))
+                    ai.sol.next.personal.SolLocalCipher.writeBytesAtomically(file, encrypted)
+                    true
+                }.getOrDefault(false)
+                if (persisted) {
+                    cachedPersistentIntentToken = generated
+                    generated
+                } else {
+                    INTERNAL_PROCESS_NONCE
+                }
+            }
+        }
+
+        private fun readPersistentIntentTokenOrNull(context: Context): String? {
+            cachedPersistentIntentToken?.takeIf { it.isNotEmpty() }?.let { return it }
+            return synchronized(persistentTokenLock) {
+                cachedPersistentIntentToken?.takeIf { it.isNotEmpty() }?.let { return@synchronized it }
+                val appCtx = context.applicationContext ?: context
+                val file = java.io.File(java.io.File(appCtx.filesDir, "personal"), PERSISTENT_INTENT_TOKEN_FILE)
+                if (!file.isFile) return@synchronized null
+                runCatching {
+                    val plain = persistentTokenCipher.decrypt(file.readBytes()).toString(Charsets.UTF_8).trim()
+                    if (plain.length >= 32) {
+                        cachedPersistentIntentToken = plain
+                        plain
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            }
+        }
+
+        private fun constantTimeTokenEquals(a: String, b: String): Boolean {
+            if (a.isEmpty() || b.isEmpty()) return false
+            return java.security.MessageDigest.isEqual(
+                a.toByteArray(Charsets.UTF_8),
+                b.toByteArray(Charsets.UTF_8),
+            )
+        }
+
+        /**
+         * Constant-time verification accepting either the volatile in-process [INTERNAL_PROCESS_NONCE]
+         * or the encrypted install-scoped persistent token created by [getOrCreatePersistentIntentToken].
+         */
+        fun verifyInternalIntentToken(context: Context, intent: Intent?): Boolean {
+            val provided = intent?.getStringExtra(EXTRA_INTERNAL_NONCE)?.trim().orEmpty()
+            if (provided.isEmpty()) return false
+            if (constantTimeTokenEquals(provided, INTERNAL_PROCESS_NONCE)) return true
+            val persisted = readPersistentIntentTokenOrNull(context) ?: return false
+            return constantTimeTokenEquals(provided, persisted)
+        }
+
         const val TAB_CHAT = "chat"
         const val TAB_TASKS = "tasks"
         const val TAB_CALL = "call"
@@ -112,6 +217,9 @@ class SolCanvasActivity : ComponentActivity() {
         private const val PREF_PERM_UX = "sol_perm_ux_v1"
         private const val KEY_MIC_REQUESTED_ONCE = "mic_requested_once"
         private const val KEY_RUNTIME_REQUESTED_PREFIX = "rt_perm_req_"
+        private const val KEY_HANDLED_VOICE_SHEET_TOKEN = "sol_handled_voice_sheet_token"
+        private const val MAX_ADAPTIVE_REFRESH_HZ = 144f
+        private const val TOUCH_BOOST_HOLD_MS = 1_500L
     }
 
     private val incomingIntent = mutableStateOf<String?>(null)
@@ -124,8 +232,16 @@ class SolCanvasActivity : ComponentActivity() {
     private val openCallsTrigger = mutableStateOf(false)
     private val openStarPetTrigger = mutableStateOf(false)
     private val openDesktopCliTrigger = mutableStateOf(false)
+    private val openPluginPlazaTrigger = mutableStateOf(false)
     private val permissionRefreshTick = mutableIntStateOf(0)
+    private val reduceMotionState = mutableStateOf(false)
     private var pendingDuplexRequest = false
+
+    // Adaptive 144Hz Active Boost state (boosts up to 144Hz on live tasks, multi-screen wall, or touch; releases to 0f LTPO idle)
+    private val touchBoostActive = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val mainUiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val releaseTouchBoostRunnable = Runnable { touchBoostActive.value = false }
+    private var lastAppliedRefreshRateHz: Float = -1f
 
     /** True ONLY while Screen 1 Voice Home is active with drawer/sheets closed. */
     @Volatile
@@ -235,8 +351,9 @@ class SolCanvasActivity : ComponentActivity() {
             return
         }
         app.appScope.launch(Dispatchers.IO) {
+            // Pass applicationContext (`app`) instead of Activity so appScope never captures/leaks a dying Activity!
             val res = app.auth.startSocialOAuth(
-                this@SolCanvasActivity,
+                app,
                 ai.sol.next.auth.SolAccountAuthManager.AuthProvider.GOOGLE,
             )
             android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -250,9 +367,18 @@ class SolCanvasActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong(KEY_HANDLED_VOICE_SHEET_TOKEN, handledVoiceSheetToken)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableMaxRefreshRateAndGpuWindow()
+        if (savedInstanceState != null) {
+            handledVoiceSheetToken = savedInstanceState.getLong(KEY_HANDLED_VOICE_SHEET_TOKEN, 0L)
+        }
+        reduceMotionState.value = solAnimationsOff(this)
+        configureGpuWindowAndTouchBoost()
         runCatching { ai.sol.next.ui.theme.SolOpticsThemeEngine.hydrateEyeCareWarmth(this) }
         runCatching { ai.sol.next.pet.SolDynamicIslandPrefs.hydrate(this) }
         consumeIntent(intent)
@@ -267,8 +393,33 @@ class SolCanvasActivity : ComponentActivity() {
                 "dark" -> true
                 else -> systemDark
             }
-            val reduceMotion = remember { solAnimationsOff(this@SolCanvasActivity) }
+            val reduceMotion = reduceMotionState.value
             var statusBarLightIcons by remember { mutableStateOf(false) }
+
+            // Synchronize Android OS LocaleManager (API 33+) & JVM default Locale when user switches app language
+            LaunchedEffect(appLanguage) {
+                syncOsLocaleForAppLanguage(appLanguage)
+            }
+
+            // Adaptive 144Hz Active Boost: full native 120–144Hz during live tasks, multi-screen wall, or touch;
+            // releases cleanly back to 0f (system LTPO idle) when resting so idle CPU stays < 5%!
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.flow.combine(
+                    app.session.liveTurn
+                        .map { it?.active == true }
+                        .distinctUntilChanged(),
+                    app.vscreenPool.snapshot
+                        .map { it.visible || it.activeCount > 0 }
+                        .distinctUntilChanged(),
+                    touchBoostActive,
+                ) { turnActive, vscreenActive, touching ->
+                    turnActive || vscreenActive || touching
+                }
+                    .distinctUntilChanged()
+                    .collect { boost ->
+                        applyAdaptiveRefreshRate(activeBoost = boost)
+                    }
+            }
 
             // Zero-recomposition FLAG_KEEP_SCREEN_ON observer: collects active task flag off composition!
             LaunchedEffect(Unit) {
@@ -341,6 +492,8 @@ class SolCanvasActivity : ComponentActivity() {
                             onConsumeOpenStarPet = { openStarPetTrigger.value = false },
                             openDesktopCliInitially = openDesktopCliTrigger.value,
                             onConsumeOpenDesktopCli = { openDesktopCliTrigger.value = false },
+                            openPluginPlazaInitially = openPluginPlazaTrigger.value,
+                            onConsumeOpenPluginPlaza = { openPluginPlazaTrigger.value = false },
                             permissionRefreshTick = permissionRefreshTick.intValue,
                             onRequestAllRuntimePermissions = { requestMissingRuntimePermissions() },
                             onRequestCallPermissions = { requestMissingCallPermissions() },
@@ -384,7 +537,8 @@ class SolCanvasActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        enableMaxRefreshRateAndGpuWindow()
+        reduceMotionState.value = solAnimationsOff(this)
+        configureGpuWindowAndTouchBoost()
         val app = (application as? SolNextApp) ?: return
         bindCaptureHook(app)
         permissionRefreshTick.intValue += 1
@@ -496,7 +650,6 @@ class SolCanvasActivity : ComponentActivity() {
             return
         }
         val askable = missing.filterNot { isPermissionPermanentlyDenied(it) }.ifEmpty { missing }
-        markRuntimePermissionsRequested(askable)
         lastRuntimePermLaunchAtMs = android.os.SystemClock.uptimeMillis()
         runCatching { allRuntimePermissionsLauncher.launch(askable.toTypedArray()) }
             .onFailure { openAppSettingsWithHint() }
@@ -518,7 +671,6 @@ class SolCanvasActivity : ComponentActivity() {
             return
         }
         val askable = missing.filterNot { isPermissionPermanentlyDenied(it) }.ifEmpty { missing }
-        markRuntimePermissionsRequested(askable)
         lastRuntimePermLaunchAtMs = android.os.SystemClock.uptimeMillis()
         runCatching { allRuntimePermissionsLauncher.launch(askable.toTypedArray()) }
             .onFailure { openAppSettingsWithHint() }
@@ -528,7 +680,6 @@ class SolCanvasActivity : ComponentActivity() {
         val app = (application as? SolNextApp) ?: return
         val missing = SolPermissionBootstrap.missingWirelessAdbPermissions(this)
         if (missing.isNotEmpty()) {
-            markRuntimePermissionsRequested(missing)
             runCatching { wirelessPermissionsLauncher.launch(missing.toTypedArray()) }
                 .onFailure { app.wirelessAdb.startAutoPairingAndOpenSettings(this) }
         } else {
@@ -546,31 +697,93 @@ class SolCanvasActivity : ComponentActivity() {
                 deepUri.scheme.equals("solnext", ignoreCase = true) &&
                 deepUri.host.equals("friend", ignoreCase = true)
             ) {
-                val via = if (intent.action == android.nfc.NfcAdapter.ACTION_NDEF_DISCOVERED) "nfc" else "link"
-                val added = app.socialPlaza.handleIncomingFriendUri(deepUri.toString(), via = via)
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    runCatching {
-                        val msg = if (added != null) "🎉 碰一碰交友成功：${added.displayName} (${added.handle})" else "好友名片链接格式无效"
-                        android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show()
+                if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                    val raw = deepUri.toString()
+                    val via = if (intent.action == android.nfc.NfcAdapter.ACTION_NDEF_DISCOVERED) "nfc" else "link"
+                    val parsed = ai.sol.next.core.social.SolSocialSquareClient.parseBumpFriendUri(raw, via = via)
+                    if (parsed != null) {
+                        // Security P0: NEVER silently mutate friends/followingUids or send network sync from an
+                        // untrusted browsable deep link without explicit user confirmation.
+                        pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.FriendAdd(
+                            rawUri = raw,
+                            uid = parsed.uid,
+                            displayName = parsed.displayName,
+                            handle = parsed.handle,
+                            via = via,
+                        )
+                    } else {
+                        mainUiHandler.post {
+                            runCatching {
+                                android.widget.Toast.makeText(app, "好友名片链接格式无效", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                } else {
+                    mainUiHandler.post {
+                        runCatching {
+                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                intent.data = null
+                consumed = true
+            } else if (deepUri != null &&
+                deepUri.scheme.equals("solnext", ignoreCase = true) &&
+                deepUri.host.equals("plugin", ignoreCase = true)
+            ) {
+                if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                    val pluginId = (deepUri.getQueryParameter("id") ?: deepUri.pathSegments.firstOrNull()).orEmpty().trim()
+                    val name = deepUri.getQueryParameter("name")?.trim().orEmpty()
+                    val tagline = deepUri.getQueryParameter("tagline")?.trim().orEmpty()
+                    val repoUrl = (deepUri.getQueryParameter("repo") ?: deepUri.getQueryParameter("repoUrl")).orEmpty().trim()
+                    val mcpUrl = (deepUri.getQueryParameter("mcp") ?: deepUri.getQueryParameter("mcpEndpointUrl")).orEmpty().trim()
+                    if (pluginId.isNotBlank() && (name.isNotBlank() || repoUrl.isNotBlank() || mcpUrl.isNotBlank())) {
+                        pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.PluginImport(
+                            rawUri = deepUri.toString(),
+                            pluginId = pluginId.take(80),
+                            name = name.ifBlank { pluginId }.take(36),
+                            tagline = tagline.ifBlank { "来自外部深链的开源插件" }.take(120),
+                            repoUrl = repoUrl.take(260),
+                            mcpEndpointUrl = mcpUrl.take(260),
+                        )
+                    } else {
+                        openPluginPlazaTrigger.value = true
+                    }
+                } else {
+                    mainUiHandler.post {
+                        runCatching {
+                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
                 intent.data = null
                 consumed = true
             } else if (deepUri != null && deepUri.scheme.equals("solbridge", ignoreCase = true)) {
-                val raw = deepUri.toString()
-                val parsed = ai.sol.next.core.bridge.SolDesktopE2eeCrypto.parsePairingUri(raw)
-                if (parsed != null) {
-                    pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.DesktopBridgePair(
-                        rawUri = raw,
-                        machineName = parsed.machineName,
-                        lanUrl = parsed.lanUrl,
-                        relayUrl = parsed.relayUrl,
-                        roomId = parsed.roomId,
-                    )
+                if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                    val raw = deepUri.toString()
+                    val parsedResult = ai.sol.next.bridge.SolDesktopBridgeManager.parsePairingUriV2(raw)
+                    val parsed = parsedResult.getOrNull()
+                    if (parsed != null) {
+                        pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.DesktopBridgePair(
+                            rawUri = raw,
+                            machineName = parsed.machineName,
+                            lanUrl = parsed.lanUrl,
+                            relayUrl = parsed.relayUrl,
+                            roomId = parsed.roomId,
+                        )
+                    } else {
+                        val errMsg = parsedResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                            ?: "电脑配对深链格式无效，已拦截"
+                        mainUiHandler.post {
+                            runCatching {
+                                android.widget.Toast.makeText(app, errMsg, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
                 } else {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    mainUiHandler.post {
                         runCatching {
-                            android.widget.Toast.makeText(app, "电脑配对深链格式无效，已拦截", android.widget.Toast.LENGTH_LONG).show()
+                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -592,7 +805,7 @@ class SolCanvasActivity : ComponentActivity() {
                         protocol = imported.protocol,
                     )
                 } else {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    mainUiHandler.post {
                         runCatching {
                             android.widget.Toast.makeText(app, "模型导入深链格式无效，已拦截", android.widget.Toast.LENGTH_LONG).show()
                         }
@@ -604,21 +817,29 @@ class SolCanvasActivity : ComponentActivity() {
                 deepUri.scheme.equals("sol", ignoreCase = true) &&
                 deepUri.host.equals("skill", ignoreCase = true)
             ) {
-                val raw = deepUri.toString()
-                val title = deepUri.getQueryParameter("title")?.trim().orEmpty()
-                val prompt = deepUri.getQueryParameter("prompt")?.trim().orEmpty()
-                val subtitle = deepUri.getQueryParameter("subtitle")?.trim().orEmpty().ifBlank { "社区分享技能配方" }
-                if (title.isNotBlank() && prompt.isNotBlank()) {
-                    pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.SkillRecipeImport(
-                        rawUri = raw,
-                        title = title.take(40),
-                        subtitle = subtitle.take(80),
-                        promptPreview = prompt.take(260),
-                    )
+                if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                    val raw = deepUri.toString()
+                    val title = deepUri.getQueryParameter("title")?.trim().orEmpty()
+                    val prompt = deepUri.getQueryParameter("prompt")?.trim().orEmpty()
+                    val subtitle = deepUri.getQueryParameter("subtitle")?.trim().orEmpty().ifBlank { "社区分享技能配方" }
+                    if (title.isNotBlank() && prompt.isNotBlank()) {
+                        pendingDeepLinkConfirm.value = SolPendingDeepLinkConfirm.SkillRecipeImport(
+                            rawUri = raw,
+                            title = title.take(40),
+                            subtitle = subtitle.take(80),
+                            promptPreview = prompt.take(260),
+                        )
+                    } else {
+                        mainUiHandler.post {
+                            runCatching {
+                                android.widget.Toast.makeText(app, "技能配方深链缺少 title 或 prompt 参数", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
                 } else {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    mainUiHandler.post {
                         runCatching {
-                            android.widget.Toast.makeText(app, "技能配方深链缺少 title 或 prompt 参数", android.widget.Toast.LENGTH_LONG).show()
+                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -629,6 +850,7 @@ class SolCanvasActivity : ComponentActivity() {
                 (deepUri.host.equals("run", ignoreCase = true) || deepUri.host.equals("car", ignoreCase = true))
             ) {
                 val host = deepUri.host.orEmpty().lowercase()
+                val gatePassed = SolPermissionBootstrap.isStartupGatePassed(this, app)
                 val q = (deepUri.getQueryParameter("q")
                     ?: deepUri.getQueryParameter("prompt")
                     ?: deepUri.getQueryParameter("command")
@@ -636,16 +858,32 @@ class SolCanvasActivity : ComponentActivity() {
                 val token = deepUri.getQueryParameter("token").orEmpty().trim()
                 val speak = deepUri.getQueryParameter("speak")?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
                 val mode = if (host == "car") "car" else deepUri.getQueryParameter("mode").orEmpty().ifBlank { "auto" }
-                val allowed = app.externalApi.isEnabled() && app.externalApi.verifyToken(token, isLoopback = true)
+                // Security P0: browsable deep links are untrusted external callers -> MUST enforce isLoopback = false!
+                val allowed = gatePassed &&
+                    app.externalApi.isEnabled() &&
+                    app.externalApi.verifyToken(token, isLoopback = false)
                 if (host == "car" && q.isBlank()) {
-                    app.appScope.launch(Dispatchers.IO) {
-                        val msg = ai.sol.next.auto.SolCarAutoConnectEngine.autoConnectBestCarLink(
-                            this@SolCanvasActivity,
-                            app,
-                            reason = "深链一键连接车机",
-                        )
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show() }
+                    if (allowed) {
+                        app.appScope.launch(Dispatchers.IO) {
+                            val msg = ai.sol.next.auto.SolCarAutoConnectEngine.autoConnectBestCarLink(
+                                app,
+                                app,
+                                reason = "深链一键连接车机",
+                            )
+                            mainUiHandler.post {
+                                runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                    } else {
+                        val hint = if (!gatePassed) {
+                            "请先完成账号登录与必要权限设置"
+                        } else {
+                            "未授权的车机深链连接请求已拦截（需先开启外部接口并携带有效令牌）"
+                        }
+                        mainUiHandler.post {
+                            runCatching {
+                                android.widget.Toast.makeText(app, hint, android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 } else if (q.isNotBlank() && allowed) {
@@ -659,7 +897,7 @@ class SolCanvasActivity : ComponentActivity() {
                         source = "Deep Link",
                     )
                 } else if (q.isNotBlank()) {
-                    // When external API is disabled, pre-fill or run in foreground chat visibly for safety
+                    // Safely prefill composer for user review instead of executing untrusted browsable deep links!
                     incomingIntent.value = q
                 }
                 intent.data = null
@@ -667,23 +905,69 @@ class SolCanvasActivity : ComponentActivity() {
             } else if (deepUri != null && deepUri.scheme.equals("solnext", ignoreCase = true) && deepUri.host.equals("auth", ignoreCase = true)) {
                 val seg = deepUri.pathSegments.firstOrNull()?.lowercase().orEmpty()
                 if (seg == "model-openrouter") {
-                    val code = deepUri.getQueryParameter("code").orEmpty()
-                    if (code.isNotBlank()) {
+                    val oauthErr = (deepUri.getQueryParameter("error_description")
+                        ?: deepUri.getQueryParameter("error")).orEmpty().trim()
+                    val code = deepUri.getQueryParameter("code").orEmpty().trim()
+                    if (oauthErr.isNotBlank() || code.isBlank()) {
+                        val msg = if (oauthErr.isNotBlank()) {
+                            "OpenRouter 授权失败：$oauthErr"
+                        } else {
+                            "OpenRouter 授权回调缺少有效授权码"
+                        }
+                        mainUiHandler.post {
+                            runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show() }
+                        }
+                    } else {
                         app.appScope.launch(Dispatchers.IO) {
                             val exchanged = app.subscriptionOAuth.exchangeOpenRouterPkceCode(code)
                             if (exchanged.ok && exchanged.apiKey.isNotBlank()) {
-                                app.settings.addCustomModelProfile(
-                                    displayName = exchanged.providerName,
-                                    baseUrl = exchanged.baseUrl,
-                                    modelId = exchanged.defaultModel,
-                                    apiKey = exchanged.apiKey,
-                                    effort = "low",
-                                    activateNow = true,
-                                    authMode = "subscription_oauth",
-                                    subscriptionProvider = "openrouter",
-                                )
+                                val existingOr = app.settings.customModelProfiles.value.firstOrNull {
+                                    it.subscriptionProvider.equals("openrouter", ignoreCase = true) ||
+                                        it.baseUrl.contains("openrouter.ai", ignoreCase = true)
+                                }
+                                val saved = if (existingOr != null) {
+                                    app.settings.updateCustomModelProfile(
+                                        profileId = existingOr.id,
+                                        displayName = exchanged.providerName.ifBlank { existingOr.displayName },
+                                        baseUrl = exchanged.baseUrl,
+                                        modelId = exchanged.defaultModel.ifBlank { existingOr.modelId },
+                                        apiKey = exchanged.apiKey,
+                                        effort = existingOr.effort.ifBlank { "low" },
+                                        authMode = "subscription_oauth",
+                                        subscriptionProvider = "openrouter",
+                                        activateNow = true,
+                                    )
+                                } else {
+                                    app.settings.addCustomModelProfile(
+                                        displayName = exchanged.providerName,
+                                        baseUrl = exchanged.baseUrl,
+                                        modelId = exchanged.defaultModel,
+                                        apiKey = exchanged.apiKey,
+                                        effort = "low",
+                                        activateNow = true,
+                                        authMode = "subscription_oauth",
+                                        subscriptionProvider = "openrouter",
+                                    )
+                                }
+                                if (saved != null) {
+                                    runCatching {
+                                        app.ccSwitch.upsertProfile(
+                                            id = "settings_${saved.id}",
+                                            name = saved.displayName,
+                                            kind = saved.protocol,
+                                            category = "all",
+                                            baseUrl = saved.baseUrl,
+                                            protocol = saved.protocol,
+                                            apiKey = saved.apiKey,
+                                            chatModel = saved.modelId,
+                                            imageModel = "",
+                                            videoModel = "",
+                                            activateFor = "",
+                                        )
+                                    }
+                                }
                             }
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            mainUiHandler.post {
                                 runCatching {
                                     android.widget.Toast.makeText(app, exchanged.message, android.widget.Toast.LENGTH_LONG).show()
                                 }
@@ -733,14 +1017,19 @@ class SolCanvasActivity : ComponentActivity() {
             }
         }
         runCatching {
+            val verifiedInternal = verifyInternalIntentToken(this, intent)
             if (intent.getBooleanExtra(EXTRA_NEW_CHAT, false)) {
-                app.conversations.createNewThread()
+                if (verifiedInternal && SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                    app.conversations.createNewThread()
+                }
                 intent.removeExtra(EXTRA_NEW_CHAT)
                 consumed = true
             }
             if (intent.getBooleanExtra(EXTRA_OPEN_VIRTUAL_PHONE, false)) {
-                requestedTab.value = SolTab.TASKS
-                app.session.setVirtualPhoneExpanded(true)
+                if (verifiedInternal && SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                    requestedTab.value = SolTab.TASKS
+                    app.session.setVirtualPhoneExpanded(true)
+                }
                 intent.removeExtra(EXTRA_OPEN_VIRTUAL_PHONE)
                 consumed = true
             }
@@ -761,21 +1050,26 @@ class SolCanvasActivity : ComponentActivity() {
             }
             val openMiniAppId = intent.getStringExtra("sol_open_miniapp_id")?.trim().orEmpty()
             if (openMiniAppId.isNotEmpty()) {
-                app.miniAppStore.requestOpenMiniApp(openMiniAppId)
+                if (verifiedInternal &&
+                    SolPermissionBootstrap.isStartupGatePassed(this, app) &&
+                    app.miniAppStore.hasInstalledMiniApp(openMiniAppId)
+                ) {
+                    app.miniAppStore.requestOpenMiniApp(openMiniAppId)
+                }
                 intent.removeExtra("sol_open_miniapp_id")
                 consumed = true
             }
             if (intent.getBooleanExtra(EXTRA_OPEN_VOICE_LIVE, false)) {
-                requestedTab.value = SolTab.VOICE_LIVE
-                if (SolPermissionBootstrap.isStartupGatePassed(this, app) && !app.liveVoice.state.value.active) {
-                    toggleVoice()
+                if (verifiedInternal && SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                    requestedTab.value = SolTab.VOICE_LIVE
+                    if (!app.liveVoice.state.value.active) {
+                        toggleVoice()
+                    }
                 }
                 intent.removeExtra(EXTRA_OPEN_VOICE_LIVE)
                 consumed = true
             }
             if (intent.getBooleanExtra(EXTRA_SCREEN_RADAR, false)) {
-                val nonce = intent.getStringExtra(EXTRA_INTERNAL_NONCE)?.trim().orEmpty()
-                val verifiedInternal = nonce.isNotEmpty() && nonce == INTERNAL_PROCESS_NONCE
                 if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
                     if (verifiedInternal) {
                         requestedTab.value = SolTab.CHAT
@@ -787,7 +1081,6 @@ class SolCanvasActivity : ComponentActivity() {
                     }
                 }
                 intent.removeExtra(EXTRA_SCREEN_RADAR)
-                intent.removeExtra(EXTRA_INTERNAL_NONCE)
                 consumed = true
             }
             if (intent.getBooleanExtra(EXTRA_TASK_MODE, false)) {
@@ -858,12 +1151,18 @@ class SolCanvasActivity : ComponentActivity() {
                 }
                 consumed = true
             } else if (sharedUris.isEmpty() && intent.getBooleanExtra(EXTRA_VOICE_TRIGGER, false)) {
-                if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
-                    toggleVoice()
-                } else {
-                    android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                if (verifiedInternal) {
+                    if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
+                        toggleVoice()
+                    } else {
+                        android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
                 intent.removeExtra(EXTRA_VOICE_TRIGGER)
+                consumed = true
+            }
+            if (intent.hasExtra(EXTRA_INTERNAL_NONCE)) {
+                intent.removeExtra(EXTRA_INTERNAL_NONCE)
                 consumed = true
             }
         }
@@ -916,7 +1215,8 @@ class SolCanvasActivity : ComponentActivity() {
             }
             pendingDuplexRequest = false
             lastRuntimePermLaunchAtMs = android.os.SystemClock.uptimeMillis()
-            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            runCatching { micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+                .onFailure { openAppSettingsWithHint() }
             return
         }
         app.liveVoice.toggleOrbVoice()
@@ -936,44 +1236,128 @@ class SolCanvasActivity : ComponentActivity() {
             }
             pendingDuplexRequest = true
             lastRuntimePermLaunchAtMs = android.os.SystemClock.uptimeMillis()
-            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            runCatching { micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+                .onFailure { openAppSettingsWithHint() }
             return
         }
         app.liveVoice.toggleContinuousDuplex()
     }
 
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
-        super.onConfigurationChanged(newConfig)
-        enableMaxRefreshRateAndGpuWindow()
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val action = ev.actionMasked
+        if (action == android.view.MotionEvent.ACTION_DOWN || action == android.view.MotionEvent.ACTION_MOVE) {
+            if (!touchBoostActive.value) {
+                touchBoostActive.value = true
+            }
+            mainUiHandler.removeCallbacks(releaseTouchBoostRunnable)
+            mainUiHandler.postDelayed(releaseTouchBoostRunnable, TOUCH_BOOST_HOLD_MS)
+        } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+            mainUiHandler.removeCallbacks(releaseTouchBoostRunnable)
+            mainUiHandler.postDelayed(releaseTouchBoostRunnable, TOUCH_BOOST_HOLD_MS)
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
-    private fun enableMaxRefreshRateAndGpuWindow() {
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        configureGpuWindowAndTouchBoost()
+    }
+
+    private fun configureGpuWindowAndTouchBoost() {
         runCatching {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 runCatching { window.frameRateBoostOnTouchEnabled = true }
             }
-            val disp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                display
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay
-            }
-            if (disp != null) {
-                val cur = disp.mode
-                val best = disp.supportedModes
-                    .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
-                    .maxByOrNull { it.refreshRate }
-                if (best != null && best.refreshRate > 60f) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                runCatching {
                     val lp = window.attributes
-                    lp.preferredDisplayModeId = best.modeId
-                    lp.preferredRefreshRate = best.refreshRate
-                    window.attributes = lp
+                    val setter = lp.javaClass.methods.firstOrNull {
+                        it.name == "setFrameRateBoostOnTouchEnabled" && it.parameterTypes.size == 1
+                    }
+                    if (setter != null) {
+                        setter.invoke(lp, true)
+                        window.attributes = lp
+                    }
                 }
+            }
+            // Never lock preferredDisplayModeId permanently (preserves LTPO idle power savings)
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != 0) {
+                lp.preferredDisplayModeId = 0
+                window.attributes = lp
             }
         }
         runCatching {
             ai.sol.next.os.SolAdpfEngine.registerHotThread(android.os.Process.myTid())
+        }
+    }
+
+    /**
+     * Adaptive 144Hz Active Boost:
+     * - Detects the display's max native refresh rate (capped at 144Hz) matching current physical resolution.
+     * - Boosts `preferredRefreshRate` up to 144Hz during live tasks, multi-screen wall, or active touch interaction.
+     * - Releases back to `0f` (system LTPO idle) when resting so idle CPU stays < 5% and battery is preserved.
+     */
+    private fun applyAdaptiveRefreshRate(activeBoost: Boolean) {
+        runCatching {
+            val targetHz = if (activeBoost) {
+                val disp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    display
+                } else {
+                    @Suppress("DEPRECATION")
+                    windowManager.defaultDisplay
+                }
+                val bestHz = if (disp != null) {
+                    val cur = disp.mode
+                    disp.supportedModes
+                        .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                        .maxOfOrNull { it.refreshRate }
+                        ?.coerceAtMost(MAX_ADAPTIVE_REFRESH_HZ)
+                        ?: 0f
+                } else {
+                    0f
+                }
+                if (bestHz > 60f) bestHz else 0f
+            } else {
+                0f
+            }
+            if (kotlin.math.abs(lastAppliedRefreshRateHz - targetHz) < 0.5f) return@runCatching
+            lastAppliedRefreshRateHz = targetHz
+            val lp = window.attributes
+            lp.preferredDisplayModeId = 0
+            lp.preferredRefreshRate = targetHz
+            window.attributes = lp
+        }
+    }
+
+    /** Syncs Android OS `LocaleManager` (API 33+) & JVM default `Locale` when user changes app language. */
+    private fun syncOsLocaleForAppLanguage(savedLanguageCode: String) {
+        runCatching {
+            val isAuto = savedLanguageCode.isBlank() ||
+                savedLanguageCode.equals(ai.sol.next.i18n.SolLanguage.AUTO_CODE, ignoreCase = true)
+            val resolved = ai.sol.next.i18n.SolLanguage.resolve(savedLanguageCode, resources.configuration)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                val lm = getSystemService(android.app.LocaleManager::class.java)
+                if (lm != null) {
+                    val desired = if (isAuto) {
+                        android.os.LocaleList.getEmptyLocaleList()
+                    } else {
+                        android.os.LocaleList.forLanguageTags(resolved.bcp47Tag)
+                    }
+                    if (lm.applicationLocales.toLanguageTags() != desired.toLanguageTags()) {
+                        lm.applicationLocales = desired
+                    }
+                }
+            }
+            val targetLocale = if (isAuto) {
+                resources.configuration.locales.takeIf { !it.isEmpty }?.get(0) ?: resolved.toLocale()
+            } else {
+                resolved.toLocale()
+            }
+            if (java.util.Locale.getDefault() != targetLocale) {
+                java.util.Locale.setDefault(targetLocale)
+            }
         }
     }
 
@@ -986,9 +1370,11 @@ class SolCanvasActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mainUiHandler.removeCallbacks(releaseTouchBoostRunnable)
+        val app = application as? SolNextApp
+        // Unconditionally clear capture hook so rotating/recreating Activity never leaks this instance!
+        runCatching { app?.session?.setBackgroundForCaptureHook(null) }
         if (!isChangingConfigurations) {
-            val app = application as? SolNextApp
-            runCatching { app?.session?.setBackgroundForCaptureHook(null) }
             val turn = app?.session?.liveTurn?.value
             val activePhoneTask = turn != null && turn.active && !turn.conversational
             if (!activePhoneTask) {

@@ -394,8 +394,14 @@ class SolLocalNeuralAsr(context: Context) {
             return s.trim()
         }
 
-        fun transcribeWavFileForTest(context: Context, wavPath: String): String =
-            SolLocalNeuralAsr(context).transcribeWavFileForTest(wavPath)
+        fun transcribeWavFileForTest(context: Context, wavPath: String): String {
+            val asr = SolLocalNeuralAsr(context)
+            return try {
+                asr.transcribeWavFileForTest(wavPath)
+            } finally {
+                runCatching { asr.shutdown() }
+            }
+        }
 
         /**
          * Pure-JVM PCM16 RIFF/WAVE reader that handles arbitrary extra chunks (`LIST`/`JUNK`/`fact`),

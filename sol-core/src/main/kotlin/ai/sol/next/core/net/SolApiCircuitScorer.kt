@@ -65,10 +65,10 @@ class SolApiCircuitScorer(
 
     /**
      * Orders [candidates] so:
-     * 1) Non-cooling routes come before cooling routes;
-     * 2) Within non-cooling routes, preserve primary preference unless an alternate route has
-     *    materially lower EWMA latency (by >= 450ms);
-     * 3) Within cooling routes (fail-open last-resort), prefer the route whose cooldown expires soonest.
+     * 1) Non-cooling (healthy) routes ALWAYS come before routes actively in error cooldown;
+     * 2) Within healthy routes, strictly preserves explicit hybrid/primary route ordering (`iv.index`)
+     *    so user-configured hybrid chains are NEVER silently inverted by EWMA noise;
+     * 3) Within cooling routes (fail-open last-resort), prefers the route whose cooldown expires soonest.
      */
     fun <T> prioritize(candidates: List<T>, keyOf: (T) -> String): List<T> {
         if (candidates.size <= 1) return candidates
@@ -82,13 +82,6 @@ class SolApiCircuitScorer(
                 { iv ->
                     val h = stats[keyOf(iv.value)]
                     if (h != null && now < h.cooldownUntilMs) h.cooldownUntilMs else 0L
-                },
-                { iv ->
-                    val h = stats[keyOf(iv.value)]
-                    // Primary slot gets a 450ms stability bonus so healthy primary stays sticky
-                    val base = h?.ewmaTtftMs ?: (650.0 + iv.index * 150.0)
-                    val stickyBonus = if (iv.index == 0) -450.0 else 0.0
-                    base + stickyBonus
                 },
                 { iv -> iv.index },
             ),

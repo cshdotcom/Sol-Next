@@ -1,0 +1,36 @@
+[package]
+name = "sol-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sol-proto = { path = "../sol-proto" }
+sol-safety = { path = "../sol-safety" }
+axum.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+r2d2.workspace = true
+r2d2_sqlite.workspace = true
+argon2.workspace = true
+pbkdf2.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+getrandom.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+url.workspace = true
+zeroize.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+
+[dev-dependencies]
+sol-bridge = { path = "../sol-bridge" }

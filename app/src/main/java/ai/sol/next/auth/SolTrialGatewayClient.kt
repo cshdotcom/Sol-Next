@@ -540,8 +540,8 @@ class SolTrialGatewayClient(
             )
         }
 
-        // Update the managed DeepSeek Trial credential in CC-Switch without hijacking the user's active BYOK/local model.
-        // Only activate BUILTIN_CHARITY_QUOTA on explicit login/registration (`activateRoute = true`) with balance > 0.005!
+        // Update the managed DeepSeek Trial credential in CC-Switch without ever activating retired BUILTIN_CHARITY_QUOTA.
+        // On explicit login/registration (`activateRoute = true`) with balance > 0.005, activate TRIAL_PROFILE_ID directly!
         val remVal = rem.toDoubleOrNull() ?: totalRem.toDoubleOrNull() ?: 0.0
         if (token.isNotBlank() && !shadow && remVal > 0.005) {
             ccSwitch.upsertProfile(
@@ -556,11 +556,8 @@ class SolTrialGatewayClient(
                 imageModel = "",
                 videoModel = "",
                 portalUrl = "",
-                activateFor = "",
+                activateFor = if (activateRoute) "chat" else "",
             )
-            if (activateRoute) {
-                runCatching { ccSwitch.selectBuiltInCharityQuotaInSettings() }
-            }
         } else {
             runCatching { ccSwitch.deleteProfile(TRIAL_PROFILE_ID) }
         }

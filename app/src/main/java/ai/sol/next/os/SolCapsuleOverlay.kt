@@ -55,6 +55,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,7 +78,11 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
     private val app = service.application as SolNextApp
     private val wm = service.getSystemService(WindowManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var scope: CoroutineScope = newOverlayScope()
+    @Volatile private var detached: Boolean = false
+
+    private fun newOverlayScope(): CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var orbRoot: FrameLayout? = null
     private var orbPill: LinearLayout? = null
@@ -224,7 +229,16 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         if (isDark) DARK_PALETTE else LIGHT_PALETTE
 
     fun attach() {
-        if (orbRoot != null && cardRoot != null && reportRoot != null) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { attach() }
+            return
+        }
+        if (!detached && orbRoot != null && cardRoot != null && reportRoot != null && scope.isActive) return
+        detached = false
+        cancelOverlayJobs()
+        if (!scope.isActive) {
+            scope = newOverlayScope()
+        }
         removeAttachedWindowsAndClearRefs()
         val attachedAll = buildOrbView() && buildCardView() && buildReportView()
         if (!attachedAll) {
@@ -349,7 +363,30 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         }
     }
 
+    private fun cancelOverlayJobs() {
+        observeJob?.cancel()
+        observeJob = null
+        takeoverObserveJob?.cancel()
+        takeoverObserveJob = null
+        frameJob?.cancel()
+        frameJob = null
+        outcomeJob?.cancel()
+        outcomeJob = null
+        snapDecodeJob?.cancel()
+        snapDecodeJob = null
+        screenShareJob?.cancel()
+        screenShareJob = null
+    }
+
     private fun removeAttachedWindowsAndClearRefs() {
+        orbPill?.animate()?.cancel()
+        cardRoot?.animate()?.cancel()
+        reportRoot?.animate()?.cancel()
+        orbPetView?.setActiveMotion(false)
+        cardHeaderPetView?.setActiveMotion(false)
+        orbMiniThumb?.setImageDrawable(null)
+        cardVirtualImg?.setImageDrawable(null)
+        cardThumbImg?.setImageDrawable(null)
         orbRoot?.let { runCatching { wm.removeViewImmediate(it) } }
         cardRoot?.let { runCatching { wm.removeViewImmediate(it) } }
         reportRoot?.let { runCatching { wm.removeViewImmediate(it) } }
@@ -411,32 +448,47 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
     }
 
     fun detach() {
-        syncCardFocusability(focusable = false)
-        observeJob?.cancel()
-        observeJob = null
-        takeoverObserveJob?.cancel()
-        takeoverObserveJob = null
-        frameJob?.cancel()
-        frameJob = null
-        outcomeJob?.cancel()
-        outcomeJob = null
-        snapDecodeJob?.cancel()
-        snapDecodeJob = null
-        stopLiveScreenSharingAndClearStaged()
-        takeoverCurrentScreenMode = false
-        gesturePassThroughDepth.set(0)
-        captureHideDepth.set(0)
-        hiddenForCapture = false
-        edgeSnapAnimator?.cancel()
-        edgeSnapAnimator = null
-        mainHandler.removeCallbacksAndMessages(null)
-        removeAttachedWindowsAndClearRefs()
+        detached = true
+        cancelOverlayJobs()
         scope.cancel()
+        val cleanupUi = {
+            syncCardFocusability(focusable = false)
+            stopLiveScreenSharingAndClearStaged()
+            expanded = false
+            takeoverCurrentScreenMode = false
+            gesturePassThroughDepth.set(0)
+            captureHideDepth.set(0)
+            hiddenForCapture = false
+            lastCardFocusable = null
+            idleDimAppliedOrPending = false
+            pendingReport = null
+            transientPetNotice = null
+            transientPetNoticeUntilMs = 0L
+            lastAskPromptIdRendered = null
+            orbWasTopDockedForTakeover = false
+            lastDecodedSnapKey = null
+            lastRenderedMessages = ""
+            lastOrbActiveStyle = null
+            lastOrbMiniVisible = false
+            lastAppliedNightMode = null
+            lastPetFloatingEnabled = null
+            lastPetSkin = null
+            edgeSnapAnimator?.cancel()
+            edgeSnapAnimator = null
+            mainHandler.removeCallbacksAndMessages(null)
+            removeAttachedWindowsAndClearRefs()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cleanupUi()
+        } else {
+            mainHandler.post(cleanupUi)
+        }
     }
 
     /** Re-clamps floating orb, expanded card, report card & refreshes Dark/Light theme on config change. */
     fun onDisplayConfigChanged() {
         mainHandler.post {
+            if (detached || orbRoot == null) return@post
             applyOverlayTheme(force = false)
             val sb = safeDisplayBounds()
             orbRoot?.let { root ->
@@ -1564,6 +1616,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                 val i = Intent(service, SolCanvasActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     putExtra(SolCanvasActivity.EXTRA_OPEN_VIRTUAL_PHONE, true)
+                    putExtra(SolCanvasActivity.EXTRA_INTERNAL_NONCE, SolCanvasActivity.INTERNAL_PROCESS_NONCE)
                 }
                 runCatching { service.startActivity(i) }
             }
@@ -1573,6 +1626,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
             val i = Intent(service, SolCanvasActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra(SolCanvasActivity.EXTRA_OPEN_VIRTUAL_PHONE, true)
+                putExtra(SolCanvasActivity.EXTRA_INTERNAL_NONCE, SolCanvasActivity.INTERNAL_PROCESS_NONCE)
             }
             runCatching { service.startActivity(i) }
         }
@@ -2578,6 +2632,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                 val intent = Intent(service, SolCanvasActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     putExtra(SolCanvasActivity.EXTRA_VOICE_TRIGGER, true)
+                    putExtra(SolCanvasActivity.EXTRA_INTERNAL_NONCE, SolCanvasActivity.INTERNAL_PROCESS_NONCE)
                 }
                 runCatching { service.startActivity(intent) }
             }
@@ -2586,6 +2641,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         val intent = Intent(service, SolCanvasActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra(SolCanvasActivity.EXTRA_VOICE_TRIGGER, true)
+            putExtra(SolCanvasActivity.EXTRA_INTERNAL_NONCE, SolCanvasActivity.INTERNAL_PROCESS_NONCE)
         }
         runCatching { service.startActivity(intent) }
     }

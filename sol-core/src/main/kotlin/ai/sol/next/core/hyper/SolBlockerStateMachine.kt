@@ -34,8 +34,10 @@ object SolBlockerStateMachine {
         val message: String = "",
     )
 
+    private const val MAX_SCAN_CHARS = 64_000
+
     private val CAPTCHA_RE = Regex(
-        "(请进行安全验证|拖动滑块|滑块验证|拼图验证|请按顺序点击|点选验证|人机验证|verify you are human|recaptcha|hcaptcha|turnstile|security verification)",
+        "(请进行安全验证|拖动滑块|滑块验证|拼图验证|完成拼图|请按顺序点击|点选验证|人机验证|verify you are human|are you a robot|recaptcha|hcaptcha|turnstile|security verification|cloudflare\\s+turnstile)",
         RegexOption.IGNORE_CASE,
     )
     private val LOGIN_RE = Regex(
@@ -43,7 +45,7 @@ object SolBlockerStateMachine {
         RegexOption.IGNORE_CASE,
     )
     private val PAYMENT_RE = Regex(
-        "(请输入支付密码|验证指纹支付|刷脸支付|确认支付\\s*[¥￥$]|输入交易密码)",
+        "(请输入支付密码|验证指纹支付|刷脸支付|人脸支付|确认支付\\s*[¥￥$€£]?|输入交易密码|enter\\s+(?:payment\\s+)?password|confirm\\s+payment|authorize\\s+payment)",
         RegexOption.IGNORE_CASE,
     )
     private val RATE_LIMIT_RE = Regex(
@@ -52,15 +54,14 @@ object SolBlockerStateMachine {
     )
 
     /**
-     * Classifies whether the raw screen/DOM text matches a modal human-gate blocker regardless of
-     * element density, so callers can accurately track `consecutiveBlockerHits` across dense screens
-     * (`elementCount > 14`) and game/canvas surfaces.
+     * Classifies whether the full screen/DOM text matches a modal human-gate blocker regardless of
+     * element density or length beyond 2,500 chars.
      */
     fun detectRawBlockerKind(
         screenOrDomText: String,
         isGameOrCanvas: Boolean = false,
     ): BlockerKind {
-        val sample = screenOrDomText.take(2_500)
+        val sample = if (screenOrDomText.length > MAX_SCAN_CHARS) screenOrDomText.take(MAX_SCAN_CHARS) else screenOrDomText
         if (CAPTCHA_RE.containsMatchIn(sample)) return BlockerKind.CAPTCHA_OR_SLIDER
         if (PAYMENT_RE.containsMatchIn(sample)) return BlockerKind.PAYMENT_OR_PASSWORD
         if (!isGameOrCanvas && LOGIN_RE.containsMatchIn(sample)) return BlockerKind.LOGIN_OR_AUTH
@@ -75,48 +76,24 @@ object SolBlockerStateMachine {
         consecutiveBlockerHits: Int = 1,
         isGameOrCanvas: Boolean = false,
     ): Assessment {
-        val sample = screenOrDomText.take(2_500)
-        // Dense non-modal feeds/lists (e.g. > 14 interactive elements) AND game/canvas surfaces (which have
-        // elementCount == 0 and noisy OCR) often contain transient banner/OCR strings; require 2 consecutive
-        // hits before issuing a hard HANDOFF_TO_USER abort, while still reporting the matched BlockerKind
-        // with RecoveryAction.CONTINUE on hit 1 so callers increment consecutiveBlockerHits instead of resetting!
-        val requiresRepeatedConfirm = elementCount > 14 || isGameOrCanvas
-        val modalConfirmed = !requiresRepeatedConfirm || consecutiveBlockerHits >= 2
-        var pendingWatch: Assessment? = null
+        val sample = if (screenOrDomText.length > MAX_SCAN_CHARS) screenOrDomText.take(MAX_SCAN_CHARS) else screenOrDomText
 
+        // Deny-First Security Invariant: CAPTCHA and Payment/Password gates MUST hand off to the human
+        // user on the VERY FIRST hit — NEVER bypass on hit 1 even when `elementCount > 14` (e.g. a 15-key
+        // payment PIN pad or 3x3 reCAPTCHA grid) or when the text appears past 2,500 chars!
         CAPTCHA_RE.find(sample)?.let { m ->
-            val msg = "检测到安全验证/滑块门禁（${m.value}），已暂停并交由你手动完成，完成后说「继续」即可。"
-            if (modalConfirmed) {
-                return Assessment(
-                    kind = BlockerKind.CAPTCHA_OR_SLIDER,
-                    action = RecoveryAction.HANDOFF_TO_USER,
-                    message = msg,
-                )
-            }
-            if (pendingWatch == null) {
-                pendingWatch = Assessment(
-                    kind = BlockerKind.CAPTCHA_OR_SLIDER,
-                    action = RecoveryAction.CONTINUE,
-                    message = msg,
-                )
-            }
+            return Assessment(
+                kind = BlockerKind.CAPTCHA_OR_SLIDER,
+                action = RecoveryAction.HANDOFF_TO_USER,
+                message = "检测到安全验证/滑块门禁（${m.value}），已暂停并交由你手动完成，完成后说「继续」即可。",
+            )
         }
         PAYMENT_RE.find(sample)?.let { m ->
-            val msg = "检测到支付/密码确认界面（${m.value}），已按安全策略暂停交由你亲自操作。"
-            if (modalConfirmed) {
-                return Assessment(
-                    kind = BlockerKind.PAYMENT_OR_PASSWORD,
-                    action = RecoveryAction.HANDOFF_TO_USER,
-                    message = msg,
-                )
-            }
-            if (pendingWatch == null) {
-                pendingWatch = Assessment(
-                    kind = BlockerKind.PAYMENT_OR_PASSWORD,
-                    action = RecoveryAction.CONTINUE,
-                    message = msg,
-                )
-            }
+            return Assessment(
+                kind = BlockerKind.PAYMENT_OR_PASSWORD,
+                action = RecoveryAction.HANDOFF_TO_USER,
+                message = "检测到支付/密码确认界面（${m.value}），已按安全策略暂停交由你亲自操作。",
+            )
         }
         if (!isGameOrCanvas) {
             RATE_LIMIT_RE.find(sample)?.let { m ->
@@ -138,25 +115,26 @@ object SolBlockerStateMachine {
                 )
             }
         }
+        // Dense non-modal feeds/lists (e.g. > 14 interactive elements) may contain passive "请先登录" banners;
+        // require 2 consecutive hits ONLY for non-payment LOGIN_OR_AUTH on dense feeds.
+        val loginModalConfirmed = elementCount <= 14 || consecutiveBlockerHits >= 2
         if (!isGameOrCanvas) {
             LOGIN_RE.find(sample)?.let { m ->
                 val msg = "检测到需要登录鉴权（${m.value}），请先在设备上完成登录后继续。"
-                if (modalConfirmed) {
+                if (loginModalConfirmed) {
                     return Assessment(
                         kind = BlockerKind.LOGIN_OR_AUTH,
                         action = RecoveryAction.HANDOFF_TO_USER,
                         message = msg,
                     )
                 }
-                if (pendingWatch == null) {
-                    pendingWatch = Assessment(
-                        kind = BlockerKind.LOGIN_OR_AUTH,
-                        action = RecoveryAction.CONTINUE,
-                        message = msg,
-                    )
-                }
+                return Assessment(
+                    kind = BlockerKind.LOGIN_OR_AUTH,
+                    action = RecoveryAction.CONTINUE,
+                    message = msg,
+                )
             }
         }
-        return pendingWatch ?: Assessment(BlockerKind.NONE, RecoveryAction.CONTINUE)
+        return Assessment(BlockerKind.NONE, RecoveryAction.CONTINUE)
     }
 }

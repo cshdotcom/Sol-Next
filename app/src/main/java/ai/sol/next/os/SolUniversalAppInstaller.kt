@@ -16,11 +16,18 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetAddress
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -43,6 +50,8 @@ class SolUniversalAppInstaller(context: Context) {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .callTimeout(180, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -64,6 +73,7 @@ class SolUniversalAppInstaller(context: Context) {
         appName: String,
         packageName: String,
         apkUrl: String,
+        expectedSha256: String = "",
     ): String = withContext(Dispatchers.IO) {
         when (op.lowercase()) {
             "check_installed" -> {
@@ -73,7 +83,7 @@ class SolUniversalAppInstaller(context: Context) {
                 else "「${appName.ifBlank { pkg }}」($pkg) 尚未安装。"
             }
             "install_store" -> openStoreToInstall(appName, packageName)
-            "install_apk_url" -> downloadAndLaunchInstaller(apkUrl, appName)
+            "install_apk_url" -> downloadAndLaunchInstaller(apkUrl, appName, expectedSha256)
             "list_local_apks" -> listLocalApks()
             "install_local_apk" -> installLocalApk(apkUrl.ifBlank { appName })
             else -> openStoreToInstall(appName, packageName)
@@ -115,13 +125,34 @@ class SolUniversalAppInstaller(context: Context) {
         return "安装失败：手机未找到可用的应用商店，可提供官方 HTTPS APK 下载链接或 GitHub Release 仓库名让我为你下载安装。"
     }
 
-    suspend fun downloadAndLaunchInstaller(rawUrl: String, displayName: String = ""): String = withContext(Dispatchers.IO) {
-        val url = rawUrl.trim()
-        val blocker = SolBrowserSafetyGuard.validateUrl(url)
-        if (blocker != null) return@withContext "安装失败：${blocker.reason}"
-        if (!url.startsWith("https://", ignoreCase = true)) {
+    suspend fun downloadAndLaunchInstaller(
+        rawUrl: String,
+        displayName: String = "",
+        expectedSha256: String = "",
+    ): String = withContext(Dispatchers.IO) {
+        val trimmedUrl = rawUrl.trim()
+        val parsedInitial = trimmedUrl.toHttpUrlOrNull()
+            ?: return@withContext "安装失败：APK 下载链接格式无效。"
+        if (!parsedInitial.scheme.equals("https", ignoreCase = true)) {
             return@withContext "安装失败：为保护设备安全，仅允许通过 HTTPS 加密通道下载 APK。"
         }
+        val cleanUrl = parsedInitial.newBuilder().fragment(null).build().toString()
+        val blocker = SolBrowserSafetyGuard.validateUrl(cleanUrl)
+        if (blocker != null) return@withContext "安装失败：${blocker.reason}"
+
+        // Resolve and enforce a real 64-char hex SHA-256 checksum (explicit parameter, #sha256=/query param,
+        // or companion .sha256 file on the same HTTPS origin) BEFORE launching the system installer.
+        val inlineSha = extractEmbeddedSha256(parsedInitial)
+        val explicitRaw = expectedSha256.trim().ifBlank { inlineSha }
+        val targetSha256 = if (explicitRaw.isNotBlank()) {
+            val norm = normalizeSha256Hex(explicitRaw)
+                ?: return@withContext "安装失败：提供的 SHA-256 校验值格式无效（需为 64 位十六进制摘要）。"
+            norm
+        } else {
+            fetchCompanionSha256(cleanUrl)
+                ?: return@withContext "安装失败：缺少官方 SHA-256 校验摘要，为防止 APK 被篡改已拒绝安装（请提供 64 位 SHA-256 校验值，或改用官方应用商店安装）。"
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) {
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -136,12 +167,7 @@ class SolUniversalAppInstaller(context: Context) {
         val sha = MessageDigest.getInstance("SHA-256")
         var bytes = 0L
         val dlOk = runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "SolNext-Installer/9.5.0")
-                .get()
-                .build()
-            downloadClient.newCall(req).execute().use { resp ->
+            executeValidatedHttpsGet(cleanUrl).use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val body = resp.body ?: error("空响应体")
                 body.byteStream().use { input ->
@@ -167,14 +193,193 @@ class SolUniversalAppInstaller(context: Context) {
             outFile.delete()
             return@withContext "安装失败：下载文件不完整或不是有效 APK 安装包。"
         }
-        val digestHex = sha.digest().joinToString("") { "%02x".format(it) }.take(16)
+        val actualDigestBytes = sha.digest()
+        val actualHex = actualDigestBytes.joinToString("") { "%02x".format(it) }
+        val expectedDigestBytes = hexToBytes(targetSha256)
+        if (expectedDigestBytes == null || !MessageDigest.isEqual(actualDigestBytes, expectedDigestBytes)) {
+            outFile.delete()
+            return@withContext "安装失败：APK SHA-256 完整性校验未通过（实际 ${actualHex.take(16)}… ≠ 期望 ${targetSha256.take(16)}…），已删除可疑文件！"
+        }
+        val shortDigest = actualHex.take(16)
         val launchErr = launchSystemPackageInstaller(outFile)
         if (launchErr != null) {
-            "APK 已下载（${bytes / (1024 * 1024)} MB · SHA256:$digestHex…），但拉起系统安装器失败：$launchErr"
+            "APK 已下载并通过 SHA-256 校验（${bytes / (1024 * 1024)} MB · SHA256:$shortDigest…），但拉起系统安装器失败：$launchErr"
         } else {
-            "✓ APK 已安全下载（${(bytes / 1048576.0).let { "%.1f".format(it) }} MB · SHA256:$digestHex…）并拉起系统官方安装确认界面，请确认安装！"
+            "✓ APK 已安全下载并通过 SHA-256 校验（${(bytes / 1048576.0).let { "%.1f".format(it) }} MB · SHA256:$shortDigest…），已拉起系统官方安装确认界面，请确认安装！"
         }
     }
+
+    /**
+     * Executes an HTTPS GET while manually validating EVERY redirect hop (max [MAX_REDIRECTS]) against:
+     *  - HTTPS-only scheme (strictly blocks HTTPS->HTTP redirect downgrade and non-HTTPS schemes)
+     *  - [SolBrowserSafetyGuard.validateUrl] hostname/literal rules
+     *  - Resolved DNS IP checks (blocks loopback, RFC1918, link-local 169.254/16, CGNAT 100.64/10,
+     *    IPv6 ULA/link-local, IPv4-mapped private IPv6) with per-hop DNS pinning against rebinding.
+     */
+    private fun executeValidatedHttpsGet(initialUrl: String): Response {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            val httpUrl = currentUrl.toHttpUrlOrNull()
+                ?: error("无效的下载 URL：$currentUrl")
+            if (!httpUrl.scheme.equals("https", ignoreCase = true)) {
+                error("安全策略已拦截非 HTTPS 下载或 HTTPS→HTTP 降级重定向：${httpUrl.scheme}")
+            }
+            val blocker = SolBrowserSafetyGuard.validateUrl(httpUrl.toString())
+            if (blocker != null) {
+                error("安全策略已拦截 SSRF 地址：${blocker.reason}")
+            }
+            val host = httpUrl.host
+                .removePrefix("[")
+                .removeSuffix("]")
+                .substringBefore('%')
+                .trimEnd('.')
+                .lowercase(Locale.ROOT)
+            val resolved = InetAddress.getAllByName(host).toList()
+            if (resolved.isEmpty() || resolved.any { isBlockedPrivateOrSpecialAddress(it) }) {
+                error("安全策略已拦截指向内网或保留 IP 的下载地址：$host")
+            }
+            val pinnedClient = downloadClient.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val norm = hostname.removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(Locale.ROOT)
+                        if (norm != host) {
+                            throw UnknownHostException("Blocked unexpected DNS lookup for $hostname")
+                        }
+                        return resolved
+                    }
+                })
+                .build()
+            val req = Request.Builder()
+                .url(httpUrl)
+                .header("User-Agent", "SolNext-Installer/9.5.0")
+                .get()
+                .build()
+            val resp = pinnedClient.newCall(req).execute()
+            if (!resp.isRedirect) {
+                return resp
+            }
+            val location = resp.header("Location")?.trim().orEmpty()
+            resp.close()
+            if (location.isEmpty()) {
+                error("重定向响应缺少 Location 地址")
+            }
+            val nextUrl = httpUrl.resolve(location)
+                ?: error("无法解析重定向地址：$location")
+            if (!nextUrl.scheme.equals("https", ignoreCase = true)) {
+                error("安全策略已拦截 HTTPS→${nextUrl.scheme.uppercase(Locale.ROOT)} 降级重定向")
+            }
+            if (hop == MAX_REDIRECTS) {
+                error("下载重定向次数超过安全上限 ($MAX_REDIRECTS)")
+            }
+            currentUrl = nextUrl.toString()
+        }
+        error("下载重定向失败")
+    }
+
+    private fun fetchCompanionSha256(apkUrl: String): String? {
+        val parsed = apkUrl.toHttpUrlOrNull() ?: return null
+        val path = parsed.encodedPath
+        if (!path.endsWith(".apk", ignoreCase = true)) return null
+        val baseNoQuery = parsed.newBuilder().query(null).fragment(null).build().toString()
+        for (suffix in listOf(".sha256", ".sha256sum")) {
+            val digest = runCatching {
+                executeValidatedHttpsGet(baseNoQuery + suffix).use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val raw = resp.body?.byteStream()?.use { ins ->
+                        val buf = ByteArray(4096)
+                        val n = ins.read(buf)
+                        if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+                    }.orEmpty()
+                    extractSha256FromChecksumText(raw)
+                }
+            }.getOrNull()
+            if (digest != null) return digest
+        }
+        return null
+    }
+
+    private fun extractEmbeddedSha256(url: HttpUrl): String {
+        val q = url.queryParameter("sha256")?.trim().orEmpty()
+        if (q.isNotEmpty()) return q
+        val frag = url.fragment?.trim().orEmpty()
+        if (frag.startsWith("sha256=", ignoreCase = true)) {
+            return frag.substringAfter('=').substringBefore('&').trim()
+        }
+        return ""
+    }
+
+    private fun extractSha256FromChecksumText(raw: String): String? {
+        val m = SHA256_TOKEN_REGEX.find(raw) ?: return null
+        return m.value.lowercase(Locale.ROOT)
+    }
+
+    private fun normalizeSha256Hex(raw: String): String? {
+        val clean = raw.trim().removePrefix("sha256:").removePrefix("SHA256:").trim().lowercase(Locale.ROOT)
+        return if (clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' }) clean else null
+    }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.length != 64) return null
+        return runCatching {
+            ByteArray(32) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        }.getOrNull()
+    }
+
+    private fun isBlockedPrivateOrSpecialAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val b = addr.address
+        return when (b.size) {
+            4 -> isBlockedIpv4Bytes(
+                b[0].toInt() and 0xFF,
+                b[1].toInt() and 0xFF,
+                b[2].toInt() and 0xFF,
+            )
+            16 -> {
+                val b0 = b[0].toInt() and 0xFF
+                val b1 = b[1].toInt() and 0xFF
+                if ((b0 and 0xFE) == 0xFC) return true
+                if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+                if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return true
+                if (b0 == 0xFF) return true
+                val prefixZero10 = (0 until 10).all { b[it] == 0.toByte() }
+                val isMapped = prefixZero10 && b[10] == 0xFF.toByte() && b[11] == 0xFF.toByte()
+                val isCompat = prefixZero10 && b[10] == 0.toByte() && b[11] == 0.toByte()
+                if (isMapped || isCompat) {
+                    isBlockedIpv4Bytes(
+                        b[12].toInt() and 0xFF,
+                        b[13].toInt() and 0xFF,
+                        b[14].toInt() and 0xFF,
+                    )
+                } else {
+                    false
+                }
+            }
+            else -> true
+        }
+    }
+
+    private fun isBlockedIpv4Bytes(b0: Int, b1: Int, b2: Int): Boolean =
+        b0 == 0 ||
+            b0 == 10 ||
+            b0 == 127 ||
+            (b0 == 100 && b1 in 64..127) ||
+            (b0 == 169 && b1 == 254) ||
+            (b0 == 172 && b1 in 16..31) ||
+            (b0 == 192 && b1 == 168) ||
+            (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) ||
+            (b0 == 198 && b1 in 18..19) ||
+            b0 >= 224
 
     fun listLocalApks(): String {
         val dirs = listOfNotNull(
@@ -229,5 +434,7 @@ class SolUniversalAppInstaller(context: Context) {
 
     private companion object {
         const val MAX_APK_BYTES = 450L * 1024L * 1024L
+        const val MAX_REDIRECTS = 5
+        val SHA256_TOKEN_REGEX = Regex("""\b[0-9a-fA-F]{64}\b""")
     }
 }

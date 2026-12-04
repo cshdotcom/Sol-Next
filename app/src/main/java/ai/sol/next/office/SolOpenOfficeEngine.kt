@@ -52,6 +52,7 @@ import java.util.Locale
 import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
@@ -821,12 +822,14 @@ class SolOpenOfficeEngine(context: Context) {
             append("</w:body></w:document>")
         }
 
-        ZipOutputStream(FileOutputStream(outFile)).use { zos ->
-            putZipText(zos, "[Content_Types].xml", contentTypes)
-            putZipText(zos, "_rels/.rels", rootRels)
-            putZipText(zos, "word/_rels/document.xml.rels", docRels)
-            putZipText(zos, "word/styles.xml", stylesXml)
-            putZipText(zos, "word/document.xml", bodyXml)
+        writeFileAtomically(outFile) { fos ->
+            ZipOutputStream(fos).use { zos ->
+                putZipText(zos, "[Content_Types].xml", contentTypes)
+                putZipText(zos, "_rels/.rels", rootRels)
+                putZipText(zos, "word/_rels/document.xml.rels", docRels)
+                putZipText(zos, "word/styles.xml", stylesXml)
+                putZipText(zos, "word/document.xml", bodyXml)
+            }
         }
         return outFile
     }
@@ -2869,14 +2872,18 @@ class SolOpenOfficeEngine(context: Context) {
         if (!file.isFile || file.length() <= 0L) return null
         return runCatching {
             val entries = ArrayList<String>(16)
-            ZipInputStream(file.inputStream()).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
+            ZipFile(file).use { zip ->
+                var entryCount = 0
+                val enumEntries = zip.entries()
+                while (enumEntries.hasMoreElements()) {
+                    val entry = enumEntries.nextElement()
+                    if (++entryCount > MAX_ZIP_ENTRIES) {
+                        throw java.io.IOException("ZIP archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)")
+                    }
                     if (!entry.isDirectory) {
                         val norm = entry.name.replace('\\', '/').trimStart('/')
                         if (norm.isNotEmpty()) entries.add(norm)
                     }
-                    zis.closeEntry()
                 }
             }
             val worksheets = entries.filter { XLSX_WORKSHEET_ENTRY_REGEX.matches(it) }
@@ -2982,6 +2989,7 @@ class SolOpenOfficeEngine(context: Context) {
         var cellType = ""
         var inCell = false
         var inInlineStr = false
+        var inlineRPhDepth = 0
         var formulaText: String? = null
         var valueText: String? = null
         val inlineStrBuf = StringBuilder()
@@ -2999,6 +3007,7 @@ class SolOpenOfficeEngine(context: Context) {
                         "c" -> {
                             inCell = true
                             inInlineStr = false
+                            inlineRPhDepth = 0
                             formulaText = null
                             valueText = null
                             inlineStrBuf.setLength(0)
@@ -3014,8 +3023,12 @@ class SolOpenOfficeEngine(context: Context) {
                                 cellCol = nextColIdx++
                             }
                         }
-                        "is" -> if (inCell) inInlineStr = true
-                        "t" -> if (inCell && inInlineStr) inlineStrBuf.append(parser.nextText())
+                        "is" -> if (inCell) {
+                            inInlineStr = true
+                            inlineRPhDepth = 0
+                        }
+                        "rPh" -> if (inCell && inInlineStr) inlineRPhDepth++
+                        "t" -> if (inCell && inInlineStr && inlineRPhDepth == 0) inlineStrBuf.append(parser.nextText())
                         "f" -> if (inCell) {
                             val f = parser.nextText().trim()
                             if (f.isNotEmpty()) formulaText = f
@@ -3025,7 +3038,11 @@ class SolOpenOfficeEngine(context: Context) {
                 }
                 XmlPullParser.END_TAG -> {
                     when (localTag(parser.name)) {
-                        "is" -> inInlineStr = false
+                        "rPh" -> if (inlineRPhDepth > 0) inlineRPhDepth--
+                        "is" -> {
+                            inInlineStr = false
+                            inlineRPhDepth = 0
+                        }
                         "c" -> {
                             if (inCell && cellRow < maxRowLimit && cellCol < maxColLimit) {
                                 val resolved = when {
@@ -3044,6 +3061,7 @@ class SolOpenOfficeEngine(context: Context) {
                             }
                             inCell = false
                             inInlineStr = false
+                            inlineRPhDepth = 0
                         }
                     }
                 }
@@ -3265,6 +3283,8 @@ class SolOpenOfficeEngine(context: Context) {
         val dagEval = evaluateSheetDag(grid)
         val editRowCount = grid.size
         val editColCount = grid.maxOfOrNull { it.size } ?: 0
+        var anyCellChanged = false
+        val editedCoords = HashSet<Pair<Int, Int>>()
 
         for (rIdx in 0 until editRowCount) {
             val rowValues = grid[rIdx]
@@ -3272,6 +3292,8 @@ class SolOpenOfficeEngine(context: Context) {
                 val newVal = rowValues.getOrElse(cIdx) { "" }
                 val origVal = origDecodedCells[rIdx to cIdx].orEmpty()
                 if (newVal == origVal) continue
+                anyCellChanged = true
+                editedCoords.add(rIdx to cIdx)
 
                 val existingRow = rowsMap[rIdx]
                 val prevStyle = existingRow?.cells?.get(cIdx)?.styleAttr
@@ -3293,6 +3315,22 @@ class SolOpenOfficeEngine(context: Context) {
                     ).also { rowsMap[rIdx] = it }
                     targetRow.openTag = targetRow.openTag.replace(XLSX_ROW_SPANS_ATTR_REGEX, "")
                     targetRow.cells[cIdx] = ParsedSheetCell(rawXml = replacementXml, styleAttr = prevStyle)
+                }
+            }
+        }
+
+        // Clear stale cached <v> values on any untouched formula cells whenever cell values changed
+        // so dependent formulas (both inside and beyond the edited window) never render stale results.
+        if (anyCellChanged) {
+            for ((rIdx, parsedRow) in rowsMap) {
+                for ((cIdx, cell) in parsedRow.cells) {
+                    if ((rIdx to cIdx) in editedCoords) continue
+                    if (XLSX_FORMULA_TAG_REGEX.containsMatchIn(cell.rawXml)) {
+                        val stripped = stripCachedFormulaValue(cell.rawXml)
+                        if (stripped != cell.rawXml) {
+                            parsedRow.cells[cIdx] = cell.copy(rawXml = stripped)
+                        }
+                    }
                 }
             }
         }
@@ -3374,53 +3412,82 @@ class SolOpenOfficeEngine(context: Context) {
                 ?: return@runCatching false
 
             var totalCopiedBytes = 0L
-            ZipInputStream(sourceFile.inputStream()).use { zis ->
-                ZipOutputStream(FileOutputStream(tmp)).use { zos ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val entry = zis.nextEntry ?: break
-                        val norm = entry.name.replace('\\', '/').trimStart('/')
-                        if (entry.isDirectory || norm.isEmpty()) {
-                            zis.closeEntry()
-                            continue
-                        }
-                        when {
-                            // Drop stale calcChain so Excel/spreadsheet apps recalculate edited formulas cleanly.
-                            norm.equals("xl/calcChain.xml", ignoreCase = true) -> {
-                                // Intentionally omitted; its Override/Relationship entries are stripped below.
+            var entryCount = 0
+            ZipFile(sourceFile).use { zip ->
+                FileOutputStream(tmp).use { fos ->
+                    ZipOutputStream(NonClosingOutputStream(fos)).use { zos ->
+                        val buf = ByteArray(16 * 1024)
+                        val enumEntries = zip.entries()
+                        while (enumEntries.hasMoreElements()) {
+                            val entry = enumEntries.nextElement()
+                            if (++entryCount > MAX_ZIP_ENTRIES) {
+                                throw java.io.IOException("ZIP archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)")
                             }
-                            norm.equals(primarySheetEntry, ignoreCase = true) -> {
-                                putZipText(zos, norm, patchedSheetXml)
-                                replacedPrimary = true
+                            val norm = entry.name.replace('\\', '/').trimStart('/')
+                            if (entry.isDirectory || norm.isEmpty()) {
+                                continue
                             }
-                            norm.equals("[Content_Types].xml", ignoreCase = true) -> {
-                                val raw = readBoundedEntryBytes(zis, buf)
-                                val cleaned = String(raw, Charsets.UTF_8)
-                                    .replace(XLSX_CALC_CHAIN_OVERRIDE_REGEX, "")
-                                putZipText(zos, norm, cleaned)
-                            }
-                            norm.equals("xl/_rels/workbook.xml.rels", ignoreCase = true) -> {
-                                val raw = readBoundedEntryBytes(zis, buf)
-                                val cleaned = String(raw, Charsets.UTF_8)
-                                    .replace(XLSX_CALC_CHAIN_REL_REGEX, "")
-                                putZipText(zos, norm, cleaned)
-                            }
-                            else -> {
-                                zos.putNextEntry(ZipEntry(norm))
-                                while (true) {
-                                    val n = zis.read(buf)
-                                    if (n <= 0) break
-                                    totalCopiedBytes += n
-                                    if (totalCopiedBytes > MAX_ZIP_TOTAL_BYTES) {
-                                        error("工作簿体积超过安全上限")
-                                    }
-                                    zos.write(buf, 0, n)
+                            when {
+                                // Drop stale calcChain so Excel/spreadsheet apps recalculate edited formulas cleanly.
+                                norm.equals("xl/calcChain.xml", ignoreCase = true) -> {
+                                    // Intentionally omitted without decompressing; Override/Relationship entries stripped below.
                                 }
-                                zos.closeEntry()
+                                norm.equals(primarySheetEntry, ignoreCase = true) -> {
+                                    putZipText(zos, norm, patchedSheetXml)
+                                    replacedPrimary = true
+                                }
+                                norm.equals("xl/workbook.xml", ignoreCase = true) -> {
+                                    val raw = zip.getInputStream(entry).use { eis ->
+                                        readBoundedEntryBytes(eis, buf, MAX_ZIP_TOTAL_BYTES - totalCopiedBytes)
+                                    }
+                                    totalCopiedBytes += raw.size
+                                    val updated = ensureWorkbookFullCalcOnLoad(String(raw, Charsets.UTF_8))
+                                    putZipText(zos, norm, updated)
+                                }
+                                norm.equals("[Content_Types].xml", ignoreCase = true) -> {
+                                    val raw = zip.getInputStream(entry).use { eis ->
+                                        readBoundedEntryBytes(eis, buf, MAX_ZIP_TOTAL_BYTES - totalCopiedBytes)
+                                    }
+                                    totalCopiedBytes += raw.size
+                                    val cleaned = String(raw, Charsets.UTF_8)
+                                        .replace(XLSX_CALC_CHAIN_OVERRIDE_REGEX, "")
+                                        .replace(XLSX_CALC_CHAIN_TAG_REGEX, "")
+                                    putZipText(zos, norm, cleaned)
+                                }
+                                norm.equals("xl/_rels/workbook.xml.rels", ignoreCase = true) -> {
+                                    val raw = zip.getInputStream(entry).use { eis ->
+                                        readBoundedEntryBytes(eis, buf, MAX_ZIP_TOTAL_BYTES - totalCopiedBytes)
+                                    }
+                                    totalCopiedBytes += raw.size
+                                    val cleaned = String(raw, Charsets.UTF_8)
+                                        .replace(XLSX_CALC_CHAIN_REL_REGEX, "")
+                                    putZipText(zos, norm, cleaned)
+                                }
+                                else -> {
+                                    if (entry.size > MAX_ZIP_ENTRY_BYTES) {
+                                        throw java.io.IOException("工作簿部件超过安全上限")
+                                    }
+                                    zos.putNextEntry(ZipEntry(norm))
+                                    var entryBytes = 0L
+                                    zip.getInputStream(entry).use { eis ->
+                                        while (true) {
+                                            val n = eis.read(buf)
+                                            if (n <= 0) break
+                                            entryBytes += n
+                                            totalCopiedBytes += n
+                                            if (entryBytes > MAX_ZIP_ENTRY_BYTES || totalCopiedBytes > MAX_ZIP_TOTAL_BYTES) {
+                                                throw java.io.IOException("工作簿体积超过安全上限")
+                                            }
+                                            zos.write(buf, 0, n)
+                                        }
+                                    }
+                                    zos.closeEntry()
+                                }
                             }
                         }
-                        zis.closeEntry()
                     }
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
                 }
             }
             replacedPrimary
@@ -3430,41 +3497,123 @@ class SolOpenOfficeEngine(context: Context) {
             runCatching { tmp.delete() }
             return false
         }
-        if (!tmp.renameTo(outFile)) {
-            val copied = runCatching {
-                tmp.copyTo(outFile, overwrite = true)
+        return moveTempFileAtomically(tmp, outFile)
+    }
+
+    /** Strips cached `<v>...</v>` / `<v/>` elements from a formula cell XML snippet so spreadsheets recalculate fresh results. */
+    private fun stripCachedFormulaValue(cellXml: String): String =
+        cellXml.replace(XLSX_CELL_VALUE_TAG_REGEX, "")
+
+    /** Marks `fullCalcOnLoad="1"` on `<calcPr>` inside `xl/workbook.xml` and removes any stale `<calcChain>...</calcChain>` nodes. */
+    private fun ensureWorkbookFullCalcOnLoad(workbookXml: String): String {
+        val cleaned = workbookXml.replace(XLSX_CALC_CHAIN_TAG_REGEX, "")
+        val calcPrMatch = XLSX_CALC_PR_OPEN_REGEX.find(cleaned)
+        if (calcPrMatch != null) {
+            val openTag = calcPrMatch.value
+            val updatedOpenTag = if (XLSX_FULL_CALC_ATTR_REGEX.containsMatchIn(openTag)) {
+                openTag.replace(XLSX_FULL_CALC_ATTR_REGEX, """fullCalcOnLoad="1"""")
+            } else if (openTag.endsWith("/>")) {
+                openTag.dropLast(2).trimEnd() + """ fullCalcOnLoad="1"/>"""
+            } else {
+                openTag.dropLast(1).trimEnd() + """ fullCalcOnLoad="1">"""
+            }
+            return cleaned.replaceRange(calcPrMatch.range, updatedOpenTag)
+        }
+        val closeWorkbookMatch = XLSX_WORKBOOK_CLOSE_REGEX.find(cleaned)
+        if (closeWorkbookMatch != null) {
+            val prefix = closeWorkbookMatch.groupValues[1]
+            return cleaned.substring(0, closeWorkbookMatch.range.first) +
+                """<${prefix}calcPr fullCalcOnLoad="1"/>""" +
+                cleaned.substring(closeWorkbookMatch.range.first)
+        }
+        return cleaned
+    }
+
+    private class NonClosingOutputStream(private val delegate: FileOutputStream) : java.io.OutputStream() {
+        override fun write(b: Int) = delegate.write(b)
+        override fun write(b: ByteArray) = delegate.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = delegate.write(b, off, len)
+        override fun flush() = delegate.flush()
+        override fun close() = delegate.flush()
+    }
+
+    /** Writes [outFile] atomically via a same-directory temp file + fsync + atomic rename so mid-write errors never corrupt existing files. */
+    private fun writeFileAtomically(outFile: File, writer: (java.io.OutputStream) -> Unit): File {
+        outFile.parentFile?.mkdirs()
+        val tmp = File(outFile.parentFile, ".${outFile.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                writer(NonClosingOutputStream(fos))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (!moveTempFileAtomically(tmp, outFile)) {
+                throw java.io.IOException("无法原子替换目标文档：${outFile.name}")
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
+        return outFile
+    }
+
+    private fun moveTempFileAtomically(tmp: File, outFile: File): Boolean {
+        if (tmp.renameTo(outFile)) return true
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val moved = runCatching {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    outFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
                 true
             }.getOrDefault(false)
-            runCatching { tmp.delete() }
-            return copied
+            if (moved) return true
         }
-        return true
+        val copied = runCatching {
+            FileOutputStream(outFile).use { dst ->
+                tmp.inputStream().use { src -> src.copyTo(dst) }
+                dst.flush()
+                runCatching { dst.fd.sync() }
+            }
+            true
+        }.getOrDefault(false)
+        runCatching { tmp.delete() }
+        return copied
     }
 
     private fun hasRichDocxParts(file: File): Boolean {
         if (!file.isFile || file.length() <= 0L) return false
         return runCatching {
-            ZipInputStream(file.inputStream()).use { zis ->
+            ZipFile(file).use { zip ->
                 val buf = ByteArray(8192)
-                while (true) {
-                    val entry = zis.nextEntry ?: break
+                var entryCount = 0
+                var totalReadBytes = 0L
+                val enumEntries = zip.entries()
+                while (enumEntries.hasMoreElements()) {
+                    val entry = enumEntries.nextElement()
+                    if (++entryCount > MAX_ZIP_ENTRIES) {
+                        throw java.io.IOException("ZIP archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)")
+                    }
                     val norm = entry.name.replace('\\', '/').trimStart('/')
                     if (!entry.isDirectory && norm.isNotEmpty()) {
                         val lower = norm.lowercase(Locale.ROOT)
                         if (lower !in SOL_MINIMAL_DOCX_ENTRIES) {
-                            zis.closeEntry()
                             return@runCatching true
                         }
                         if (lower == "word/_rels/document.xml.rels") {
-                            val relsXml = String(readBoundedEntryBytes(zis, buf), Charsets.UTF_8)
+                            val relsBytes = zip.getInputStream(entry).use { eis ->
+                                readBoundedEntryBytes(eis, buf, MAX_ZIP_TOTAL_BYTES - totalReadBytes)
+                            }
+                            totalReadBytes += relsBytes.size
+                            val relsXml = String(relsBytes, Charsets.UTF_8)
                             val targets = OOXML_REL_TARGET_REGEX.findAll(relsXml).map { it.groupValues[1].trim() }
                             if (targets.any { !it.equals("styles.xml", ignoreCase = true) }) {
-                                zis.closeEntry()
                                 return@runCatching true
                             }
                         }
                     }
-                    zis.closeEntry()
                 }
             }
             false
@@ -3474,10 +3623,16 @@ class SolOpenOfficeEngine(context: Context) {
     private fun hasRichPptxParts(file: File): Boolean {
         if (!file.isFile || file.length() <= 0L) return false
         return runCatching {
-            ZipInputStream(file.inputStream()).use { zis ->
+            ZipFile(file).use { zip ->
                 val buf = ByteArray(8192)
-                while (true) {
-                    val entry = zis.nextEntry ?: break
+                var entryCount = 0
+                var totalReadBytes = 0L
+                val enumEntries = zip.entries()
+                while (enumEntries.hasMoreElements()) {
+                    val entry = enumEntries.nextElement()
+                    if (++entryCount > MAX_ZIP_ENTRIES) {
+                        throw java.io.IOException("ZIP archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)")
+                    }
                     val norm = entry.name.replace('\\', '/').trimStart('/')
                     if (!entry.isDirectory && norm.isNotEmpty()) {
                         val lower = norm.lowercase(Locale.ROOT)
@@ -3485,33 +3640,39 @@ class SolOpenOfficeEngine(context: Context) {
                             PPTX_SLIDE_ENTRY_REGEX.matches(lower) ||
                             PPTX_SLIDE_RELS_ENTRY_REGEX.matches(lower)
                         if (!isMinimal) {
-                            zis.closeEntry()
                             return@runCatching true
                         }
                         if (PPTX_SLIDE_RELS_ENTRY_REGEX.matches(lower)) {
-                            val relsXml = String(readBoundedEntryBytes(zis, buf), Charsets.UTF_8)
+                            val relsBytes = zip.getInputStream(entry).use { eis ->
+                                readBoundedEntryBytes(eis, buf, MAX_ZIP_TOTAL_BYTES - totalReadBytes)
+                            }
+                            totalReadBytes += relsBytes.size
+                            val relsXml = String(relsBytes, Charsets.UTF_8)
                             val targets = OOXML_REL_TARGET_REGEX.findAll(relsXml).map { it.groupValues[1].trim() }
                             if (targets.any { !it.equals("../slideLayouts/slideLayout1.xml", ignoreCase = true) }) {
-                                zis.closeEntry()
                                 return@runCatching true
                             }
                         }
                     }
-                    zis.closeEntry()
                 }
             }
             false
         }.getOrDefault(true)
     }
 
-    private fun readBoundedEntryBytes(zis: ZipInputStream, buf: ByteArray): ByteArray {
+    private fun readBoundedEntryBytes(
+        stream: InputStream,
+        buf: ByteArray,
+        maxBytes: Long = MAX_ZIP_ENTRY_BYTES,
+    ): ByteArray {
+        val limit = min(maxBytes, MAX_ZIP_ENTRY_BYTES).coerceAtLeast(0L)
         val out = ByteArrayOutputStream()
         var entryBytes = 0L
         while (true) {
-            val n = zis.read(buf)
+            val n = stream.read(buf)
             if (n <= 0) break
             entryBytes += n
-            if (entryBytes > MAX_ZIP_ENTRY_BYTES) error("XLSX 部件超出体积限制")
+            if (entryBytes > limit) throw java.io.IOException("OOXML 部件超出体积限制")
             out.write(buf, 0, n)
         }
         return out.toByteArray()
@@ -3603,9 +3764,8 @@ class SolOpenOfficeEngine(context: Context) {
 
         val sheetXml = buildXlsxWorksheetXml(grid, includeCellStyles = true)
 
-        val tmp = File(outFile.parentFile, "${outFile.name}.${System.nanoTime()}.tmp")
-        try {
-            ZipOutputStream(FileOutputStream(tmp)).use { zos ->
+        return writeFileAtomically(outFile) { fos ->
+            ZipOutputStream(fos).use { zos ->
                 putZipText(zos, "[Content_Types].xml", contentTypes)
                 putZipText(zos, "_rels/.rels", rootRels)
                 putZipText(zos, "xl/workbook.xml", workbookXml)
@@ -3613,15 +3773,7 @@ class SolOpenOfficeEngine(context: Context) {
                 putZipText(zos, "xl/styles.xml", stylesXml)
                 putZipText(zos, "xl/worksheets/sheet1.xml", sheetXml)
             }
-            if (!tmp.renameTo(outFile)) {
-                tmp.copyTo(outFile, overwrite = true)
-                tmp.delete()
-            }
-        } catch (t: Throwable) {
-            runCatching { tmp.delete() }
-            throw t
         }
-        return outFile
     }
 
     private fun normalizeFormulaForExcel(formulaBody: String): String =
@@ -3665,6 +3817,7 @@ class SolOpenOfficeEngine(context: Context) {
         var cellType = ""
         var inCell = false
         var inInlineStr = false
+        var inlineRPhDepth = 0
         var formulaText: String? = null
         var valueText: String? = null
         val inlineStrBuf = StringBuilder()
@@ -3682,6 +3835,7 @@ class SolOpenOfficeEngine(context: Context) {
                         "c" -> {
                             inCell = true
                             inInlineStr = false
+                            inlineRPhDepth = 0
                             formulaText = null
                             valueText = null
                             inlineStrBuf.setLength(0)
@@ -3697,8 +3851,12 @@ class SolOpenOfficeEngine(context: Context) {
                                 cellCol = nextColIdx++
                             }
                         }
-                        "is" -> if (inCell) inInlineStr = true
-                        "t" -> if (inCell && inInlineStr) inlineStrBuf.append(parser.nextText())
+                        "is" -> if (inCell) {
+                            inInlineStr = true
+                            inlineRPhDepth = 0
+                        }
+                        "rPh" -> if (inCell && inInlineStr) inlineRPhDepth++
+                        "t" -> if (inCell && inInlineStr && inlineRPhDepth == 0) inlineStrBuf.append(parser.nextText())
                         "f" -> if (inCell) {
                             val f = parser.nextText().trim()
                             if (f.isNotEmpty()) formulaText = f
@@ -3708,7 +3866,11 @@ class SolOpenOfficeEngine(context: Context) {
                 }
                 XmlPullParser.END_TAG -> {
                     when (localTag(parser.name)) {
-                        "is" -> inInlineStr = false
+                        "rPh" -> if (inlineRPhDepth > 0) inlineRPhDepth--
+                        "is" -> {
+                            inInlineStr = false
+                            inlineRPhDepth = 0
+                        }
                         "c" -> {
                             if (inCell && cellRow < MAX_IMPORT_ROWS && cellCol < MAX_IMPORT_COLS) {
                                 val resolved = when {
@@ -3729,6 +3891,7 @@ class SolOpenOfficeEngine(context: Context) {
                             }
                             inCell = false
                             inInlineStr = false
+                            inlineRPhDepth = 0
                         }
                     }
                 }
@@ -3750,6 +3913,7 @@ class SolOpenOfficeEngine(context: Context) {
         val parser = factory.newPullParser()
         parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
         var inSi = false
+        var rPhDepth = 0
         val current = StringBuilder()
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
@@ -3758,15 +3922,22 @@ class SolOpenOfficeEngine(context: Context) {
                     when (localTag(parser.name)) {
                         "si" -> {
                             inSi = true
+                            rPhDepth = 0
                             current.setLength(0)
                         }
-                        "t" -> if (inSi) current.append(parser.nextText())
+                        // Skip phonetic/ruby runs (<rPh><t>...</t></rPh>) so CJK cells are never corrupted!
+                        "rPh" -> if (inSi) rPhDepth++
+                        "t" -> if (inSi && rPhDepth == 0) current.append(parser.nextText())
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    if (localTag(parser.name) == "si" && inSi) {
-                        result.add(current.toString())
-                        inSi = false
+                    when (localTag(parser.name)) {
+                        "rPh" -> if (rPhDepth > 0) rPhDepth--
+                        "si" -> if (inSi) {
+                            result.add(current.toString())
+                            inSi = false
+                            rPhDepth = 0
+                        }
                     }
                 }
             }
@@ -3780,7 +3951,6 @@ class SolOpenOfficeEngine(context: Context) {
         outFile: File,
         evaluateFormulas: Boolean = true,
     ): File {
-        outFile.parentFile?.mkdirs()
         val dagEval = if (evaluateFormulas) evaluateSheetDag(grid) else null
         val sb = StringBuilder()
         // UTF-8 BOM guarantees zero Chinese CJK mojibake in Excel & WPS!
@@ -3797,8 +3967,9 @@ class SolOpenOfficeEngine(context: Context) {
                 sb.append(escapeCsvCell(cellVal))
             }
         }
-        outFile.writeText(sb.toString(), Charsets.UTF_8)
-        return outFile
+        return writeFileAtomically(outFile) { fos ->
+            fos.write(sb.toString().toByteArray(Charsets.UTF_8))
+        }
     }
 
     /**
@@ -4157,28 +4328,30 @@ class SolOpenOfficeEngine(context: Context) {
             </Relationships>
         """.trimIndent()
 
-        ZipOutputStream(FileOutputStream(outFile)).use { zos ->
-            putZipText(zos, "[Content_Types].xml", contentTypes)
-            putZipText(zos, "_rels/.rels", rootRels)
-            putZipText(zos, "ppt/presentation.xml", presentationXml)
-            putZipText(zos, "ppt/_rels/presentation.xml.rels", presentationRels)
-            putZipText(zos, "ppt/theme/theme1.xml", themeXml)
-            putZipText(zos, "ppt/slideMasters/slideMaster1.xml", slideMasterXml)
-            putZipText(zos, "ppt/slideMasters/_rels/slideMaster1.xml.rels", slideMasterRels)
-            putZipText(zos, "ppt/slideLayouts/slideLayout1.xml", slideLayoutXml)
-            putZipText(zos, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", slideLayoutRels)
+        writeFileAtomically(outFile) { fos ->
+            ZipOutputStream(fos).use { zos ->
+                putZipText(zos, "[Content_Types].xml", contentTypes)
+                putZipText(zos, "_rels/.rels", rootRels)
+                putZipText(zos, "ppt/presentation.xml", presentationXml)
+                putZipText(zos, "ppt/_rels/presentation.xml.rels", presentationRels)
+                putZipText(zos, "ppt/theme/theme1.xml", themeXml)
+                putZipText(zos, "ppt/slideMasters/slideMaster1.xml", slideMasterXml)
+                putZipText(zos, "ppt/slideMasters/_rels/slideMaster1.xml.rels", slideMasterRels)
+                putZipText(zos, "ppt/slideLayouts/slideLayout1.xml", slideLayoutXml)
+                putZipText(zos, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", slideLayoutRels)
 
-            effectiveSlides.forEachIndexed { idx, slide ->
-                val num = idx + 1
-                val slideXml = buildSlideXml(
-                    slide = slide,
-                    slideNumber = num,
-                    totalSlides = effectiveSlides.size,
-                    deckTitle = cleanDeck,
-                    theme = theme,
-                )
-                putZipText(zos, "ppt/slides/slide$num.xml", slideXml)
-                putZipText(zos, "ppt/slides/_rels/slide$num.xml.rels", slideRels)
+                effectiveSlides.forEachIndexed { idx, slide ->
+                    val num = idx + 1
+                    val slideXml = buildSlideXml(
+                        slide = slide,
+                        slideNumber = num,
+                        totalSlides = effectiveSlides.size,
+                        deckTitle = cleanDeck,
+                        theme = theme,
+                    )
+                    putZipText(zos, "ppt/slides/slide$num.xml", slideXml)
+                    putZipText(zos, "ppt/slides/_rels/slide$num.xml.rels", slideRels)
+                }
             }
         }
         return outFile
@@ -5183,9 +5356,8 @@ class SolOpenOfficeEngine(context: Context) {
                 pdfDoc.finishPage(page)
             }
 
-            FileOutputStream(outFile).use { fos ->
+            writeFileAtomically(outFile) { fos ->
                 pdfDoc.writeTo(fos)
-                fos.flush()
             }
         } finally {
             pdfDoc.close()
@@ -5909,18 +6081,48 @@ class SolOpenOfficeEngine(context: Context) {
         zos.closeEntry()
     }
 
+    /**
+     * Drains an unread/skipped [ZipInputStream] entry strictly within [remainingBudget] bytes.
+     * Throws [java.io.IOException] immediately WITHOUT calling `zis.closeEntry()` on overflow so
+     * skipped zip-bomb entries can never trigger unbounded decompression.
+     */
+    private fun drainEntryBounded(
+        zis: ZipInputStream,
+        buf: ByteArray,
+        remainingBudget: Long,
+    ): Long {
+        var drained = 0L
+        while (true) {
+            val n = zis.read(buf)
+            if (n <= 0) break
+            drained += n
+            if (drained > remainingBudget || drained > MAX_ZIP_ENTRY_BYTES) {
+                throw java.io.IOException("ZIP archive exceeds safe uncompressed size limit")
+            }
+        }
+        return drained
+    }
+
     private fun readZipEntriesBounded(
         inputStream: InputStream,
         predicate: (String) -> Boolean,
     ): Map<String, ByteArray> {
         val result = LinkedHashMap<String, ByteArray>()
         var totalBytes = 0L
+        var entryCount = 0
         ZipInputStream(inputStream).use { zis ->
             val buf = ByteArray(8192)
             while (true) {
                 val entry = zis.nextEntry ?: break
+                entryCount++
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    throw java.io.IOException("ZIP archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)")
+                }
                 val name = entry.name.replace('\\', '/').trimStart('/')
                 if (!entry.isDirectory && predicate(name)) {
+                    if (entry.size > MAX_ZIP_ENTRY_BYTES) {
+                        throw java.io.IOException("ZIP entry exceeds safe uncompressed size limit")
+                    }
                     val out = ByteArrayOutputStream()
                     var entryBytes = 0L
                     while (true) {
@@ -5929,11 +6131,20 @@ class SolOpenOfficeEngine(context: Context) {
                         entryBytes += n
                         totalBytes += n
                         if (entryBytes > MAX_ZIP_ENTRY_BYTES || totalBytes > MAX_ZIP_TOTAL_BYTES) {
-                            break
+                            // Abort outer loop immediately WITHOUT calling zis.closeEntry(), which would
+                            // otherwise inflate and drain the remainder of a zip-bomb entry.
+                            throw java.io.IOException("ZIP archive exceeds safe uncompressed size limit")
                         }
                         out.write(buf, 0, n)
                     }
                     result[name] = out.toByteArray()
+                } else {
+                    if (entry.size > MAX_ZIP_ENTRY_BYTES ||
+                        (entry.size > 0L && totalBytes + entry.size > MAX_ZIP_TOTAL_BYTES)
+                    ) {
+                        throw java.io.IOException("ZIP archive exceeds safe uncompressed size limit")
+                    }
+                    totalBytes += drainEntryBounded(zis, buf, MAX_ZIP_TOTAL_BYTES - totalBytes)
                 }
                 zis.closeEntry()
             }
@@ -6086,6 +6297,7 @@ class SolOpenOfficeEngine(context: Context) {
         private const val CSV_CHARSET_PROBE_BYTES = 64 * 1024
         private const val MAX_ZIP_ENTRY_BYTES = 12L * 1024L * 1024L
         private const val MAX_ZIP_TOTAL_BYTES = 32L * 1024L * 1024L
+        private const val MAX_ZIP_ENTRIES = 2_000
         private const val MAX_IMPORT_FILE_BYTES = 16L * 1024L * 1024L
 
         private val ALLOWED_IMPORT_EXTENSIONS = setOf("docx", "xlsx", "pptx", "pdf", "csv", "md", "markdown", "txt")
@@ -6104,8 +6316,25 @@ class SolOpenOfficeEngine(context: Context) {
         private val XLSX_ROW_SPANS_ATTR_REGEX = Regex("""\s+spans\s*=\s*["'][^"']*["']""")
         private val XLSX_DIMENSION_TAG_REGEX = Regex("""<(?:[a-zA-Z0-9_]+:)?dimension\b[^>]*\bref\s*=\s*["']([^"']+)["']""")
         private val OOXML_REL_TARGET_REGEX = Regex("""\bTarget\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        private val XLSX_CALC_CHAIN_OVERRIDE_REGEX = Regex("""<Override\b[^>]*calcChain\.xml[^>]*/\s*>""", RegexOption.IGNORE_CASE)
-        private val XLSX_CALC_CHAIN_REL_REGEX = Regex("""<Relationship\b[^>]*calcChain\.xml[^>]*/\s*>""", RegexOption.IGNORE_CASE)
+        private val XLSX_CALC_CHAIN_OVERRIDE_REGEX = Regex(
+            """<(?:[a-zA-Z0-9_]+:)?Override\b[^>]*calcChain\.xml[^>]*(?:/\s*>|>[\s\S]*?</(?:[a-zA-Z0-9_]+:)?Override\s*>)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val XLSX_CALC_CHAIN_REL_REGEX = Regex(
+            """<(?:[a-zA-Z0-9_]+:)?Relationship\b[^>]*calcChain\.xml[^>]*(?:/\s*>|>[\s\S]*?</(?:[a-zA-Z0-9_]+:)?Relationship\s*>)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val XLSX_CALC_CHAIN_TAG_REGEX = Regex(
+            """<(?:[a-zA-Z0-9_]+:)?calcChain\b[^>]*(?:/\s*>|>[\s\S]*?</(?:[a-zA-Z0-9_]+:)?calcChain\s*>)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val XLSX_FORMULA_TAG_REGEX = Regex("""<(?:[a-zA-Z0-9_]+:)?f(?:\s|>|/)""")
+        private val XLSX_CELL_VALUE_TAG_REGEX = Regex(
+            """<(?:[a-zA-Z0-9_]+:)?v(?:\s[^>]*)?(?:/\s*>|>[\s\S]*?</(?:[a-zA-Z0-9_]+:)?v\s*>)""",
+        )
+        private val XLSX_CALC_PR_OPEN_REGEX = Regex("""<(?:[a-zA-Z0-9_]+:)?calcPr\b[^>]*/?>""", RegexOption.IGNORE_CASE)
+        private val XLSX_FULL_CALC_ATTR_REGEX = Regex("""\bfullCalcOnLoad\s*=\s*["'][^"']*["']""", RegexOption.IGNORE_CASE)
+        private val XLSX_WORKBOOK_CLOSE_REGEX = Regex("""</([a-zA-Z0-9_]+:)?workbook\s*>""", RegexOption.IGNORE_CASE)
         private val SOL_MINIMAL_XLSX_ENTRIES = setOf(
             "[content_types].xml",
             "_rels/.rels",

@@ -186,6 +186,63 @@ class SolConversationStore(private val storeFile: File) {
         writeSnapshotToDisk(pendingWrite.first, pendingWrite.second)
     }
 
+    /**
+     * Batch-imports external conversation threads in ONE single atomic disk write+rename,
+     * preserving every thread's full explicit title (no 20-char truncation!).
+     */
+    fun importThreads(
+        imported: List<ConversationThread>,
+        selectFirstImported: Boolean = false,
+    ): Int {
+        val valid = imported.filter { it.turns.isNotEmpty() || it.title.isNotBlank() }
+        if (valid.isEmpty()) return 0
+        var importedCount = 0
+        val pendingWrite = synchronized(lock) {
+            val existing = _threads.value
+            val usedIds = existing.map { it.id }.toHashSet()
+            val normalizedNew = valid.map { th ->
+                val rawId = th.id.trim().ifEmpty { UUID.randomUUID().toString().take(12) }
+                val finalId = if (usedIds.add(rawId)) {
+                    rawId
+                } else {
+                    var candidate: String
+                    do {
+                        candidate = UUID.randomUUID().toString().take(12)
+                    } while (!usedIds.add(candidate))
+                    candidate
+                }
+                val cleanTitle = th.title.replace('\n', ' ').trim().ifEmpty {
+                    th.turns.firstOrNull()?.intentText?.replace('\n', ' ')?.trim()?.take(48)?.ifEmpty { "导入对话" } ?: "导入对话"
+                }
+                th.copy(
+                    id = finalId,
+                    title = cleanTitle,
+                    turns = th.turns.takeLast(MAX_TURNS_PER_THREAD),
+                )
+            }
+            importedCount = normalizedNew.size
+            // Drop empty default placeholder threads if importing non-empty threads so they don't crowd the list
+            val nonEmptyExisting = existing.filterNot { it.turns.isEmpty() && it.title == "新对话" }
+            val merged = (normalizedNew + nonEmptyExisting)
+                .sortedByDescending { it.updatedAtMs }
+                .take(MAX_THREADS)
+                .toMutableList()
+            if (selectFirstImported && normalizedNew.isNotEmpty()) {
+                val firstId = normalizedNew.first().id
+                if (merged.none { it.id == firstId }) {
+                    if (merged.isNotEmpty()) merged[merged.lastIndex] = normalizedNew.first() else merged.add(normalizedNew.first())
+                }
+                _activeThreadId.value = firstId
+            } else if (_activeThreadId.value.isBlank() || merged.none { it.id == _activeThreadId.value }) {
+                _activeThreadId.value = merged.first().id
+            }
+            _threads.value = merged
+            snapshotLocked()
+        }
+        writeSnapshotToDisk(pendingWrite.first, pendingWrite.second)
+        return importedCount
+    }
+
     private fun createThreadLocked(): Pair<ConversationThread, Pair<Long, ByteArray>> {
         val fresh = freshThread()
         _threads.value = listOf(fresh) + _threads.value.take(MAX_THREADS - 1)

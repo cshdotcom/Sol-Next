@@ -124,7 +124,7 @@ class SolEcosystemPrivacyAndTokenTest {
                     request.method == "POST" && request.path == "/submit" ->
                         MockResponse().setResponseCode(200).setBody("""{"ok":true,"plugin":{"id":"dev.tester.smart-brief","name":"Smart Daily Brief","tagline":"Summarizes unread messages"}}""")
                     request.method == "GET" && request.path?.startsWith("/catalog") == true ->
-                        MockResponse().setResponseCode(200).setBody("""{"plugins":[{"id":"dev.tester.smart-brief","name":"Smart Daily Brief","tagline":"Live from cloud"}]}""")
+                        MockResponse().setResponseCode(200).setBody("""{"plugins":[{"id":"dev.tester.smart-brief","name":"Smart Daily Brief","tagline":"Live from cloud","systemPromptRule":"Summarize unread notifications into 3 bullet priorities."}]}""")
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -181,17 +181,17 @@ class SolEcosystemPrivacyAndTokenTest {
     }
 
     @Test
-    fun `AI history migrator parses Mika JSON, ChatGPT mapping, and Markdown cleanly`() {
-        val mikaJson = """
-            {"app":"Mika","sessions":[{"title":"学习计划","messages":[
+    fun `AI history migrator parses legacy JSON, ChatGPT mapping, and Markdown cleanly`() {
+        val legacyJson = """
+            {"app":"LegacyAI","sessions":[{"title":"学习计划","messages":[
                 {"role":"user","content":"帮我制定一周Rust计划"},
                 {"role":"assistant","content":"Day 1 所有权与借用，Day 2 Trait与泛型。"}
             ]}]}
         """.trimIndent()
-        val mikaRes = SolAiHistoryMigrator.parseExportContent(mikaJson, "Mika")
-        assertEquals(1, mikaRes.threads.size)
-        assertEquals(1, mikaRes.totalTurns)
-        assertTrue(mikaRes.threads.first().turns.first().assistantText.contains("Rust").not() || mikaRes.threads.first().turns.first().userText.contains("Rust"))
+        val legacyRes = SolAiHistoryMigrator.parseExportContent(legacyJson, "LegacyAI")
+        assertEquals(1, legacyRes.threads.size)
+        assertEquals(1, legacyRes.totalTurns)
+        assertTrue(legacyRes.threads.first().turns.first().assistantText.contains("Rust").not() || legacyRes.threads.first().turns.first().userText.contains("Rust"))
 
         val mdTranscript = """
             User: Explain TCP three-way handshake
@@ -218,7 +218,7 @@ class SolEcosystemPrivacyAndTokenTest {
             upstream.start()
             val proxy = SolAiTokenAuditor.LocalLoopbackAuditProxy(
                 upstreamBaseUrl = upstream.url("/v1").toString(),
-                clientLabel = "MikaTest",
+                clientLabel = "SolAuditTest",
                 preferredPort = 0,
             )
             val (ok, localUrl) = proxy.start()
@@ -237,7 +237,7 @@ class SolEcosystemPrivacyAndTokenTest {
                 }
                 assertEquals(1, proxy.events.size)
                 val ev = proxy.events.first()
-                assertEquals("MikaTest", ev.clientLabel)
+                assertEquals("SolAuditTest", ev.clientLabel)
                 assertEquals(1240, ev.promptTokens)
                 assertEquals(85, ev.completionTokens)
                 assertEquals(600, ev.cachedTokens)

@@ -74,13 +74,13 @@ object SolMultiTaskSplitter {
         "amap" to listOf("高德", "高德地图"),
         "baidu_map" to listOf("百度地图"),
         "didi" to listOf("滴滴", "uber", "grab"),
+        "qqmusic" to listOf("qq音乐"),
         "qq" to listOf("qq"),
         "weibo" to listOf("微博", "weibo"),
         "zhihu" to listOf("知乎", "zhihu"),
         "xianyu" to listOf("闲鱼"),
         "ctrip" to listOf("携程", "trip.com", "booking"),
         "12306" to listOf("12306"),
-        "qqmusic" to listOf("qq音乐"),
         "netease_music" to listOf("网易云", "网易云音乐"),
         "feishu" to listOf("飞书", "lark"),
         "dingtalk" to listOf("钉钉", "dingtalk"),
@@ -97,11 +97,11 @@ object SolMultiTaskSplitter {
         "youtube" to listOf("youtube", "ユーチューブ", "유튜브"),
         "instagram" to listOf("instagram", "ig"),
         "whatsapp" to listOf("whatsapp"),
-        "telegram" to listOf("telegram"),
+        "telegram" to listOf("telegram", "tg"),
         "spotify" to listOf("spotify"),
         "gmail" to listOf("gmail", "outlook"),
         "maps" to listOf("google maps", "maps", "マップ", "지도"),
-        "x_twitter" to listOf("twitter", "x.com"),
+        "x_twitter" to listOf("twitter", "x.com", "x"),
         "reddit" to listOf("reddit"),
         "notion" to listOf("notion"),
         "slack" to listOf("slack"),
@@ -111,10 +111,28 @@ object SolMultiTaskSplitter {
         "netflix" to listOf("netflix"),
     )
 
+    private fun isAsciiWordChar(ch: Char): Boolean = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
+
+    /**
+     * Precompiled boundary-safe alias matchers:
+     * Any alias starting/ending with ASCII alphanumeric chars is wrapped with `(?<![a-z0-9])` / `(?![a-z0-9])`
+     * (strict word boundary against ASCII letters/digits while still matching CJK-adjacent forms like `打开ig` or `用tg`),
+     * preventing `"flight"`, `"right"`, `"online"`, `"airline"`, `"deadline"`, `"bitmaps"`, `"next"` from misfiring!
+     */
+    private val COMPILED_APP_MATCHERS: List<Pair<String, List<Regex>>> = KNOWN_APP_ALIASES.map { (canonical, aliases) ->
+        canonical to aliases.map { rawAlias ->
+            val alias = rawAlias.lowercase(Locale.ROOT)
+            val escaped = Regex.escape(alias)
+            val prefix = if (alias.isNotEmpty() && isAsciiWordChar(alias.first())) "(?<![a-z0-9])" else ""
+            val suffix = if (alias.isNotEmpty() && isAsciiWordChar(alias.last())) "(?![a-z0-9])" else ""
+            Regex("$prefix$escaped$suffix")
+        }
+    }
+
     fun extractTargetAppKey(text: String): String? {
         val lower = text.lowercase(Locale.ROOT)
-        for ((canonical, aliases) in KNOWN_APP_ALIASES) {
-            if (aliases.any { lower.contains(it) }) return canonical
+        for ((canonical, matchers) in COMPILED_APP_MATCHERS) {
+            if (matchers.any { it.containsMatchIn(lower) }) return canonical
         }
         return null
     }
@@ -129,11 +147,13 @@ object SolMultiTaskSplitter {
         // Never parallelize sequential cross-app data-flow chains (e.g. "复制微信地址再导航")
         if (SEQUENTIAL_DATA_DEPENDENCY_RE.containsMatchIn(text)) return emptyList()
 
-        // Pattern 1: "一边 A 一边 B" (classic Chinese true-parallel phrasing!)
+        // Pattern 1: "一边 A 一边 B" (only split when targeting 2 distinct apps, NOT single-app "一边看视频一边点赞"!)
         YIBIAN_SPLIT_RE.find(text)?.let { m ->
             val a = cleanSubtask(m.groupValues[1])
             val b = cleanSubtask(m.groupValues[2])
-            if (a.length >= 2 && b.length >= 2) {
+            val k1 = extractTargetAppKey(a)
+            val k2 = extractTargetAppKey(b)
+            if (a.length >= 2 && b.length >= 2 && k1 != null && k2 != null && k1 != k2) {
                 return listOf(a, b)
             }
         }
@@ -168,8 +188,8 @@ object SolMultiTaskSplitter {
             }
         }
 
-        // Pattern 3: Numbered or clause-separated multi-task list (e.g. "1. ... 2. ..." or "同时打开淘宝搜耳机，打开京东搜耳机")
-        val numberedParts = Regex("""(?:^|[\n\s])[1-4][.、)）]\s*""").split(text)
+        // Pattern 3: Numbered or clause-separated multi-task list (e.g. "1. ... 2. ..."; NEVER splits decimals like "1.5"!)
+        val numberedParts = Regex("""(?:^|[\n\s])[1-4](?:\.(?!\d)\s*|[、)）]\s*)""").split(text)
             .map { cleanSubtask(it) }
             .filter { it.length >= 3 }
         if (numberedParts.size in 2..maxTasks &&

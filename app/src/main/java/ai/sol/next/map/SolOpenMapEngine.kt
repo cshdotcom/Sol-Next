@@ -8,6 +8,8 @@ package ai.sol.next.map
 import ai.sol.next.core.net.SolSharedHttp
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -17,6 +19,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Looper
 import android.util.LruCache
 import androidx.core.content.ContextCompat
@@ -44,6 +47,8 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -516,8 +521,11 @@ class SolOpenMapEngine(private val context: Context) {
     private var userManuallyToggledNight: Boolean = false
 
     private val navLocationLock = Any()
+    private val navLocationGeneration = AtomicLong(0L)
     private var navLocationManager: LocationManager? = null
     private var navLocationListener: LocationListener? = null
+    private var oneShotCancelSignal: CancellationSignal? = null
+    private var lastAcceptedLocation: Location? = null
     @Volatile
     private var navSpeakCallback: ((String) -> Unit)? = null
     @Volatile
@@ -530,6 +538,16 @@ class SolOpenMapEngine(private val context: Context) {
             synchronized(Companion) {
                 if (singleton == null) {
                     singleton = this
+                }
+            }
+        }
+        val solApp = appContext as? ai.sol.next.SolNextApp
+        if (solApp != null) {
+            // Observe SolNextApp's eager process-wide liveActivityCount (registered in Application.onCreate)
+            // so transient secondary Activities closing (2 -> 1) never tear down active GPS navigation.
+            solApp.registerOnAllActivitiesDestroyedListener {
+                if (solApp.liveActivityCount.get() <= 0) {
+                    cleanup()
                 }
             }
         }
@@ -617,19 +635,112 @@ class SolOpenMapEngine(private val context: Context) {
             runCatching { lm.isProviderEnabled(provider) }.getOrDefault(false)
         } ?: return
 
+        val signal = CancellationSignal()
+        synchronized(navLocationLock) {
+            runCatching { oneShotCancelSignal?.cancel() }
+            oneShotCancelSignal = signal
+        }
+
         runCatching {
-            lm.getCurrentLocation(activeProvider, null, appContext.mainExecutor) { loc ->
+            lm.getCurrentLocation(activeProvider, signal, appContext.mainExecutor) { loc ->
+                synchronized(navLocationLock) {
+                    if (oneShotCancelSignal === signal) {
+                        oneShotCancelSignal = null
+                    }
+                }
                 if (loc != null) {
                     applyLocationFix(loc)
+                }
+            }
+        }.onFailure {
+            synchronized(navLocationLock) {
+                if (oneShotCancelSignal === signal) {
+                    oneShotCancelSignal = null
                 }
             }
         }
     }
 
+    /**
+     * Timestamp + accuracy + provider arbitration to prevent coarse/stale Network fixes
+     * from interleaving with higher-accuracy GPS/Fused fixes and corrupting turn-by-turn navigation.
+     */
+    private fun acceptLocationIfBetter(candidate: Location, isNavigating: Boolean): Boolean {
+        if (!candidate.latitude.isFinite() || !candidate.longitude.isFinite()) return false
+        if (candidate.latitude !in -90.0..90.0 || candidate.longitude !in -180.0..180.0) return false
+
+        synchronized(navLocationLock) {
+            val currentBest = lastAcceptedLocation
+            if (!isBetterLocation(candidate, currentBest, isNavigating)) {
+                return false
+            }
+            lastAcceptedLocation = Location(candidate)
+            return true
+        }
+    }
+
+    private fun isBetterLocation(candidate: Location, currentBest: Location?, isNavigating: Boolean): Boolean {
+        val candidateAcc = if (candidate.hasAccuracy() && candidate.accuracy > 0f) candidate.accuracy else 999f
+        if (currentBest == null) {
+            return !isNavigating || candidateAcc <= MAX_NAV_FIX_ACCURACY_METERS * 2f
+        }
+
+        val timeDeltaMs = if (candidate.elapsedRealtimeNanos > 0L && currentBest.elapsedRealtimeNanos > 0L) {
+            (candidate.elapsedRealtimeNanos - currentBest.elapsedRealtimeNanos) / 1_000_000L
+        } else {
+            candidate.time - currentBest.time
+        }
+
+        val freshnessWindowMs = if (isNavigating) 25_000L else 120_000L
+        val isSignificantlyNewer = timeDeltaMs > freshnessWindowMs
+        val isSignificantlyOlder = timeDeltaMs < -freshnessWindowMs
+        val isNewer = timeDeltaMs > 0L
+
+        if (isSignificantlyOlder) return false
+        if (timeDeltaMs < -2_000L) return false // Reject out-of-order stale fix from another provider
+
+        val currentAcc = if (currentBest.hasAccuracy() && currentBest.accuracy > 0f) currentBest.accuracy else 999f
+        val accuracyDelta = candidateAcc - currentAcc
+        val isMoreAccurate = accuracyDelta < 0f
+        val isSignificantlyLessAccurate = accuracyDelta > 35f
+
+        if (isSignificantlyNewer) {
+            // Even if significantly newer, don't replace a good GPS fix with a wildly coarse cell fix during active nav
+            // unless the previous fix is stale beyond 60s.
+            if (isNavigating && candidateAcc > MAX_NAV_FIX_ACCURACY_METERS && timeDeltaMs < 60_000L) {
+                return false
+            }
+            return true
+        }
+
+        val curProvider = currentBest.provider.orEmpty()
+        val candProvider = candidate.provider.orEmpty()
+        val sameProvider = curProvider == candProvider
+        val curIsHighPrecision = curProvider == LocationManager.GPS_PROVIDER ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && curProvider == LocationManager.FUSED_PROVIDER)
+        val candIsNetwork = candProvider == LocationManager.NETWORK_PROVIDER
+
+        // Block coarse Network fixes from interleaving over fresh GPS/Fused fixes during navigation
+        if (curIsHighPrecision && candIsNetwork && timeDeltaMs <= 20_000L && accuracyDelta > 0f) {
+            return false
+        }
+
+        return when {
+            isMoreAccurate -> true
+            isNewer && accuracyDelta <= 0f -> true
+            isNewer && sameProvider && !isSignificantlyLessAccurate -> true
+            isNewer && !isSignificantlyLessAccurate && candidateAcc <= MAX_NAV_FIX_ACCURACY_METERS && timeDeltaMs >= 5_000L -> true
+            else -> false
+        }
+    }
+
     private fun applyLocationFix(loc: Location) {
+        val wasNavigating = sharedState.value.navigating
+        if (!acceptLocationIfBetter(loc, isNavigating = wasNavigating)) {
+            return
+        }
         val accMeters = loc.accuracy.takeIf { it > 0f }?.roundToInt()?.coerceAtLeast(1)
         val accPart = if (accMeters != null) " · 精度约 ${accMeters}m" else ""
-        val wasNavigating = sharedState.value.navigating
         sharedState.update { cur ->
             cur.copy(
                 myLat = loc.latitude,
@@ -666,8 +777,13 @@ class SolOpenMapEngine(private val context: Context) {
             MapTravelMode.WALKING -> 2f
         }
 
+        val myGen = navLocationGeneration.incrementAndGet()
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
+                if (navLocationGeneration.get() != myGen || !sharedState.value.navigating) {
+                    stopNavigationLocationUpdates()
+                    return
+                }
                 applyLocationFix(location)
             }
 
@@ -678,45 +794,65 @@ class SolOpenMapEngine(private val context: Context) {
         }
 
         val availableProviders = runCatching { lm.allProviders }.getOrNull().orEmpty()
-        val providers = buildList {
-            if (LocationManager.GPS_PROVIDER in availableProviders) add(LocationManager.GPS_PROVIDER)
-            if (LocationManager.NETWORK_PROVIDER in availableProviders) add(LocationManager.NETWORK_PROVIDER)
+        // Prefer Android's native FUSED_PROVIDER on API 31+ to eliminate raw GPS/Network interleaving;
+        // fall back to GPS + Network (protected by timestamp/accuracy arbitration) on older devices.
+        val useFusedOnly = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            LocationManager.FUSED_PROVIDER in availableProviders &&
+            runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
+
+        val providers = if (useFusedOnly) {
+            listOf(LocationManager.FUSED_PROVIDER)
+        } else {
+            buildList {
+                if (LocationManager.GPS_PROVIDER in availableProviders) add(LocationManager.GPS_PROVIDER)
+                if (LocationManager.NETWORK_PROVIDER in availableProviders) add(LocationManager.NETWORK_PROVIDER)
+            }
         }
         if (providers.isEmpty()) return
 
+        var registeredAny = false
         synchronized(navLocationLock) {
+            if (navLocationGeneration.get() != myGen) return
             navLocationManager = lm
             navLocationListener = listener
-        }
-
-        var registeredAny = false
-        for (provider in providers) {
-            val ok = runCatching {
-                lm.requestLocationUpdates(
-                    provider,
-                    minTimeMs,
-                    minDistanceMeters,
-                    listener,
-                    Looper.getMainLooper(),
-                )
-                true
-            }.getOrDefault(false)
-            if (ok) registeredAny = true
-        }
-        if (!registeredAny) {
-            stopNavigationLocationUpdates()
+            for (provider in providers) {
+                val ok = runCatching {
+                    lm.requestLocationUpdates(
+                        provider,
+                        minTimeMs,
+                        minDistanceMeters,
+                        listener,
+                        Looper.getMainLooper(),
+                    )
+                    true
+                }.getOrDefault(false)
+                if (ok) registeredAny = true
+            }
+            if (!registeredAny) {
+                navLocationManager = null
+                navLocationListener = null
+                runCatching { lm.removeUpdates(listener) }
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun stopNavigationLocationUpdates() {
+        navLocationGeneration.incrementAndGet()
         val lm: LocationManager?
         val listener: LocationListener?
+        val cancelSig: CancellationSignal?
         synchronized(navLocationLock) {
             lm = navLocationManager
             listener = navLocationListener
+            cancelSig = oneShotCancelSignal
             navLocationManager = null
             navLocationListener = null
+            oneShotCancelSignal = null
+            lastAcceptedLocation = null
+        }
+        if (cancelSig != null) {
+            runCatching { cancelSig.cancel() }
         }
         if (lm != null && listener != null) {
             runCatching { lm.removeUpdates(listener) }
@@ -1960,11 +2096,19 @@ class SolOpenMapEngine(private val context: Context) {
         }
     }
 
+    /** Cleanly unregisters active GPS/network listeners when the map surface is dismissed. */
+    fun onMapDismissed() {
+        cleanup()
+    }
+
     /** Releases active navigation GPS/network listeners cleanly. */
     fun cleanup() {
         stopNavigationLocationUpdates()
         navSpeakCallback = null
         lastPreAnnouncedStepIndex = -1
+        sharedState.update { cur ->
+            if (cur.navigating) cur.copy(navigating = false, statusNote = "已结束语音导航") else cur
+        }
     }
 
     /**

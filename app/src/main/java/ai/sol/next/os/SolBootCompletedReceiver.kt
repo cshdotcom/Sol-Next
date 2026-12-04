@@ -15,18 +15,20 @@ import android.os.UserManager
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Restores user-enabled background perception / proactive assistant & standby checks on device boot
  * (after credential-encrypted storage is unlocked), in-place app upgrade (`MY_PACKAGE_REPLACED`),
  * date/timezone changes, or exact-alarm permission grants.
  *
- * Android 17 (API 37+) compliance: NEVER starts foreground services directly from `BOOT_COMPLETED`
- * or background broadcast receivers (defers standby activation cleanly to avoid
- * `ForegroundServiceStartNotAllowedException`).
- *
- * Offloads all lazy store / KeyStore / disk restoration work via `goAsync()` onto `Dispatchers.IO`
- * so `onReceive()` returns immediately without risking Main-thread ANR.
+ * Android 12–17 (API 31–37+) compliance:
+ *  - Guards `startForegroundService` strictly against non-exempt broadcasts (`TIME_CHANGED`,
+ *    `TIMEZONE_CHANGED`, `DATE_CHANGED`, `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`) on Android 12+
+ *    and defers boot FGS starts on Android 15+ (API 35+) to avoid `ForegroundServiceStartNotAllowedException`.
+ *  - Bounds `goAsync()` strictly with [ASYNC_RECEIVER_TIMEOUT_MS] and single-shot `pending.finish()`
+ *    so `BroadcastReceiver` never risks a 10-second ANR.
  */
 class SolBootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -46,37 +48,63 @@ class SolBootCompletedReceiver : BroadcastReceiver() {
         if (um != null && !um.isUserUnlocked) return
         val app = context.applicationContext as? SolNextApp ?: return
         val pending = goAsync()
+        val finished = AtomicBoolean(false)
+        fun finishOnce() {
+            if (finished.compareAndSet(false, true)) {
+                runCatching { pending.finish() }
+            }
+        }
         try {
             app.appScope.launch(Dispatchers.IO) {
                 try {
-                    runCatching { app.personalPerception.refreshLivePerceptionAsync() }
-                    runCatching {
-                        val routines = app.routineStore.routines.value
-                        ai.sol.next.personal.SolRoutineScheduler.rescheduleAll(app, routines)
-                    }
-                    runCatching {
-                        val callCfg = app.calls.settings.state.value
-                        if (callCfg.enabled && callCfg.autoAnswer && callCfg.backgroundStandbyEnabled) {
-                            if (Build.VERSION.SDK_INT < SolAndroid17Compat.ANDROID_17_API) {
-                                ai.sol.next.calls.SolCallStandbyService.start(app)
-                            } else {
-                                Log.i(
-                                    TAG,
-                                    "Deferred SolCallStandbyService FGS start on Android 17+ receiver ($action) to avoid FGS boot restriction",
-                                )
+                    val completedInTime = withTimeoutOrNull(ASYNC_RECEIVER_TIMEOUT_MS) {
+                        runCatching { app.personalPerception.refreshLivePerceptionAsync() }
+                        runCatching {
+                            val routines = app.routineStore.routines.value
+                            ai.sol.next.personal.SolRoutineScheduler.rescheduleAll(app, routines)
+                        }
+                        runCatching {
+                            val callCfg = app.calls.settings.state.value
+                            if (callCfg.enabled && callCfg.autoAnswer && callCfg.backgroundStandbyEnabled) {
+                                if (canStartStandbyFgsFromBroadcast(action, Build.VERSION.SDK_INT)) {
+                                    ai.sol.next.calls.SolCallStandbyService.start(app)
+                                } else {
+                                    Log.i(
+                                        TAG,
+                                        "Deferred SolCallStandbyService FGS start for non-exempt/restricted broadcast ($action, sdk=${Build.VERSION.SDK_INT})",
+                                    )
+                                }
                             }
                         }
+                        true
+                    }
+                    if (completedInTime == null) {
+                        Log.w(TAG, "Timed out after ${ASYNC_RECEIVER_TIMEOUT_MS}ms handling $action; finishing goAsync cleanly")
                     }
                 } finally {
-                    runCatching { pending.finish() }
+                    finishOnce()
                 }
             }
         } catch (_: Throwable) {
-            runCatching { pending.finish() }
+            finishOnce()
         }
     }
 
     companion object {
         private const val TAG = "SolBootCompletedReceiver"
+        internal const val ASYNC_RECEIVER_TIMEOUT_MS = 7_500L
+
+        /**
+         * Determines whether starting [ai.sol.next.calls.SolCallStandbyService] via `startForegroundService()`
+         * is legally exempt from Android background FGS start restrictions for [action] on [sdkInt].
+         */
+        internal fun canStartStandbyFgsFromBroadcast(action: String, sdkInt: Int = Build.VERSION.SDK_INT): Boolean {
+            if (sdkInt < Build.VERSION_CODES.S) return true
+            // Android 15+ (API 35+) tightened BOOT_COMPLETED FGS restrictions across types; defer safely.
+            if (sdkInt >= Build.VERSION_CODES.VANILLA_ICE_CREAM) return false
+            // Android 12–14 (API 31–34): only BOOT_COMPLETED / MY_PACKAGE_REPLACED are exempt;
+            // TIME_CHANGED / DATE_CHANGED / TIMEZONE_CHANGED / SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED are NOT exempt!
+            return action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED
+        }
     }
 }

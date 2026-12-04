@@ -6,9 +6,9 @@
 package ai.sol.next.auto
 
 import ai.sol.next.SolNextApp
-import ai.sol.next.os.SolOsAccessibilityService
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.UiModeManager
 import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
@@ -72,7 +72,7 @@ object SolCarAutoConnectEngine {
 
     data class CarLinkAutoState(
         val autoConnectEnabled: Boolean = true,
-        val autoConfirmProjection: Boolean = true,
+        val autoConfirmProjection: Boolean = false,
         val preferredAppId: String = "auto",
         val connected: Boolean = false,
         val connectedCarBluetoothName: String = "",
@@ -239,17 +239,11 @@ object SolCarAutoConnectEngine {
         RegexOption.IGNORE_CASE,
     )
 
-    private val CONSENT_BUTTON_RE = Regex(
-        """^(?:立即开始|立即投屏|开始投屏|允许连接|同意并连接|确认连接|连接车机|连接|允许|同意|始终允许|本次允许|确定|继续|start\s+now|allow|connect|continue|ok)$""",
-        RegexOption.IGNORE_CASE,
-    )
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
     private val lastAutoTriggerAtMs = AtomicLong(0L)
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
-    @Volatile private var consentWatchJob: Job? = null
     @Volatile private var receiverRef: BroadcastReceiver? = null
     @Volatile private var displayListenerRef: DisplayManager.DisplayListener? = null
 
@@ -448,10 +442,17 @@ object SolCarAutoConnectEngine {
         }
     }
 
-    fun setAutoConfirmProjection(context: Context, enabled: Boolean) {
+    fun setAutoConfirmProjection(context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
+        // Security policy: NEVER auto-click Android SystemUI or PermissionController consent dialogs.
+        // Always persist false so system projection & permission prompts require explicit user tap.
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_AUTO_CONFIRM, enabled).apply()
-        _state.update { it.copy(autoConfirmProjection = enabled) }
+            .edit().putBoolean(KEY_AUTO_CONFIRM, false).apply()
+        _state.update {
+            it.copy(
+                autoConfirmProjection = false,
+                statusMessage = "出于系统安全合规，投屏与系统授权弹窗需由你在屏幕上亲自点击确认",
+            )
+        }
     }
 
     fun setPreferredAppId(context: Context, appId: String) {
@@ -501,13 +502,12 @@ object SolCarAutoConnectEngine {
     }
 
     /**
-     * One-tap OR automatic full-pipeline car-link connection:
+     * One-tap OR automatic car-link connection pipeline:
      * 1. Projects immediately if an external wired/wireless car display is detected.
-     * 2. Otherwise auto-launches the highest-priority installed car-link app (Baidu CarLife+ /
-     *    HiCar / CarWith / OPPO Car+ / vivo Jovi InCar / Flyme Link / CarbitLink / ICCOA)
-     *    and starts a scoped 12s consent watcher to auto-tap "开始投屏 / 允许连接".
-     * 3. Falls back seamlessly to zero-install Web Cockpit Projection (`:18990`) when no car-link
-     *    app is installed on the phone.
+     * 2. Otherwise launches the highest-priority installed car-link app when foreground Activity launch
+     *    is permitted by Android 10–16 (API 29–36) BAL rules (NEVER auto-clicks SystemUI or
+     *    PermissionController dialogs, and NEVER fakes `connected = true` when launch is blocked!).
+     * 3. Falls back seamlessly to zero-install Web Cockpit Projection when no car-link app is installed.
      */
     fun autoConnectBestCarLink(
         context: Context,
@@ -519,29 +519,63 @@ object SolCarAutoConnectEngine {
         val ext = SolCarExternalDisplayProjector.refreshDisplays(appCtx)
         if (ext.externalDisplays.isNotEmpty() && !ext.projecting) {
             val res = SolCarExternalDisplayProjector.startProjection(context, app)
+            val extAfter = SolCarExternalDisplayProjector.state.value
+            val realConnected = extAfter.projecting ||
+                SolCarProtocolMatrix.isInCarUiMode(appCtx) ||
+                SolCarWebCockpitServer.state.value.running ||
+                _state.value.connectedCarBluetoothName.isNotBlank()
             _state.update {
                 it.copy(
-                    connected = true,
-                    activeProtocolId = "dual_typec_dp",
-                    activeProtocolName = "外接车机副屏直投",
+                    connected = realConnected,
+                    activeProtocolId = if (extAfter.projecting) "dual_typec_dp" else it.activeProtocolId,
+                    activeProtocolName = if (extAfter.projecting) "外接车机副屏直投" else it.activeProtocolName,
                     lastTriggerReason = reason,
                     statusMessage = res,
                 )
             }
-            if (speakFeedback) runCatching { app.voiceSpeaker.speak("已自动识别外接车机屏并投射仪表盘。", force = true) }
+            if (speakFeedback && extAfter.projecting) {
+                runCatching { app.voiceSpeaker.speak("已自动识别外接车机屏并投射仪表盘。", force = true) }
+            }
             return res
         }
 
         val installedPkgs = scanInstalledCarLinkPackages(appCtx)
         val best = pickBestCarLinkCandidate(installedPkgs, Build.BRAND.orEmpty(), _state.value.preferredAppId)
+        val hasRealConnection = {
+            SolCarProtocolMatrix.isInCarUiMode(appCtx) ||
+                SolCarExternalDisplayProjector.state.value.projecting ||
+                SolCarWebCockpitServer.state.value.running ||
+                _state.value.connectedCarBluetoothName.isNotBlank()
+        }
         if (best != null) {
             val (spec, pkg) = best
-            val launched = launchCarLinkPackage(appCtx, pkg)
+            // Android 10–16 (API 29–36) Background Activity Launch (BAL) blocks silent background startActivity().
+            // Report honest state instead of faking launch/connection success!
+            val callerIsLiveActivity = context is Activity && !context.isFinishing && !context.isDestroyed
+            val canLaunchActivityNow = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                callerIsLiveActivity ||
+                app.session.appInForeground.value
+            if (!canLaunchActivityNow) {
+                val msg = "已识别「${spec.displayName}」，但 Android 系统限制后台直接拉起应用（$reason），请打开 Sol Next 前台一键启动连接"
+                _state.update {
+                    it.copy(
+                        connected = hasRealConnection(),
+                        activeProtocolId = spec.id,
+                        activeProtocolName = "${spec.displayName}（待前台启动）",
+                        lastTriggerReason = reason,
+                        statusMessage = msg,
+                    )
+                }
+                return msg
+            }
+
+            val launchCtx: Context = if (callerIsLiveActivity) context else appCtx
+            val launched = launchCarLinkPackage(launchCtx, pkg)
             val msg = if (launched) {
-                "✓ 已自动识别并启动「${spec.displayName}」连接投屏（$reason）"
+                "已拉起「${spec.displayName}」，请在屏幕确认投屏授权完成连接（$reason）"
             } else {
                 val fallback = SolCarProtocolMatrix.triggerProtocolAction(
-                    context = appCtx,
+                    context = launchCtx,
                     app = app,
                     item = SolCarProtocolMatrix.probeAll(
                         appCtx,
@@ -553,21 +587,19 @@ object SolCarAutoConnectEngine {
                 )
                 "已识别「${spec.displayName}」：$fallback"
             }
+            val realConnected = hasRealConnection()
             _state.update {
                 it.copy(
-                    connected = true,
+                    connected = realConnected,
                     activeProtocolId = spec.id,
-                    activeProtocolName = spec.displayName,
+                    activeProtocolName = if (realConnected) spec.displayName else "${spec.displayName}（等待确认）",
                     lastTriggerReason = reason,
                     statusMessage = msg,
                 )
             }
-            if (launched && _state.value.autoConfirmProjection) {
-                startScopedProjectionConsentWatcher(pkg)
-            }
-            if (speakFeedback) {
+            if (speakFeedback && launched) {
                 runCatching {
-                    app.voiceSpeaker.speak("已自动连接${spec.displayName}投屏，随时喊车机语音助手即可调用 Sol。", force = true)
+                    app.voiceSpeaker.speak("已打开${spec.displayName}，请在屏幕上确认连接。", force = true)
                 }
             }
             return msg
@@ -575,18 +607,19 @@ object SolCarAutoConnectEngine {
 
         // Zero-install universal car browser fallback!
         val webRes = SolCarWebCockpitServer.start(app)
+        val webRunning = SolCarWebCockpitServer.state.value.running
         _state.update {
             it.copy(
-                connected = SolCarWebCockpitServer.state.value.running,
-                activeProtocolId = "web_cockpit",
-                activeProtocolName = "全车系车机浏览器投屏",
+                connected = webRunning || hasRealConnection(),
+                activeProtocolId = if (webRunning) "web_cockpit" else it.activeProtocolId,
+                activeProtocolName = if (webRunning) "车机浏览器驾驶舱" else it.activeProtocolName,
                 lastTriggerReason = reason,
                 statusMessage = webRes,
             )
         }
-        if (speakFeedback) {
+        if (speakFeedback && webRunning) {
             runCatching {
-                app.voiceSpeaker.speak("本机未安装车联应用，已自动开启全车系车机浏览器投屏。", force = true)
+                app.voiceSpeaker.speak("本机未安装车联应用，已自动开启本地浏览器驾驶舱服务。", force = true)
             }
         }
         return webRes
@@ -640,34 +673,6 @@ object SolCarAutoConnectEngine {
         }
     }
 
-    private fun startScopedProjectionConsentWatcher(targetCarPkg: String) {
-        consentWatchJob?.cancel()
-        consentWatchJob = scope.launch {
-            val deadline = System.currentTimeMillis() + 12_000L
-            while (System.currentTimeMillis() < deadline) {
-                val a11y = SolOsAccessibilityService.instance
-                if (a11y != null) {
-                    val fg = a11y.foregroundPackageOnDefaultDisplay().orEmpty()
-                    val isAllowedConsentHost = fg.equals(targetCarPkg, ignoreCase = true) ||
-                        fg == "com.android.systemui" ||
-                        fg.contains("permissioncontroller", ignoreCase = true)
-                    if (isAllowedConsentHost) {
-                        val snap = runCatching { a11y.captureGroundedUiSnapshot() }.getOrNull()
-                        val hit = snap?.elements?.firstOrNull { el ->
-                            val label = el.displayName.trim()
-                            el.clickable && label.isNotEmpty() && CONSENT_BUTTON_RE.matches(label)
-                        }
-                        if (hit != null) {
-                            runCatching { a11y.performTapNorm(hit.bounds.centerX, hit.bounds.centerY) }
-                            delay(900L)
-                        }
-                    }
-                }
-                delay(650L)
-            }
-        }
-    }
-
     private fun launchCarLinkPackage(context: Context, pkg: String): Boolean {
         val pm = context.packageManager
         val launch = pm.getLaunchIntentForPackage(pkg)
@@ -688,6 +693,7 @@ object SolCarAutoConnectEngine {
             Intent("com.vivo.car.networking.ACTION_CONNECT").setPackage(pkg),
         )
         for (it in actionFallbacks) {
+            if (pm.resolveActivity(it, 0) == null) continue
             val ok = runCatching {
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(it)
@@ -751,12 +757,11 @@ object SolCarAutoConnectEngine {
     private fun hydratePrefs(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val autoConn = prefs.getBoolean(KEY_AUTO_CONNECT, true)
-        val autoConf = prefs.getBoolean(KEY_AUTO_CONFIRM, true)
         val prefId = prefs.getString(KEY_PREFERRED_APP, "auto").orEmpty().ifBlank { "auto" }
         _state.update {
             it.copy(
                 autoConnectEnabled = autoConn,
-                autoConfirmProjection = autoConf,
+                autoConfirmProjection = false,
                 preferredAppId = prefId,
             )
         }

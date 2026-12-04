@@ -503,10 +503,7 @@ mod android_npu {
             let t0 = Instant::now();
             if execute_fc_npu(&w, &b, &x, rows, cols, &mut y) {
                 let elapsed = t0.elapsed().as_micros() as u64;
-                let max_err = (0..rows)
-                    .map(|r| (y[r] - (2.0 * x[r] + 0.5)).abs())
-                    .fold(0.0f32, f32::max);
-                if max_err < 0.05 {
+                if crate::npu_accel::verify_nnapi_self_test_output(&x, &y) {
                     info.npu_execution_verified = true;
                     info.npu_self_test_us = elapsed.max(1);
                 }
@@ -655,6 +652,23 @@ mod android_npu {
     }
 }
 
+/// Verifies the diagonal 2*x + 0.5 NNAPI NPU self-test output, rejecting NaN/Inf outputs
+/// (in IEEE 754 `f32::max(0.0, NaN) == 0.0`, so finiteness MUST be checked explicitly!).
+pub fn verify_nnapi_self_test_output(x: &[f32], y: &[f32]) -> bool {
+    if x.is_empty() || x.len() != y.len() {
+        return false;
+    }
+    if !y.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let max_err = x
+        .iter()
+        .zip(y.iter())
+        .map(|(&xi, &yi)| (yi - (2.0 * xi + 0.5)).abs())
+        .fold(0.0f32, f32::max);
+    max_err.is_finite() && max_err < 0.05
+}
+
 /// Runs a dense float32 neural layer (`out = W * x + bias`) on Android NNAPI Hardware NPU
 /// when an accelerator device is available and the layer is large enough to benefit (`rows * cols >= 2048`),
 /// otherwise executes immediately via hand-written ARM64 NEON `fmla` assembly (zero submit latency).
@@ -666,11 +680,14 @@ pub fn neural_linear_f32_accel(
     cols: usize,
     out: &mut [f32],
 ) -> &'static str {
-    if rows == 0 || cols == 0 || weights.len() < rows * cols || bias.len() < rows || input.len() < cols || out.len() < rows {
+    let Some(w_need) = rows.checked_mul(cols) else {
+        return "invalid";
+    };
+    if rows == 0 || cols == 0 || weights.len() < w_need || bias.len() < rows || input.len() < cols || out.len() < rows {
         return "invalid";
     }
     #[cfg(target_os = "android")]
-    if rows.saturating_mul(cols) >= 2048
+    if w_need >= 2048
         && android_npu::execute_fc_npu(weights, bias, input, rows, cols, out)
     {
         return "nnapi_npu";
@@ -687,7 +704,7 @@ pub fn neural_linear_f32_accel(
     }
 }
 
-/// Returns the cached full hardware compute capability profile (CPU ISA + Vulkan + OpenCL + NNAPI NPU + QNN HTP).
+/// Returns the cached full hardware compute capability profile (CPU ISA + Vulkan + NNAPI NPU, plus probe-only OpenCL/QNN metadata).
 pub fn probe_hardware_profile() -> &'static HardwareComputeProfile {
     static PROFILE: OnceLock<HardwareComputeProfile> = OnceLock::new();
     PROFILE.get_or_init(|| {
@@ -722,10 +739,9 @@ pub fn probe_hardware_profile() -> &'static HardwareComputeProfile {
             isa.active_q8_tier()
         };
 
+        // Report ONLY verified active execution backends (QNN/OpenCL are probe-only metadata).
         let active_tier_neural = if nnapi.npu_execution_verified {
             "NNAPI-Hardware-NPU(FP16)+ARM64-NEON-ASM"
-        } else if qnn.qnn_htp_available {
-            "QNN-Hexagon-HTP-Ready+ARM64-SIMD-ASM"
         } else if isa.neon {
             "ARM64-NEON-ASM(fmla/sdot)"
         } else {
@@ -791,7 +807,7 @@ pub fn hardware_profile_to_json(p: &HardwareComputeProfile) -> String {
             "\"subgroupSize\":{},\"subgroupCompute\":{},\"spirvBytes\":[{},{},{}]",
             "}},",
             "\"opencl\":{{",
-            "\"available\":{},\"libraryPath\":{},\"platformName\":{},\"deviceName\":{},\"vendor\":{},",
+            "\"probeOnly\":true,\"available\":{},\"libraryPath\":{},\"platformName\":{},\"deviceName\":{},\"vendor\":{},",
             "\"computeUnits\":{},\"version\":{}",
             "}},",
             "\"nnapi\":{{",
@@ -799,7 +815,7 @@ pub fn hardware_profile_to_json(p: &HardwareComputeProfile) -> String {
             "\"accelerators\":{},\"gpus\":{},\"cpus\":{}",
             "}},",
             "\"qnn\":{{",
-            "\"htpAvailable\":{},\"htpPath\":{},\"htpProviderSymbol\":{},",
+            "\"probeOnly\":true,\"htpAvailable\":{},\"htpPath\":{},\"htpProviderSymbol\":{},",
             "\"systemAvailable\":{},\"systemPath\":{},\"cdsprpcAvailable\":{},\"cdsprpcPath\":{}",
             "}},",
             "\"routing\":{{",
@@ -933,5 +949,26 @@ mod tests {
             }
             assert!((out[r] - expected).abs() < 1e-4, "row {r}: {} vs {}", out[r], expected);
         }
+    }
+
+    #[test]
+    fn nnapi_self_test_rejects_nan_and_inf_and_profile_marks_probe_only() {
+        let x: Vec<f32> = (0..16).map(|i| (i as f32) * 0.25).collect();
+        let good: Vec<f32> = x.iter().map(|&v| 2.0 * v + 0.5).collect();
+        assert!(verify_nnapi_self_test_output(&x, &good));
+
+        // NaN output must NEVER pass verification despite f32::max(0.0, NaN) == 0.0
+        let mut nan_out = good.clone();
+        nan_out[3] = f32::NAN;
+        assert!(!verify_nnapi_self_test_output(&x, &nan_out));
+
+        let mut inf_out = good.clone();
+        inf_out[0] = f32::INFINITY;
+        assert!(!verify_nnapi_self_test_output(&x, &inf_out));
+
+        let json = hardware_profile_to_json(probe_hardware_profile());
+        assert!(!json.contains("QNN-Hexagon-HTP-Ready"));
+        assert!(json.contains("\"opencl\":{\"probeOnly\":true"));
+        assert!(json.contains("\"qnn\":{\"probeOnly\":true"));
     }
 }

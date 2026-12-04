@@ -83,6 +83,13 @@ class SolConnectorPluginStore(
     private val storeFile = File(File(context.applicationContext.filesDir, "plugins"), "connectors_v1.enc")
     private val lock = Any()
 
+    @Volatile
+    var loadFailed: Boolean = false
+        private set
+
+    private val _keyStoreLocked = MutableStateFlow(false)
+    val keyStoreLocked: StateFlow<Boolean> = _keyStoreLocked.asStateFlow()
+
     private val _config = MutableStateFlow(ConnectorConfig())
     val config: StateFlow<ConnectorConfig> = _config.asStateFlow()
 
@@ -97,9 +104,11 @@ class SolConnectorPluginStore(
     fun setFeishuTransportMode(mode: String) {
         val normalized = normalizeFeishuMode(mode)
         synchronized(lock) {
+            if (loadFailed && !tryRecoverIfLoadFailedLocked()) return
             val next = _config.value.copy(feishuTransportMode = normalized)
-            _config.value = next
-            saveLocked(next)
+            if (saveLocked(next)) {
+                _config.value = next
+            }
         }
     }
 
@@ -108,6 +117,7 @@ class SolConnectorPluginStore(
         transform: (SolConnectorPluginClient.FeishuConfig) -> SolConnectorPluginClient.FeishuConfig,
     ) {
         synchronized(lock) {
+            if (loadFailed && !tryRecoverIfLoadFailedLocked()) return
             val cur = _config.value
             val prevFeishu = cur.feishu
             val nextFeishu = transform(prevFeishu)
@@ -129,16 +139,19 @@ class SolConnectorPluginStore(
                 else -> cur.feishuTransportMode
             }
             val next = cur.copy(feishu = nextFeishu, feishuTransportMode = nextMode)
-            _config.value = next
-            saveLocked(next)
+            if (saveLocked(next)) {
+                _config.value = next
+            }
         }
     }
 
     fun updateWechat(transform: (SolConnectorPluginClient.WechatConfig) -> SolConnectorPluginClient.WechatConfig) {
         synchronized(lock) {
+            if (loadFailed && !tryRecoverIfLoadFailedLocked()) return
             val next = _config.value.copy(wechat = transform(_config.value.wechat))
-            _config.value = next
-            saveLocked(next)
+            if (saveLocked(next)) {
+                _config.value = next
+            }
         }
     }
 
@@ -152,17 +165,21 @@ class SolConnectorPluginStore(
 
     fun updateTelegram(transform: (SolConnectorPluginClient.TelegramConfig) -> SolConnectorPluginClient.TelegramConfig) {
         synchronized(lock) {
+            if (loadFailed && !tryRecoverIfLoadFailedLocked()) return
             val next = _config.value.copy(telegram = transform(_config.value.telegram))
-            _config.value = next
-            saveLocked(next)
+            if (saveLocked(next)) {
+                _config.value = next
+            }
         }
     }
 
     fun updateWhatsapp(transform: (SolConnectorPluginClient.WhatsappConfig) -> SolConnectorPluginClient.WhatsappConfig) {
         synchronized(lock) {
+            if (loadFailed && !tryRecoverIfLoadFailedLocked()) return
             val next = _config.value.copy(whatsapp = transform(_config.value.whatsapp))
-            _config.value = next
-            saveLocked(next)
+            if (saveLocked(next)) {
+                _config.value = next
+            }
         }
     }
 
@@ -429,7 +446,7 @@ class SolConnectorPluginStore(
         val trusted = wc.trustedSender.trim()
         if (trusted.isEmpty()) return null
         val cleanSender = sender.trim()
-        if (!cleanSender.equals(trusted, ignoreCase = true) && !cleanSender.contains(trusted, ignoreCase = true)) {
+        if (!cleanSender.equals(trusted, ignoreCase = true)) {
             return null
         }
         val prefix = wc.commandPrefix.trim().ifBlank { "#sol" }
@@ -572,17 +589,47 @@ class SolConnectorPluginStore(
         return cfg.copy(version = 3, whatsapp = migratedWa) to true
     }
 
+    private fun tryRecoverIfLoadFailedLocked(): Boolean {
+        loadLocked()
+        return !loadFailed
+    }
+
     private fun load() = synchronized(lock) {
+        loadLocked()
+    }
+
+    private fun loadLocked() {
+        if (!storeFile.isFile) {
+            loadFailed = false
+            _keyStoreLocked.value = false
+            _config.value = ConnectorConfig()
+            return
+        }
+        val rawBytes = try {
+            storeFile.readBytes()
+        } catch (_: Throwable) {
+            loadFailed = true
+            _keyStoreLocked.value = true
+            return
+        }
+        if (rawBytes.isEmpty()) {
+            loadFailed = false
+            _keyStoreLocked.value = false
+            _config.value = ConnectorConfig()
+            return
+        }
         val loaded = runCatching {
-            if (!storeFile.isFile) null
-            else {
-                val plain = String(cipher.decrypt(storeFile.readBytes()), Charsets.UTF_8)
-                json.decodeFromString<ConnectorConfig>(plain)
-            }
+            val plain = String(cipher.decrypt(rawBytes), Charsets.UTF_8)
+            json.decodeFromString<ConnectorConfig>(plain)
         }.getOrNull()
         if (loaded == null) {
+            // Existing non-empty encrypted connector store failed to decrypt/parse — fail CLOSED!
+            loadFailed = true
+            _keyStoreLocked.value = true
             _config.value = ConnectorConfig()
         } else {
+            loadFailed = false
+            _keyStoreLocked.value = false
             val (migrated, needsSave) = migrateWhatsappCredentialsIfNeeded(loaded)
             _config.value = migrated
             if (needsSave) {
@@ -617,15 +664,14 @@ class SolConnectorPluginStore(
         )
     }
 
-    private fun saveLocked(cfg: ConnectorConfig) {
-        runCatching {
-            storeFile.parentFile?.mkdirs()
+    private fun saveLocked(cfg: ConnectorConfig): Boolean {
+        if (loadFailed) return false
+        return runCatching {
             val plain = json.encodeToString(cfg).toByteArray(Charsets.UTF_8)
             val encrypted = cipher.encrypt(plain)
-            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-            tmp.writeBytes(encrypted)
-            tmp.renameTo(storeFile)
-        }
+            SolLocalCipher.writeBytesAtomically(storeFile, encrypted)
+            true
+        }.getOrDefault(false)
     }
 
     companion object {

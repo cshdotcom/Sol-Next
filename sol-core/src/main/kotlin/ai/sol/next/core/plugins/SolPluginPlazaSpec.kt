@@ -5,6 +5,7 @@
 
 package ai.sol.next.core.plugins
 
+import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,10 +19,12 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -75,8 +78,8 @@ object SolPluginPlazaSpec {
         val plugin: SolPluginManifest? = null,
     )
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
-    private val compactJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true; coerceInputValues = true }
+    private val compactJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false; coerceInputValues = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val http: OkHttpClient by lazy {
         SolSharedHttp.newBuilder()
@@ -311,6 +314,17 @@ object SolPluginPlazaSpec {
 
     fun toManifestJson(manifest: SolPluginManifest): String = json.encodeToString(manifest)
 
+    private fun isSafePublicHttpsUrl(rawUrl: String): Boolean {
+        val clean = rawUrl.trim()
+        val parsed = clean.toHttpUrlOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        return SolBrowserSafetyGuard.validateUrl(clean) == null
+    }
+
+    private fun sanitizeBearerToken(raw: String): String =
+        raw.replace("\r", "").replace("\n", "").trim()
+
     fun validateManifest(manifest: SolPluginManifest): String? {
         val id = manifest.id.trim()
         if (!Regex("""^[a-z0-9][a-z0-9._-]{3,63}$""").matches(id)) {
@@ -322,10 +336,11 @@ object SolPluginPlazaSpec {
         if (manifest.tagline.trim().length < 6) {
             return "请填写至少 6 个字的一句话简介"
         }
-        if (manifest.mcpEndpointUrl.isNotBlank() &&
-            !manifest.mcpEndpointUrl.startsWith("https://", ignoreCase = true)
-        ) {
-            return "MCP 远程端点必须使用 HTTPS 协议"
+        if (manifest.mcpEndpointUrl.isNotBlank() && !isSafePublicHttpsUrl(manifest.mcpEndpointUrl)) {
+            return "MCP 远程端点必须使用合法的公网 HTTPS 地址"
+        }
+        if (manifest.repoUrl.isNotBlank() && !isSafePublicHttpsUrl(manifest.repoUrl)) {
+            return "插件仓库地址必须使用合法的公网 HTTPS 地址"
         }
         if (manifest.systemPromptRule.isBlank() && manifest.mcpEndpointUrl.isBlank() && manifest.quickActions.isEmpty()) {
             return "请至少填写 Agent 能力规则、MCP 端点或快捷动作之一"
@@ -344,18 +359,24 @@ object SolPluginPlazaSpec {
         val remote = fetchRemoteList("${apiBaseUrl.trimEnd('/')}/catalog", client)
             .ifEmpty { fetchRemoteList(GITHUB_REGISTRY_RAW_URL, client) }
         val byId = LinkedHashMap<String, SolPluginManifest>()
-        // Remote community + live counts take precedence; starter plugins guarantee baseline richness
-        remote.forEach { p -> if (p.id.isNotBlank()) byId[p.id] = p }
-        STARTER_PLUGINS.forEach { p ->
-            val existing = byId[p.id]
-            if (existing == null) {
+        // Remote community plugins MUST pass validateManifest() (rejecting non-HTTPS / SSRF / malformed manifests),
+        // while built-in STARTER_PLUGINS are strictly protected from remote prompt/endpoint/manifest hijacking
+        // (only live download/star counters are merged!).
+        val starterIds = STARTER_PLUGINS.map { it.id }.toHashSet()
+        remote.forEach { p ->
+            if (p.id.isNotBlank() && p.id !in starterIds && validateManifest(p) == null) {
                 byId[p.id] = p
+            }
+        }
+        val remoteById = remote.associateBy { it.id }
+        STARTER_PLUGINS.forEach { starter ->
+            val remoteHit = remoteById[starter.id]
+            byId[starter.id] = if (remoteHit == null) {
+                starter
             } else {
-                byId[p.id] = existing.copy(
-                    downloads = maxOf(existing.downloads, p.downloads),
-                    stars = maxOf(existing.stars, p.stars),
-                    brandId = existing.brandId.ifBlank { p.brandId },
-                    quickActions = existing.quickActions.ifEmpty { p.quickActions },
+                starter.copy(
+                    downloads = maxOf(remoteHit.downloads, starter.downloads),
+                    stars = maxOf(remoteHit.stars, starter.stars),
                 )
             }
         }
@@ -371,6 +392,7 @@ object SolPluginPlazaSpec {
         manifest: SolPluginManifest,
         apiBaseUrl: String = DEFAULT_PLAZA_API_BASE,
         client: OkHttpClient = http,
+        bearerToken: String = "",
     ): SubmitResult = withContext(Dispatchers.IO) {
         validateManifest(manifest)?.let { return@withContext SubmitResult(false, it) }
         val clean = manifest.copy(
@@ -381,11 +403,15 @@ object SolPluginPlazaSpec {
             createdAtMs = System.currentTimeMillis(),
         )
         val body = compactJson.encodeToString(clean).toRequestBody(jsonMedia)
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("${apiBaseUrl.trimEnd('/')}/submit")
             .post(body)
             .header("Accept", "application/json")
-            .build()
+        val cleanToken = sanitizeBearerToken(bearerToken)
+        if (cleanToken.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $cleanToken")
+        }
+        val req = reqBuilder.build()
         runCatching {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
@@ -408,15 +434,20 @@ object SolPluginPlazaSpec {
         pluginId: String,
         apiBaseUrl: String = DEFAULT_PLAZA_API_BASE,
         client: OkHttpClient = http,
+        bearerToken: String = "",
     ) = withContext(Dispatchers.IO) {
         val cleanId = pluginId.trim()
         if (cleanId.isEmpty()) return@withContext
+        val encodedId = URLEncoder.encode(cleanId, "UTF-8").replace("+", "%20")
         runCatching {
-            val req = Request.Builder()
-                .url("${apiBaseUrl.trimEnd('/')}/$cleanId/install")
+            val reqBuilder = Request.Builder()
+                .url("${apiBaseUrl.trimEnd('/')}/$encodedId/install")
                 .post("{}".toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().close()
+            val cleanToken = sanitizeBearerToken(bearerToken)
+            if (cleanToken.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $cleanToken")
+            }
+            client.newCall(reqBuilder.build()).execute().close()
         }
     }
 

@@ -167,9 +167,10 @@ class SolNextApp : Application() {
                 .toSet()
         }
 
-    val liveMediaCompanion: ai.sol.next.superapp.SolLiveMediaCompanion by lazy {
+    private val liveMediaCompanionLazy = lazy {
         ai.sol.next.superapp.SolLiveMediaCompanion(this)
     }
+    val liveMediaCompanion: ai.sol.next.superapp.SolLiveMediaCompanion by liveMediaCompanionLazy
 
     val personaAssistants: ai.sol.next.superapp.SolPersonaAssistantsEngine by lazy {
         ai.sol.next.superapp.SolPersonaAssistantsEngine(this)
@@ -295,25 +296,91 @@ class SolNextApp : Application() {
             !trialSt.shadowReviewPending &&
             gatewayRemaining > 0.005
 
-        // 1) Legacy built-in free quota selections are retired globally; do not route to any built-in key.
-        if (activeId == SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
+        val isRetiredBuiltIn = activeId == SolSettingsStore.BUILTIN_CHARITY_QUOTA ||
             activeId == SolSettingsStore.BUILTIN_DEEPSEEK_FLASH ||
             activeId == SolSettingsStore.BUILTIN_DEEPSEEK_PRO
-        ) {
-            return SolMeshClient.PrimaryRouteSnapshot(
-                baseUrl = "",
-                apiKey = "",
-                model = "",
-                protocol = "openai",
-                allowKeylessLocal = false,
-                isBuiltInCharity = false,
-                suppressCloudFallback = true,
-            )
+
+        // 1) Legacy built-in free quota selections are retired globally; fall through to any
+        //    configured custom profile, CC-Switch profile, or signed-in Trial Gateway instead of locking out!
+        if (isRetiredBuiltIn) {
+            val usableCustom = settings.customModelProfiles.value.firstOrNull { p ->
+                val url = p.baseUrl.trim()
+                url.isNotBlank() &&
+                    !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(url) &&
+                    (p.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url))
+            }
+            if (usableCustom != null) {
+                val url = usableCustom.baseUrl.trim()
+                val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
+                return SolMeshClient.PrimaryRouteSnapshot(
+                    baseUrl = url,
+                    apiKey = if (isLocal && usableCustom.apiKey.isBlank()) "" else usableCustom.apiKey.trim(),
+                    model = usableCustom.modelId.trim().ifBlank {
+                        if (isLocal) "local-model" else SolSettingsStore.defaultModelForBaseUrl(url)
+                    },
+                    protocol = usableCustom.protocol,
+                    allowKeylessLocal = isLocal,
+                    isBuiltInCharity = false,
+                    suppressCloudFallback = true,
+                )
+            }
+            val legacyUrl = settings.customApiBaseUrl.value.trim()
+            val legacyKey = settings.customApiKey.value.trim()
+            val legacyUrlUsable = legacyUrl.isNotBlank() &&
+                !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(legacyUrl)
+            val legacyLocal = legacyUrlUsable && ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(legacyUrl)
+            if (legacyUrlUsable && (legacyKey.isNotBlank() || legacyLocal)) {
+                return SolMeshClient.PrimaryRouteSnapshot(
+                    baseUrl = legacyUrl,
+                    apiKey = if (legacyLocal && legacyKey.isBlank()) "" else legacyKey,
+                    model = settings.customModelId.value.trim().ifBlank {
+                        if (legacyLocal) "local-model" else SolSettingsStore.defaultModelForBaseUrl(legacyUrl)
+                    },
+                    protocol = settings.customApiProtocol.value,
+                    allowKeylessLocal = legacyLocal,
+                    isBuiltInCharity = false,
+                    suppressCloudFallback = true,
+                )
+            }
+            // Also check configured non-placeholder CC-Switch profiles directly (bypassing retired charity guard)
+            val fallbackCc = runCatching {
+                val st = ccSwitch.state.value
+                st.profiles.firstOrNull { it.id == st.activeChatProfileId && ccSwitch.isProfileConfigured(it) }
+                    ?: st.profiles.filter { ccSwitch.isProfileConfigured(it) }.minByOrNull { it.failoverPriority }
+            }.getOrNull()
+            if (fallbackCc != null) {
+                val ccUrl = fallbackCc.baseUrl.trim()
+                val ccLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(ccUrl)
+                return SolMeshClient.PrimaryRouteSnapshot(
+                    baseUrl = ccUrl,
+                    apiKey = if (ccLocal && fallbackCc.apiKey.isBlank()) "" else fallbackCc.apiKey.trim(),
+                    model = fallbackCc.chatModel.trim().ifBlank {
+                        if (ccLocal) "local-model" else SolSettingsStore.defaultModelForBaseUrl(ccUrl)
+                    },
+                    protocol = fallbackCc.protocol,
+                    allowKeylessLocal = ccLocal,
+                    isBuiltInCharity = false,
+                    suppressCloudFallback = true,
+                )
+            }
+            if (gatewayUsable) {
+                return SolMeshClient.PrimaryRouteSnapshot(
+                    baseUrl = "${trialSt!!.gatewayUrl.trimEnd('/')}/v2/trial/v1",
+                    apiKey = trialSt.sessionToken,
+                    model = "deepseek-chat",
+                    protocol = "openai",
+                    allowKeylessLocal = false,
+                    isBuiltInCharity = false,
+                    suppressCloudFallback = true,
+                )
+            }
         }
 
         // 2) Active atomic Settings BYOK / Custom Profile / Keyless Local LAN endpoint
         val cfgUrl = cfg.baseUrl.trim()
-        val cfgUrlUsable = cfgUrl.isNotBlank() && !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(cfgUrl)
+        val cfgUrlUsable = !isRetiredBuiltIn &&
+            cfgUrl.isNotBlank() &&
+            !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(cfgUrl)
         val cfgLocal = cfg.allowKeylessLocal ||
             (cfgUrlUsable && ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cfgUrl))
         if (cfgUrlUsable && (cfg.apiKey.isNotBlank() || cfgLocal)) {
@@ -334,6 +401,7 @@ class SolNextApp : Application() {
         // 3) If an explicit named user custom profile is selected but missing credentials,
         //    never silently hijack the request onto an unrelated CC-Switch profile!
         val isExplicitNamedCustom = activeId.isNotBlank() &&
+            !isRetiredBuiltIn &&
             activeId != SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID &&
             activeId != "legacy_custom"
         if (isExplicitNamedCustom) {
@@ -406,18 +474,37 @@ class SolNextApp : Application() {
         val mode = settings.hybridSubApiMode.value
         if (mode == SolSettingsStore.HYBRID_OFF) return emptyList()
         val profiles = settings.customModelProfiles.value
+        val ccProfiles = runCatching { ccSwitch.state.value.profiles }.getOrDefault(emptyList())
         fun profileToSnap(id: String): SolMeshClient.PrimaryRouteSnapshot? {
-            if (id.isBlank()) return null
-            val p = profiles.firstOrNull { it.id == id } ?: return null
-            val cleanUrl = p.baseUrl.trim()
+            val cleanId = id.trim()
+            if (cleanId.isBlank()) return null
+            profiles.firstOrNull { it.id == cleanId }?.let { p ->
+                val cleanUrl = p.baseUrl.trim()
+                if (cleanUrl.isBlank() || ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(cleanUrl)) return null
+                val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+                if (p.apiKey.isBlank() && !isLocal) return null
+                return SolMeshClient.PrimaryRouteSnapshot(
+                    baseUrl = cleanUrl,
+                    apiKey = if (isLocal && p.apiKey.isBlank()) "" else p.apiKey.trim(),
+                    model = p.modelId.trim().ifBlank { if (isLocal) "local-model" else SolSettingsStore.defaultModelForBaseUrl(cleanUrl) },
+                    protocol = p.protocol,
+                    allowKeylessLocal = isLocal,
+                    isBuiltInCharity = false,
+                    suppressCloudFallback = true,
+                )
+            }
+            val ccTargetId = cleanId.removePrefix("cc_")
+            val cc = ccProfiles.firstOrNull { it.id == cleanId || it.id == ccTargetId } ?: return null
+            val cleanUrl = cc.baseUrl.trim()
             if (cleanUrl.isBlank() || ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(cleanUrl)) return null
+            if (!ccSwitch.isProfileConfigured(cc)) return null
             val isLocal = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(cleanUrl)
-            if (p.apiKey.isBlank() && !isLocal) return null
+            if (cc.apiKey.isBlank() && !isLocal) return null
             return SolMeshClient.PrimaryRouteSnapshot(
                 baseUrl = cleanUrl,
-                apiKey = if (isLocal && p.apiKey.isBlank()) "" else p.apiKey.trim(),
-                model = p.modelId.trim().ifBlank { if (isLocal) "local-model" else SolSettingsStore.defaultModelForBaseUrl(cleanUrl) },
-                protocol = p.protocol,
+                apiKey = if (isLocal && cc.apiKey.isBlank()) "" else cc.apiKey.trim(),
+                model = cc.chatModel.trim().ifBlank { if (isLocal) "local-model" else SolSettingsStore.defaultModelForBaseUrl(cleanUrl) },
+                protocol = cc.protocol,
                 allowKeylessLocal = isLocal,
                 isBuiltInCharity = false,
                 suppressCloudFallback = true,
@@ -425,19 +512,22 @@ class SolNextApp : Application() {
         }
         val subSnap = profileToSnap(settings.hybridSubProfileId.value)
         val apiSnap = profileToSnap(settings.hybridApiProfileId.value)
-        if (subSnap == null && apiSnap == null) return emptyList()
-        val isFastStep = effort.trim().lowercase() in setOf("none", "off", "minimal")
+        if (subSnap == null || apiSnap == null) return emptyList()
+        val isFastStep = effort.trim().lowercase() in setOf("none", "off", "minimal", "low", "fast")
         val ordered = when (mode) {
-            SolSettingsStore.HYBRID_SUB_PRIMARY_API_FALLBACK -> listOfNotNull(subSnap, apiSnap)
-            SolSettingsStore.HYBRID_API_PRIMARY_SUB_FALLBACK -> listOfNotNull(apiSnap, subSnap)
+            SolSettingsStore.HYBRID_SUB_PRIMARY_API_FALLBACK -> listOf(subSnap, apiSnap)
+            SolSettingsStore.HYBRID_API_PRIMARY_SUB_FALLBACK -> listOf(apiSnap, subSnap)
             SolSettingsStore.HYBRID_SMART_SPLIT -> if (isFastStep) {
-                listOfNotNull(apiSnap, subSnap)
+                listOf(apiSnap, subSnap)
             } else {
-                listOfNotNull(subSnap, apiSnap)
+                listOf(subSnap, apiSnap)
             }
             else -> emptyList()
         }
-        return ordered.distinctBy { "${it.baseUrl}|${it.model}|${it.apiKey.take(12)}" }
+        val distinct = ordered.distinctBy {
+            "${it.baseUrl.trimEnd('/').lowercase()}|${it.model.trim().lowercase()}|${it.apiKey}"
+        }
+        return if (distinct.size >= 2) distinct else emptyList()
     }
 
     /** Alias matching workspace access semantics in [ai.sol.next.os.SolPermissionBootstrap.hasWorkspaceAccess]. */
@@ -445,8 +535,8 @@ class SolNextApp : Application() {
         ai.sol.next.os.SolPermissionBootstrap.hasWorkspaceAccess(this)
 
     /**
-     * Derived cleanly from [resolvePrimaryRouteSnapshot] so an exhausted charity quota or an incomplete
-     * custom profile never falsely reports as configured.
+     * Derived cleanly from [resolvePrimaryRouteSnapshot] and [resolveHybridRouteChain] so an exhausted
+     * charity quota or an incomplete custom profile never falsely reports as configured.
      */
     fun hasConfiguredModelApi(): Boolean {
         val snap = resolvePrimaryRouteSnapshot()
@@ -454,6 +544,9 @@ class SolNextApp : Application() {
             !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(snap.baseUrl) &&
             (snap.apiKey.isNotBlank() || snap.allowKeylessLocal)
         ) {
+            return true
+        }
+        if (resolveHybridRouteChain().size >= 2) {
             return true
         }
         if (!snap.suppressCloudFallback) {
@@ -536,7 +629,7 @@ class SolNextApp : Application() {
         get() = auth
 
     val subscriptionOAuth: ai.sol.next.auth.SolSubscriptionOAuthManager by lazy {
-        ai.sol.next.auth.SolSubscriptionOAuthManager()
+        ai.sol.next.auth.SolSubscriptionOAuthManager(this)
     }
 
     val uiAnchorCache: ai.sol.next.core.graph.SolUiAnchorCache by lazy {
@@ -1037,8 +1130,19 @@ class SolNextApp : Application() {
                     "✗ 生成式小应用失败：模型未返回完整有效的 HTML5 页面（未写入残缺文件），请检查模型配置后重试。" to null
                 } else {
                     val localDir = File(filesDir, "mini_apps").apply { mkdirs() }
-                    val safeFileName = "SolNext_${spec.id}.html"
-                    runCatching { File(localDir, safeFileName).writeText(spec.html, Charsets.UTF_8) }
+                    val safeId = spec.id
+                        .trim()
+                        .replace(Regex("""[^A-Za-z0-9._-]+"""), "_")
+                        .trim('.', '_')
+                        .take(48)
+                        .ifBlank { "app_${System.currentTimeMillis()}" }
+                    val safeFileName = "SolNext_${safeId}.html"
+                    val targetFile = File(localDir, safeFileName)
+                    val localDirCanon = runCatching { localDir.canonicalPath }.getOrDefault(localDir.absolutePath)
+                    val targetCanon = runCatching { targetFile.canonicalPath }.getOrDefault(targetFile.absolutePath)
+                    if (targetCanon.startsWith(localDirCanon + File.separator)) {
+                        runCatching { targetFile.writeText(spec.html, Charsets.UTF_8) }
+                    }
                     val exported = ai.sol.next.personal.SolReportExporter.exportToDownloads(
                         context = this@SolNextApp,
                         fileName = safeFileName,
@@ -1083,8 +1187,14 @@ class SolNextApp : Application() {
                         if (content.isBlank()) {
                             "执行失败：copy_clipboard 缺少 content"
                         } else {
-                            cm?.setPrimaryClip(android.content.ClipData.newPlainText(title.ifBlank { "Sol Next" }, content))
-                            "✓ 已复制到系统剪贴板（${content.length}字）"
+                            val copied = runOnMainThreadSafely {
+                                cm?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(title.ifBlank { "Sol Next" }, content),
+                                )
+                                cm != null
+                            }
+                            if (copied) "✓ 已复制到系统剪贴板（${content.length}字）"
+                            else "执行失败：写入系统剪贴板失败"
                         }
                     }
                     "save_file", "export_file" -> {
@@ -1115,11 +1225,13 @@ class SolNextApp : Application() {
                         if (content.isBlank()) {
                             "执行失败：share_text 缺少 content"
                         } else {
-                            val ok = ai.sol.next.personal.SolReportExporter.sharePlainText(
-                                context = this@SolNextApp,
-                                title = title.ifBlank { "Sol Next 分享" },
-                                content = content,
-                            )
+                            val ok = runOnMainThreadSafely {
+                                ai.sol.next.personal.SolReportExporter.sharePlainText(
+                                    context = this@SolNextApp,
+                                    title = title.ifBlank { "Sol Next 分享" },
+                                    content = content,
+                                )
+                            }
                             if (ok) "✓ 已拉起系统分享面板" else "执行失败：拉起系统分享面板失败"
                         }
                     }
@@ -1127,6 +1239,28 @@ class SolNextApp : Application() {
                 }
             },
         )
+
+    private fun runOnMainThreadSafely(block: () -> Boolean): Boolean {
+        val isMain = runCatching {
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        }.getOrDefault(false)
+        if (isMain) {
+            return runCatching(block).getOrDefault(false)
+        }
+        val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        runCatching {
+            appScope.launch(Dispatchers.Main) {
+                done.complete(runCatching(block).getOrDefault(false))
+            }
+        }.onFailure {
+            done.complete(false)
+        }
+        return runCatching {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) { done.await() } ?: false
+            }
+        }.getOrDefault(false)
+    }
 
     val orchestrator: TriSystemOrchestrator by lazy {
         ai.sol.next.core.brain.SolNeuralRegistry.port = fsdHydraNetPort
@@ -1144,8 +1278,15 @@ class SolNextApp : Application() {
             vlaConvergenceEnabled = { false },
             speculativeLookaheadEnabled = { false },
             causalShieldEnabled = { false },
-            // v9.5.5: Strictly force lowest thinking intensity during autonomous task execution (<850ms steps)
-            deepseekEffortProvider = { "minimal" },
+            deepseekEffortProvider = {
+                val e = settings.deepseekEffort.value.trim().lowercase()
+                when (e) {
+                    "none", "off", "0", "disabled" -> "none"
+                    "minimal" -> "minimal"
+                    "medium", "high", "max" -> e
+                    else -> "low"
+                }
+            },
             remoteFastLaneOnlyWhenTreePoor = { true },
             prefetchedScreenProvider = { session.consumeFreshPrefetchedTree() },
             streamingBatchExecEnabled = { !use650ClosedLoop },
@@ -1190,7 +1331,9 @@ class SolNextApp : Application() {
 
     val reportArchive: ai.sol.next.core.chat.SolTaskReportStore by lazy {
         ai.sol.next.core.chat.SolTaskReportStore(File(File(filesDir, "chat"), "task_reports_v1.json")).also { store ->
-            runCatching { store.backfillFromConversations(conversations.threads.value) }
+            appScope.launch(Dispatchers.IO) {
+                runCatching { store.backfillFromConversations(conversations.threads.value) }
+            }
         }
     }
 
@@ -1233,9 +1376,37 @@ class SolNextApp : Application() {
     private val _adpf = MutableStateFlow(SolAdpfEngine.State())
     val adpf: StateFlow<SolAdpfEngine.State> = _adpf.asStateFlow()
 
+    /** Process-wide live Activity counter tracked eagerly from [onCreate] before any Activity is created. */
+    val liveActivityCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val allActivitiesDestroyedListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun registerOnAllActivitiesDestroyedListener(listener: () -> Unit) {
+        allActivitiesDestroyedListeners.addIfAbsent(listener)
+    }
+
     override fun onCreate() {
         super.onCreate()
         SolCrashGuard.install(this)
+        registerActivityLifecycleCallbacks(
+            object : ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                    liveActivityCount.incrementAndGet()
+                }
+                override fun onActivityStarted(activity: android.app.Activity) {}
+                override fun onActivityResumed(activity: android.app.Activity) {}
+                override fun onActivityPaused(activity: android.app.Activity) {}
+                override fun onActivityStopped(activity: android.app.Activity) {}
+                override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
+                override fun onActivityDestroyed(activity: android.app.Activity) {
+                    val remaining = liveActivityCount.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                    if (remaining == 0 && !activity.isChangingConfigurations) {
+                        for (listener in allActivitiesDestroyedListeners) {
+                            runCatching { listener() }
+                        }
+                    }
+                }
+            },
+        )
         ai.sol.next.vision.SolVisionEngine.activeAppLanguageCode = settings.appLanguage.value
         ai.sol.next.core.hyper.SolSwarmCoreEngine.swarmDispatcher = ai.sol.next.os.SolAdpfEngine.swarmDispatcher
         ai.sol.next.vision.SolPaddleOcrEngine.attachContext(this)
@@ -1298,10 +1469,14 @@ class SolNextApp : Application() {
         }
         appScope.launch(Dispatchers.IO) {
             runCatching {
+                var wasConnected = false
                 bgHelper.connected.collect { isConnected ->
                     if (!isConnected) {
-                        runCatching { dualDriver.releaseVirtualDisplay() }
+                        if (wasConnected) {
+                            runCatching { dualDriver.releaseVirtualDisplay() }
+                        }
                     } else {
+                        wasConnected = true
                         // Silent Task-Only Zero-Animation: preserve normal system animations whenever idle,
                         // and self-heal scales if an earlier crash left them stuck at 0.
                         runCatching { dualDriver.restoreIdleAnimationScalesIfNeeded() }
@@ -1432,7 +1607,8 @@ class SolNextApp : Application() {
         val shouldTrimPool = vscreenPoolLazy.isInitialized() && !poolSnap?.slots.isNullOrEmpty() && !hasVisibleOrFocusedPoolWall
         val shouldCheckDualDriver = !pipExpanded && dualDriverLazy.isInitialized()
         val hasActiveVoiceOrCall = (liveVoiceLazy.isInitialized() && liveVoice.state.value.active) ||
-            (callsLazy.isInitialized() && (calls.state.value.activeCallId != null || calls.state.value.aiActive))
+            (callsLazy.isInitialized() && (calls.state.value.activeCallId != null || calls.state.value.aiActive)) ||
+            (liveMediaCompanionLazy.isInitialized() && liveMediaCompanion.state.value.active)
         val shouldTrimNativeOnnx = !hasActiveVoiceOrCall &&
             (sharedLocalNeuralAsrLazy.isInitialized() && sharedLocalNeuralAsr.isOnDeviceProLoaded ||
                 ai.sol.next.vision.SolPaddleOcrEngine.isReady(this))
@@ -1444,7 +1620,8 @@ class SolNextApp : Application() {
             try {
                 if (shouldTrimNativeOnnx) {
                     val liveVoiceBusy = (liveVoiceLazy.isInitialized() && liveVoice.state.value.active) ||
-                        (callsLazy.isInitialized() && (calls.state.value.activeCallId != null || calls.state.value.aiActive))
+                        (callsLazy.isInitialized() && (calls.state.value.activeCallId != null || calls.state.value.aiActive)) ||
+                        (liveMediaCompanionLazy.isInitialized() && liveMediaCompanion.state.value.active)
                     val liveTaskBusy = (sessionLazy.isInitialized() && session.liveTurn.value?.active == true) ||
                         ai.sol.next.bg.SolBgTaskService.activeTokenCount() > 0 ||
                         (parallelTasksLazy.isInitialized() && parallelTasks.activeRunningCount > 0)

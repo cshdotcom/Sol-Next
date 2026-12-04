@@ -119,6 +119,15 @@ class SolFlashMiniAppStore(private val rootDir: File) {
     private val _pendingOpenMiniAppId = MutableStateFlow<String?>(null)
     val pendingOpenMiniAppId: StateFlow<String?> = _pendingOpenMiniAppId.asStateFlow()
 
+    fun hasInstalledMiniApp(appId: String): Boolean {
+        val clean = appId.trim()
+        if (clean.isEmpty()) return false
+        return synchronized(lock) {
+            ensureLoadedLocked()
+            _apps.value.any { it.id == clean }
+        }
+    }
+
     fun requestOpenMiniApp(appId: String) {
         val clean = appId.trim()
         if (clean.isNotEmpty()) _pendingOpenMiniAppId.value = clean
@@ -1017,6 +1026,10 @@ private fun pinMiniAppToHomeScreen(context: android.content.Context, appItem: So
     val launchIntent = android.content.Intent(context, ai.sol.next.canvas.SolCanvasActivity::class.java).apply {
         action = android.content.Intent.ACTION_VIEW
         putExtra("sol_open_miniapp_id", appItem.id)
+        putExtra(
+            ai.sol.next.canvas.SolCanvasActivity.EXTRA_INTERNAL_NONCE,
+            ai.sol.next.canvas.SolCanvasActivity.getOrCreatePersistentIntentToken(context),
+        )
         addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
     val shortcut = android.content.pm.ShortcutInfo.Builder(context, "sol_mini_${appItem.id}")

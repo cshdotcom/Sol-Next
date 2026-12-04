@@ -312,9 +312,9 @@ class SolBgShellService(
         tier: DisplayFlagTier,
     ): Int {
         val flags = buildDisplayFlagsForTier(Build.VERSION.SDK_INT, tier)
-        // Drive VirtualDisplay at native 60–120Hz fluidity (preventing LTPO 1Hz VSYNC starvation while
-        // letting 90/120Hz panels render smoothly!).
-        val nativeRefreshHz = readNativeRefreshRateHz().coerceIn(60f, 120f)
+        // Drive VirtualDisplay at native 60–144Hz fluidity (preventing LTPO 1Hz VSYNC starvation while
+        // letting 90/120/144Hz panels render smoothly!).
+        val nativeRefreshHz = readNativeRefreshRateHz().coerceIn(60f, 144f)
         val boundDisplayId = AtomicInteger(-1)
         val vdCallback = object : VirtualDisplay.Callback() {
             override fun onPaused() {
@@ -347,7 +347,7 @@ class SolBgShellService(
                 val builder = android.hardware.display.VirtualDisplayConfig.Builder(VIRTUAL_DISPLAY_NAME, width, height, dpi)
                     .setSurface(surface)
                     .setFlags(flags)
-                if (nativeRefreshHz in 30f..120f) {
+                if (nativeRefreshHz in 30f..144f) {
                     runCatching { builder.setRequestedRefreshRate(nativeRefreshHz) }
                 }
                 // CRITICAL (empirically verified live on Android 17 / API 37):
@@ -426,7 +426,14 @@ class SolBgShellService(
                 it.name == "setForcedDisplayDensityForUser" && it.parameterCount == 3
             }
             if (m != null) {
-                m.invoke(wm, displayId, dpi, 0)
+                val userId = if (myUser >= 0) myUser else 0
+                val applied = runCatching {
+                    m.invoke(wm, displayId, dpi, userId)
+                    true
+                }.getOrDefault(false)
+                if (!applied && userId != 0) {
+                    m.invoke(wm, displayId, dpi, 0)
+                }
             } else {
                 val m2 = wm.javaClass.methods.firstOrNull {
                     it.name == "setForcedDisplayDensity" && it.parameterCount == 2
@@ -596,11 +603,13 @@ class SolBgShellService(
             if (foregroundPackageOnDisplay0()?.equals(pkg, ignoreCase = true) == true) return false
             val comp = intent.component?.flattenToShortString()
             if (!comp.isNullOrBlank()) {
+                val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
                 val ok = exec("am", "start", "--user", "$myUser", "--display", "$displayId", "-n", comp) == 0
                 if (ok) {
                     setIsolatedHideImePolicy(displayId, allowShellFallback = false)
                     val pinned = enforceTaskPinnedToDisplay(displayId, pkg, d0ForegroundPkg = d0FgPkg)
                     if (pinned) enqueueAntiFreezeKeepalive(pkg)
+                    restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
                     return pinned
                 }
                 return false
@@ -620,15 +629,18 @@ class SolBgShellService(
                 }
                 if (foregroundPackageOnDisplay0()?.equals(pkg, ignoreCase = true) == true) return false
             }
+            val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
             val ok = exec("am", "start", "--user", "$myUser", "--display", "$displayId", "-n", resolved) == 0
             if (ok) {
                 setIsolatedHideImePolicy(displayId, allowShellFallback = false)
                 val pinned = enforceTaskPinnedToDisplay(displayId, pkg, d0ForegroundPkg = d0FgPkg)
                 if (pinned) enqueueAntiFreezeKeepalive(pkg)
+                restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
                 return pinned
             }
             return false
         }
+        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         val ok = exec(
             "am", "start", "--user", "$myUser", "--display", "$displayId",
             "-a", Intent.ACTION_MAIN, "-c", Intent.CATEGORY_LAUNCHER, "-p", pkg,
@@ -637,6 +649,7 @@ class SolBgShellService(
             setIsolatedHideImePolicy(displayId, allowShellFallback = false)
             val pinned = enforceTaskPinnedToDisplay(displayId, pkg, d0ForegroundPkg = d0FgPkg)
             if (pinned) enqueueAntiFreezeKeepalive(pkg)
+            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
             return pinned
         }
         return false
@@ -650,10 +663,13 @@ class SolBgShellService(
         invalidateTopPackageCache(displayId)
         val intent = Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (startActivityAsShell(displayId, intent, explicitTargetPkg = cn.packageName)) return true
+        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         val ok = exec("am", "start", "--user", "$myUser", "--display", "$displayId", "-n", cn.flattenToShortString()) == 0
         if (ok) {
             setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-            return enforceTaskPinnedToDisplay(displayId, cn.packageName, d0ForegroundPkg = d0FgPkg)
+            val pinned = enforceTaskPinnedToDisplay(displayId, cn.packageName, d0ForegroundPkg = d0FgPkg)
+            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
+            return pinned
         }
         return false
     }
@@ -702,14 +718,17 @@ class SolBgShellService(
                 }
             }
         }
+        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         val ok = exec(*args.toTypedArray()) == 0
         if (ok) {
             setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-            return if (!resolvedPkg.isNullOrBlank()) {
+            val verified = if (!resolvedPkg.isNullOrBlank()) {
                 enforceTaskPinnedToDisplay(displayId, resolvedPkg, d0ForegroundPkg = d0FgPkg)
             } else {
                 verifyAnyFreshTaskOnDisplay(displayId)
             }
+            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
+            return verified
         }
         return false
     }
@@ -928,7 +947,10 @@ class SolBgShellService(
         // construct the combined text (existing + incoming) so ACTION_SET_TEXT NEVER wipes existing content!
         if (shellUiTree.isReady()) {
             val existing = runCatching { shellUiTree.readFocusedInputText(displayId) }.getOrNull()
-            if (existing != null) {
+            // Never overwrite a non-empty masked password field with literal mask bullets ("••••" + text);
+            // when empty, ACTION_SET_TEXT works cleanly and matches masked readback by length!
+            val existingIsMasked = existing != null && existing.isNotEmpty() && isMaskedPasswordReadback(existing, existing.length)
+            if (existing != null && !existingIsMasked) {
                 val targetText = if (existing.isEmpty()) text else existing + text
                 val directOk = runCatching {
                     shellUiTree.performNodeAction(displayId, null, SolShellUiTree.ACTION_SET_TEXT, targetText) == 1
@@ -969,13 +991,24 @@ class SolBgShellService(
         return ok
     }
 
+    private fun isMaskedPasswordReadback(actual: String, expectedLen: Int): Boolean {
+        val trimmed = actual.trim()
+        if (trimmed.isEmpty() || expectedLen <= 0) return false
+        val allMaskChars = trimmed.all {
+            it == '•' || it == '*' || it == '●' || it == '·' || it == '\u2022' || it == '\u25CF'
+        }
+        return allMaskChars && trimmed.length == expectedLen
+    }
+
     private fun matchesCombinedText(actual: String, expected: String): Boolean {
         if (actual == expected) return true
+        if (isMaskedPasswordReadback(actual, expected.length)) return true
         val normActual = java.text.Normalizer.normalize(actual, java.text.Normalizer.Form.NFC)
             .replace('\u00A0', ' ')
         val normExpected = java.text.Normalizer.normalize(expected, java.text.Normalizer.Form.NFC)
             .replace('\u00A0', ' ')
         if (normActual == normExpected) return true
+        if (isMaskedPasswordReadback(normActual, normExpected.length)) return true
         return normExpected == normExpected.trim() && normActual.trim() == normExpected
     }
 
@@ -1271,13 +1304,13 @@ class SolBgShellService(
                     }
                 }
 
-                // 3. Emit 60Hz simultaneous ACTION_MOVE for all active pointers
+                // 3. Emit 144Hz simultaneous ACTION_MOVE for all active pointers
                 if (activeTrackIndices.isNotEmpty()) {
                     dispatch(buildEvent(nextMultiTouchTime(), MotionEvent.ACTION_MOVE, tMs), wait = false)
                 }
 
                 if (finished.all { it }) break
-                tMs += 16L // True 60Hz multi-touch control tick
+                tMs += 7L // True 144Hz multi-touch control tick
             }
             anySent
         } finally {
@@ -1689,13 +1722,13 @@ class SolBgShellService(
                     }
                 }
 
-                // 4. Emit unified 60Hz ACTION_MOVE for all active fingers
+                // 4. Emit unified 144Hz ACTION_MOVE for all active fingers
                 if (active.isNotEmpty()) {
                     sendEv(buildMotion(SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE), wait = false)
                 }
 
                 val elapsed = SystemClock.uptimeMillis() - tickStart
-                val sleepMs = 15L - elapsed
+                val sleepMs = 7L - elapsed
                 if (sleepMs > 1L) {
                     synchronized(s.tickWakeLock) {
                         runCatching { s.tickWakeLock.wait(sleepMs) }
@@ -1737,9 +1770,10 @@ class SolBgShellService(
         var pendingMicroUpFuture: ScheduledFuture<*>? = null
     }
 
-    private fun flushPendingMicroUpLocked(displayId: Int, s: DirectTouchSession) {
+    /** Flushes a pending micro-tap UP event under `s.lock`; returns `true` when the final pointer was released (`s.active.isEmpty()`). */
+    private fun flushPendingMicroUpLocked(displayId: Int, s: DirectTouchSession): Boolean {
         val pid = s.pendingMicroUpPtrId
-        if (pid < 0) return
+        if (pid < 0) return false
         s.pendingMicroUpFuture?.cancel(false)
         s.pendingMicroUpFuture = null
         s.pendingMicroUpPtrId = -1
@@ -1755,7 +1789,9 @@ class SolBgShellService(
             }
             dispatchDirectEv(displayId, buildDirectMotion(s, nextDirectEventTimeLocked(s), act, releasingId = pid))
             s.active.removeAt(idx)
+            return s.active.isEmpty()
         }
+        return false
     }
 
     private fun armDirectTouchWatchdogLocked(displayId: Int, s: DirectTouchSession) {
@@ -2063,9 +2099,19 @@ class SolBgShellService(
                         s.pendingMicroUpY = ry
                         s.pendingMicroUpFuture = awakeScheduler.schedule(
                             {
-                                synchronized(s.lock) {
+                                val flushedFinalUp = synchronized(s.lock) {
                                     if (s.pendingMicroUpGen == gen && s.pendingMicroUpPtrId == pid) {
                                         flushPendingMicroUpLocked(displayId, s)
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (flushedFinalUp) {
+                                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
+                                        val (d0Task, d0Ime) = captureLegacyDisplay0FocusGuard()
+                                        if (d0Ime) restoreDefaultDisplayFocusIfLegacy(displayId, d0Task, true, settleMs = 0L)
+                                    } else {
+                                        restoreDisplay0TopFocusForOwnFocusVd(displayId, settleMs = 0L)
                                     }
                                 }
                             },
@@ -3392,8 +3438,10 @@ class SolBgShellService(
     @SuppressLint("PrivateApi")
     private fun thawAndNudgeDisplay(displayId: Int, nudgeResize: Boolean = false): Boolean {
         if (!isSystemDisplayValid(displayId)) return false
+        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         pulseDisplayAwake(displayId, wakeIfAsleep = true)
         val pkg = runCatching { topPackageOnDisplay(displayId).trim() }.getOrDefault("")
+        var touchedFocus = false
         if (pkg.isNotBlank() && SAFE_SHELL_PKG_REGEX.matches(pkg)) {
             keepPackageUnfrozen(pkg, force = true)
             val uid = topTaskUid(displayId)
@@ -3407,6 +3455,7 @@ class SolBgShellService(
                 uidStateOut.contains("FROZEN", ignoreCase = true) ||
                 displayPausedBySystem[displayId] == true
             if (looksDemotedOrFrozen) {
+                touchedFocus = true
                 Log.w(TAG, "Detected demoted/frozen process for $pkg on d=$displayId ($uidStateOut); thawing non-destructively")
                 val tid = topTaskId(displayId)
                 if (tid != null && tid > 0) {
@@ -3433,6 +3482,7 @@ class SolBgShellService(
                 runCatching { vd.resize(spec.first, spec.second, spec.third) }
             }
         }
+        restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = if (touchedFocus) 35L else 10L)
         return true
     }
 
@@ -3737,21 +3787,17 @@ class SolBgShellService(
     }
 
     @SuppressLint("PrivateApi")
-    private fun setClipboardViaDirectBinder(text: String): Boolean = runCatching {
+    private fun getIClipboardService(): Any? = runCatching {
         val smClass = Class.forName("android.os.ServiceManager")
         val binder = smClass.getMethod("getService", String::class.java).invoke(null, "clipboard") as? IBinder
-            ?: return@runCatching false
+            ?: return@runCatching null
         val stubClass = Class.forName("android.content.IClipboard\$Stub")
-        val iClipboard = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
-            ?: return@runCatching false
-        val clip = ClipData.newPlainText(SOL_CLIP_LABEL, text).apply {
-            description.extras = PersistableBundle().apply {
-                putBoolean(EXTRA_SUPPRESS_CLIPBOARD_OVERLAY, true)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    putBoolean(EXTRA_IS_SENSITIVE, true)
-                }
-            }
-        }
+        stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+    }.getOrNull()
+
+    @SuppressLint("PrivateApi")
+    private fun setPrimaryClipViaDirectBinder(clip: ClipData): Boolean = runCatching {
+        val iClipboard = getIClipboardService() ?: return@runCatching false
         val methods = iClipboard.javaClass.methods.filter { it.name == "setPrimaryClip" }
         val pkg = SolShellContext.SHELL_PACKAGE
         for (m in methods.sortedByDescending { it.parameterCount }) {
@@ -3768,6 +3814,58 @@ class SolBgShellService(
         }
         false
     }.getOrDefault(false)
+
+    @SuppressLint("PrivateApi")
+    private fun getPrimaryClipViaDirectBinder(): ClipData? = runCatching {
+        val iClipboard = getIClipboardService() ?: return@runCatching null
+        val methods = iClipboard.javaClass.methods.filter { it.name == "getPrimaryClip" }
+        val pkg = SolShellContext.SHELL_PACKAGE
+        for (m in methods.sortedByDescending { it.parameterCount }) {
+            val args: Array<Any?> = when (m.parameterCount) {
+                4 -> arrayOf(pkg, null, myUser, 0) // Android 14–17 (pkg, attributionTag, userId, deviceId)
+                3 -> arrayOf(pkg, null, myUser)    // Android 12–13 (pkg, attributionTag, userId)
+                2 -> arrayOf(pkg, myUser)          // Android 10–11 (pkg, userId)
+                1 -> arrayOf(pkg)
+                else -> continue
+            }
+            val res = runCatching { m.invoke(iClipboard, *args) as? ClipData }.getOrNull()
+            if (res != null) return@runCatching res
+        }
+        null
+    }.getOrNull()
+
+    @SuppressLint("PrivateApi")
+    private fun clearPrimaryClipViaDirectBinder(): Boolean = runCatching {
+        val iClipboard = getIClipboardService() ?: return@runCatching false
+        val methods = iClipboard.javaClass.methods.filter { it.name == "clearPrimaryClip" }
+        val pkg = SolShellContext.SHELL_PACKAGE
+        for (m in methods.sortedByDescending { it.parameterCount }) {
+            val args: Array<Any?> = when (m.parameterCount) {
+                4 -> arrayOf(pkg, null, myUser, 0)
+                3 -> arrayOf(pkg, null, myUser)
+                2 -> arrayOf(pkg, myUser)
+                1 -> arrayOf(pkg)
+                else -> continue
+            }
+            if (runCatching { m.invoke(iClipboard, *args); true }.getOrDefault(false)) {
+                return@runCatching true
+            }
+        }
+        false
+    }.getOrDefault(false)
+
+    @SuppressLint("PrivateApi")
+    private fun setClipboardViaDirectBinder(text: String): Boolean {
+        val clip = ClipData.newPlainText(SOL_CLIP_LABEL, text).apply {
+            description.extras = PersistableBundle().apply {
+                putBoolean(EXTRA_SUPPRESS_CLIPBOARD_OVERLAY, true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putBoolean(EXTRA_IS_SENSITIVE, true)
+                }
+            }
+        }
+        return setPrimaryClipViaDirectBinder(clip)
+    }
 
     private fun setClipboardViaCachedManager(text: String): Boolean {
         val cm = cachedClipboardManager ?: return false
@@ -3787,7 +3885,7 @@ class SolBgShellService(
     @SuppressLint("PrivateApi")
     private fun injectUnicodeViaClipboard(displayId: Int, text: String): Boolean = synchronized(clipLock) {
         val cm = cachedClipboardManager
-        val savedClip = runCatching { cm?.primaryClip }.getOrNull()
+        val savedClip = runCatching { cm?.primaryClip }.getOrNull() ?: getPrimaryClipViaDirectBinder()
         val preReadback = if (shellUiTree.isReady()) {
             runCatching { shellUiTree.readFocusedInputText(displayId) }.getOrNull()
         } else {
@@ -3820,11 +3918,22 @@ class SolBgShellService(
         // Give heavy WebView / Flutter / WeChat editors enough time to read ClipboardService.getPrimaryClip()
         // before restoring the user's original clipboard!
         SystemClock.sleep(CLIPBOARD_POST_PASTE_HOLD_MS)
-        if (cm != null) {
-            runCatching {
-                val currentLabel = cm.primaryClip?.description?.label?.toString()
-                if (currentLabel == SOL_CLIP_LABEL) {
+        val currentLabel = runCatching { cm?.primaryClip?.description?.label?.toString() }.getOrNull()
+            ?: getPrimaryClipViaDirectBinder()?.description?.label?.toString()
+        if (currentLabel == SOL_CLIP_LABEL || (currentLabel == null && cm == null)) {
+            val restoredViaCm = if (cm != null) {
+                runCatching {
                     if (savedClip != null) cm.setPrimaryClip(savedClip) else cm.clearPrimaryClip()
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (!restoredViaCm) {
+                if (savedClip != null) {
+                    setPrimaryClipViaDirectBinder(savedClip)
+                } else {
+                    clearPrimaryClipViaDirectBinder()
                 }
             }
         }
@@ -3935,14 +4044,20 @@ class SolBgShellService(
         }
         val privateCopy = File(SELF_OTA_PRIVATE_TMP_PATH)
         try {
+            val allowedPackages = setOf("ai.sol.next", "ai.sol.next.dev")
+            val callerPkg = runCatching {
+                context.packageManager.getPackagesForUid(allowedUid)
+                    ?.firstOrNull { it in allowedPackages }
+            }.getOrNull() ?: return "ERR:unauthorized_pkg"
+
             val sep = payload.indexOf(':')
             if (sep != 64) return "ERR:invalid_format"
             val expectedSha = payload.substring(0, 64).lowercase()
             if (!SHA256_HEX_REGEX.matches(expectedSha)) return "ERR:invalid_sha256"
             val apkPath = payload.substring(65)
-            val allowedPrefix = apkPath.startsWith("/storage/emulated/0/Android/data/ai.sol.next/files/ota/") ||
-                apkPath.startsWith("/sdcard/Android/data/ai.sol.next/files/ota/") ||
-                (myUser > 0 && apkPath.startsWith("/storage/emulated/$myUser/Android/data/ai.sol.next/files/ota/"))
+            val allowedPrefix = apkPath.startsWith("/storage/emulated/0/Android/data/$callerPkg/files/ota/") ||
+                apkPath.startsWith("/sdcard/Android/data/$callerPkg/files/ota/") ||
+                (myUser > 0 && apkPath.startsWith("/storage/emulated/$myUser/Android/data/$callerPkg/files/ota/"))
             val hasUnsafeChars = apkPath.contains("..") ||
                 apkPath.contains('\\') ||
                 apkPath.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }
@@ -3952,7 +4067,7 @@ class SolBgShellService(
 
             val srcFile = File(apkPath)
             val canonicalPath = runCatching { srcFile.canonicalPath }.getOrNull().orEmpty()
-            if (!canonicalPath.endsWith(".apk") || !canonicalPath.contains("/Android/data/ai.sol.next/files/ota/")) {
+            if (!canonicalPath.endsWith(".apk") || !canonicalPath.contains("/Android/data/$callerPkg/files/ota/")) {
                 return "ERR:invalid_canonical_path"
             }
             if (!srcFile.isFile || !srcFile.canRead()) {
@@ -4017,22 +4132,40 @@ class SolBgShellService(
                 return "ERR:sha256_mismatch"
             }
 
+            // Re-verify APK manifest packageName on the shell-private copy BEFORE running `pm install -r`
+            // so a compromised caller or spoofed APK can NEVER install an arbitrary third-party package!
+            val archiveInfo = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.getPackageArchiveInfo(
+                        privateCopy.absolutePath,
+                        PackageManager.PackageInfoFlags.of(0L),
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageArchiveInfo(privateCopy.absolutePath, 0)
+                }
+            }.getOrNull()
+            if (archiveInfo == null || archiveInfo.packageName != callerPkg) {
+                Log.e(TAG, "Self-OTA packageName mismatch: expected=$callerPkg actual=${archiveInfo?.packageName}")
+                return "ERR:package_mismatch"
+            }
+
             val (code, out) = shWithTimeout(
                 SELF_OTA_INSTALL_TIMEOUT_SEC,
-                "pm", "install", "-r", "-i", "ai.sol.next", privateCopy.absolutePath,
+                "pm", "install", "-r", "-i", callerPkg, privateCopy.absolutePath,
             )
             val trimmed = out.trim().take(500)
             if (code == 0 && out.contains("Success")) {
-                Log.i(TAG, "Self-OTA pm install succeeded; relaunching SolCanvasActivity")
+                Log.i(TAG, "Self-OTA pm install succeeded for $callerPkg; relaunching SolCanvasActivity")
                 if (myUser > 0) {
                     shWithTimeout(
                         10L,
-                        "am", "start", "--user", "$myUser", "-n", "ai.sol.next/.canvas.SolCanvasActivity",
+                        "am", "start", "--user", "$myUser", "-n", "$callerPkg/.canvas.SolCanvasActivity",
                     )
                 } else {
                     shWithTimeout(
                         10L,
-                        "am", "start", "-n", "ai.sol.next/.canvas.SolCanvasActivity",
+                        "am", "start", "-n", "$callerPkg/.canvas.SolCanvasActivity",
                     )
                 }
                 return "OK:installed"

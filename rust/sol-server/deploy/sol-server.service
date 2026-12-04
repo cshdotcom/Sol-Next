@@ -1,0 +1,58 @@
+[Unit]
+Description=Sol Next vNext Production Rust Backend (sol-server)
+Documentation=https://github.com/chongyangzhang92-hub/Sol-Next
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sol
+Group=sol
+WorkingDirectory=/var/lib/sol-auth-cloud
+ExecStart=/usr/local/bin/sol-server
+Restart=always
+RestartSec=2s
+TimeoutStopSec=15s
+LimitNOFILE=65535
+UMask=0077
+
+# Environment & secrets (create /etc/sol-server/sol-server.env owned by root:sol mode 0640)
+Environment=RUST_LOG=sol_server=info,warn
+Environment=SOL_AUTH_HOST=127.0.0.1
+Environment=SOL_AUTH_PORT=18797
+Environment=SOL_AUTH_DB=/var/lib/sol-auth-cloud/auth.sqlite3
+Environment=SOL_OTA_ROOT=/var/lib/sol-auth-cloud/static/sol-public
+Environment=SOL_TRUST_PROXY=true
+EnvironmentFile=-/etc/sol-server/sol-server.env
+
+# Strict systemd sandboxing (non-root, least privilege)
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sol-auth-cloud
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sol-server
+
+[Install]
+WantedBy=multi-user.target

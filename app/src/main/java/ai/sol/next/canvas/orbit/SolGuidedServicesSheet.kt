@@ -6,8 +6,10 @@
 package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.core.plugins.SolGuidedServiceCatalog
 import ai.sol.next.core.plugins.SolRemoteMcpOAuthClient
+import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
 import android.content.Intent
@@ -26,11 +28,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -53,6 +55,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,6 +65,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -72,6 +78,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class GuidedServiceStatus(
+    val connected: Boolean,
+    val authFailed: Boolean,
+    val badge: String,
+    val mcpServerId: String? = null,
+    val customProfileId: String? = null,
+)
 
 /**
  * Built-in Guided Service Integration Hub (`内置服务接入与官方远程授权`):
@@ -102,6 +116,12 @@ internal fun SolGuidedServicesSheet(
     var highlightedId by remember(initialHighlightServiceId) { mutableStateOf(initialHighlightServiceId) }
     var busyServiceId by remember { mutableStateOf<String?>(null) }
     var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var pendingOAuthServiceId by remember { mutableStateOf<String?>(null) }
+
+    val listScrollState = rememberScrollState()
+    var listContainerTopY by remember { mutableIntStateOf(0) }
+    val serviceCardOffsets = remember { mutableStateMapOf<String, Int>() }
+    var scrolledToHighlight by remember(initialHighlightServiceId) { mutableStateOf(false) }
 
     // Guided onboarding fields for expanded service
     var accountIdInput by remember(expandedServiceId) { mutableStateOf("") }
@@ -115,10 +135,39 @@ internal fun SolGuidedServicesSheet(
 
     LaunchedEffect(initialHighlightServiceId) {
         if (!initialHighlightServiceId.isNullOrBlank()) {
+            selectedCategory = SolGuidedServiceCatalog.Category.ALL
             expandedServiceId = initialHighlightServiceId
             highlightedId = initialHighlightServiceId
             delay(2_600L)
             highlightedId = null
+        }
+    }
+
+    val targetHighlightOffset = initialHighlightServiceId?.let { serviceCardOffsets[it] }
+    LaunchedEffect(initialHighlightServiceId, targetHighlightOffset) {
+        if (!initialHighlightServiceId.isNullOrBlank() && targetHighlightOffset != null && !scrolledToHighlight) {
+            scrolledToHighlight = true
+            runCatching { listScrollState.animateScrollTo((targetHighlightOffset - 20).coerceAtLeast(0)) }
+        }
+    }
+
+    // Automatically refresh/clear stale OAuth waiting banner when remote OAuth callback updates mcpState!
+    LaunchedEffect(mcpState) {
+        val watchId = pendingOAuthServiceId ?: expandedServiceId
+        val watchSpec = watchId?.let { SolGuidedServiceCatalog.findById(it) } ?: return@LaunchedEffect
+        val srv = mcpState.mcpServers.firstOrNull {
+            it.endpointUrl.equals(watchSpec.endpointUrl, ignoreCase = true) ||
+                it.name.equals(watchSpec.name, ignoreCase = true)
+        }
+        if (srv != null && pendingOAuthServiceId == watchSpec.id) {
+            val syncOk = srv.enabled && (srv.discoveredTools.isNotEmpty() || app.mcpA2aStore.isLastSyncOk(srv.id))
+            if (syncOk) {
+                pendingOAuthServiceId = null
+                statusBanner = true to "✓ ${watchSpec.name} 授权已生效，已发现 ${srv.discoveredTools.size} 个可用工具"
+            } else if (mcpState.lastSyncOkById[srv.id] == false) {
+                pendingOAuthServiceId = null
+                statusBanner = false to "${watchSpec.name} 鉴权未通过，请重新授权或改用官方 Token 接入"
+            }
         }
     }
 
@@ -133,23 +182,56 @@ internal fun SolGuidedServicesSheet(
         }
     }
 
-    fun isServiceConnected(spec: SolGuidedServiceCatalog.ServiceSpec): Pair<Boolean, String> {
+    fun inspectServiceStatus(spec: SolGuidedServiceCatalog.ServiceSpec): GuidedServiceStatus {
         return when (spec.authKind) {
             SolGuidedServiceCatalog.AuthKind.CLOUD_AI_GUIDED -> {
                 val hostHint = if (spec.id == "cloudflare_workers_ai") "api.cloudflare.com" else "api.groq.com"
-                val matched = customProfiles.firstOrNull { it.baseUrl.contains(hostHint, ignoreCase = true) }
-                if (matched != null) true to "已接入 · ${matched.modelId.take(20)}" else false to "引导接入"
+                val matched = customProfiles.firstOrNull {
+                    it.subscriptionProvider.equals(spec.id, ignoreCase = true) ||
+                        it.baseUrl.contains(hostHint, ignoreCase = true)
+                }
+                if (matched != null && matched.apiKey.isNotBlank() && !isPlaceholderOrTemplateUrl(matched.baseUrl)) {
+                    GuidedServiceStatus(
+                        connected = true,
+                        authFailed = false,
+                        badge = "已接入 · ${matched.modelId.substringAfterLast('/').take(18)}",
+                        customProfileId = matched.id,
+                    )
+                } else {
+                    GuidedServiceStatus(connected = false, authFailed = false, badge = "引导接入")
+                }
             }
             else -> {
                 val srv = mcpState.mcpServers.firstOrNull {
-                    it.enabled && (it.endpointUrl.equals(spec.endpointUrl, ignoreCase = true) ||
-                        it.name.equals(spec.name, ignoreCase = true))
+                    it.endpointUrl.equals(spec.endpointUrl, ignoreCase = true) ||
+                        it.name.equals(spec.name, ignoreCase = true)
                 }
                 when {
-                    srv != null -> true to "已连接 · ${srv.discoveredTools.size} 工具"
+                    srv != null && srv.enabled && (srv.discoveredTools.isNotEmpty() || app.mcpA2aStore.isLastSyncOk(srv.id)) ->
+                        GuidedServiceStatus(
+                            connected = true,
+                            authFailed = false,
+                            badge = "已连接 · ${srv.discoveredTools.size} 工具",
+                            mcpServerId = srv.id,
+                        )
+                    srv != null && (mcpState.lastSyncOkById[srv.id] == false || !srv.enabled) ->
+                        GuidedServiceStatus(
+                            connected = false,
+                            authFailed = true,
+                            badge = "鉴权失效 · 待重连",
+                            mcpServerId = srv.id,
+                        )
                     spec.id == "github_mcp" && githubState.connected && githubState.username.isNotBlank() ->
-                        false to "1 键复用 @${githubState.username}"
-                    else -> false to spec.authKind.badgeZh
+                        GuidedServiceStatus(
+                            connected = false,
+                            authFailed = false,
+                            badge = "1 键复用 @${githubState.username}",
+                        )
+                    else -> GuidedServiceStatus(
+                        connected = false,
+                        authFailed = false,
+                        badge = spec.authKind.badgeZh,
+                    )
                 }
             }
         }
@@ -184,18 +266,21 @@ internal fun SolGuidedServicesSheet(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = "内置服务接入与官方授权",
+                        text = solTr("内置服务接入与官方授权", "Built-in Services & Official OAuth"),
                         style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "Notion / Sentry / GitHub / Cloudflare 等官方远程 OAuth 与引导配置",
+                        text = solTr(
+                            "Notion / Sentry / GitHub / Cloudflare 等官方远程 OAuth 与引导配置",
+                            "Official remote OAuth 2.1 & guided setup for Notion, Sentry, GitHub, Cloudflare & more",
+                        ),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                     )
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("完成", color = palette.blue, fontWeight = FontWeight.SemiBold)
+                    Text(solTr("完成", "Done"), color = palette.blue, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -210,39 +295,60 @@ internal fun SolGuidedServicesSheet(
                     FilterChip(
                         selected = selectedCategory == cat,
                         onClick = { selectedCategory = cat },
-                        label = { Text(cat.labelZh, fontSize = 12.sp) },
+                        label = { Text(solTr(cat.labelZh), fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     )
                 }
             }
 
             statusBanner?.let { (ok, msg) ->
-                Text(
-                    text = msg,
-                    style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                    color = if (ok) palette.green else Color(0xFFDC2626),
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (ok) palette.greenSoft else Color(0x18DC2626))
+                        .background(if (ok) palette.greenSoft else palette.redSoft)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = msg,
+                        style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                        color = if (ok) palette.green else palette.red,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "✕",
+                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                        color = if (ok) palette.green else palette.red,
+                        modifier = Modifier
+                            .clickable { statusBanner = null }
+                            .padding(4.dp),
+                    )
+                }
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .weight(1f, fill = false)
+                    .onGloballyPositioned { coords ->
+                        listContainerTopY = coords.positionInRoot().y.toInt()
+                    }
+                    .verticalScroll(listScrollState),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 filteredServices.forEach { spec ->
-                    val (connected, statusPill) = isServiceConnected(spec)
+                    val svcStatus = inspectServiceStatus(spec)
+                    val connected = svcStatus.connected
+                    val authFailed = svcStatus.authFailed
+                    val statusPill = svcStatus.badge
                     val isExpanded = expandedServiceId == spec.id
                     val isHighlighted = highlightedId == spec.id
                     val borderColor by animateColorAsState(
                         targetValue = when {
                             isHighlighted -> palette.blue
                             isExpanded -> palette.blue.copy(alpha = 0.55f)
+                            authFailed -> palette.red.copy(alpha = 0.55f)
                             connected -> palette.green.copy(alpha = 0.45f)
                             else -> palette.border
                         },
@@ -259,7 +365,12 @@ internal fun SolGuidedServicesSheet(
                         shape = RoundedCornerShape(18.dp),
                         color = cardBg,
                         border = BorderStroke(if (isHighlighted) 2.dp else 1.dp, borderColor),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                val relY = (coords.positionInRoot().y.toInt() - listContainerTopY) + listScrollState.value
+                                serviceCardOffsets[spec.id] = relY.coerceAtLeast(0)
+                            },
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -291,14 +402,27 @@ internal fun SolGuidedServicesSheet(
                                             color = palette.ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         Text(
-                                            text = statusPill,
+                                            text = solTr(statusPill),
                                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                                            color = if (connected) palette.green else palette.onBlueContainer,
+                                            color = when {
+                                                connected -> palette.green
+                                                authFailed -> palette.red
+                                                else -> palette.onBlueContainer
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier
                                                 .clip(SolShapes.Pill)
-                                                .background(if (connected) palette.greenSoft else palette.blueContainer)
+                                                .background(
+                                                    when {
+                                                        connected -> palette.greenSoft
+                                                        authFailed -> palette.redSoft
+                                                        else -> palette.blueContainer
+                                                    },
+                                                )
                                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                                         )
                                     }
@@ -311,9 +435,11 @@ internal fun SolGuidedServicesSheet(
                                     )
                                 }
                                 Text(
-                                    text = if (isExpanded) "收起" else "接入 ›",
+                                    text = if (isExpanded) solTr("收起", "Hide") else solTr("接入 ›", "Setup ›"),
                                     style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.blue,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
 
@@ -324,6 +450,112 @@ internal fun SolGuidedServicesSheet(
                                         .padding(top = 4.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    // Connected / Auth-Failed Management Strip: Refresh & Disconnect
+                                    if (svcStatus.mcpServerId != null) {
+                                        val targetServerId = svcStatus.mcpServerId
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            OutlinedButton(
+                                                enabled = busyServiceId == null,
+                                                onClick = {
+                                                    busyServiceId = spec.id
+                                                    scope.launch {
+                                                        val (ok, msg) = app.mcpA2aStore.refreshMcpServer(targetServerId)
+                                                        busyServiceId = null
+                                                        statusBanner = ok to msg
+                                                    }
+                                                },
+                                                shape = SolShapes.Pill,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text(
+                                                    if (busyServiceId == spec.id) solTr("刷新中…", "Refreshing…") else solTr("刷新工具列表", "Refresh Tools"),
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                enabled = busyServiceId == null,
+                                                onClick = {
+                                                    app.mcpA2aStore.deleteMcpServer(targetServerId)
+                                                    if (pendingOAuthServiceId == spec.id) pendingOAuthServiceId = null
+                                                    statusBanner = true to "已断开 ${spec.name} 服务连接"
+                                                },
+                                                shape = SolShapes.Pill,
+                                                border = BorderStroke(0.75.dp, palette.red.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text(
+                                                    solTr("断开连接", "Disconnect"),
+                                                    fontSize = 12.sp,
+                                                    color = palette.red,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    } else if (svcStatus.customProfileId != null) {
+                                        val targetProfId = svcStatus.customProfileId
+                                        val matchedProf = customProfiles.firstOrNull { it.id == targetProfId }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            OutlinedButton(
+                                                enabled = busyServiceId == null && matchedProf != null,
+                                                onClick = {
+                                                    val p = matchedProf ?: return@OutlinedButton
+                                                    busyServiceId = spec.id
+                                                    scope.launch {
+                                                        val (ok, msg) = probeCustomModelConnectivity(
+                                                            baseUrl = p.baseUrl,
+                                                            modelId = p.modelId,
+                                                            apiKey = p.apiKey,
+                                                            explicitProtocol = SolProviderGateway.PROTO_OPENAI,
+                                                        )
+                                                        busyServiceId = null
+                                                        statusBanner = ok to msg
+                                                    }
+                                                },
+                                                shape = SolShapes.Pill,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text(
+                                                    if (busyServiceId == spec.id) solTr("测速中…", "Testing…") else solTr("刷新测速", "Test Connection"),
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                enabled = busyServiceId == null,
+                                                onClick = {
+                                                    app.settings.deleteCustomModelProfile(targetProfId)
+                                                    runCatching { app.ccSwitch.deleteProfile("settings_$targetProfId") }
+                                                    statusBanner = true to "已断开并移除 ${spec.name}"
+                                                },
+                                                shape = SolShapes.Pill,
+                                                border = BorderStroke(0.75.dp, palette.red.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Text(
+                                                    solTr("断开移除", "Disconnect"),
+                                                    fontSize = 12.sp,
+                                                    color = palette.red,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+
                                     // Step-by-step guided onboarding checklist
                                     Column(
                                         modifier = Modifier
@@ -334,7 +566,7 @@ internal fun SolGuidedServicesSheet(
                                         verticalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Text(
-                                            text = "接入引导",
+                                            text = solTr("接入引导", "Setup Guide"),
                                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                             color = palette.ink2,
                                         )
@@ -354,6 +586,7 @@ internal fun SolGuidedServicesSheet(
                                                 enabled = !isBusy,
                                                 onClick = {
                                                     busyServiceId = spec.id
+                                                    pendingOAuthServiceId = spec.id
                                                     statusBanner = true to "正在探测 ${spec.name} 官方 OAuth 2.1 授权端点…"
                                                     scope.launch {
                                                         val res = SolRemoteMcpOAuthClient.discoverAndPrepareAuthorization(spec)
@@ -362,6 +595,7 @@ internal fun SolGuidedServicesSheet(
                                                             statusBanner = true to res.message
                                                             launchBrowserUrl(res.authorizationUrl)
                                                         } else {
+                                                            pendingOAuthServiceId = null
                                                             statusBanner = false to res.message
                                                             showManualFallback = true
                                                         }
@@ -371,7 +605,7 @@ internal fun SolGuidedServicesSheet(
                                                 colors = ButtonDefaults.buttonColors(containerColor = palette.blue),
                                             ) {
                                                 Text(
-                                                    text = if (isBusy) "正在连接官方授权服务器…" else "前往 ${spec.name} 官方远程授权 (OAuth 2.1)",
+                                                    text = if (isBusy) solTr("正在连接官方授权服务器…", "Connecting to OAuth server…") else "前往 ${spec.name} 官方远程授权 (OAuth 2.1)",
                                                     fontWeight = FontWeight.SemiBold,
                                                 )
                                             }
@@ -381,11 +615,11 @@ internal fun SolGuidedServicesSheet(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 TextButton(onClick = { launchBrowserUrl(spec.officialPortalUrl) }) {
-                                                    Text("打开官方密钥页 ↗", fontSize = 12.sp, color = palette.blue)
+                                                    Text(solTr("打开官方密钥页 ↗", "Open Token Portal ↗"), fontSize = 12.sp, color = palette.blue)
                                                 }
                                                 TextButton(onClick = { showManualFallback = !showManualFallback }) {
                                                     Text(
-                                                        if (showManualFallback) "隐藏 Token 手动接入" else "改用官方 Token 接入",
+                                                        if (showManualFallback) solTr("隐藏 Token 手动接入", "Hide Manual Token") else solTr("改用官方 Token 接入", "Use Official Token"),
                                                         fontSize = 12.sp,
                                                         color = palette.ink3,
                                                     )
@@ -400,6 +634,15 @@ internal fun SolGuidedServicesSheet(
                                                         placeholder = { Text(spec.tokenPlaceholder, fontSize = 12.sp) },
                                                         singleLine = true,
                                                         visualTransformation = if (showTokenPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                                                        trailingIcon = {
+                                                            TextButton(onClick = { showTokenPlain = !showTokenPlain }) {
+                                                                Text(
+                                                                    if (showTokenPlain) solTr("隐藏", "Hide") else solTr("显示", "Show"),
+                                                                    fontSize = 12.sp,
+                                                                    color = palette.blue,
+                                                                )
+                                                            }
+                                                        },
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                     OutlinedButton(
@@ -419,7 +662,7 @@ internal fun SolGuidedServicesSheet(
                                                         },
                                                         modifier = Modifier.fillMaxWidth(),
                                                     ) {
-                                                        Text("验证并接入 ${spec.name} MCP")
+                                                        Text("${solTr("验证并接入", "Verify & Connect")} ${spec.name} MCP")
                                                     }
                                                 }
                                             }
@@ -447,7 +690,7 @@ internal fun SolGuidedServicesSheet(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     colors = ButtonDefaults.buttonColors(containerColor = palette.blue),
                                                 ) {
-                                                    Text("一键复用 GitHub 官方授权接入 (@${githubState.username})")
+                                                    Text("${solTr("一键复用 GitHub 官方授权接入", "Reuse GitHub OAuth")} (@${githubState.username})")
                                                 }
                                             } else {
                                                 Button(
@@ -458,16 +701,17 @@ internal fun SolGuidedServicesSheet(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     colors = ButtonDefaults.buttonColors(containerColor = palette.blue),
                                                 ) {
-                                                    Text("前往 GitHub 官方远程登录授权")
+                                                    Text(solTr("前往 GitHub 官方远程登录授权", "Sign in with GitHub OAuth"))
                                                 }
                                             }
                                         }
 
                                         SolGuidedServiceCatalog.AuthKind.CLOUD_AI_GUIDED -> {
+                                            val isBusy = busyServiceId == spec.id
                                             if (spec.requiresAccountId) {
                                                 OutlinedTextField(
                                                     value = accountIdInput,
-                                                    onValueChange = { accountIdInput = it },
+                                                    onValueChange = { accountIdInput = it.trim() },
                                                     label = { Text("Cloudflare Account ID", fontSize = 12.sp) },
                                                     placeholder = { Text(spec.accountIdPlaceholder, fontSize = 12.sp) },
                                                     singleLine = true,
@@ -481,11 +725,20 @@ internal fun SolGuidedServicesSheet(
                                                 placeholder = { Text(spec.tokenPlaceholder, fontSize = 12.sp) },
                                                 singleLine = true,
                                                 visualTransformation = if (showTokenPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                                                trailingIcon = {
+                                                    TextButton(onClick = { showTokenPlain = !showTokenPlain }) {
+                                                        Text(
+                                                            if (showTokenPlain) solTr("隐藏", "Hide") else solTr("显示", "Show"),
+                                                            fontSize = 12.sp,
+                                                            color = palette.blue,
+                                                        )
+                                                    }
+                                                },
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
                                             if (spec.quickModels.isNotEmpty()) {
                                                 Text(
-                                                    text = "推荐模型（点选切换）",
+                                                    text = solTr("推荐模型（点选切换）", "Recommended Models"),
                                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                                     color = palette.ink2,
                                                 )
@@ -502,6 +755,7 @@ internal fun SolGuidedServicesSheet(
                                                                     m.substringAfterLast('/'),
                                                                     fontSize = 11.5.sp,
                                                                     maxLines = 1,
+                                                                    softWrap = false,
                                                                 )
                                                             },
                                                         )
@@ -516,42 +770,101 @@ internal fun SolGuidedServicesSheet(
                                                     onClick = { launchBrowserUrl(spec.officialPortalUrl) },
                                                     modifier = Modifier.weight(1f),
                                                 ) {
-                                                    Text("打开官网获取 ↗", fontSize = 12.5.sp)
+                                                    Text(solTr("打开官网获取 ↗", "Get Key ↗"), fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                                                 }
                                                 Button(
-                                                    enabled = tokenInput.isNotBlank() && (!spec.requiresAccountId || accountIdInput.isNotBlank()),
+                                                    enabled = !isBusy && tokenInput.isNotBlank() && (!spec.requiresAccountId || accountIdInput.isNotBlank()),
                                                     onClick = {
                                                         val resolvedBase = if (spec.id == "cloudflare_workers_ai") {
                                                             SolGuidedServiceCatalog.buildCloudflareWorkersAiBaseUrl(accountIdInput)
                                                         } else {
                                                             spec.endpointUrl
                                                         }
-                                                        if (resolvedBase.isBlank()) {
+                                                        if (resolvedBase.isBlank() || isPlaceholderOrTemplateUrl(resolvedBase)) {
                                                             statusBanner = false to "请填写有效的 Cloudflare Account ID"
                                                             return@Button
                                                         }
+                                                        val cleanToken = tokenInput.trim()
                                                         val modelToUse = selectedModel.ifBlank { spec.defaultModel }
+                                                        busyServiceId = spec.id
+                                                        statusBanner = true to "正在实时校验 ${spec.name} 连通性与令牌…"
                                                         scope.launch {
-                                                            withContext(Dispatchers.IO) {
-                                                                app.settings.addCustomModelProfile(
-                                                                    displayName = spec.name,
-                                                                    baseUrl = resolvedBase,
-                                                                    modelId = modelToUse,
-                                                                    apiKey = tokenInput.trim(),
-                                                                    effort = "low",
-                                                                    activateNow = true,
-                                                                    authMode = "api_key",
-                                                                    subscriptionProvider = spec.id,
-                                                                )
+                                                            val (probeOk, probeMsg) = probeCustomModelConnectivity(
+                                                                baseUrl = resolvedBase,
+                                                                modelId = modelToUse,
+                                                                apiKey = cleanToken,
+                                                                explicitProtocol = SolProviderGateway.PROTO_OPENAI,
+                                                            )
+                                                            if (!probeOk) {
+                                                                busyServiceId = null
+                                                                statusBanner = false to probeMsg
+                                                                return@launch
                                                             }
-                                                            statusBanner = true to "✓ 已接入并启用 ${spec.name}（$modelToUse）"
+                                                            val saved = withContext(Dispatchers.IO) {
+                                                                val hostHint = if (spec.id == "cloudflare_workers_ai") "api.cloudflare.com" else "api.groq.com"
+                                                                val existing = app.settings.customModelProfiles.value.firstOrNull {
+                                                                    it.subscriptionProvider.equals(spec.id, ignoreCase = true) ||
+                                                                        it.baseUrl.contains(hostHint, ignoreCase = true)
+                                                                }
+                                                                val profile = if (existing != null) {
+                                                                    app.settings.updateCustomModelProfile(
+                                                                        profileId = existing.id,
+                                                                        displayName = spec.name,
+                                                                        baseUrl = resolvedBase,
+                                                                        modelId = modelToUse,
+                                                                        apiKey = cleanToken,
+                                                                        effort = existing.effort,
+                                                                        authMode = "api_key",
+                                                                        subscriptionProvider = spec.id,
+                                                                        protocol = SolProviderGateway.PROTO_OPENAI,
+                                                                        cachedModels = spec.quickModels,
+                                                                        activateNow = true,
+                                                                    ) ?: existing
+                                                                } else {
+                                                                    app.settings.addCustomModelProfile(
+                                                                        displayName = spec.name,
+                                                                        baseUrl = resolvedBase,
+                                                                        modelId = modelToUse,
+                                                                        apiKey = cleanToken,
+                                                                        effort = "low",
+                                                                        activateNow = true,
+                                                                        authMode = "api_key",
+                                                                        subscriptionProvider = spec.id,
+                                                                        protocol = SolProviderGateway.PROTO_OPENAI,
+                                                                        cachedModels = spec.quickModels,
+                                                                    )
+                                                                }
+                                                                // Sync into CC-Switch route matrix cleanly (deduplicated by `settings_<id>`)
+                                                                app.ccSwitch.upsertProfile(
+                                                                    id = "settings_${profile.id}",
+                                                                    name = profile.displayName,
+                                                                    kind = if (spec.id == "cloudflare_workers_ai") "cloudflare" else "groq",
+                                                                    category = "all",
+                                                                    baseUrl = resolvedBase,
+                                                                    protocol = SolProviderGateway.PROTO_OPENAI,
+                                                                    apiKey = cleanToken,
+                                                                    chatModel = modelToUse,
+                                                                    imageModel = "",
+                                                                    videoModel = "",
+                                                                    activateFor = "chat",
+                                                                )
+                                                                profile
+                                                            }
+                                                            busyServiceId = null
+                                                            statusBanner = true to "$probeMsg · 已启用 ${saved.displayName}"
                                                             tokenInput = ""
                                                         }
                                                     },
                                                     modifier = Modifier.weight(1f),
                                                     colors = ButtonDefaults.buttonColors(containerColor = palette.blue),
                                                 ) {
-                                                    Text("保存并启用", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text(
+                                                        if (isBusy) solTr("校验中…", "Verifying…") else solTr("验证并启用", "Verify & Save"),
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
                                                 }
                                             }
                                         }

@@ -15,6 +15,7 @@
 //!     Sub-microsecond active-viewport + ultra-wide (20:9/21:9 Xiaomi HyperOS 3) & foldable
 //!     (HarmonyOS) projection for strategy / auto-battler games (`com.tencent.jkchess` 金铲铲之战).
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// Action category codes passed across JNI from Kotlin orchestrator.
@@ -49,21 +50,25 @@ fn silu(x: f32) -> f32 {
     x * sigmoid(x)
 }
 
+/// Conformal miscoverage rate (`alpha = 0.10` => 90% finite-sample coverage guarantee).
+const CONFORMAL_ALPHA: f32 = 0.10_f32;
+
 /// Compact 2-layer SwiGLU Neural Policy (`6 -> 8 (value/gate) -> 2`) + Online Test-Time Adaptation
-/// fused with **Google DeepMind Distribution-Free Split Conformal Prediction (`alpha = 0.05`)**:
-/// maintains a rolling ring buffer of observed nonconformity scores so the SSE speculative prefire
-/// threshold adapts dynamically on each device with a finite-sample error-rate calibration bound.
+/// fused with **Split Conformal Prediction (`alpha = 0.10`)**:
+/// maintains a rolling ring buffer of observed nonconformity scores computed from actual forward
+/// predictions so the SSE speculative prefire threshold adapts dynamically per device.
 pub struct FsdNeuralPolicy {
     // Online Test-Time Adaptation (TTA) residual biases learned per-device in real time
     prefire_bias_tta: f32,
     settle_scale_tta: f32,
     ema_efference_err: f32,
     updates: u32,
-    // Google DeepMind Split Conformal Prediction nonconformity ring buffer (N = 32)
+    // Split Conformal Prediction nonconformity ring buffer (N = 32)
     conformal_ring: [f32; 32],
     conformal_head: usize,
     conformal_count: usize,
-    last_confidence: f32,
+    // Stores f32 bits of the latest predicted confidence produced by `forward()`
+    last_confidence_bits: AtomicU32,
 }
 
 impl FsdNeuralPolicy {
@@ -76,13 +81,13 @@ impl FsdNeuralPolicy {
             conformal_ring: [0.12; 32],
             conformal_head: 0,
             conformal_count: 0,
-            last_confidence: 0.88,
+            last_confidence_bits: AtomicU32::new(0.88_f32.to_bits()),
         }
     }
 
-    /// Computes exact finite-sample `(1 - alpha)` conformal threshold `tau = 1 - q_hat` (`alpha = 0.08`).
-    /// When the device executes cleanly, `tau` stays lean (`~0.72`, zero speed loss);
-    /// if a device exhibits intermittent UI lag/drift, `tau` automatically tightens up to `0.90`!
+    /// Computes finite-sample `(1 - alpha)` conformal threshold (`alpha = CONFORMAL_ALPHA = 0.10`).
+    /// When the device executes cleanly, the threshold stays lean (`~0.72`, zero speed loss);
+    /// if a device exhibits intermittent UI lag/drift, it automatically tightens up to `0.90`.
     pub fn conformal_prefire_threshold(&self) -> f32 {
         if self.conformal_count < 6 {
             return 0.72_f32;
@@ -103,7 +108,9 @@ impl FsdNeuralPolicy {
             sorted[j] = key;
         }
         // Finite-sample split conformal quantile index ceil((n + 1)(1 - alpha)) - 1
-        let q_idx = ((((n + 1) as f32) * 0.90_f32).ceil() as usize).saturating_sub(1).min(n - 1);
+        let q_idx = ((((n + 1) as f32) * (1.0_f32 - CONFORMAL_ALPHA)).ceil() as usize)
+            .saturating_sub(1)
+            .min(n - 1);
         let q_hat = sorted[q_idx]; // higher q_hat = more nonconformity observed -> tighter bar!
         (0.68_f32 + 0.24_f32 * q_hat).clamp(0.70, 0.90)
     }
@@ -131,11 +138,16 @@ impl FsdNeuralPolicy {
             KIND_IRREVERSIBLE_COMMIT => (-1.0_f32, -1.0_f32),
             _ => (0.0_f32, -0.30_f32),
         };
+        let safe_entropy = if frame_entropy.is_finite() {
+            frame_entropy.clamp(0.0, 1.0)
+        } else {
+            0.5_f32
+        };
         let x = [
             reversibility,
             if prior_verified { 1.0_f32 } else { -1.0_f32 },
             (drift_streak.max(0) as f32 / 3.0_f32).clamp(0.0, 1.0),
-            frame_entropy.clamp(0.0, 1.0) - 0.5_f32,
+            safe_entropy - 0.5_f32,
             self.ema_efference_err.clamp(0.0, 1.0),
             fast_lane,
         ];
@@ -180,16 +192,20 @@ impl FsdNeuralPolicy {
         conf_logit += crate::simd_arm64::dot_f32_simd(&W_CONF, &hidden);
         settle_logit += crate::simd_arm64::dot_f32_simd(&W_SETTLE, &hidden);
 
-        let confidence = sigmoid(conf_logit);
+        let raw_conf = sigmoid(conf_logit);
+        let confidence = if raw_conf.is_finite() { raw_conf } else { 0.50 };
+        self.last_confidence_bits.store(confidence.to_bits(), Ordering::Relaxed);
+
         let hard_barrier = kind == KIND_IRREVERSIBLE_COMMIT || kind == KIND_BLIND_COORD;
         let conformal_bar = self.conformal_prefire_threshold();
         let allow_prefire = !hard_barrier && drift_streak <= 0 && confidence >= conformal_bar;
 
+        let safe_settle_sig = sigmoid(if settle_logit.is_finite() { settle_logit } else { 0.0 });
         let base_settle = match kind {
             KIND_READ_OR_API => 0.0_f32,
-            KIND_NAV_OR_SEMANTIC => 35.0_f32 + sigmoid(settle_logit) * 95.0_f32,
-            KIND_UI_CLICK_OR_TYPE => 20.0_f32 + sigmoid(settle_logit) * 75.0_f32,
-            _ => 75.0_f32 + sigmoid(settle_logit) * 85.0_f32,
+            KIND_NAV_OR_SEMANTIC => 35.0_f32 + safe_settle_sig * 95.0_f32,
+            KIND_UI_CLICK_OR_TYPE => 20.0_f32 + safe_settle_sig * 75.0_f32,
+            _ => 75.0_f32 + safe_settle_sig * 85.0_f32,
         };
         let recommended_settle_ms = (base_settle * self.settle_scale_tta).round().clamp(0.0, 260.0) as u32;
 
@@ -200,14 +216,17 @@ impl FsdNeuralPolicy {
         }
     }
 
-    /// Online Test-Time Adaptation (TTA) + DeepMind Split Conformal Calibration update in O(1):
-    /// records nonconformity score into rolling ring buffer and updates efference-copy trust & settle scale.
+    /// Online Test-Time Adaptation (TTA) + Split Conformal Calibration update in O(1):
+    /// records nonconformity score from the latest predicted confidence into the rolling ring buffer
+    /// and updates efference-copy trust & settle scale.
     pub fn record_outcome(&mut self, verified: bool, latency_ms: f32) {
         self.updates = self.updates.saturating_add(1);
+        let pred_raw = f32::from_bits(self.last_confidence_bits.load(Ordering::Relaxed));
+        let pred_conf = if pred_raw.is_finite() { pred_raw.clamp(0.01, 0.99) } else { 0.50 };
         let nonconformity = if verified {
-            (1.0_f32 - self.last_confidence).clamp(0.02, 0.35)
+            (1.0_f32 - pred_conf).clamp(0.02, 0.35)
         } else {
-            (0.65_f32 + 0.35_f32 * self.last_confidence).clamp(0.65, 1.0)
+            (0.65_f32 + 0.35_f32 * pred_conf).clamp(0.65, 1.0)
         };
         self.conformal_ring[self.conformal_head] = nonconformity;
         self.conformal_head = (self.conformal_head + 1) % 32;
@@ -216,14 +235,13 @@ impl FsdNeuralPolicy {
         }
         let err = if verified { 0.0_f32 } else { 1.0_f32 };
         self.ema_efference_err = (self.ema_efference_err * 0.80_f32 + err * 0.20_f32).clamp(0.0, 1.0);
+        let safe_latency = if latency_ms.is_finite() { latency_ms } else { 100.0 };
         if verified {
-            self.last_confidence = (self.last_confidence * 0.75_f32 + 0.94_f32 * 0.25_f32).clamp(0.5, 0.98);
             self.prefire_bias_tta = (self.prefire_bias_tta + 0.04_f32).clamp(-0.65, 0.35);
-            if latency_ms < 80.0 {
+            if safe_latency < 80.0 {
                 self.settle_scale_tta = (self.settle_scale_tta * 0.96_f32).clamp(0.75, 1.50);
             }
         } else {
-            self.last_confidence = (self.last_confidence * 0.65_f32 + 0.35_f32 * 0.35_f32).clamp(0.25, 0.95);
             // Immediate safety damping when a device drops or lags a prefired transition
             self.prefire_bias_tta = (self.prefire_bias_tta - 0.18_f32).clamp(-0.65, 0.35);
             self.settle_scale_tta = (self.settle_scale_tta * 1.15_f32).clamp(0.75, 1.50);
@@ -249,6 +267,9 @@ impl ActionChunkEnsembler {
     }
 
     pub fn push_and_ensemble(&mut self, x: f32, y: f32) -> (f32, f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return if self.count > 0 { self.ring[0] } else { (0.0, 0.0) };
+        }
         for i in (1..4).rev() {
             self.ring[i] = self.ring[i - 1];
         }
@@ -256,11 +277,12 @@ impl ActionChunkEnsembler {
         if self.count < 4 {
             self.count += 1;
         }
+        let safe_decay = if self.decay.is_finite() { self.decay.clamp(0.05, 4.0) } else { 0.62 };
         let mut sx = 0.0_f32;
         let mut sy = 0.0_f32;
         let mut sw = 0.0_f32;
         for i in 0..self.count {
-            let w = (-self.decay * (i as f32)).exp();
+            let w = (-safe_decay * (i as f32)).exp();
             sx += self.ring[i].0 * w;
             sy += self.ring[i].1 * w;
             sw += w;
@@ -306,14 +328,19 @@ pub fn project_game_coord(
     index_a: i32,
     index_b: i32,
 ) -> (i32, i32) {
-    let l = vp_l.clamp(0.0, 400.0);
-    let t = vp_t.clamp(0.0, 400.0);
-    let r = vp_r.clamp(l + 200.0, 999.0);
-    let b = vp_b.clamp(t + 200.0, 999.0);
+    let l = if vp_l.is_finite() { vp_l.clamp(0.0, 400.0) } else { 0.0 };
+    let t = if vp_t.is_finite() { vp_t.clamp(0.0, 400.0) } else { 0.0 };
+    let r = if vp_r.is_finite() { vp_r.clamp(l + 200.0, 999.0) } else { 999.0 };
+    let b = if vp_b.is_finite() { vp_b.clamp(t + 200.0, 999.0) } else { 999.0 };
     let w = r - l;
     let h = b - t;
 
-    let hud_scale_x = (1.777_f32 / aspect_ratio.clamp(1.33, 2.55)).clamp(0.72, 1.08);
+    let safe_aspect = if aspect_ratio.is_finite() {
+        aspect_ratio.clamp(1.33, 2.55)
+    } else {
+        1.777_f32
+    };
+    let hud_scale_x = (1.777_f32 / safe_aspect).clamp(0.72, 1.08);
 
     let (base_x, base_y, centered) = match zone {
         ZONE_SHOP => {
@@ -875,5 +902,30 @@ mod tests {
         let (r0x, r0y) = project_game_coord(0.0, 0.0, 999.0, 999.0, 16.0 / 9.0, ZONE_BOARD_HEX, 0, 3);
         let (r1x, r1y) = project_game_coord(0.0, 0.0, 999.0, 999.0, 16.0 / 9.0, ZONE_BOARD_HEX, 1, 3);
         assert!(r1x > r0x && r1y < r0y);
+    }
+
+    #[test]
+    fn nan_entropy_never_collapses_settle_ms_and_conformal_tracks_forward_confidence() {
+        let policy = FsdNeuralPolicy::new();
+        let dec = policy.forward(KIND_NAV_OR_SEMANTIC, true, 0, f32::NAN);
+        assert!(dec.confidence.is_finite());
+        assert!(
+            dec.recommended_settle_ms > 0,
+            "NaN frame_entropy must NOT collapse settle_ms to 0: {:?}",
+            dec
+        );
+
+        // Verify forward() updates last_confidence_bits with actual model output
+        let commit_dec = policy.forward(KIND_IRREVERSIBLE_COMMIT, false, 2, 0.8);
+        let stored = f32::from_bits(policy.last_confidence_bits.load(Ordering::Relaxed));
+        assert!((stored - commit_dec.confidence).abs() < 1e-6);
+
+        // NaN inputs to project_game_coord & ActionChunkEnsembler never panic or emit NaN
+        let (px, py) = project_game_coord(f32::NAN, f32::NAN, f32::NAN, f32::NAN, f32::NAN, ZONE_SHOP, 1, 0);
+        assert!((0..=999).contains(&px) && (0..=999).contains(&py));
+        let mut ens = ActionChunkEnsembler::new(0.65);
+        let _ = ens.push_and_ensemble(100.0, 200.0);
+        let (ex, ey) = ens.push_and_ensemble(f32::NAN, f32::INFINITY);
+        assert!(ex.is_finite() && ey.is_finite());
     }
 }

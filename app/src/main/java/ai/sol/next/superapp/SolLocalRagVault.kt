@@ -15,10 +15,11 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.Inflater
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 import kotlin.math.ln
 
 /**
@@ -259,14 +260,17 @@ class SolLocalRagVault(private val app: SolNextApp) {
         val out = StringBuilder()
         var totalDecompressed = 0L
         var entryCount = 0
-        ZipInputStream(FileInputStream(file)).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null && out.length < MAX_DOC_CHARS && totalDecompressed < MAX_ZIP_TOTAL_BYTES && entryCount < MAX_ZIP_ENTRIES) {
+        ZipFile(file).use { zip ->
+            val enumEntries = zip.entries()
+            while (enumEntries.hasMoreElements() && out.length < MAX_DOC_CHARS && totalDecompressed < MAX_ZIP_TOTAL_BYTES && entryCount < MAX_ZIP_ENTRIES) {
+                val entry = enumEntries.nextElement()
                 entryCount++
                 val n = entry.name.lowercase(Locale.ROOT)
                 if (!entry.isDirectory && (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm"))) {
                     val remaining = (MAX_ZIP_TOTAL_BYTES - totalDecompressed).coerceAtMost(MAX_ZIP_ENTRY_BYTES.toLong()).toInt()
-                    val entryBytes = readBoundedBytes(zip, remaining)
+                    val entryBytes = zip.getInputStream(entry).use { stream ->
+                        readBoundedBytes(stream, remaining)
+                    }
                     totalDecompressed += entryBytes.size
                     val html = entryBytes.toString(Charsets.UTF_8)
                     val clean = stripHtmlTags(html)
@@ -274,14 +278,12 @@ class SolLocalRagVault(private val app: SolNextApp) {
                         out.append(clean).append("\n\n")
                     }
                 }
-                zip.closeEntry()
-                entry = zip.nextEntry
             }
         }
         return out.toString().take(MAX_DOC_CHARS)
     }
 
-    private fun readBoundedBytes(input: ZipInputStream, maxBytes: Int): ByteArray {
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
         if (maxBytes <= 0) return ByteArray(0)
         val bos = ByteArrayOutputStream()
         val buf = ByteArray(8192)

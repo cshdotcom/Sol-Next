@@ -7,6 +7,7 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.core.net.SolProviderGateway
+import ai.sol.next.i18n.solTr
 import ai.sol.next.superapp.SolCcSwitchStore
 import ai.sol.next.superapp.SolJevBrowserEngine
 import ai.sol.next.ui.theme.SolType
@@ -16,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Pure Self-Developed Mobile CC-Switch Pro Model Configuration System & JEV-Browser System-1 Studio.
@@ -86,7 +91,7 @@ internal fun SolCcSwitchStudioSheet(
     val ccState by app.ccSwitch.state.collectAsState()
     val publicView = remember(ccState) { app.ccSwitch.toPublicView() }
 
-    var activeTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var busyMessage by remember { mutableStateOf("") }
     var benchmarkReport by remember { mutableStateOf("") }
     var editingProfile by remember { mutableStateOf<SolCcSwitchStore.ProviderProfile?>(null) }
@@ -112,6 +117,7 @@ internal fun SolCcSwitchStudioSheet(
                 addingNewProfile = false
             }
             importDialogOpen -> importDialogOpen = false
+            trialSheetOpen -> trialSheetOpen = false
             else -> onDismiss()
         }
     }
@@ -124,7 +130,10 @@ internal fun SolCcSwitchStudioSheet(
         modifier = Modifier
             .fillMaxSize()
             .background(canvasBg)
-            .clickable(enabled = false) {},
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {},
     ) {
         if (!palette.isDark) {
             Box(
@@ -166,13 +175,13 @@ internal fun SolCcSwitchStudioSheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "CC-Switch 手机版 · 模型中枢",
+                        text = solTr("CC-Switch 手机版 · 模型中枢", "CC-Switch Mobile · Model Hub"),
                         style = SolType.Title.copy(fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                         maxLines = 1,
                     )
                     Text(
-                        text = "纯自研多线路故障转移 · 本地模型自动发现 · JEV 浏览器引擎",
+                        text = solTr("纯自研多线路故障转移 · 本地模型自动发现 · JEV 浏览器引擎", "Multi-route failover · Local model discovery · JEV Browser"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = palette.ink3,
                         maxLines = 1,
@@ -186,7 +195,7 @@ internal fun SolCcSwitchStudioSheet(
                         color = ed.obsidianBg,
                     ) {
                         Text(
-                            text = "+ 添加线路",
+                            text = solTr("+ 添加线路", "+ Add Route"),
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             color = ed.obsidianFg,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -199,7 +208,11 @@ internal fun SolCcSwitchStudioSheet(
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 OrbitObsidianSegmentBar(
                     palette = palette,
-                    labels = listOf("线路矩阵", "JEV 浏览器", "多模态槽位"),
+                    labels = listOf(
+                        solTr("线路矩阵", "Routes"),
+                        solTr("JEV 浏览器", "JEV Browser"),
+                        solTr("多模态槽位", "Slots"),
+                    ),
                     selectedIndex = activeTab,
                     onSelect = { activeTab = it },
                 )
@@ -246,12 +259,12 @@ internal fun SolCcSwitchStudioSheet(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            text = "智能路由与高可用故障转移",
+                                            text = solTr("智能路由与高可用故障转移", "Smart Routing & Automatic Failover"),
                                             style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                                             color = palette.ink,
                                         )
                                         Text(
-                                            text = "主线路限流或超时时自动无缝切换备用线路",
+                                            text = solTr("主线路限流或超时时自动无缝切换备用线路", "Seamlessly switch to backup routes on rate limit or timeout"),
                                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                                             color = palette.ink3,
                                         )
@@ -263,9 +276,9 @@ internal fun SolCcSwitchStudioSheet(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(
-                                        "failover" to "故障转移",
-                                        "direct" to "单线直连",
-                                        "aggregation" to "多线聚合",
+                                        "failover" to solTr("故障转移", "Failover"),
+                                        "direct" to solTr("单线直连", "Direct"),
+                                        "aggregation" to solTr("多线聚合", "Aggregate"),
                                     ).forEach { (mode, label) ->
                                         val sel = ccState.routingMode == mode
                                         Surface(
@@ -291,36 +304,36 @@ internal fun SolCcSwitchStudioSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             StudioMiniToolButton(
-                                label = "🔍 扫本地模型",
+                                label = solTr("🔍 扫本地模型", "🔍 Scan Local"),
                                 bg = ed.segmentTrack,
                                 fg = palette.ink,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     scope.launch {
-                                        busyMessage = "正在并发探测本机与局域网私有模型服务…"
+                                        busyMessage = "Scanning local & LAN model endpoints…"
                                         val (cnt, msg) = app.ccSwitch.scanLocalModelEndpoints()
                                         busyMessage = ""
                                         benchmarkReport = msg
-                                        onToast(if (cnt > 0) "✓ 发现 $cnt 个本地模型接口" else "未发现运行中的本地模型")
+                                        onToast(if (cnt > 0) "✓ Found $cnt local endpoints" else "No active local models found")
                                     }
                                 },
                             )
                             StudioMiniToolButton(
-                                label = "⚡ 全线路测速",
+                                label = solTr("⚡ 全线路测速", "⚡ Benchmark"),
                                 bg = ed.segmentTrack,
                                 fg = palette.ink,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     scope.launch {
-                                        busyMessage = "正在并发测量已配置线路的首包延迟 (TTFT)…"
+                                        busyMessage = "Benchmarking configured routes (TTFT)…"
                                         benchmarkReport = app.ccSwitch.benchmarkAllConfigured()
                                         busyMessage = ""
-                                        onToast("✓ 全线路测速完成")
+                                        onToast("✓ Route benchmark complete")
                                     }
                                 },
                             )
                             StudioMiniToolButton(
-                                label = "⬇ 链接导入",
+                                label = solTr("⬇ 链接导入", "⬇ Import"),
                                 bg = ed.segmentTrack,
                                 fg = palette.ink,
                                 modifier = Modifier.weight(1f),
@@ -337,21 +350,21 @@ internal fun SolCcSwitchStudioSheet(
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = "探测 / 测速结果",
+                                            text = solTr("探测 / 测速结果", "Scan / Benchmark Result"),
                                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                             color = palette.ink,
                                             modifier = Modifier.weight(1f),
                                         )
                                         Text(
-                                            text = "收起",
+                                            text = solTr("收起", "Hide"),
                                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                                             color = palette.ink3,
                                             modifier = Modifier.clickable { benchmarkReport = "" },
                                         )
                                     }
                                     Text(
-                                        text = benchmarkReport,
-                                        style = SolType.Micro.copy(fontSize = 11.5.sp),
+                                        text = stripMarkdownMarkersForPlainDisplay(benchmarkReport),
+                                        style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
                                         color = palette.ink2,
                                     )
                                 }
@@ -368,25 +381,35 @@ internal fun SolCcSwitchStudioSheet(
                                 cardBg = cardBg,
                                 hairline = hairline,
                                 onActivateChat = {
-                                    app.ccSwitch.activateProfile(pv.id, "chat")
-                                    onToast("✓ 已切换主对话线路至「${pv.name}」")
+                                    val configured = fullProfile != null &&
+                                        app.ccSwitch.isProfileConfigured(fullProfile) &&
+                                        !isPlaceholderOrTemplateUrl(fullProfile.baseUrl)
+                                    if (!configured) {
+                                        onToast("请先为「${pv.name}」填入有效接口地址与 API Key 后再设为主线路")
+                                        if (fullProfile != null) editingProfile = fullProfile
+                                    } else {
+                                        app.ccSwitch.activateProfile(pv.id, "chat")
+                                        onToast("✓ 已切换主对话线路至「${pv.name}」")
+                                    }
                                 },
                                 onActivateAll = {
-                                    app.ccSwitch.activateProfile(pv.id, "all")
-                                    onToast("✓ 已将「${pv.name}」设为全模态默认线路")
+                                    val configured = fullProfile != null &&
+                                        app.ccSwitch.isProfileConfigured(fullProfile) &&
+                                        !isPlaceholderOrTemplateUrl(fullProfile.baseUrl)
+                                    if (!configured) {
+                                        onToast("请先为「${pv.name}」填入有效接口地址与 API Key 后再启用")
+                                        if (fullProfile != null) editingProfile = fullProfile
+                                    } else {
+                                        app.ccSwitch.activateProfile(pv.id, "all")
+                                        onToast("✓ 已将「${pv.name}」设为全模态默认线路")
+                                    }
                                 },
                                 onTestSync = {
                                     scope.launch {
                                         busyMessage = "正在测速、拉取模型并查询「${pv.name}」余额…"
                                         val (ok, msg) = app.ccSwitch.testAndSyncProfile(pv.id)
-                                        val bal = if (fullProfile != null && fullProfile.apiKey.isNotBlank() && !pv.isLocal) {
-                                            withContext(Dispatchers.IO) { probeGatewayBalanceSafely(fullProfile.baseUrl, fullProfile.apiKey) }
-                                        } else {
-                                            SolProviderGateway.BalanceProbeResult(false)
-                                        }
-                                        val fullMsg = if (bal.available && bal.summary.isNotBlank()) "$msg · ${bal.summary}" else msg
                                         busyMessage = ""
-                                        onToast(if (ok) "✓ $fullMsg" else fullMsg)
+                                        onToast(if (ok && !msg.startsWith("✓")) "✓ $msg" else msg)
                                     }
                                 },
                                 onEdit = { if (fullProfile != null) editingProfile = fullProfile },
@@ -415,12 +438,15 @@ internal fun SolCcSwitchStudioSheet(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            text = "JEV System-1 浏览器极速模型",
+                                            text = solTr("JEV System-1 浏览器极速模型", "JEV System-1 Browser Engine"),
                                             style = SolType.Title.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                                             color = palette.ink,
                                         )
                                         Text(
-                                            text = "基于 jev-browser 范式转写：结构化索引表 [1..40] → 单轮离散决策（CLICK / TYPE_TEXT / SCROLL / DONE）+ Sentinel 支付锁",
+                                            text = solTr(
+                                                "基于 jev-browser 范式转写：结构化索引表 [1..40] → 单轮离散决策（CLICK / TYPE_TEXT / SCROLL / DONE）+ Sentinel 支付锁",
+                                                "Indexed DOM [1..40] → single-step typed actions (CLICK / TYPE_TEXT / SCROLL / DONE) + Sentinel payment lock",
+                                            ),
                                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                                             color = palette.ink3,
                                         )
@@ -435,7 +461,7 @@ internal fun SolCcSwitchStudioSheet(
 
                                 // Model Presets
                                 Text(
-                                    text = "模型版本",
+                                    text = solTr("模型版本", "Model Version"),
                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.ink2,
                                 )
@@ -461,7 +487,7 @@ internal fun SolCcSwitchStudioSheet(
                                 }
 
                                 StudioLabeledField(
-                                    label = "自定义 JEV 模型 ID",
+                                    label = solTr("自定义 JEV 模型 ID", "Custom JEV Model ID"),
                                     value = jevModel,
                                     onValueChange = { jevModel = it },
                                     placeholder = SolJevBrowserEngine.DEFAULT_MODEL,
@@ -470,7 +496,7 @@ internal fun SolCcSwitchStudioSheet(
                                 )
 
                                 StudioLabeledField(
-                                    label = "System One 接口地址（支持自建代理/中转）",
+                                    label = solTr("System One 接口地址（支持自建代理/中转）", "System One Endpoint URL"),
                                     value = jevUrl,
                                     onValueChange = { jevUrl = it },
                                     placeholder = SolJevBrowserEngine.DEFAULT_ENDPOINT,
@@ -479,10 +505,10 @@ internal fun SolCcSwitchStudioSheet(
                                 )
 
                                 StudioLabeledField(
-                                    label = if (jevHasSavedKey) "JEV API Key（已加密保存，留空保持不变）" else "JEV API Key（AES-256-GCM 硬件加密存储）",
+                                    label = if (jevHasSavedKey) solTr("JEV API Key（已加密保存，留空保持不变）", "JEV API Key (Encrypted · Leave blank to keep)") else solTr("JEV API Key（AES-256-GCM 硬件加密存储）", "JEV API Key (Hardware Encrypted)"),
                                     value = jevApiKey,
                                     onValueChange = { jevApiKey = it },
-                                    placeholder = if (jevHasSavedKey) "••••••••（已配置）" else "ts_xxxx 或自定义网关 Key",
+                                    placeholder = if (jevHasSavedKey) "••••••••" else "ts_xxxx",
                                     secret = true,
                                     palette = palette,
                                     hairline = hairline,
@@ -493,7 +519,7 @@ internal fun SolCcSwitchStudioSheet(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Text(
-                                        text = "单任务最大决策步数：$jevMaxSteps 步",
+                                        text = "${solTr("单任务最大决策步数", "Max steps per task")}: $jevMaxSteps",
                                         style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                                         color = palette.ink,
                                         modifier = Modifier.weight(1f),
@@ -550,7 +576,7 @@ internal fun SolCcSwitchStudioSheet(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = "保存 JEV 配置",
+                                                text = solTr("保存 JEV 配置", "Save JEV Config"),
                                                 style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                                                 color = ed.obsidianFg,
                                             )
@@ -571,7 +597,7 @@ internal fun SolCcSwitchStudioSheet(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = "⚡ 打开内置浏览器",
+                                                text = solTr("⚡ 打开内置浏览器", "⚡ Launch Built-in Browser"),
                                                 style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                                                 color = palette.ink,
                                             )
@@ -586,12 +612,12 @@ internal fun SolCcSwitchStudioSheet(
                         // ── Interactive 7-Module Multi-Modal Slot Assignment Matrix ──
                         val jevCfg = app.jevBrowser.currentConfig()
                         val moduleDefs = listOf(
-                            Triple("image", "🎨 图像生成模型（AI 生图 / 小红书抖音配图）", ccState.activeImageProfileId),
-                            Triple("video", "🎬 视频生成模型（AI 生视频 / 抖音小红书短视频）", ccState.activeVideoProfileId),
-                            Triple("chat", "对话与深度推理", ccState.activeChatProfileId),
-                            Triple("agent", "任务执行内核 (0.3 Agent)", ccState.activeAgentProfileId),
-                            Triple("vision", "视觉识别与抖音/视频截图裁切", ccState.activeVisionProfileId),
-                            Triple("voice", "实时语音同传与主播互动", ccState.activeVoiceProfileId),
+                            Triple("image", solTr("🎨 图像生成模型（AI 生图 / 小红书抖音配图）", "🎨 Image Generation Model"), ccState.activeImageProfileId),
+                            Triple("video", solTr("🎬 视频生成模型（AI 生视频 / 抖音小红书短视频）", "🎬 Video Generation Model"), ccState.activeVideoProfileId),
+                            Triple("chat", solTr("对话与深度推理", "Chat & Deep Reasoning"), ccState.activeChatProfileId),
+                            Triple("agent", solTr("任务执行内核 (0.3 Agent)", "Agent Execution Kernel"), ccState.activeAgentProfileId),
+                            Triple("vision", solTr("视觉识别与抖音/视频截图裁切", "Vision & Screen Understanding"), ccState.activeVisionProfileId),
+                            Triple("voice", solTr("实时语音同传与主播互动", "Live Voice & Interpretation"), ccState.activeVoiceProfileId),
                         )
                         var editingModule by remember { mutableStateOf<String?>("image") }
                         var modelOverrideDraft by remember {
@@ -606,12 +632,15 @@ internal fun SolCcSwitchStudioSheet(
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text(
-                                    text = "生图 / 生视频与全模块独立模型槽位",
+                                    text = solTr("生图 / 生视频与全模块独立模型槽位", "Image / Video & Per-Module Model Slots"),
                                     style = SolType.Title.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.ink,
                                 )
                                 Text(
-                                    text = "支持 OpenAI (GPT-Image-1 / Sora 2)、Google (Gemini Flash Image / Imagen / Veo 3)、通义万相 (Wanx/Wan2.1)、火山方舟 (即梦 Seedream / Seedance)、智谱 (CogView / CogVideoX)、硅基流动 (Kolors) 及标准兼容中转线路；生成的图与视频可直接对话内查看播放并一键分享。",
+                                    text = solTr(
+                                        "支持 OpenAI (GPT-Image-1 / Sora 2)、Google (Gemini Flash Image / Imagen / Veo 3)、通义万相 (Wanx/Wan2.1)、火山方舟 (即梦 Seedream / Seedance)、智谱 (CogView / CogVideoX)、硅基流动 (Kolors) 及标准兼容中转线路；生成的图与视频可直接对话内查看播放并一键分享。",
+                                        "Supports OpenAI (GPT-Image-1 / Sora 2), Google (Gemini Image / Imagen / Veo 3), Wanx, Seedream, CogView, and compatible gateways.",
+                                    ),
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                                     color = palette.ink3,
                                 )
@@ -812,9 +841,13 @@ internal fun SolCcSwitchStudioSheet(
                                                     Surface(
                                                         onClick = {
                                                             if (testingMediaKind != null) return@Surface
+                                                            val trimmedOverride = modelOverrideDraft.trim()
+                                                            if (assigned != null && trimmedOverride.isNotEmpty()) {
+                                                                app.ccSwitch.assignModuleSlot(modKey, assigned.id, trimmedOverride)
+                                                            }
                                                             scope.launch {
                                                                 testingMediaKind = modKey
-                                                                busyMessage = if (modKey == "image") "正在测试生图模型（$modelOverrideDraft）…" else "正在测试生视频模型（$modelOverrideDraft）…"
+                                                                busyMessage = if (modKey == "image") "正在测试生图模型（${trimmedOverride.ifBlank { currentModel }}）…" else "正在测试生视频模型（${trimmedOverride.ifBlank { currentModel }}）…"
                                                                 val res = if (modKey == "image") {
                                                                     app.mediaGen.generateImage("A minimalist cozy desk with warm morning sunlight and a cup of latte, photorealistic")
                                                                 } else {
@@ -873,8 +906,8 @@ internal fun SolCcSwitchStudioSheet(
                                     color = palette.ink,
                                 )
                                 Text(
-                                    text = app.ccSwitch.usageSummaryText(),
-                                    style = SolType.Micro.copy(fontSize = 12.sp),
+                                    text = stripMarkdownMarkersForPlainDisplay(app.ccSwitch.usageSummaryText()),
+                                    style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 18.sp),
                                     color = palette.ink2,
                                 )
                             }
@@ -919,7 +952,10 @@ internal fun SolCcSwitchStudioSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(20.dp)
-                        .clickable(enabled = false) {},
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {},
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
@@ -1055,11 +1091,11 @@ private fun CcSwitchProviderCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (pv.lastTtftMs != null) {
-                    Surface(shape = CircleShape, color = Color(0x1A10B981)) {
+                    Surface(shape = CircleShape, color = palette.greenSoft) {
                         Text(
                             text = "${pv.lastTtftMs} ms",
                             style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFF059669),
+                            color = palette.green,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
@@ -1109,12 +1145,20 @@ private fun CcSwitchProviderCard(
                 StudioMiniToolButton("测速/同步", ed.segmentTrack, palette.ink, Modifier.weight(1f), onTestSync)
                 StudioMiniToolButton("编辑", ed.segmentTrack, palette.ink, Modifier.weight(0.7f), onEdit)
                 if (!pv.builtInRelay) {
-                    StudioMiniToolButton("删", Color(0x16EF4444), Color(0xFFDC2626), Modifier.weight(0.5f), onDelete)
+                    StudioMiniToolButton("删", palette.redSoft, palette.red, Modifier.weight(0.5f), onDelete)
                 }
             }
         }
     }
 }
+
+private data class CcSwitchEditorPreset(
+    val label: String,
+    val kind: String,
+    val url: String,
+    val protocol: String,
+    val defaultChatModel: String,
+)
 
 @Composable
 private fun CcSwitchProfileEditorOverlay(
@@ -1135,22 +1179,24 @@ private fun CcSwitchProfileEditorOverlay(
     var imageModel by remember(existing?.id) { mutableStateOf(existing?.imageModel ?: "") }
     var videoModel by remember(existing?.id) { mutableStateOf(existing?.videoModel ?: "") }
     var fetchingModels by remember(existing?.id) { mutableStateOf(false) }
+    var fetchStatusMsg by remember(existing?.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var saveErrorMsg by remember(existing?.id) { mutableStateOf<String?>(null) }
     var fetchedModels by remember(existing?.id) { mutableStateOf(existing?.cachedModels.orEmpty()) }
 
     val presets = listOf(
-        Triple("标准中转", "newapi", "https://api.openai.com/v1"),
-        Triple("聚合中转", "sub2api", "https://api.openai.com/v1"),
-        Triple("OpenAI", "openai", "https://api.openai.com/v1"),
-        Triple("Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
-        Triple("通义万相", "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-        Triple("火山 Coding Plan", "volc_coding", "https://ark.cn-beijing.volces.com/api/coding/v3"),
-        Triple("火山 Agent Plan", "volc_agent", "https://ark.cn-beijing.volces.com/api/plan/v3"),
-        Triple("火山即梦", "doubao", "https://ark.cn-beijing.volces.com/api/v3"),
-        Triple("硅基流动", "siliconflow", "https://api.siliconflow.cn/v1"),
-        Triple("智谱清言", "zhipu", "https://open.bigmodel.cn/api/paas/v4"),
-        Triple("DeepSeek", "deepseek", "https://api.deepseek.com/v1"),
-        Triple("Anthropic", "anthropic", "https://api.anthropic.com/v1"),
-        Triple("本机模型服务", "ollama", "http://127.0.0.1:11434/v1"),
+        CcSwitchEditorPreset("标准中转", "newapi", "https://api.openai.com/v1", SolProviderGateway.PROTO_NEWAPI, "deepseek-chat"),
+        CcSwitchEditorPreset("聚合中转", "sub2api", "https://api.openai.com/v1", SolProviderGateway.PROTO_SUB2API, "claude-sonnet-4-6"),
+        CcSwitchEditorPreset("OpenAI", "openai", "https://api.openai.com/v1", SolProviderGateway.PROTO_OPENAI, "gpt-4o-mini"),
+        CcSwitchEditorPreset("Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", SolProviderGateway.PROTO_OPENAI, "gemini-2.5-flash"),
+        CcSwitchEditorPreset("通义万相", "qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", SolProviderGateway.PROTO_OPENAI, "qwen-plus"),
+        CcSwitchEditorPreset("火山 Coding Plan", "volc_coding", "https://ark.cn-beijing.volces.com/api/coding/v3", SolProviderGateway.PROTO_OPENAI, "ark-code-latest"),
+        CcSwitchEditorPreset("火山 Agent Plan", "volc_agent", "https://ark.cn-beijing.volces.com/api/plan/v3", SolProviderGateway.PROTO_OPENAI, "doubao-seed-2.1-pro"),
+        CcSwitchEditorPreset("火山即梦", "doubao", "https://ark.cn-beijing.volces.com/api/v3", SolProviderGateway.PROTO_OPENAI, "doubao-1-5-pro-32k-250115"),
+        CcSwitchEditorPreset("硅基流动", "siliconflow", "https://api.siliconflow.cn/v1", SolProviderGateway.PROTO_OPENAI, "deepseek-ai/DeepSeek-V3"),
+        CcSwitchEditorPreset("智谱清言", "zhipu", "https://open.bigmodel.cn/api/paas/v4", SolProviderGateway.PROTO_OPENAI, "glm-4.5-flash"),
+        CcSwitchEditorPreset("DeepSeek", "deepseek", "https://api.deepseek.com/v1", SolProviderGateway.PROTO_OPENAI, "deepseek-chat"),
+        CcSwitchEditorPreset("Anthropic", "anthropic", "https://api.anthropic.com/v1", SolProviderGateway.PROTO_ANTHROPIC, "claude-sonnet-4-6"),
+        CcSwitchEditorPreset("本机模型服务", "ollama", "http://127.0.0.1:11434/v1", SolProviderGateway.PROTO_OPENAI, "qwen3:8b"),
     )
 
     val bg = if (palette.isDark) Color(0xFF0E1015) else Color(0xFFFFFFFF)
@@ -1168,7 +1214,10 @@ private fun CcSwitchProfileEditorOverlay(
             color = bg,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = false) {},
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {},
         ) {
             Column(
                 modifier = Modifier
@@ -1181,44 +1230,43 @@ private fun CcSwitchProfileEditorOverlay(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (existing == null) "添加 CC-Switch 线路" else "编辑「${existing.name}」",
+                        text = if (existing == null) solTr("添加 CC-Switch 线路", "Add CC-Switch Route") else "编辑「${existing.name}」",
                         style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "取消",
+                        text = solTr("取消", "Cancel"),
                         style = SolType.Micro.copy(fontSize = 13.sp),
                         color = palette.ink3,
                         modifier = Modifier.clickable(onClick = onDismiss),
                     )
                 }
 
-                // Quick Preset Chips
+                // Quick Preset Chips (all 13 populate sensible default chatModel!)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                 ) {
-                    presets.forEach { (pLabel, pKind, pUrl) ->
-                        val sel = kind == pKind
+                    presets.forEach { preset ->
+                        val sel = kind == preset.kind
                         Surface(
                             onClick = {
-                                kind = pKind
-                                if (name.isBlank() || presets.any { it.first == name }) name = pLabel
-                                baseUrl = pUrl
-                                protocol = when (pKind) {
-                                    "anthropic" -> "anthropic"
-                                    "gemini" -> "openai"
-                                    else -> pKind.takeIf { it in setOf("newapi", "sub2api") } ?: "openai"
+                                kind = preset.kind
+                                if (name.isBlank() || presets.any { it.label == name }) name = preset.label
+                                baseUrl = preset.url
+                                protocol = preset.protocol
+                                if (chatModel.isBlank() || presets.any { it.defaultChatModel == chatModel }) {
+                                    chatModel = preset.defaultChatModel
                                 }
-                                if (pKind == "volc_coding" && chatModel.isBlank()) chatModel = "ark-code-latest"
-                                if (pKind == "volc_agent" && chatModel.isBlank()) chatModel = "doubao-seed-2.1-pro"
+                                saveErrorMsg = null
+                                fetchStatusMsg = null
                             },
                             shape = CircleShape,
                             color = if (sel) ed.obsidianBg else ed.segmentTrack,
                         ) {
                             Text(
-                                text = pLabel,
+                                text = preset.label,
                                 style = SolType.Micro.copy(fontSize = 11.5.sp),
                                 color = if (sel) ed.obsidianFg else palette.ink,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1227,12 +1275,12 @@ private fun CcSwitchProfileEditorOverlay(
                     }
                 }
 
-                StudioLabeledField("线路名称", name, { name = it }, "例如：我的标准中转线路", palette = palette, hairline = hairline)
-                StudioLabeledField("接口 Base URL", baseUrl, { baseUrl = it }, "https://.../v1", palette = palette, hairline = hairline)
+                StudioLabeledField(solTr("线路名称", "Route Name"), name, { name = it; saveErrorMsg = null }, "例如：我的标准中转线路", palette = palette, hairline = hairline)
+                StudioLabeledField("接口 Base URL", baseUrl, { baseUrl = it; saveErrorMsg = null }, "https://.../v1", palette = palette, hairline = hairline)
                 StudioLabeledField(
-                    label = if (existing?.apiKey?.isNotBlank() == true) "API Key（留空保留原密钥）" else "API Key（本机私有服务可留空）",
+                    label = if (existing?.apiKey?.isNotBlank() == true) solTr("API Key（留空保留原密钥）", "API Key (leave blank to keep existing)") else solTr("API Key（本机私有服务可留空）", "API Key (optional for local)"),
                     value = apiKey,
-                    onValueChange = { apiKey = it },
+                    onValueChange = { apiKey = it; saveErrorMsg = null },
                     placeholder = "sk-...",
                     secret = true,
                     palette = palette,
@@ -1241,24 +1289,37 @@ private fun CcSwitchProfileEditorOverlay(
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f)) {
-                        StudioLabeledField("主对话/任务模型", chatModel, { chatModel = it }, "deepseek-chat / gpt-5 / claude-sonnet-4", palette = palette, hairline = hairline)
+                        StudioLabeledField(solTr("主对话/任务模型", "Primary Chat Model"), chatModel, { chatModel = it; saveErrorMsg = null }, "deepseek-chat / gpt-5 / claude-sonnet-4", palette = palette, hairline = hairline)
                     }
                     Surface(
                         onClick = {
                             if (fetchingModels) return@Surface
+                            val cleanBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+                            if (cleanBase.isBlank() || cleanBase.toHttpUrlOrNull() == null || isPlaceholderOrTemplateUrl(cleanBase)) {
+                                fetchStatusMsg = false to "请先填写有效的真实 Base URL 再拉取模型"
+                                return@Surface
+                            }
                             scope.launch {
                                 fetchingModels = true
+                                fetchStatusMsg = null
                                 val res = withContext(Dispatchers.IO) {
-                                    SolProviderGateway.fetchGatewayModels(
-                                        baseUrl = baseUrl,
-                                        apiKey = apiKey.ifBlank { existing?.apiKey.orEmpty() },
-                                        protocol = protocol,
-                                    )
+                                    runCatching {
+                                        SolProviderGateway.fetchGatewayModels(
+                                            baseUrl = cleanBase,
+                                            apiKey = apiKey.trim().ifBlank { existing?.apiKey.orEmpty() },
+                                            protocol = protocol,
+                                        )
+                                    }.getOrElse { err ->
+                                        SolProviderGateway.ModelsFetchResult(false, message = "拉取模型失败：${err.message?.take(80) ?: err.javaClass.simpleName}")
+                                    }
                                 }
                                 fetchingModels = false
                                 if (res.ok && res.models.isNotEmpty()) {
                                     fetchedModels = res.models
                                     if (chatModel.isBlank()) chatModel = res.models.first()
+                                    fetchStatusMsg = true to (res.message.ifBlank { "✓ 已拉取 ${res.models.size} 个模型" })
+                                } else {
+                                    fetchStatusMsg = false to (res.message.ifBlank { "拉取模型列表失败，请检查接口地址与 API Key" })
                                 }
                             }
                         },
@@ -1267,12 +1328,20 @@ private fun CcSwitchProfileEditorOverlay(
                         modifier = Modifier.padding(top = 18.dp),
                     ) {
                         Text(
-                            text = if (fetchingModels) "拉取中…" else "拉取模型",
+                            text = if (fetchingModels) solTr("拉取中…", "Fetching…") else solTr("拉取模型", "Fetch Models"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                         )
                     }
+                }
+
+                fetchStatusMsg?.let { (ok, msg) ->
+                    Text(
+                        text = msg,
+                        style = SolType.Micro.copy(fontSize = 11.5.sp),
+                        color = if (ok) palette.green else palette.red,
+                    )
                 }
 
                 if (fetchedModels.isNotEmpty()) {
@@ -1300,29 +1369,64 @@ private fun CcSwitchProfileEditorOverlay(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f)) {
-                        StudioLabeledField("生图模型（可选）", imageModel, { imageModel = it }, "gpt-image-1 / flux", palette = palette, hairline = hairline)
+                        StudioLabeledField(solTr("生图模型（可选）", "Image Model (Optional)"), imageModel, { imageModel = it }, "gpt-image-1 / flux", palette = palette, hairline = hairline)
                     }
                     Box(Modifier.weight(1f)) {
-                        StudioLabeledField("生视频模型（可选）", videoModel, { videoModel = it }, "sora-2 / veo-3", palette = palette, hairline = hairline)
+                        StudioLabeledField(solTr("生视频模型（可选）", "Video Model (Optional)"), videoModel, { videoModel = it }, "sora-2 / veo-3", palette = palette, hairline = hairline)
                     }
+                }
+
+                if (!saveErrorMsg.isNullOrBlank()) {
+                    Text(
+                        text = saveErrorMsg!!,
+                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = palette.red,
+                    )
                 }
 
                 Surface(
                     onClick = {
+                        val cleanUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
+                        if (cleanUrl.isBlank() || cleanUrl.toHttpUrlOrNull() == null || isPlaceholderOrTemplateUrl(cleanUrl)) {
+                            saveErrorMsg = "请填写有效的真实 API Base URL（不可使用示例占位域名）"
+                            return@Surface
+                        }
                         val preservedKey = apiKey.trim().ifBlank { existing?.apiKey.orEmpty() }
+                        val isLocal = SolCcSwitchStore.isLocalEndpoint(cleanUrl)
+                        if (preservedKey.isBlank() && !isLocal) {
+                            saveErrorMsg = "请填写 API Key（仅本机或局域网私有推理服务可留空）"
+                            return@Surface
+                        }
+                        saveErrorMsg = null
+                        val finalChatModel = chatModel.trim().ifBlank {
+                            ai.sol.next.settings.SolSettingsStore.defaultModelForBaseUrl(cleanUrl)
+                        }
                         val saved = app.ccSwitch.upsertProfile(
                             id = existing?.id,
                             name = name.ifBlank { kind.uppercase() },
                             kind = kind,
                             category = "all",
-                            baseUrl = baseUrl,
+                            baseUrl = cleanUrl,
                             protocol = protocol,
                             apiKey = preservedKey,
-                            chatModel = chatModel,
+                            chatModel = finalChatModel,
                             imageModel = imageModel,
                             videoModel = videoModel,
                             activateFor = "chat",
                         )
+                        // Keep Settings custom profile mirror in sync when editing a `settings_*` route!
+                        if (existing?.id?.startsWith("settings_") == true) {
+                            val settingsProfileId = existing.id.removePrefix("settings_")
+                            app.settings.updateCustomModelProfile(
+                                profileId = settingsProfileId,
+                                displayName = saved.name,
+                                baseUrl = saved.baseUrl,
+                                modelId = saved.chatModel,
+                                apiKey = saved.apiKey,
+                                protocol = saved.protocol,
+                                activateNow = true,
+                            )
+                        }
                         onSaved("✓ 已保存并启用线路「${saved.name}」")
                     },
                     shape = RoundedCornerShape(16.dp),
@@ -1331,7 +1435,7 @@ private fun CcSwitchProfileEditorOverlay(
                 ) {
                     Box(Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "保存并设为当前主线路",
+                            text = solTr("保存并设为当前主线路", "Save & Set Primary Route"),
                             style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                             color = ed.obsidianFg,
                         )
@@ -1408,21 +1512,58 @@ private fun SlotSummaryRow(
                 text = title,
                 style = SolType.Body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
                 color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = providerName,
                 style = SolType.Micro.copy(fontSize = 11.5.sp),
                 color = palette.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+        Spacer(Modifier.width(8.dp))
         Text(
             text = modelId,
             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
             color = palette.ink2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 150.dp),
         )
     }
+}
+
+private fun stripMarkdownMarkersForPlainDisplay(raw: String): String {
+    if (raw.isBlank()) return raw
+    return raw.lineSequence()
+        .mapNotNull { line ->
+            val trimmed = line.trim()
+            // Drop pure markdown table divider lines like |---|---| or | :---: | --- |
+            if (trimmed.startsWith("|") && trimmed.endsWith("|") &&
+                trimmed.replace("|", "").replace("-", "").replace(":", "").isBlank()
+            ) {
+                return@mapNotNull null
+            }
+            var cleaned = line
+                .replace(Regex("^\\s{0,3}#{1,6}\\s+"), "")
+                .replace("**", "")
+                .replace("__", "")
+                .replace("`", "")
+            val t = cleaned.trim()
+            if (t.startsWith("|") && t.endsWith("|")) {
+                cleaned = t.trim('|')
+                    .split('|')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" · ")
+            }
+            cleaned
+        }
+        .joinToString("\n")
+        .replace(Regex("\\n{3,}"), "\n\n")
+        .trim()
 }
 
 @Composable

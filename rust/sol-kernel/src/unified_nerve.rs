@@ -240,8 +240,44 @@ pub struct UnifiedNerve {
     pulse_y: f32,
 }
 
+#[inline]
+fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// Sanitizes JNI-supplied `NerveConfig` bounds & finiteness so inverted or narrow bounds
+/// (`vp_l > vp_r`, `aim_max_x - aim_min_x < 40.0`, or `NaN`) can NEVER panic `f32::clamp`.
+fn sanitize_nerve_config(mut cfg: NerveConfig) -> NerveConfig {
+    cfg.vp_l = finite_or(cfg.vp_l, 0.0).clamp(0.0, 939.0);
+    cfg.vp_t = finite_or(cfg.vp_t, 0.0).clamp(0.0, 939.0);
+    cfg.vp_r = finite_or(cfg.vp_r, 999.0).clamp(cfg.vp_l + 60.0, 999.0);
+    cfg.vp_b = finite_or(cfg.vp_b, 999.0).clamp(cfg.vp_t + 60.0, 999.0);
+
+    cfg.aim_min_x = finite_or(cfg.aim_min_x, 340.0).clamp(0.0, 959.0);
+    cfg.aim_max_x = finite_or(cfg.aim_max_x, (cfg.aim_min_x + 40.0).max(760.0).min(999.0))
+        .clamp(cfg.aim_min_x + 40.0, 999.0);
+    cfg.aim_min_y = finite_or(cfg.aim_min_y, 440.0).clamp(0.0, 959.0);
+    cfg.aim_max_y = finite_or(cfg.aim_max_y, (cfg.aim_min_y + 40.0).max(840.0).min(999.0))
+        .clamp(cfg.aim_min_y + 40.0, 999.0);
+
+    cfg.joy_x = finite_or(cfg.joy_x, 140.0).clamp(6.0, 993.0);
+    cfg.joy_y = finite_or(cfg.joy_y, 740.0).clamp(6.0, 993.0);
+    cfg.joy_rx = finite_or(cfg.joy_rx, 70.0).clamp(10.0, 400.0);
+    cfg.joy_ry = finite_or(cfg.joy_ry, 140.0).clamp(10.0, 400.0);
+    cfg.jump_x = finite_or(cfg.jump_x, 920.0).clamp(0.0, 999.0);
+    cfg.jump_y = finite_or(cfg.jump_y, 880.0).clamp(0.0, 999.0);
+    cfg.fire_btn_x = finite_or(cfg.fire_btn_x, -1.0);
+    cfg.fire_btn_y = finite_or(cfg.fire_btn_y, -1.0);
+    cfg.init_yaw_sign = finite_or(cfg.init_yaw_sign, 0.0);
+    cfg.init_sens = finite_or(cfg.init_sens, 0.0);
+    cfg.init_pitch_sign = finite_or(cfg.init_pitch_sign, 0.0);
+    cfg.init_pitch_sens = finite_or(cfg.init_pitch_sens, 0.0);
+    cfg
+}
+
 impl UnifiedNerve {
     pub fn new(cfg: NerveConfig) -> Self {
+        let cfg = sanitize_nerve_config(cfg);
         let vp_w = (cfg.vp_r - cfg.vp_l).max(60.0);
         let vp_h = (cfg.vp_b - cfg.vp_t).max(60.0);
         let vp_cx = (cfg.vp_l + cfg.vp_r) * 0.5;
@@ -361,14 +397,17 @@ impl UnifiedNerve {
     /// Hot-updates viewport and touch layout at runtime (e.g. mid-match portrait <-> landscape rotation
     /// or system-bar hide/show). Preserves learned belief/calibration when `reset_calibration == false`.
     pub fn update_layout(&mut self, cfg: NerveConfig, reset_calibration: bool) {
+        let cfg = sanitize_nerve_config(cfg);
         let pre_cal = cfg.init_yaw_sign.abs() > 0.5 && cfg.init_sens >= 0.15;
         self.vp_w = (cfg.vp_r - cfg.vp_l).max(60.0);
         self.vp_h = (cfg.vp_b - cfg.vp_t).max(60.0);
         self.vp_cx = (cfg.vp_l + cfg.vp_r) * 0.5;
         self.vp_cy = (cfg.vp_t + cfg.vp_b) * 0.5;
         self.cfg = cfg;
-        self.aim_x = self.aim_x.clamp(self.cfg.aim_min_x, self.cfg.aim_max_x);
-        self.aim_y = self.aim_y.clamp(self.cfg.aim_min_y, self.cfg.aim_max_y);
+        let mid_x = (self.cfg.aim_min_x + self.cfg.aim_max_x) * 0.5;
+        let mid_y = (self.cfg.aim_min_y + self.cfg.aim_max_y) * 0.5;
+        self.aim_x = finite_or(self.aim_x, mid_x).clamp(self.cfg.aim_min_x, self.cfg.aim_max_x);
+        self.aim_y = finite_or(self.aim_y, mid_y).clamp(self.cfg.aim_min_y, self.cfg.aim_max_y);
         self.joy_cur_x = self.cfg.joy_x;
         self.joy_cur_y = self.cfg.joy_y;
         self.aim_continuous_seq = self.aim_continuous_seq.wrapping_add(1);
@@ -763,7 +802,12 @@ impl UnifiedNerve {
         ext_pulse_x: f32,
         ext_pulse_y: f32,
     ) -> NerveStepOutput {
-        let dt_ms = dt_ms_raw.clamp(6.0, 65.0);
+        let dt_ms = if dt_ms_raw.is_finite() {
+            dt_ms_raw.clamp(6.0, 65.0)
+        } else {
+            16.0
+        };
+        let ext_obs_dt_ms = ext_obs_dt_ms.filter(|v| v.is_finite() && *v > 0.0);
         let dt_sec = dt_ms / 1000.0;
         self.now_ms += dt_ms;
 
@@ -777,7 +821,12 @@ impl UnifiedNerve {
         let combat_ready = (hud_flags & FLAG_COMBAT_READY) != 0;
 
         // 0. Schedule any external ventral pulse (Resume / Dialogue Next / Reload / Switch Weapon / Menu)
-        if ext_pulse_x >= 0.0 && ext_pulse_y >= 0.0 && self.pulse_ticks <= 0 {
+        if ext_pulse_x.is_finite()
+            && ext_pulse_y.is_finite()
+            && ext_pulse_x >= 0.0
+            && ext_pulse_y >= 0.0
+            && self.pulse_ticks <= 0
+        {
             self.pulse_x = ext_pulse_x.clamp(2.0, 997.0);
             self.pulse_y = ext_pulse_y.clamp(2.0, 997.0);
             self.pulse_ticks = 2; // 32ms crisp tap!
@@ -1915,12 +1964,16 @@ pub fn analyze_moba_frame_rgba(
 
     const COLS: usize = 18;
     const ROWS: usize = 10;
-    let x0 = ((vp_l.clamp(0.0, 998.0) / 999.0) * (width - 1) as f32).round() as usize;
-    let y0 = ((vp_t.clamp(0.0, 998.0) / 999.0) * (height - 1) as f32).round() as usize;
-    let x1 = ((vp_r.clamp(vp_l + 10.0, 999.0) / 999.0) * (width - 1) as f32)
+    let vl = finite_or(vp_l, 0.0).clamp(0.0, 989.0);
+    let vt = finite_or(vp_t, 0.0).clamp(0.0, 989.0);
+    let vr = finite_or(vp_r, 999.0).clamp(vl + 10.0, 999.0);
+    let vb = finite_or(vp_b, 999.0).clamp(vt + 10.0, 999.0);
+    let x0 = ((vl / 999.0) * (width - 1) as f32).round() as usize;
+    let y0 = ((vt / 999.0) * (height - 1) as f32).round() as usize;
+    let x1 = ((vr / 999.0) * (width - 1) as f32)
         .round()
         .min((width - 1) as f32) as usize;
-    let y1 = ((vp_b.clamp(vp_t + 10.0, 999.0) / 999.0) * (height - 1) as f32)
+    let y1 = ((vb / 999.0) * (height - 1) as f32)
         .round()
         .min((height - 1) as f32) as usize;
     let span_w = x1.saturating_sub(x0).max(16) as f32;
@@ -2025,12 +2078,16 @@ pub fn analyze_runner_frame_rgba(
         return [0.0; 5];
     }
 
-    let x0 = ((vp_l.clamp(0.0, 998.0) / 999.0) * (width - 1) as f32).round() as usize;
-    let y0 = ((vp_t.clamp(0.0, 998.0) / 999.0) * (height - 1) as f32).round() as usize;
-    let x1 = ((vp_r.clamp(vp_l + 10.0, 999.0) / 999.0) * (width - 1) as f32)
+    let vl = finite_or(vp_l, 0.0).clamp(0.0, 989.0);
+    let vt = finite_or(vp_t, 0.0).clamp(0.0, 989.0);
+    let vr = finite_or(vp_r, 999.0).clamp(vl + 10.0, 999.0);
+    let vb = finite_or(vp_b, 999.0).clamp(vt + 10.0, 999.0);
+    let x0 = ((vl / 999.0) * (width - 1) as f32).round() as usize;
+    let y0 = ((vt / 999.0) * (height - 1) as f32).round() as usize;
+    let x1 = ((vr / 999.0) * (width - 1) as f32)
         .round()
         .min((width - 1) as f32) as usize;
-    let y1 = ((vp_b.clamp(vp_t + 10.0, 999.0) / 999.0) * (height - 1) as f32)
+    let y1 = ((vb / 999.0) * (height - 1) as f32)
         .round()
         .min((height - 1) as f32) as usize;
     let span_w = x1.saturating_sub(x0).max(16) as f32;
@@ -2108,8 +2165,8 @@ pub fn analyze_rhythm_zones_rgba(
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let zx = zones_xy[i * 2].clamp(0.0, 999.0);
-        let zy = zones_xy[i * 2 + 1].clamp(0.0, 999.0);
+        let zx = finite_or(zones_xy[i * 2], 500.0).clamp(0.0, 999.0);
+        let zy = finite_or(zones_xy[i * 2 + 1], 500.0).clamp(0.0, 999.0);
         let cx = ((zx / 999.0) * (width - 1) as f32).round().clamp(4.0, (width - 5) as f32) as usize;
         let cy = ((zy / 999.0) * (height - 1) as f32).round().clamp(4.0, (height - 5) as f32) as usize;
         let mut sum_energy = 0.0f32;
@@ -2559,5 +2616,45 @@ mod tests {
         let energies = analyze_rhythm_zones_rgba(&tbuf, w, h, w * 4, &[180.0, 800.0, 390.0, 800.0]);
         assert_eq!(energies.len(), 2);
         assert!(energies[1] > energies[0] + 150.0, "energies={:?}", energies);
+    }
+
+    #[test]
+    fn inverted_bounds_high_vp_and_nan_dt_never_panic_or_poison_time() {
+        let make_bad_cfg = || {
+            let mut bad_cfg = default_cfg(-1.0, 0.44);
+            bad_cfg.vp_l = 995.0;
+            bad_cfg.vp_r = 100.0;
+            bad_cfg.vp_t = 995.0;
+            bad_cfg.vp_b = 50.0;
+            bad_cfg.aim_min_x = 800.0;
+            bad_cfg.aim_max_x = 805.0;
+            bad_cfg.aim_min_y = f32::NAN;
+            bad_cfg.aim_max_y = f32::INFINITY;
+            bad_cfg
+        };
+
+        let mut nerve = UnifiedNerve::new(make_bad_cfg());
+        nerve.update_layout(make_bad_cfg(), false);
+        let rec = nerve.pick_recenter_x(-300.0);
+        assert!(rec.is_finite());
+
+        // NaN dt_ms must NOT poison self.now_ms
+        let step1 = nerve.step_frame_rgba_with_obs_dt(
+            None, 0, 0, 0, true, f32::NAN, Some(f32::NAN), FLAG_COMBAT_READY, f32::NAN, f32::NAN,
+        );
+        assert!(nerve.now_ms.is_finite() && nerve.now_ms >= 15.0, "now_ms={}", nerve.now_ms);
+        assert!(step1.p0x.is_finite() && step1.p0y.is_finite());
+
+        // MOBA / Runner / Rhythm must not panic on vp_l > 989.0 or NaN coordinates
+        let buf = vec![64u8; 64 * 64 * 4];
+        let mut prev_moba = [-1.0f32; 180];
+        let m = analyze_moba_frame_rgba(&buf, 64, 64, 64 * 4, 995.0, 995.0, 100.0, 100.0, &mut prev_moba);
+        assert!(m.iter().all(|v| v.is_finite()));
+        let mut prev_run = [-1.0f32; 18];
+        let r = analyze_runner_frame_rgba(&buf, 64, 64, 64 * 4, 995.0, 995.0, 50.0, 50.0, &mut prev_run);
+        assert!(r.iter().all(|v| v.is_finite()));
+        let z = analyze_rhythm_zones_rgba(&buf, 64, 64, 64 * 4, &[f32::NAN, f32::INFINITY]);
+        assert_eq!(z.len(), 1);
+        assert!(z[0].is_finite());
     }
 }

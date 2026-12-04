@@ -11,6 +11,11 @@
 
 use crate::one_euro::OneEuro1D;
 
+#[inline]
+fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
 /// Generate `steps` `(x, y)` points along a minimum-jerk smoothly-arced path from `(x1, y1)` to
 /// `(x2, y2)`, safely bounded to `[0..=max_x] x [0..=max_y]` (supports full 1080x2400 / 4K displays).
 pub fn generate_human_swipe_bounded(
@@ -24,15 +29,20 @@ pub fn generate_human_swipe_bounded(
     arc_ratio: f32,
 ) -> Vec<f32> {
     let n = steps.clamp(4, 48);
-    let bound_x = max_x.max(x1).max(x2).max(1.0);
-    let bound_y = max_y.max(y1).max(y2).max(1.0);
-    let dx = x2 - x1;
-    let dy = y2 - y1;
+    let bound_x = finite_or(max_x, 999.0).max(1.0);
+    let bound_y = finite_or(max_y, 999.0).max(1.0);
+    let sx1 = finite_or(x1, 0.0).clamp(0.0, bound_x);
+    let sy1 = finite_or(y1, 0.0).clamp(0.0, bound_y);
+    let sx2 = finite_or(x2, sx1).clamp(0.0, bound_x);
+    let sy2 = finite_or(y2, sy1).clamp(0.0, bound_y);
+    let safe_arc = finite_or(arc_ratio, 0.0).clamp(-0.12, 0.12);
+    let dx = sx2 - sx1;
+    let dy = sy2 - sy1;
     let dist = (dx * dx + dy * dy).sqrt().max(1.0);
     let px = -dy / dist;
     let py = dx / dist;
     let arc_cap = (bound_x.min(bound_y) * 0.045).clamp(18.0, 64.0);
-    let arc_amp = (dist * arc_ratio.clamp(-0.12, 0.12)).clamp(-arc_cap, arc_cap);
+    let arc_amp = (dist * safe_arc).clamp(-arc_cap, arc_cap);
 
     let mut fx = OneEuro1D::new(4.0, 0.65, 1.0);
     let mut fy = OneEuro1D::new(4.0, 0.65, 1.0);
@@ -43,8 +53,8 @@ pub fn generate_human_swipe_bounded(
         let t = if n <= 1 { 1.0 } else { i as f32 / (n - 1) as f32 };
         let s = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
         let arc = (core::f32::consts::PI * t).sin() * arc_amp;
-        let rx = x1 + dx * s + px * arc;
-        let ry = y1 + dy * s + py * arc;
+        let rx = sx1 + dx * s + px * arc;
+        let ry = sy1 + dy * s + py * arc;
         let (sx, sy) = if i == 0 || i + 1 == n {
             (rx, ry)
         } else {
@@ -66,9 +76,13 @@ pub fn generate_human_swipe(
     steps: usize,
     arc_ratio: f32,
 ) -> Vec<f32> {
-    let max_x = x1.max(x2).max(999.0);
-    let max_y = y1.max(y2).max(999.0);
-    generate_human_swipe_bounded(x1, y1, x2, y2, max_x, max_y, steps, arc_ratio)
+    let sx1 = finite_or(x1, 0.0);
+    let sy1 = finite_or(y1, 0.0);
+    let sx2 = finite_or(x2, sx1);
+    let sy2 = finite_or(y2, sy1);
+    let max_x = sx1.max(sx2).max(999.0);
+    let max_y = sy1.max(sy2).max(999.0);
+    generate_human_swipe_bounded(sx1, sy1, sx2, sy2, max_x, max_y, steps, arc_ratio)
 }
 
 /// Generates a 4-phase precision drag trajectory as interleaved `[x, y, time_ms, ...]` triples:
@@ -87,12 +101,12 @@ pub fn generate_precision_drag(
     move_ms: u32,
     settle_ms: u32,
 ) -> Vec<f32> {
-    let bx = max_x.max(x1).max(x2).max(1.0);
-    let by = max_y.max(y1).max(y2).max(1.0);
-    let sx = x1.clamp(0.0, bx);
-    let sy = y1.clamp(0.0, by);
-    let ex = x2.clamp(0.0, bx);
-    let ey = y2.clamp(0.0, by);
+    let bx = finite_or(max_x, 999.0).max(1.0);
+    let by = finite_or(max_y, 999.0).max(1.0);
+    let sx = finite_or(x1, 0.0).clamp(0.0, bx);
+    let sy = finite_or(y1, 0.0).clamp(0.0, by);
+    let ex = finite_or(x2, sx).clamp(0.0, bx);
+    let ey = finite_or(y2, sy).clamp(0.0, by);
 
     let hold = hold_ms.min(3_500);
     let mv = move_ms.clamp(120, 4_000);
@@ -178,10 +192,10 @@ pub fn generate_precision_long_press(
     max_y: f32,
     duration_ms: u32,
 ) -> Vec<f32> {
-    let bx = max_x.max(x).max(1.0);
-    let by = max_y.max(y).max(1.0);
-    let cx = x.clamp(0.0, bx);
-    let cy = y.clamp(0.0, by);
+    let bx = finite_or(max_x, 999.0).max(1.0);
+    let by = finite_or(max_y, 999.0).max(1.0);
+    let cx = finite_or(x, 0.0).clamp(0.0, bx);
+    let cy = finite_or(y, 0.0).clamp(0.0, by);
     let dur = duration_ms.clamp(300, 5_000);
     let segments = ((dur as f32 / 80.0).ceil() as u32).clamp(4, 60);
     let mut out = Vec::with_capacity(((segments + 1) * 3) as usize);
@@ -196,6 +210,8 @@ pub fn generate_precision_long_press(
 
 /// Real-Time Chunking (arXiv:2506.07339) exponential prefix-frozen trajectory blend.
 pub fn rtc_blend_1d(old_chunk: &[f32], new_chunk: &[f32], delay_ticks: usize, lambda: f32, beta: f32) -> Vec<f32> {
+    let safe_lambda = finite_or(lambda, 0.85).clamp(0.1, 4.0);
+    let safe_beta = finite_or(beta, 0.75).clamp(0.1, 0.95);
     let h = new_chunk.len().min(16);
     let mut out = Vec::with_capacity(h);
     let d = delay_ticks.min(old_chunk.len()).min(h.saturating_sub(1));
@@ -203,7 +219,7 @@ pub fn rtc_blend_1d(old_chunk: &[f32], new_chunk: &[f32], delay_ticks: usize, la
         if i < d {
             out.push(old_chunk[i]);
         } else if i < old_chunk.len() {
-            let w_old = (-lambda.clamp(0.1, 4.0) * (i - d) as f32).exp().min(beta.clamp(0.1, 0.95));
+            let w_old = (-safe_lambda * (i - d) as f32).exp().min(safe_beta);
             out.push(old_chunk[i] * w_old + new_chunk[i] * (1.0 - w_old));
         } else {
             out.push(new_chunk[i]);
@@ -290,5 +306,32 @@ mod tests {
         assert!((out[0] - 1.0).abs() < 1e-5 && (out[1] - 1.0).abs() < 1e-5);
         assert!((out[2] - 0.5).abs() < 1e-4, "out={:?}", out);
         assert!(out[2] > out[3] && out[3] > out[4]);
+    }
+
+    #[test]
+    fn bounded_generators_strictly_clamp_out_of_range_and_nan_inputs() {
+        // Coordinates exceeding display bounds MUST be clamped inside [0, max_x] x [0, max_y]
+        let pts = generate_human_swipe_bounded(-50.0, 2800.0, 1500.0, -10.0, 1079.0, 2399.0, 12, 0.08);
+        assert_eq!(pts.len(), 24);
+        for chunk in pts.chunks_exact(2) {
+            assert!(chunk[0].is_finite() && (0.0..=1079.0).contains(&chunk[0]), "x={}", chunk[0]);
+            assert!(chunk[1].is_finite() && (0.0..=2399.0).contains(&chunk[1]), "y={}", chunk[1]);
+        }
+
+        let drag = generate_precision_drag(1800.0, 3000.0, -20.0, 2900.0, 1079.0, 2399.0, 300, 300, 100);
+        for tri in drag.chunks_exact(3) {
+            assert!(tri[0].is_finite() && (0.0..=1079.0).contains(&tri[0]), "drag x={}", tri[0]);
+            assert!(tri[1].is_finite() && (0.0..=2399.0).contains(&tri[1]), "drag y={}", tri[1]);
+        }
+
+        let lp = generate_precision_long_press(2000.0, -50.0, 1079.0, 2399.0, 500);
+        for tri in lp.chunks_exact(3) {
+            assert_eq!(tri[0], 1079.0);
+            assert_eq!(tri[1], 0.0);
+        }
+
+        // NaN inputs never emit NaN
+        let nan_pts = generate_human_swipe_bounded(f32::NAN, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::NAN, 8, f32::NAN);
+        assert!(nan_pts.iter().all(|v| v.is_finite()));
     }
 }

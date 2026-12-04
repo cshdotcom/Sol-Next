@@ -401,7 +401,7 @@ private fun solMaterialScheme(c: SolColors, onContainerColor: Color? = null): Co
         outline = c.edge,
         outlineVariant = c.hair,
         error = c.bad,
-        onError = Color.White,
+        onError = if (c.isDark) Color(0xFF0E1310) else Color.White,
     )
 }
 
@@ -700,21 +700,45 @@ fun SolKeyboardDismissArea(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val keeper = remember { SolKeyboardKeeper() }
+    val parentKeeper = LocalSolKeyboardKeeper.current
+    val keeper = remember(parentKeeper) { parentKeeper ?: SolKeyboardKeeper() }
+    val ownsKeeper = parentKeeper == null
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val hostView = LocalView.current
 
+    if (ownsKeeper) {
+        DisposableEffect(keeper) {
+            onDispose {
+                keeper.area = null
+                keeper.bounds.clear()
+                keeper.focused.clear()
+            }
+        }
+    }
+
     fun clearFocusAndHideIme() {
+        val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        val nativeFocused = hostView.rootView?.findFocus()
+        val token = nativeFocused?.windowToken ?: hostView.windowToken
+        imm?.hideSoftInputFromWindow(token, 0)
         focus.clearFocus(force = true)
         keyboard?.hide()
-        val nativeFocused = hostView.rootView?.findFocus()
-        val imm = hostView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        if (nativeFocused != null) {
-            imm?.hideSoftInputFromWindow(nativeFocused.windowToken, 0)
-            nativeFocused.clearFocus()
-        } else {
-            imm?.hideSoftInputFromWindow(hostView.windowToken, 0)
+        if (nativeFocused is EditText) {
+            // Pull focus onto non-editable hostView and keep isFocusableInTouchMode=true cleanly
+            // without toggling isFocusable=false right after requestFocus() (which bounces focus back into sibling EditTexts!).
+            if (hostView !is EditText) {
+                hostView.isFocusable = true
+                hostView.isFocusableInTouchMode = true
+                hostView.requestFocus()
+            } else {
+                nativeFocused.clearFocus()
+            }
+            val afterFocused = hostView.rootView?.findFocus()
+            if (afterFocused is EditText) {
+                imm?.hideSoftInputFromWindow(afterFocused.windowToken, 0)
+                afterFocused.clearFocus()
+            }
         }
     }
 
@@ -730,8 +754,6 @@ fun SolKeyboardDismissArea(
             val bottom = top + focused.height.toFloat()
             if (rootPoint.x in left..right && rootPoint.y in top..bottom) return true
         }
-        // Also walk visible EditText children (e.g. Multi-Virtual-Screen native Doubao/iFlytek inputs)
-        // so tapping a second EditText while another is focused NEVER triggers clearFocusAndHideIme()!
         val rootView = hostView.rootView as? android.view.ViewGroup ?: return false
         val rootLoc = IntArray(2)
         hostView.getLocationInWindow(rootLoc)
@@ -758,8 +780,9 @@ fun SolKeyboardDismissArea(
 
     Box(
         modifier
-            .onGloballyPositioned { keeper.area = it }
-            .pointerInput(keeper, hostView) {
+            .onGloballyPositioned { if (ownsKeeper && it.isAttached) keeper.area = it }
+            .pointerInput(keeper, hostView, ownsKeeper) {
+                if (!ownsKeeper) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
                     val nativeFocused = hostView.rootView?.findFocus()
@@ -769,19 +792,29 @@ fun SolKeyboardDismissArea(
                     if (keeper.contains(at) || isInsideAnyEditableView(at, nativeFocused)) return@awaitEachGesture
                     var draggedFar = false
                     var consumedByChild = down.isConsumed
+                    val slopThreshold = viewConfiguration.touchSlop * 1.6f
                     while (true) {
                         val change = awaitPointerEvent(PointerEventPass.Final)
                             .changes.firstOrNull { it.id == down.id } ?: break
                         if (change.isConsumed) consumedByChild = true
-                        val dist = (change.position - down.position).getDistance()
-                        if (dist > viewConfiguration.touchSlop * 1.5f) {
+                        val delta = change.position - down.position
+                        val absDx = kotlin.math.abs(delta.x)
+                        val absDy = kotlin.math.abs(delta.y)
+                        val dist = delta.getDistance()
+                        if (dist > slopThreshold) {
                             draggedFar = true
-                            // Only dismiss on an active scroll/drag outside the input area (matches Google ChatPanel)
-                            clearFocusAndHideIme()
-                            break
+                            // Dismiss ONLY on vertical scroll gestures (never kill IME when dragging pet, PiP, or horizontal code blocks!)
+                            if (absDy > slopThreshold && absDy > absDx * 1.25f) {
+                                clearFocusAndHideIme()
+                                break
+                            }
+                            // Horizontal/free drag handled by child (pet/PiP/carousel) -> leave IME untouched
+                            if (consumedByChild) {
+                                break
+                            }
                         }
                         if (!change.pressed) {
-                            // Unconsumed tap on empty background clears keyboard; clickable buttons inside keep focus stable!
+                            // Unconsumed tap on empty background clears keyboard; clickable buttons keep focus stable
                             if (!consumedByChild && !draggedFar) {
                                 clearFocusAndHideIme()
                             }
@@ -791,7 +824,11 @@ fun SolKeyboardDismissArea(
                 }
             },
     ) {
-        CompositionLocalProvider(LocalSolKeyboardKeeper provides keeper, content = content)
+        if (ownsKeeper) {
+            CompositionLocalProvider(LocalSolKeyboardKeeper provides keeper, content = content)
+        } else {
+            content()
+        }
     }
 }
 
@@ -800,14 +837,14 @@ fun SolKeyboardDismissArea(
 fun Modifier.keepsKeyboard(): Modifier {
     val keeper = LocalSolKeyboardKeeper.current ?: return this
     val key = remember { Any() }
-    DisposableEffect(keeper) {
+    DisposableEffect(keeper, key) {
         onDispose {
             keeper.bounds.remove(key)
             keeper.focused.remove(key)
         }
     }
     return this
-        .onGloballyPositioned { keeper.bounds[key] = it.boundsInRoot() }
+        .onGloballyPositioned { if (it.isAttached) keeper.bounds[key] = it.boundsInRoot() }
         .onFocusChanged { if (it.hasFocus) keeper.focused.add(key) else keeper.focused.remove(key) }
 }
 
@@ -969,7 +1006,7 @@ fun SolButton(
     val shape = size.shape
     val (bg, fg) = when (kind) {
         SolButtonKind.Primary -> c.accent to c.onAccent
-        SolButtonKind.Ok -> c.ok to Color.White
+        SolButtonKind.Ok -> c.ok to (if (c.isDark) Color(0xFF0E1310) else Color.White)
         SolButtonKind.Secondary -> c.surface to c.accent
         SolButtonKind.Tonal -> c.fill to c.ink
         SolButtonKind.Danger -> c.badSoft to c.bad
@@ -977,10 +1014,10 @@ fun SolButton(
     }
     Box(
         modifier
+            .alpha(if (enabled) 1f else 0.45f)
             .then(if (kind == SolButtonKind.Secondary) Modifier.solCardSurface(c, shape) else Modifier.background(bg, shape))
             .clip(shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.45f)
             .height(size.height)
             .padding(horizontal = size.padding),
         contentAlignment = Alignment.Center,

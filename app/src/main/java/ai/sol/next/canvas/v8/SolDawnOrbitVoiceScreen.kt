@@ -1950,10 +1950,10 @@ private fun DawnOrbitVoiceDock(
 }
 
 /**
- * Sol Next Flagship 3D Research Spirit Fox Brand Logo Mark with living 3D motion:
- * - Subtle VisionOS 3D perspective pitch/yaw sway (`cameraDistance = 12f * density`)
- * - Gentle breathing elevation & diagonal optical specular light sweep across the squircle rim
- * - Cleanly static when `SolTheme.reduceMotion` is enabled or at tiny icon sizes (`< 24.dp`)
+ * Sol Next Flagship 3D Research Spirit Fox Brand Logo Mark with zero-idle-cost VisionOS 3D entrance:
+ * - Plays a silky 1.8s 3D perspective tilt + diagonal optical specular sheen sweep on mount
+ * - Reads animation progress strictly inside `graphicsLayer {}` & `Canvas {}` (0 recompositions/sec)
+ * - Settles cleanly to 0 FPS / 0% idle CPU so 120Hz LTPO displays drop immediately to ultra-low-power idle
  */
 @Composable
 fun SolOrbitLogoMark(
@@ -1961,62 +1961,34 @@ fun SolOrbitLogoMark(
     modifier: Modifier = Modifier,
 ) {
     val reduceMotion = ai.sol.next.ui.theme.SolTheme.reduceMotion
-    val animate3d = !reduceMotion && size >= 24.dp
-    val rotY: Float
-    val rotX: Float
-    val floatY: Float
-    val sheenPhase: Float
-    if (animate3d) {
-        val infinite = rememberInfiniteTransition(label = "sol_logo_3d")
-        val sway by infinite.animateFloat(
-            initialValue = -1f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 3800, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "sol_logo_sway",
-        )
-        val breath by infinite.animateFloat(
-            initialValue = -1f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2900, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "sol_logo_breath",
-        )
-        val sheen by infinite.animateFloat(
-            initialValue = -0.35f,
-            targetValue = 1.35f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 4400, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "sol_logo_sheen",
-        )
-        val amplitude = if (size >= 52.dp) 1f else 0.55f
-        rotY = sway * 7.5f * amplitude
-        rotX = breath * 4.0f * amplitude
-        floatY = breath * 2.2f * amplitude
-        sheenPhase = sheen
-    } else {
-        rotY = 0f
-        rotX = 0f
-        floatY = 0f
-        sheenPhase = 0.35f
+    val animateEntrance = !reduceMotion && size >= 40.dp
+    val entranceProgress = remember { androidx.compose.animation.core.Animatable(if (animateEntrance) 0f else 1f) }
+    LaunchedEffect(animateEntrance) {
+        if (animateEntrance) {
+            entranceProgress.snapTo(0f)
+            entranceProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 1_800, easing = FastOutSlowInEasing),
+            )
+        } else {
+            entranceProgress.snapTo(1f)
+        }
     }
 
     val shape = RoundedCornerShape(percent = 26)
     val density = LocalDensity.current.density
+    val amplitude = if (size >= 52.dp) 1f else 0.55f
     Box(
         modifier = modifier
             .size(size)
             .graphicsLayer {
+                val p = entranceProgress.value
+                val env = kotlin.math.sin(p * kotlin.math.PI.toFloat())
+                val sway = kotlin.math.sin(p * (2.0 * kotlin.math.PI).toFloat()) * env
                 cameraDistance = 12f * density
-                rotationY = rotY
-                rotationX = rotX
-                translationY = floatY * density
+                rotationY = sway * 7.0f * amplitude
+                rotationX = env * 3.5f * amplitude
+                translationY = -env * 2.0f * amplitude * density
             }
             .clip(shape)
             .background(Color(0xFF0C1430))
@@ -2039,24 +2011,28 @@ fun SolOrbitLogoMark(
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
-        if (animate3d) {
+        if (animateEntrance) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = this.size.width
-                val h = this.size.height
-                val cx = w * sheenPhase
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            0.42f to Color.Transparent,
-                            0.50f to Color.White.copy(alpha = 0.22f),
-                            0.58f to Color.Transparent,
-                            1.0f to Color.Transparent,
+                val p = entranceProgress.value
+                if (p < 0.999f) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val sheenPhase = -0.35f + p * 1.70f
+                    val cx = w * sheenPhase
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.42f to Color.Transparent,
+                                0.50f to Color.White.copy(alpha = 0.24f),
+                                0.58f to Color.Transparent,
+                                1.0f to Color.Transparent,
+                            ),
+                            start = Offset(cx - w * 0.55f, 0f),
+                            end = Offset(cx + w * 0.55f, h),
                         ),
-                        start = Offset(cx - w * 0.55f, 0f),
-                        end = Offset(cx + w * 0.55f, h),
-                    ),
-                )
+                    )
+                }
             }
         }
     }

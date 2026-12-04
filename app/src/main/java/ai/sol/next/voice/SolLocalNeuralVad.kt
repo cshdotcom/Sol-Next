@@ -28,14 +28,16 @@ class SolLocalNeuralVad(context: Context) {
 
     @Suppress("UNUSED_PRIVATE_PROPERTY")
     private val appContext = context.applicationContext
+    private val shutdownRequested = AtomicBoolean(false)
 
-    /** Pure-Kotlin DSP requires zero model loading — warm-up completes instantaneously. */
+    /** Pure-Kotlin DSP requires zero model loading — warm-up resets shutdown state and completes instantaneously. */
     suspend fun warmUp(
         threshold: Float = DEFAULT_THRESHOLD,
         minSilenceDuration: Float = DEFAULT_MIN_SILENCE_SEC,
         minSpeechDuration: Float = DEFAULT_MIN_SPEECH_SEC,
     ): Boolean = withContext(Dispatchers.Default) {
-        !sharedShutdownRequested
+        shutdownRequested.set(false)
+        true
     }
 
     fun openSession(
@@ -43,7 +45,7 @@ class SolLocalNeuralVad(context: Context) {
         minSilenceDuration: Float = DEFAULT_MIN_SILENCE_SEC,
         minSpeechDuration: Float = DEFAULT_MIN_SPEECH_SEC,
     ): Session? {
-        if (sharedShutdownRequested) return null
+        if (shutdownRequested.get()) return null
         val hangoverMs = (minSilenceDuration * 1_000f).toInt().coerceIn(120, 2_500)
         val minSpeechMs = (minSpeechDuration * 1_000f).toInt().coerceIn(40, 800)
         val snrDb = (5.0f + threshold.coerceIn(0.15f, 0.85f) * 6.0f)
@@ -58,11 +60,11 @@ class SolLocalNeuralVad(context: Context) {
     }
 
     suspend fun warmCheck(): Boolean = withContext(Dispatchers.Default) {
-        isAvailable(appContext)
+        !shutdownRequested.get() && isAvailable(appContext)
     }
 
     fun shutdown() {
-        sharedShutdownRequested = true
+        shutdownRequested.set(true)
     }
 
     class Session internal constructor(
@@ -163,9 +165,8 @@ class SolLocalNeuralVad(context: Context) {
             private set
         @Volatile var sharedActiveEngine: String = "sol-acoustic-vad"
             private set
-        @Volatile private var sharedShutdownRequested = false
 
         /** Pure zero-dependency acoustic DSP VAD is always available on every Android device. */
-        fun isAvailable(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = !sharedShutdownRequested
+        fun isAvailable(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = true
     }
 }

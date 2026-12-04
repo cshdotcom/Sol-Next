@@ -69,9 +69,11 @@ object SolPermissionBootstrap {
     }
 
     /**
-     * Pure deterministic startup gate policy enforcing "必须登录后设置好权限才能使用"
-     * while preserving Chinese OEM ROM anti-nag protection when Accessibility is killed on swipe-away.
+     * Pure deterministic startup gate policy enforcing account sign-in before workspace access,
+     * honoring explicit user completion/skip of optional onboarding permissions, and preserving
+     * Chinese OEM ROM anti-nag protection when Accessibility is killed on swipe-away.
      */
+    @JvmOverloads
     fun evaluateStartupGate(
         isSignedIn: Boolean,
         runtimeStepGranted: Boolean,
@@ -82,8 +84,10 @@ object SolPermissionBootstrap {
         isHarmonySystem: Boolean,
         mandatoryPermissionsVerifiedOnce: Boolean,
         wirelessDeferredAfterMandatory: Boolean,
+        onboardingCompletedOnce: Boolean = false,
     ): StartupGateStage {
         if (!isSignedIn) return StartupGateStage.LOGIN_REQUIRED
+        if (onboardingCompletedOnce) return StartupGateStage.READY
 
         val mandatoryGrantedNow = runtimeStepGranted && accessibilityGranted && overlayGranted && batteryGranted
         // Once the user genuinely completed ALL mandatory permissions at least once (never skipped!),
@@ -153,15 +157,20 @@ object SolPermissionBootstrap {
         return false
     }
 
-    /** Single source of truth for external entrypoints (Widget / Tile / Intent voice trigger). */
+    /**
+     * Single source of truth for external entrypoints (Widget / Tile / Intent voice trigger).
+     * Aligned directly with [audit]: only core startup runtime permissions (Microphone) and critical
+     * special permissions (Accessibility) gate launch — optional Call/Contacts/Notification/Overlay/Battery
+     * permissions NEVER permanently block startup.
+     */
     fun isStartupGatePassed(context: Context, app: ai.sol.next.SolNextApp): Boolean {
         val audit = audit(context)
-        val runtimeStep = audit.allRuntimeGranted &&
-            hasNotificationPermission(context) &&
-            missingCallPermissions(context).isEmpty()
+        val runtimeStep = audit.allRuntimeGranted
         val a11y = audit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
-        val overlay = audit.specialItems.firstOrNull { it.id == "overlay" }?.granted == true
-        val battery = audit.specialItems.firstOrNull { it.id == "battery" }?.granted == true
+        val overlayItem = audit.specialItems.firstOrNull { it.id == "overlay" }
+        val batteryItem = audit.specialItems.firstOrNull { it.id == "battery" }
+        val overlay = if (overlayItem?.critical == true) overlayItem.granted else true
+        val battery = if (batteryItem?.critical == true) batteryItem.granted else true
         return evaluateStartupGate(
             isSignedIn = hasWorkspaceAccess(app),
             runtimeStepGranted = runtimeStep,
@@ -172,6 +181,7 @@ object SolPermissionBootstrap {
             isHarmonySystem = app.isHarmonyEdition,
             mandatoryPermissionsVerifiedOnce = app.settings.mandatoryPermsVerified.value,
             wirelessDeferredAfterMandatory = app.settings.onboardingWirelessSkipped.value,
+            onboardingCompletedOnce = app.settings.onboardingCompletedOnce.value,
         ) == StartupGateStage.READY
     }
 

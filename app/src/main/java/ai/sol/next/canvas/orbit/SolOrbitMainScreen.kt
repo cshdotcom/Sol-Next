@@ -11,6 +11,7 @@ import ai.sol.next.canvas.v8.SolVirtualScreenStatus
 import ai.sol.next.canvas.v8.dawnPressable
 import ai.sol.next.core.chat.SolConversationStore
 import ai.sol.next.core.ui.SolGenerativeUiSpec
+import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOtaManager
 import ai.sol.next.personal.SolAgentPersonaStore
 import ai.sol.next.session.SolSessionHub
@@ -75,9 +76,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -332,10 +335,27 @@ fun SolOrbitMainScreen(
         }
         result
     }
+    // Persist live-turn start timestamps outside LazyColumn so LiveTaskElapsedBadge NEVER resets to 00:00 on scroll!
+    val turnStartedAtMs = remember { mutableMapOf<String, Long>() }
+    val activeTurnIdNow = activeTurnForMode?.id
+    if (!activeTurnIdNow.isNullOrBlank() && !turnStartedAtMs.containsKey(activeTurnIdNow)) {
+        turnStartedAtMs[activeTurnIdNow] = SystemClock.elapsedRealtime()
+    }
+    LaunchedEffect(activeTurnIdNow, displayedTurns.size) {
+        if (turnStartedAtMs.size > 32) {
+            val activeIds = displayedTurns.mapTo(HashSet()) { it.turnId }
+            turnStartedAtMs.keys.retainAll { it == activeTurnIdNow || it in activeIds }
+        }
+    }
+
     val hasMessagesInMode = displayedTurns.isNotEmpty()
 
+    // Avoid duplicate pet clash: show inline SolPetOperatingPhoneBanner ONLY when floating roaming pet stage is disabled!
+    val showPetOperatingBanner = isPhoneTaskRunning && starPetState != null && !starPetState.floatingPetEnabled
     val inlineVScreenVisible = isTaskMode && virtualScreen.active && showInlineVirtualCard && hasMessagesInMode
-    val totalItems = displayedTurns.size + (if (inlineVScreenVisible) 1 else 0)
+    val totalItems = displayedTurns.size +
+        (if (showPetOperatingBanner) 1 else 0) +
+        (if (inlineVScreenVisible) 1 else 0)
 
     suspend fun scrollToBottomSmoothly(animate: Boolean) {
         if (totalItems <= 0) return
@@ -491,7 +511,11 @@ fun SolOrbitMainScreen(
                             size = 14.dp,
                         )
                         Text(
-                            text = if (nowPlayingActive) "正在播放 · ${nowPlayingTitle.orEmpty()}" else "已暂停 · ${nowPlayingTitle.orEmpty()}",
+                            text = if (nowPlayingActive) {
+                                solTr("正在播放 · ${nowPlayingTitle.orEmpty()}", "Playing · ${nowPlayingTitle.orEmpty()}")
+                            } else {
+                                solTr("已暂停 · ${nowPlayingTitle.orEmpty()}", "Paused · ${nowPlayingTitle.orEmpty()}")
+                            },
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                             maxLines = 1,
@@ -504,7 +528,7 @@ fun SolOrbitMainScreen(
                             color = palette.blueContainer.copy(alpha = 0.85f),
                         ) {
                             Text(
-                                text = if (nowPlayingActive) "暂停" else "播放",
+                                text = if (nowPlayingActive) solTr("暂停", "Pause") else solTr("播放", "Play"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.onBlueContainer,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -516,7 +540,7 @@ fun SolOrbitMainScreen(
                             color = palette.ink.copy(alpha = 0.05f),
                         ) {
                             Text(
-                                text = "下一首",
+                                text = solTr("下一首", "Next"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink2,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -575,6 +599,7 @@ fun SolOrbitMainScreen(
                             OrbitConversationTurn(
                                 palette = palette,
                                 turnId = turn.turnId,
+                                startedAtMs = turnStartedAtMs[turn.turnId],
                                 userText = turn.userText,
                                 replyText = turn.replyText,
                                 errorMsg = turn.errorMsg,
@@ -619,8 +644,8 @@ fun SolOrbitMainScreen(
                             )
                         }
 
-                        // Animated 3D Pet Operating Phone live companion card during active phone task execution
-                        if (isPhoneTaskRunning && starPetState != null) {
+                        // Animated 3D Pet Operating Phone live companion card (ONLY when floating roaming pet is disabled!)
+                        if (showPetOperatingBanner && starPetState != null) {
                             item(key = "orbit_pet_operating_phone") {
                                 ai.sol.next.pet.SolPetOperatingPhoneBanner(
                                     petState = starPetState,
@@ -676,7 +701,11 @@ fun SolOrbitMainScreen(
                             ) {
                                 OrbitIcon(OrbitIconKind.CHEVRON_DOWN, palette.blue, 14.dp)
                                 Text(
-                                    text = if (activeRunning) "查看实时进度" else "回到底部",
+                                    text = if (activeRunning) {
+                                        solTr("查看实时进度", "Live Progress")
+                                    } else {
+                                        solTr("回到底部", "Jump to Bottom")
+                                    },
                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                     color = palette.ink,
                                     maxLines = 1,
@@ -749,20 +778,17 @@ fun SolOrbitMainScreen(
             )
         }
 
-        // Full-Stage Interactive 3D Roaming Pet Playground (Soccer · Dance · Laptop · Operating Phone · Drag & Throw!)
-        if (starPetState != null) {
-            val imeVisibleNow = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-            ai.sol.next.pet.Sol3DRoamingPetStage(
+        // Full-Stage Interactive 3D Roaming Pet Playground — isolated leaf scope for WindowInsets.ime!
+        if (starPetState != null && starPetState.floatingPetEnabled) {
+            OrbitRoamingPetStageHost(
                 petState = starPetState,
                 isDark = palette.isDark,
                 isTaskRunning = isPhoneTaskRunning,
                 liveStepHint = liveTurn?.statusHint.orEmpty(),
                 liveStepCount = liveTurn?.logs?.size ?: 0,
-                imeOpen = imeVisibleNow,
                 onPetHead = onPetHead,
                 onFeedPet = onFeedPet,
                 onOpenPetPanel = onOpenStarPet,
-                modifier = Modifier.fillMaxSize(),
             )
         }
     }
@@ -784,7 +810,7 @@ fun SolOrbitMainScreen(
             containerColor = palette.sheetBg,
             title = {
                 Text(
-                    text = "编辑并重发消息",
+                    text = solTr("编辑并重发消息", "Edit & Resend"),
                     style = SolType.Title.copy(fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
@@ -792,7 +818,7 @@ fun SolOrbitMainScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "修改后将从该条消息起重新生成回复。",
+                        text = solTr("修改后将从该条消息起重新生成回复。", "The reply will be regenerated from this message."),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                     )
@@ -801,7 +827,7 @@ fun SolOrbitMainScreen(
                         onValueChange = { editedDraft = it },
                         minLines = 2,
                         maxLines = 6,
-                        placeholder = { Text("输入修改后的内容…", style = SolType.Caption) },
+                        placeholder = { Text(solTr("输入修改后的内容…", "Edit your message…"), style = SolType.Caption) },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -811,7 +837,7 @@ fun SolOrbitMainScreen(
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { editingUserTurn = null }) {
-                    Text("取消", color = palette.ink2)
+                    Text(solTr("取消", "Cancel"), color = palette.ink2)
                 }
             },
             confirmButton = {
@@ -826,7 +852,7 @@ fun SolOrbitMainScreen(
                     },
                 ) {
                     Text(
-                        text = "保存并重发",
+                        text = solTr("保存并重发", "Save & Resend"),
                         color = if (trimmedEdit.isNotEmpty()) palette.blue else palette.ink3,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -834,6 +860,37 @@ fun SolOrbitMainScreen(
             },
         )
     }
+}
+
+/** Leaf recomposition scope isolating `WindowInsets.ime` from the 3,200-line [SolOrbitMainScreen] root! */
+@Composable
+private fun OrbitRoamingPetStageHost(
+    petState: ai.sol.next.pet.StarPetState,
+    isDark: Boolean,
+    isTaskRunning: Boolean,
+    liveStepHint: String,
+    liveStepCount: Int,
+    onPetHead: () -> String,
+    onFeedPet: () -> String,
+    onOpenPetPanel: () -> Unit,
+) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val imeVisibleNow by remember(density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
+    ai.sol.next.pet.Sol3DRoamingPetStage(
+        petState = petState,
+        isDark = isDark,
+        isTaskRunning = isTaskRunning,
+        liveStepHint = liveStepHint,
+        liveStepCount = liveStepCount,
+        imeOpen = imeVisibleNow,
+        onPetHead = onPetHead,
+        onFeedPet = onFeedPet,
+        onOpenPetPanel = onOpenPetPanel,
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 private data class DisplayedConversationTurn(
@@ -925,24 +982,27 @@ private fun OrbitCenteredIdleStage(
         }
     }
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val imeOpen by remember(density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
     var showSystemApps by remember { mutableStateOf(false) }
     val hairlineColor = palette.ink.copy(alpha = if (palette.isDark) 0.11f else 0.08f)
 
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 14.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        // Reserve clean top breathing clearance below the floating 3D Dynamic Island
+        // Reserve clean top breathing clearance below the TopBar / optional Dynamic Island
         if (!imeOpen) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(8.dp))
         }
         // Flagship 3D Research Spirit Fox Logo over soft airy studio radial halo
-        val haloSize = if (imeOpen) 66.dp else 94.dp
-        val logoSize = if (imeOpen) 44.dp else 64.dp
+        val haloSize = if (imeOpen) 62.dp else 82.dp
+        val logoSize = if (imeOpen) 42.dp else 56.dp
         Box(
             modifier = Modifier
                 .size(haloSize)
@@ -959,7 +1019,7 @@ private fun OrbitCenteredIdleStage(
             SolOrbitLogoMark(size = logoSize)
         }
 
-        // Compact living companion pill right beneath the brand mark when Star Pet is active
+        // Compact living companion pill right beneath the brand mark when Star Pet is active (single clickable target!)
         if (starPetState != null && !imeOpen) {
             Spacer(Modifier.height(6.dp))
             Surface(
@@ -976,7 +1036,7 @@ private fun OrbitCenteredIdleStage(
                     ai.sol.next.pet.SolStarPetAvatar(
                         state = starPetState,
                         size = 22.dp,
-                        onClick = onOpenStarPet,
+                        onClick = null,
                     )
                     val isZhPet = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
                     val petPillText = if (isZhPet) {
@@ -999,16 +1059,17 @@ private fun OrbitCenteredIdleStage(
             }
         }
 
-        Spacer(Modifier.height(if (imeOpen) 8.dp else 16.dp))
+        Spacer(Modifier.height(if (imeOpen) 8.dp else 12.dp))
 
         if (isTaskMode && !imeOpen) {
             val isVdReadyOrActive = virtualScreen.active || virtualScreen.ready
             val cleanApp = virtualScreen.appName.takeIf { it.isNotBlank() && !it.contains("虚拟") }
             val pillLabel = when {
-                virtualScreen.active && cleanApp != null -> "独立虚拟屏运行中 · $cleanApp · 点击预览"
-                virtualScreen.active -> "独立虚拟屏运行中 · 点击预览"
-                virtualScreen.ready -> "独立虚拟屏就绪 · 输入法隔离 · 点击打开"
-                else -> "主屏无障碍模式 · 点击开启独立虚拟屏"
+                virtualScreen.active && cleanApp != null ->
+                    solTr("独立虚拟屏运行中 · $cleanApp · 点击预览", "Virtual Display · $cleanApp · Tap to Preview")
+                virtualScreen.active -> solTr("独立虚拟屏运行中 · 点击预览", "Virtual Display Active · Tap to Preview")
+                virtualScreen.ready -> solTr("独立虚拟屏就绪 · 输入法隔离 · 点击打开", "Virtual Display Ready · IME Isolated · Tap to Open")
+                else -> solTr("主屏无障碍模式 · 点击开启独立虚拟屏", "Accessibility Mode · Tap for Virtual Display")
             }
             Surface(
                 onClick = onOpenVirtualScreen,
@@ -1078,7 +1139,7 @@ private fun OrbitCenteredIdleStage(
         AnimatedVisibility(visible = !imeOpen) {
             Column(
                 modifier = Modifier
-                    .padding(top = 16.dp, bottom = 8.dp)
+                    .padding(top = 12.dp, bottom = 10.dp)
                     .fillMaxWidth()
                     .widthIn(max = 404.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1160,11 +1221,10 @@ private fun OrbitCenteredIdleStage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val isZhChip = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.GEM,
-                        label = if (isZhChip) "闪应用" else "Flash Apps",
+                        label = solTr("闪应用", "Flash Apps"),
                         accent = true,
                         onClick = onOpenFlashMiniApps,
                     )
@@ -1226,18 +1286,18 @@ private fun OrbitCenteredIdleStage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val builtInApps = listOf(
-                            Triple(OrbitIconKind.PHONE_CALL, "拨号", { onOpenEssentialApp("dialer") }),
-                            Triple(OrbitIconKind.FILE, "文档办公", onOpenOfficeWps),
-                            Triple(OrbitIconKind.MIC, "车载投屏", onOpenCarDriving),
-                            Triple(OrbitIconKind.SPEAKER, "蓝牙耳机", onOpenBluetoothHeadset),
-                            Triple(OrbitIconKind.BRAIN, "电池健康", onOpenBatteryHealth),
-                            Triple(OrbitIconKind.PLAY, "Hi-Res 音乐", onOpenMusicPlayer),
-                            Triple(OrbitIconKind.PLAY, "影音播放", onOpenVideoPlayer),
-                            Triple(OrbitIconKind.SEARCH, "离线地图", onOpenMapNav),
-                            Triple(OrbitIconKind.SEARCH, "轻浏览器", { onOpenEssentialApp("browser") }),
-                            Triple(OrbitIconKind.TOOLS, "计算器", { onOpenEssentialApp("calculator") }),
-                            Triple(OrbitIconKind.CLOCK, "时钟日历", { onOpenEssentialApp("clock") }),
-                            Triple(OrbitIconKind.MIC, "录音手电", { onOpenEssentialApp("recorder") }),
+                            Triple(OrbitIconKind.PHONE_CALL, solTr("拨号", "Dialer"), { onOpenEssentialApp("dialer") }),
+                            Triple(OrbitIconKind.FILE, solTr("文档办公", "Office"), onOpenOfficeWps),
+                            Triple(OrbitIconKind.MIC, solTr("车载投屏", "Car Mode"), onOpenCarDriving),
+                            Triple(OrbitIconKind.SPEAKER, solTr("蓝牙耳机", "Headset"), onOpenBluetoothHeadset),
+                            Triple(OrbitIconKind.BRAIN, solTr("电池健康", "Battery"), onOpenBatteryHealth),
+                            Triple(OrbitIconKind.PLAY, solTr("Hi-Res 音乐", "Hi-Res Music"), onOpenMusicPlayer),
+                            Triple(OrbitIconKind.PLAY, solTr("影音播放", "Video"), onOpenVideoPlayer),
+                            Triple(OrbitIconKind.SEARCH, solTr("离线地图", "Offline Maps"), onOpenMapNav),
+                            Triple(OrbitIconKind.SEARCH, solTr("轻浏览器", "Browser"), { onOpenEssentialApp("browser") }),
+                            Triple(OrbitIconKind.TOOLS, solTr("计算器", "Calculator"), { onOpenEssentialApp("calculator") }),
+                            Triple(OrbitIconKind.CLOCK, solTr("时钟日历", "Clock"), { onOpenEssentialApp("clock") }),
+                            Triple(OrbitIconKind.MIC, solTr("录音手电", "Recorder"), { onOpenEssentialApp("recorder") }),
                         )
                         builtInApps.forEach { (icon, label, action) ->
                             OrbitHomeStudioChip(
@@ -1320,7 +1380,7 @@ private fun OrbitParallelTasksPill(
         ) {
             OrbitIcon(OrbitIconKind.LAYERS, palette.onBlueContainer, 14.dp)
             Text(
-                text = "$runningCount 个任务正在并发运行 · 点击集中管理",
+                text = solTr("$runningCount 个任务正在并发运行 · 点击集中管理", "$runningCount parallel tasks running · Tap to manage"),
                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                 color = palette.onBlueContainer,
                 maxLines = 1,
@@ -1353,7 +1413,7 @@ private fun OrbitOtaPill(
     ) {
         OrbitSparkleMark(size = 14.dp)
         Text(
-            text = "新版本 v$version 已就绪 · 点击极速更新",
+            text = solTr("新版本 v$version 已就绪 · 点击极速更新", "Version v$version ready · Tap to update"),
             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
             color = palette.onBlueContainer,
             modifier = Modifier.weight(1f),
@@ -1377,6 +1437,7 @@ private fun OrbitOtaPill(
 private fun OrbitConversationTurn(
     palette: OrbitPalette,
     turnId: String,
+    startedAtMs: Long? = null,
     userText: String,
     replyText: String,
     errorMsg: String? = null,
@@ -1460,7 +1521,7 @@ private fun OrbitConversationTurn(
                         ) {
                             OrbitIcon(OrbitIconKind.COPY, palette.ink3, 12.dp)
                             Text(
-                                text = "复制",
+                                text = solTr("复制", "Copy"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink3,
                                 maxLines = 1,
@@ -1473,14 +1534,14 @@ private fun OrbitConversationTurn(
                                     .clip(SolShapes.Pill)
                                     .clickable(onClick = onEditUserMessage)
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    .semantics { contentDescription = "编辑并重发消息" }
+                                    .semantics { contentDescription = "Edit" }
                                     .testTag("orbit-edit-user-msg-$turnId"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 OrbitIcon(OrbitIconKind.EDIT, palette.ink3, 12.dp)
                                 Text(
-                                    text = "编辑",
+                                    text = solTr("编辑", "Edit"),
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                     color = palette.ink3,
                                     maxLines = 1,
@@ -1521,6 +1582,7 @@ private fun OrbitConversationTurn(
                     OrbitExecutionAccordion(
                         palette = palette,
                         turnId = turnId,
+                        startedAtMs = startedAtMs,
                         logs = logs,
                         statusHint = statusHint,
                         totalMs = totalMs,
@@ -1551,12 +1613,27 @@ private fun OrbitConversationTurn(
                     }
                     isRunning -> {
                         Text(
-                            text = if (isTaskTurn) "正在规划步骤并同步虚拟屏状态…" else "正在思考…",
+                            text = if (isTaskTurn) {
+                                solTr("正在规划步骤并同步虚拟屏状态…", "Planning steps & syncing virtual display…")
+                            } else {
+                                solTr("正在思考…", "Thinking…")
+                            },
                             style = SolType.Body.copy(fontSize = 15.sp, lineHeight = 22.sp),
                             color = palette.ink3,
                         )
                     }
                     !errorMsg.isNullOrBlank() -> {
+                        val isMissingModelError = errorMsg == ai.sol.next.core.net.SolMeshClient.MISSING_API_KEY_MESSAGE ||
+                            errorMsg.contains("未配置模型") ||
+                            errorMsg.contains("API Key")
+                        val displayError = if (isMissingModelError) {
+                            solTr(
+                                errorMsg,
+                                "No AI model configured yet. Please open Settings -> Models to add an API key or local model.",
+                            )
+                        } else {
+                            solTr(errorMsg, errorMsg)
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1566,12 +1643,12 @@ private fun OrbitConversationTurn(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = errorMsg,
+                                text = displayError,
                                 style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
                                 color = palette.red,
                             )
                             Text(
-                                text = "重新发送",
+                                text = solTr("重新发送", "Resend"),
                                 style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.onBlueContainer,
                                 modifier = Modifier
@@ -1614,7 +1691,7 @@ private fun OrbitConversationTurn(
                     ) {
                         if (isStopped) {
                             Text(
-                                text = "重新执行",
+                                text = solTr("重新执行", "Re-run"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.onBlueContainer,
                                 modifier = Modifier
@@ -1627,38 +1704,38 @@ private fun OrbitConversationTurn(
                         OrbitToolbarIcon(
                             kind = OrbitIconKind.THUMB_UP,
                             tint = if (feedbackVote == 1) palette.blue else palette.ink2,
-                            label = "赞",
+                            label = solTr("赞", "Good"),
                             onClick = onThumbUp,
                         )
                         OrbitToolbarIcon(
                             kind = OrbitIconKind.THUMB_DOWN,
                             tint = if (feedbackVote == -1) palette.red else palette.ink2,
-                            label = "踩",
+                            label = solTr("踩", "Bad"),
                             onClick = onThumbDown,
                         )
                         OrbitToolbarIcon(
                             kind = OrbitIconKind.SPEAKER,
                             tint = palette.ink2,
-                            label = "朗读",
+                            label = solTr("朗读", "Read Aloud"),
                             onClick = onSpeak,
                         )
                         OrbitToolbarIcon(
                             kind = OrbitIconKind.COPY,
                             tint = palette.ink2,
-                            label = "复制",
+                            label = solTr("复制", "Copy"),
                             onClick = onCopy,
                         )
                         OrbitToolbarIcon(
                             kind = OrbitIconKind.REFRESH,
                             tint = palette.ink2,
-                            label = "重新生成",
+                            label = solTr("重新生成", "Regenerate"),
                             onClick = onRegenerate,
                         )
                         Box {
                             OrbitToolbarIcon(
                                 kind = OrbitIconKind.MORE_VERT,
                                 tint = palette.ink2,
-                                label = "更多操作",
+                                label = solTr("更多操作", "More"),
                                 onClick = { moreMenuOpen = true },
                             )
                             DropdownMenu(
@@ -1667,24 +1744,24 @@ private fun OrbitConversationTurn(
                                 containerColor = palette.menuBg,
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("推送到飞书", fontSize = 13.5.sp, color = palette.ink) },
+                                    text = { Text(solTr("推送到飞书", "Send to Feishu / Lark"), fontSize = 13.5.sp, color = palette.ink) },
                                     onClick = { moreMenuOpen = false; onPushToFeishu() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("推送到微信 / 企微", fontSize = 13.5.sp, color = palette.ink) },
+                                    text = { Text(solTr("推送到微信 / 企微", "Send to WeChat / WeCom"), fontSize = 13.5.sp, color = palette.ink) },
                                     onClick = { moreMenuOpen = false; onPushToWechat() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("导出 / 分享文档", fontSize = 13.5.sp, color = palette.ink) },
+                                    text = { Text(solTr("导出 / 分享文档", "Export / Share Document"), fontSize = 13.5.sp, color = palette.ink) },
                                     onClick = { moreMenuOpen = false; onExportReport() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("设为每日定时任务", fontSize = 13.5.sp, color = palette.ink) },
+                                    text = { Text(solTr("设为每日定时任务", "Schedule Daily Routine"), fontSize = 13.5.sp, color = palette.ink) },
                                     onClick = { moreMenuOpen = false; onSaveRoutine() },
                                 )
                                 if (logs.isNotEmpty()) {
                                     DropdownMenuItem(
-                                        text = { Text("保存为可复用技能", fontSize = 13.5.sp, color = palette.blue) },
+                                        text = { Text(solTr("保存为可复用技能", "Save as Reusable Skill"), fontSize = 13.5.sp, color = palette.blue) },
                                         onClick = { moreMenuOpen = false; onSaveSkill() },
                                     )
                                 }
@@ -1746,6 +1823,7 @@ private fun formatDurationLabel(totalMs: Long): String {
 @Composable
 private fun LiveTaskElapsedBadge(
     turnId: String,
+    startedAtMs: Long?,
     isRunning: Boolean,
     totalMs: Long?,
     palette: OrbitPalette,
@@ -1763,11 +1841,14 @@ private fun LiveTaskElapsedBadge(
         return
     }
 
-    var elapsedSec by remember(turnId) { mutableLongStateOf(0L) }
-    LaunchedEffect(turnId) {
-        val started = SystemClock.elapsedRealtime()
+    val fallbackStartMs = remember(turnId) { SystemClock.elapsedRealtime() }
+    val baseStartMs = startedAtMs ?: fallbackStartMs
+    var elapsedSec by remember(turnId, baseStartMs) {
+        mutableLongStateOf(((SystemClock.elapsedRealtime() - baseStartMs) / 1000L).coerceAtLeast(0L))
+    }
+    LaunchedEffect(turnId, baseStartMs) {
         while (true) {
-            elapsedSec = ((SystemClock.elapsedRealtime() - started) / 1000L).coerceAtLeast(0L)
+            elapsedSec = ((SystemClock.elapsedRealtime() - baseStartMs) / 1000L).coerceAtLeast(0L)
             delay(1000L)
         }
     }
@@ -1791,6 +1872,7 @@ private fun LiveTaskElapsedBadge(
 private fun OrbitExecutionAccordion(
     palette: OrbitPalette,
     turnId: String,
+    startedAtMs: Long? = null,
     logs: List<String>,
     statusHint: String,
     totalMs: Long?,
@@ -1845,18 +1927,24 @@ private fun OrbitExecutionAccordion(
     }
 
     val statusTitle = when {
-        replaying && replayIndex in humanLogs.indices -> "回放第 ${replayIndex + 1}/${humanLogs.size} 步"
-        !replaying && replayIndex in 0 until humanLogs.lastIndex -> "已暂停 · 第 ${replayIndex + 1}/${humanLogs.size} 步"
-        isRunning -> "执行中 · 第 $stepCount 步"
-        isStopped -> "已暂停 · 完成 ${humanLogs.size} 步"
-        else -> "已完成 ${stepCount.coerceAtLeast(1)} 步"
+        replaying && replayIndex in humanLogs.indices -> solTr(
+            "回放第 ${replayIndex + 1}/${humanLogs.size} 步",
+            "Replaying ${replayIndex + 1}/${humanLogs.size}",
+        )
+        !replaying && replayIndex in 0 until humanLogs.lastIndex -> solTr(
+            "已暂停 · 第 ${replayIndex + 1}/${humanLogs.size} 步",
+            "Paused · Step ${replayIndex + 1}/${humanLogs.size}",
+        )
+        isRunning -> solTr("执行中 · 第 $stepCount 步", "Running · Step $stepCount")
+        isStopped -> solTr("已暂停 · 完成 ${humanLogs.size} 步", "Stopped · ${humanLogs.size} steps done")
+        else -> solTr("已完成 ${stepCount.coerceAtLeast(1)} 步", "Completed ${stepCount.coerceAtLeast(1)} steps")
     }
 
     val headerLabel = when {
         replaySessionActive && replayIndex in humanLogs.indices -> humanLogs[replayIndex].second.headline
-        isRunning -> liveStatusHeadline
-        isStopped -> humanLogs.lastOrNull()?.second?.headline ?: "已暂停本次执行，可展开查看过程"
-        else -> humanLogs.lastOrNull()?.second?.headline ?: "点此展开查看全部执行过程"
+        isRunning -> solTr(liveStatusHeadline, liveStatusHeadline)
+        isStopped -> humanLogs.lastOrNull()?.second?.headline ?: solTr("已暂停本次执行，可展开查看过程", "Execution paused · Tap to expand steps")
+        else -> humanLogs.lastOrNull()?.second?.headline ?: solTr("点此展开查看全部执行过程", "Tap to expand full execution trace")
     }
 
     Column(
@@ -1921,13 +2009,14 @@ private fun OrbitExecutionAccordion(
                 Spacer(Modifier.weight(1f))
                 LiveTaskElapsedBadge(
                     turnId = turnId,
+                    startedAtMs = startedAtMs,
                     isRunning = isRunning,
                     totalMs = totalMs,
                     palette = palette,
                 )
                 if (isRunning) {
                     Text(
-                        text = "停止",
+                        text = solTr("停止", "Stop"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.red,
                         maxLines = 1,
@@ -1940,7 +2029,7 @@ private fun OrbitExecutionAccordion(
                     )
                 } else if (humanLogs.size >= 2) {
                     Text(
-                        text = if (replaying) "暂停" else "▶ 回放",
+                        text = if (replaying) solTr("暂停", "Pause") else solTr("▶ 回放", "▶ Replay"),
                         style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.onBlueContainer,
                         maxLines = 1,
@@ -1992,10 +2081,10 @@ private fun OrbitExecutionAccordion(
             val isVd = virtualScreen.active || virtualScreen.ready
             val cleanApp = virtualScreen.appName.takeIf { it.isNotBlank() && !it.contains("虚拟") }
             val surfaceLabel = when {
-                virtualScreen.active && cleanApp != null -> "独立虚拟屏 · $cleanApp"
-                virtualScreen.active -> "独立虚拟屏运行中"
-                virtualScreen.ready -> "独立虚拟屏就绪"
-                else -> "主屏无障碍模式"
+                virtualScreen.active && cleanApp != null -> solTr("独立虚拟屏 · $cleanApp", "Virtual Display · $cleanApp")
+                virtualScreen.active -> solTr("独立虚拟屏运行中", "Virtual Display Active")
+                virtualScreen.ready -> solTr("独立虚拟屏就绪", "Virtual Display Ready")
+                else -> solTr("主屏无障碍模式", "Main Screen Accessibility")
             }
             Row(
                 modifier = Modifier
@@ -2028,7 +2117,7 @@ private fun OrbitExecutionAccordion(
                             softWrap = false,
                         )
                         Text(
-                            text = if (virtualScreen.active) "预览 ›" else "打开 ›",
+                            text = if (virtualScreen.active) solTr("预览 ›", "Preview ›") else solTr("打开 ›", "Open ›"),
                             style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                             color = if (isVd) palette.green else palette.blue,
                             maxLines = 1,
@@ -2039,7 +2128,7 @@ private fun OrbitExecutionAccordion(
 
                 if (hasParallelSteps) {
                     Text(
-                        text = if (isRunning) "⚡ 多分身并发中" else "⚡ 多分身并行完成",
+                        text = if (isRunning) solTr("⚡ 多分身并发中", "⚡ Parallel Agents Running") else solTr("⚡ 多分身并行完成", "⚡ Parallel Agents Done"),
                         style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.onBlueContainer,
                         maxLines = 1,
@@ -2053,7 +2142,7 @@ private fun OrbitExecutionAccordion(
 
                 if (steerCount > 0) {
                     Text(
-                        text = "已实时调整 $steerCount 次",
+                        text = solTr("已实时调整 $steerCount 次", "Steered ${steerCount}×"),
                         style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                         color = palette.onBlueContainer,
                         maxLines = 1,
@@ -2091,9 +2180,9 @@ private fun OrbitExecutionAccordion(
                         ) {
                             Text(
                                 text = when {
-                                    replaying -> "过程回放中 · ${(replayIndex + 1).coerceAtLeast(1)}/${humanLogs.size}"
-                                    replayIndex in 0 until humanLogs.lastIndex -> "回放已暂停 · ${(replayIndex + 1)}/${humanLogs.size}"
-                                    else -> "回放完成 · ${humanLogs.size} 步全览"
+                                    replaying -> solTr("过程回放中 · ${(replayIndex + 1).coerceAtLeast(1)}/${humanLogs.size}", "Replaying · ${(replayIndex + 1).coerceAtLeast(1)}/${humanLogs.size}")
+                                    replayIndex in 0 until humanLogs.lastIndex -> solTr("回放已暂停 · ${(replayIndex + 1)}/${humanLogs.size}", "Replay Paused · ${(replayIndex + 1)}/${humanLogs.size}")
+                                    else -> solTr("回放完成 · ${humanLogs.size} 步全览", "Replay Done · ${humanLogs.size} steps")
                                 },
                                 style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.onBlueContainer,
@@ -2103,7 +2192,7 @@ private fun OrbitExecutionAccordion(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = if (replayFast) "2x 速" else "1x 速",
+                                    text = if (replayFast) "2x" else "1x",
                                     style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                                     color = palette.ink2,
                                     maxLines = 1,
@@ -2115,7 +2204,7 @@ private fun OrbitExecutionAccordion(
                                         .padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                                 Text(
-                                    text = "重播",
+                                    text = solTr("重播", "Replay"),
                                     style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.blue,
                                     maxLines = 1,
@@ -2131,7 +2220,7 @@ private fun OrbitExecutionAccordion(
                                         .padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                                 Text(
-                                    text = "关闭",
+                                    text = solTr("关闭", "Close"),
                                     style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                                     color = palette.ink2,
                                     maxLines = 1,
@@ -2162,7 +2251,7 @@ private fun OrbitExecutionAccordion(
                 val hiddenCount = if (showAllSteps || replaySessionActive) 0 else (parsedLogs.size - windowSize).coerceAtLeast(0)
                 if (hiddenCount > 0) {
                     Text(
-                        text = "展开更早的 $hiddenCount 步记录 ▴",
+                        text = solTr("展开更早的 $hiddenCount 步记录 ▴", "Show $hiddenCount earlier steps ▴"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                         color = palette.blue,
                         modifier = Modifier
@@ -2172,7 +2261,7 @@ private fun OrbitExecutionAccordion(
                     )
                 } else if (showAllSteps && !replaySessionActive && parsedLogs.size > windowSize) {
                     Text(
-                        text = "收起较早步骤 ▾",
+                        text = solTr("收起较早步骤 ▾", "Hide earlier steps ▾"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink3,
                         modifier = Modifier
@@ -2197,7 +2286,7 @@ private fun OrbitExecutionAccordion(
                             Box(Modifier.size(5.dp).clip(CircleShape).background(palette.blue))
                         }
                         Text(
-                            text = "正在分析当前界面与任务目标…",
+                            text = solTr("正在分析当前界面与任务目标…", "Analyzing screen & task goal…"),
                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                             color = palette.ink,
                         )
@@ -2262,7 +2351,7 @@ private fun OrbitExecutionAccordion(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = human.stageTag,
+                                        text = solTr(human.stageTag, human.stageTag),
                                         style = SolType.Micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                                         color = if (!isReplayFuture && (human.isParallel || isActiveTail)) palette.onBlueContainer else palette.ink3,
                                         modifier = Modifier
@@ -2271,7 +2360,7 @@ private fun OrbitExecutionAccordion(
                                             .padding(horizontal = 6.dp, vertical = 1.dp),
                                     )
                                     Text(
-                                        text = "第 $stepNum 步",
+                                        text = solTr("第 $stepNum 步", "Step $stepNum"),
                                         style = SolType.Micro.copy(fontSize = 10.5.sp),
                                         color = palette.ink3,
                                     )
@@ -2600,47 +2689,52 @@ private fun OrbitBufferedMarkdownText(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            blocks.forEach { block ->
-                when (block) {
-                    is OrbitMdBlock.RichText -> {
-                        val annotated = remember(block.text, palette) {
-                            buildOrbitRichAnnotatedText(block.text, palette)
+            blocks.forEachIndexed { idx, block ->
+                val blockKey: Any = when (block) {
+                    is OrbitMdBlock.RichText -> block.text
+                    is OrbitMdBlock.CodeFence -> "${block.language}:${block.code}"
+                    is OrbitMdBlock.Table -> "${block.headers}:${block.rows}"
+                    OrbitMdBlock.Divider -> "divider"
+                }
+                key(idx, blockKey) {
+                    when (block) {
+                        is OrbitMdBlock.RichText -> {
+                            val annotated = remember(block.text, palette) {
+                                buildOrbitRichAnnotatedText(block.text, palette)
+                            }
+                            Text(
+                                text = annotated,
+                                style = SolType.Body.copy(fontSize = 15.5.sp, lineHeight = 24.sp),
+                                color = palette.ink,
+                            )
                         }
-                        Text(
-                            text = annotated,
-                            style = SolType.Body.copy(fontSize = 15.5.sp, lineHeight = 24.sp),
-                            color = palette.ink,
-                        )
-                    }
-                    is OrbitMdBlock.CodeFence -> {
-                        OrbitCodeBlockCard(
-                            language = block.language,
-                            code = block.code,
-                            palette = palette,
-                            onCopyCode = onCopyCode,
-                        )
-                    }
-                    is OrbitMdBlock.Table -> {
-                        OrbitMarkdownTableCard(
-                            headers = block.headers,
-                            rows = block.rows,
-                            palette = palette,
-                        )
-                    }
-                    OrbitMdBlock.Divider -> {
-                        HorizontalDivider(color = palette.hairline)
+                        is OrbitMdBlock.CodeFence -> {
+                            OrbitCodeBlockCard(
+                                language = block.language,
+                                code = block.code,
+                                palette = palette,
+                                onCopyCode = onCopyCode,
+                            )
+                        }
+                        is OrbitMdBlock.Table -> {
+                            OrbitMarkdownTableCard(
+                                headers = block.headers,
+                                rows = block.rows,
+                                palette = palette,
+                            )
+                        }
+                        OrbitMdBlock.Divider -> {
+                            HorizontalDivider(color = palette.hairline)
+                        }
                     }
                 }
             }
         }
     }
 
-    if (inProgress) {
+    // Keep SelectionContainer permanently mounted so completing streaming NEVER tears down & flashes the subtree!
+    SelectionContainer {
         content()
-    } else {
-        SelectionContainer {
-            content()
-        }
     }
 }
 
@@ -2683,7 +2777,7 @@ private fun OrbitCodeBlockCard(
             ) {
                 OrbitIcon(OrbitIconKind.COPY, palette.ink2, 12.dp)
                 Text(
-                    text = "复制",
+                    text = solTr("复制", "Copy"),
                     style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                     color = palette.ink2,
                     maxLines = 1,
@@ -2717,6 +2811,25 @@ private fun OrbitMarkdownTableCard(
     rows: List<List<String>>,
     palette: OrbitPalette,
 ) {
+    // Compute uniform per-column widths across header + all rows so vertical dividers align pixel-perfectly!
+    val colWidths = remember(headers, rows) {
+        fun approxUnits(s: String): Float {
+            var u = 0f
+            for (ch in s) {
+                u += if (ch.code > 0x2E80) 1.85f else 0.95f
+            }
+            return u
+        }
+        val colCount = headers.size.coerceAtLeast(rows.maxOfOrNull { it.size } ?: 0)
+        List(colCount) { colIdx ->
+            var maxU = headers.getOrNull(colIdx)?.let(::approxUnits) ?: 0f
+            for (r in rows) {
+                val cellU = r.getOrNull(colIdx)?.let(::approxUnits) ?: 0f
+                if (cellU > maxU) maxU = cellU
+            }
+            (maxU * 8.2f + 28f).coerceIn(88f, 224f).dp
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -2734,9 +2847,10 @@ private fun OrbitMarkdownTableCard(
             ) {
                 headers.forEachIndexed { idx, h ->
                     val annotated = remember(h, palette) { buildOrbitRichAnnotatedText(h, palette) }
+                    val colW = colWidths.getOrElse(idx) { 120.dp }
                     Box(
                         modifier = Modifier
-                            .widthIn(min = 84.dp, max = 240.dp)
+                            .width(colW)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(
@@ -2759,9 +2873,10 @@ private fun OrbitMarkdownTableCard(
                 ) {
                     row.forEachIndexed { idx, cell ->
                         val annotated = remember(cell, palette) { buildOrbitRichAnnotatedText(cell, palette) }
+                        val colW = colWidths.getOrElse(idx) { 120.dp }
                         Box(
                             modifier = Modifier
-                                .widthIn(min = 84.dp, max = 240.dp)
+                                .width(colW)
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Text(
@@ -2797,8 +2912,10 @@ internal fun OrbitInlineVirtualScreenCard(
         if (!virtualScreenActive) cachedValidFrame = null
     }
     val freshBmp = virtualFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-    if (freshBmp != null && freshBmp !== cachedValidFrame) {
-        cachedValidFrame = freshBmp
+    SideEffect {
+        if (freshBmp != null && freshBmp !== cachedValidFrame) {
+            cachedValidFrame = freshBmp
+        }
     }
     val safeBmp = freshBmp ?: cachedValidFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     val safeImage: ImageBitmap? = remember(safeBmp) {
@@ -2831,21 +2948,25 @@ internal fun OrbitInlineVirtualScreenCard(
             Box(Modifier.size(8.dp).clip(CircleShape).background(if (isTaskRunning) palette.blue else palette.green))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (appName.isBlank() || appName.contains("虚拟")) "后台独立虚拟屏 · 实时就绪" else "后台独立虚拟屏 · $appName",
+                    text = if (appName.isBlank() || appName.contains("虚拟")) {
+                        solTr("后台独立虚拟屏 · 实时就绪", "Background Virtual Display · Ready")
+                    } else {
+                        solTr("后台独立虚拟屏 · $appName", "Background Virtual Display · $appName")
+                    },
                     style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                     color = palette.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "已开启输入法隔离 · 不影响主屏打字与语音",
+                    text = solTr("已开启输入法隔离 · 不影响主屏打字与语音", "IME Isolation On · Main screen typing & voice unaffected"),
                     style = SolType.Micro.copy(fontSize = 11.sp),
                     color = palette.ink3,
                     maxLines = 1,
                 )
             }
             Text(
-                text = if (isTaskRunning) "执行中" else "实时",
+                text = if (isTaskRunning) solTr("执行中", "Running") else solTr("实时", "LIVE"),
                 style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                 color = if (isTaskRunning) palette.onBlueContainer else palette.green,
                 modifier = Modifier
@@ -2867,7 +2988,7 @@ internal fun OrbitInlineVirtualScreenCard(
             if (safeImage != null && safeBmp != null) {
                 Image(
                     bitmap = safeImage,
-                    contentDescription = "后台虚拟屏实时画面",
+                    contentDescription = solTr("后台虚拟屏实时画面", "Background virtual display live feed"),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .heightIn(max = 256.dp)
@@ -2882,7 +3003,7 @@ internal fun OrbitInlineVirtualScreenCard(
                 ) {
                     SolOrbitLogoMark(size = 26.dp)
                     Text(
-                        text = "正在连接后台虚拟屏画面…",
+                        text = solTr("正在连接后台虚拟屏画面…", "Connecting to virtual display feed…"),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink2,
                     )
@@ -2897,7 +3018,7 @@ internal fun OrbitInlineVirtualScreenCard(
             OrbitInlineActionPill(
                 palette = palette,
                 icon = OrbitIconKind.EXPAND,
-                label = "放大操控",
+                label = solTr("放大操控", "Expand"),
                 highlighted = true,
                 onClick = onExpandInteractive,
                 modifier = Modifier.weight(1.2f),
@@ -2905,7 +3026,7 @@ internal fun OrbitInlineVirtualScreenCard(
             OrbitInlineActionPill(
                 palette = palette,
                 icon = OrbitIconKind.POP_OUT,
-                label = "切到主屏",
+                label = solTr("切到主屏", "To Main"),
                 highlighted = false,
                 onClick = onBringToMain,
                 modifier = Modifier.weight(1f),
@@ -2913,7 +3034,7 @@ internal fun OrbitInlineVirtualScreenCard(
             OrbitInlineActionPill(
                 palette = palette,
                 icon = OrbitIconKind.CLOSE,
-                label = if (isTaskRunning) "停止" else "关闭",
+                label = if (isTaskRunning) solTr("停止", "Stop") else solTr("关闭", "Close"),
                 highlighted = false,
                 danger = true,
                 onClick = onStopOrClose,

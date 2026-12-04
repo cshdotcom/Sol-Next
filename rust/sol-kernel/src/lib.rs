@@ -99,8 +99,31 @@ pub fn merge_risk_level(a: i32, b: i32) -> i32 {
     if rank(b) > rank(a) { b } else { a }
 }
 
+/// Extracts an optional leading `action|target|` header from Chunk 0 of a risk payload so
+/// subsequent overlapping chunks preserve the commit verb context and never mis-split screen `|` pipes.
+/// Only treats `p0|p1|p2` as structured when `p0` is empty or a known whitespace-free action verb.
+fn extract_risk_chunk0_header(chunk0: &str) -> (Option<(String, String)>, &str) {
+    let trimmed = chunk0.trim_start();
+    let mut parts = trimmed.splitn(3, '|');
+    let Some(p0) = parts.next() else {
+        return (None, trimmed);
+    };
+    let Some(p1) = parts.next() else {
+        return (None, trimmed);
+    };
+    if let Some(p2) = parts.next()
+        && cognition_kernel::is_known_risk_action_verb(p0)
+        && !p1.contains('\n')
+        && p1.len() <= 512
+    {
+        return (Some((p0.to_string(), p1.to_string())), p2);
+    }
+    (None, trimmed)
+}
+
 /// Classifies causal risk across arbitrarily large UTF-8 byte payloads in overlapping windows,
-/// guaranteeing oversized inputs NEVER silently return `RISK_SAFE (0)`.
+/// preserving any leading `action|target|` header across all chunks and guaranteeing oversized
+/// inputs NEVER silently return `RISK_SAFE (0)`.
 pub fn classify_risk_utf8_bytes(bytes: &[u8], chunk_size: usize, max_total_bytes: usize) -> i32 {
     if bytes.is_empty() {
         return cognition_kernel::RISK_SAFE;
@@ -114,6 +137,7 @@ pub fn classify_risk_utf8_bytes(bytes: &[u8], chunk_size: usize, max_total_bytes
     let stride = eff_chunk - overlap;
     let scan_end = bytes.len().min(eff_max);
     let mut best = cognition_kernel::RISK_SAFE;
+    let mut header: Option<(String, String)> = None;
     let mut offset = 0usize;
     while offset < scan_end {
         let mut slice_start = offset;
@@ -128,7 +152,20 @@ pub fn classify_risk_utf8_bytes(bytes: &[u8], chunk_size: usize, max_total_bytes
         let slice_end = (offset + eff_chunk).min(scan_end);
         if slice_start < slice_end {
             let chunk_str = decode_utf8_capped(&bytes[slice_start..slice_end], slice_end - slice_start);
-            let r = cognition_kernel::classify_risk_text(&chunk_str);
+            let r = if offset == 0 {
+                let (hdr, screen_part) = extract_risk_chunk0_header(&chunk_str);
+                let score = match &hdr {
+                    Some((act, tgt)) => cognition_kernel::classify_risk_fast(act, tgt, screen_part),
+                    None => cognition_kernel::classify_risk_text(&chunk_str),
+                };
+                header = hdr;
+                score
+            } else if let Some((ref act, ref tgt)) = header {
+                cognition_kernel::classify_risk_fast(act, tgt, &chunk_str)
+            } else {
+                // No action|target| header: evaluate raw chunk directly without mis-splitting stray `|`
+                cognition_kernel::classify_risk_fast("", &chunk_str, "")
+            };
             best = merge_risk_level(best, r);
             if best == cognition_kernel::RISK_HIGH {
                 return cognition_kernel::RISK_HIGH;
@@ -144,6 +181,558 @@ pub fn classify_risk_utf8_bytes(bytes: &[u8], chunk_size: usize, max_total_bytes
         best = merge_risk_level(best, cognition_kernel::RISK_CAUTION);
     }
     best
+}
+
+/// Host-testable Rust bridge backing the vNext `sol-safety` and `sol-grounding` JNI entry points.
+pub mod safety_grounding_bridge {
+    use serde::{Deserialize, Deserializer, Serialize};
+    use sol_grounding::{
+        GroundingError, RawIntent, Rect, SceneGraph, TargetSpec, WindowTuple, anchor_target,
+        clear_safety, compute_roi_dhash_rgba, prove_freshness, split_parallel_tasks,
+    };
+    use sol_safety::{SafetyVerdict, evaluate_ui_action, validate_outbound_url};
+
+    fn parse_dhash_str(s: &str) -> Result<u64, String> {
+        let t = s.trim();
+        if let Some(hex_part) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+            return u64::from_str_radix(hex_part, 16).map_err(|e| e.to_string());
+        }
+        if let Ok(u) = t.parse::<u64>() {
+            return Ok(u);
+        }
+        if let Ok(i) = t.parse::<i64>() {
+            return Ok(i as u64);
+        }
+        u64::from_str_radix(t, 16).map_err(|e| e.to_string())
+    }
+
+    fn deserialize_dhash_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct DhashVisitor;
+        impl<'de> serde::de::Visitor<'de> for DhashVisitor {
+            type Value = u64;
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("a 64-bit integer (signed or unsigned) or hex/decimal string")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<u64, E> {
+                Ok(v)
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<u64, E> {
+                Ok(v as u64)
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<u64, E> {
+                parse_dhash_str(v).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(DhashVisitor)
+    }
+
+    fn default_max_hamming() -> u32 {
+        6
+    }
+
+    /// Domain mask XORed into every valid 64-bit dHash returned via JNI `jlong`.
+    /// Preserves exact Hamming distance `(a ^ M) ^ (b ^ M) == a ^ b` while guaranteeing
+    /// uniform solid-color ROIs (`h == 0`) NEVER collide with the `0` error sentinel.
+    const DHASH_JLONG_DOMAIN_MASK: u64 = 0xA5A5_5A5A_A5A5_5A5A;
+
+    #[derive(Debug, Deserialize)]
+    pub struct AnchorAndVerifyRequest {
+        pub graph: SceneGraph,
+        pub target: TargetSpec,
+        #[serde(alias = "requiredDisplayId")]
+        pub required_display_id: i32,
+        #[serde(alias = "liveWindow")]
+        pub live_window: WindowTuple,
+        #[serde(
+            alias = "roiDhash",
+            alias = "anchorDhash",
+            alias = "anchor_dhash",
+            deserialize_with = "deserialize_dhash_u64"
+        )]
+        pub roi_dhash: u64,
+        #[serde(alias = "liveDhash", deserialize_with = "deserialize_dhash_u64")]
+        pub live_dhash: u64,
+        #[serde(default = "default_max_hamming", alias = "maxHamming")]
+        pub max_hamming: u32,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct AnchorOkResponse {
+        ok: bool,
+        node_id: u32,
+        x: i32,
+        y: i32,
+        label: String,
+        hamming_dist: u32,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct AnchorErrResponse {
+        ok: bool,
+        code: &'static str,
+        error: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        verdict: Option<SafetyVerdict>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        matched_rule: Option<String>,
+    }
+
+    pub fn evaluate_payment_safety_json_with_truncation(
+        target_label: &str,
+        container_context: &str,
+        screen_summary: &str,
+        any_truncated: bool,
+    ) -> String {
+        let mut audit = evaluate_ui_action(target_label, container_context, screen_summary);
+        if any_truncated && audit.verdict == SafetyVerdict::Allow {
+            audit = sol_safety::SafetyAuditResult {
+                verdict: SafetyVerdict::RequirePaymentConfirm,
+                matched_rule: "truncated_input_fail_closed".into(),
+                reason: "Input was truncated before full safety inspection; failing closed to payment confirmation.".into(),
+            };
+        }
+        serde_json::to_string(&audit).unwrap_or_else(|_| {
+            r#"{"verdict":"deny_security_violation","matched_rule":"serialization_error","reason":"failed to serialize safety verdict"}"#.to_string()
+        })
+    }
+
+    pub fn evaluate_payment_safety_json(
+        target_label: &str,
+        container_context: &str,
+        screen_summary: &str,
+    ) -> String {
+        evaluate_payment_safety_json_with_truncation(
+            target_label,
+            container_context,
+            screen_summary,
+            false,
+        )
+    }
+
+    pub fn validate_outbound_url_bool(raw_url: &str, allow_http_loopback: bool) -> bool {
+        validate_outbound_url(raw_url, allow_http_loopback).is_ok()
+    }
+
+    pub fn compute_roi_dhash_result(
+        rgba: &[u8],
+        stride_bytes: usize,
+        img_w: usize,
+        img_h: usize,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> Option<u64> {
+        let roi = Rect { left, top, right, bottom };
+        compute_roi_dhash_rgba(rgba, stride_bytes, img_w, img_h, roi)
+    }
+
+    pub fn compute_roi_dhash_jlong(
+        rgba: &[u8],
+        stride_bytes: usize,
+        img_w: usize,
+        img_h: usize,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> i64 {
+        match compute_roi_dhash_result(rgba, stride_bytes, img_w, img_h, left, top, right, bottom) {
+            Some(h) => {
+                let out = h ^ DHASH_JLONG_DOMAIN_MASK;
+                if out == 0 { 1i64 } else { out as i64 }
+            }
+            None => 0i64,
+        }
+    }
+
+    pub fn anchor_and_verify_click_json(request_json: &str) -> String {
+        let req: AnchorAndVerifyRequest = match serde_json::from_str(request_json) {
+            Ok(r) => r,
+            Err(e) => {
+                return serde_json::to_string(&AnchorErrResponse {
+                    ok: false,
+                    code: "invalid_request",
+                    error: format!("invalid request json: {e}"),
+                    verdict: None,
+                    matched_rule: None,
+                })
+                .unwrap_or_else(|_| r#"{"ok":false,"code":"invalid_request","error":"json error"}"#.to_string());
+            }
+        };
+
+        if req.roi_dhash == 0 || req.live_dhash == 0 {
+            return serde_json::to_string(&AnchorErrResponse {
+                ok: false,
+                code: "invalid_request",
+                error: "roi_dhash and live_dhash must be non-zero (0 denotes invalid ROI hash)"
+                    .into(),
+                verdict: None,
+                matched_rule: None,
+            })
+            .unwrap_or_else(|_| r#"{"ok":false,"code":"invalid_request","error":"zero dhash"}"#.to_string());
+        }
+
+        let intent = RawIntent {
+            target: req.target,
+            required_display_id: req.required_display_id,
+        };
+
+        // Compile-time Sealed Typestate Chain: RawIntent -> AnchoredTarget -> FreshnessProven -> SafetyCleared
+        let chain_res = anchor_target(intent, &req.graph, req.roi_dhash)
+            .and_then(|anchored| {
+                prove_freshness(anchored, &req.live_window, req.live_dhash, req.max_hamming)
+            })
+            .and_then(clear_safety);
+
+        match chain_res {
+            Ok(cleared) => {
+                let (x, y) = cleared.adjusted_point();
+                let resp = AnchorOkResponse {
+                    ok: true,
+                    node_id: cleared.node_id(),
+                    x,
+                    y,
+                    label: cleared.label().to_string(),
+                    hamming_dist: cleared.hamming_dist(),
+                };
+                serde_json::to_string(&resp).unwrap_or_else(|_| {
+                    r#"{"ok":false,"code":"internal_error","error":"serialize ok response failed"}"#.to_string()
+                })
+            }
+            Err(err) => {
+                let (code, error, verdict, matched_rule) = match err {
+                    GroundingError::NotFound(msg) => ("not_found", msg, None, None),
+                    GroundingError::Ambiguous(n) => (
+                        "ambiguous",
+                        format!("ambiguous target ({n} candidates)"),
+                        None,
+                        None,
+                    ),
+                    GroundingError::OccludedOrOffscreen => (
+                        "occluded_or_offscreen",
+                        "target occluded or offscreen".to_string(),
+                        None,
+                        None,
+                    ),
+                    GroundingError::DisplayMismatch { expected, actual } => (
+                        "display_mismatch",
+                        format!("expected display {expected}, got {actual}"),
+                        None,
+                        None,
+                    ),
+                    GroundingError::WindowDrifted(msg) => ("window_drifted", msg, None, None),
+                    GroundingError::VisualDrifted(dist, max_h) => (
+                        "visual_drifted",
+                        format!("visual ROI changed (dHash hamming={dist} > {max_h})"),
+                        None,
+                        None,
+                    ),
+                    GroundingError::SafetyBlocked(audit) => {
+                        let c = match audit.verdict {
+                            SafetyVerdict::RequirePaymentConfirm => "require_payment_confirm",
+                            SafetyVerdict::PauseForHumanVerification => "pause_for_human_verification",
+                            SafetyVerdict::DenySecurityViolation => "deny_security_violation",
+                            SafetyVerdict::Allow => "safety_blocked",
+                        };
+                        (c, audit.reason, Some(audit.verdict), Some(audit.matched_rule))
+                    }
+                };
+                let resp = AnchorErrResponse {
+                    ok: false,
+                    code,
+                    error,
+                    verdict,
+                    matched_rule,
+                };
+                serde_json::to_string(&resp).unwrap_or_else(|_| {
+                    r#"{"ok":false,"code":"internal_error","error":"serialize error response failed"}"#.to_string()
+                })
+            }
+        }
+    }
+
+    pub fn split_parallel_tasks_json(prompt: &str) -> String {
+        let tasks = split_parallel_tasks(prompt);
+        serde_json::to_string(&tasks).unwrap_or_else(|_| "[]".to_string())
+    }
+}
+
+/// Generational handle registry for 200-step Hierarchical MPC Lookahead Planners (`HorizonPlanGraph`).
+pub mod horizon_handles {
+    use serde::Deserialize;
+    use sol_grounding::horizon_planner::{
+        DEFAULT_SPECULATIVE_WINDOW, HorizonPlanGraph, HorizonStep,
+    };
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    const MAX_LIVE_HORIZONS: usize = 16;
+    static TABLE: OnceLock<Mutex<HashMap<u64, HorizonPlanGraph>>> = OnceLock::new();
+    static NEXT_GEN_ID: AtomicU64 = AtomicU64::new(1);
+
+    fn table() -> &'static Mutex<HashMap<u64, HorizonPlanGraph>> {
+        TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn lock_table() -> MutexGuard<'static, HashMap<u64, HorizonPlanGraph>> {
+        table().lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[derive(Deserialize)]
+    struct CreatePlanInput {
+        goal: String,
+        #[serde(default)]
+        hard_constraints: Vec<String>,
+        steps: Vec<HorizonStep>,
+    }
+
+    pub fn create_from_json(plan_json: &str) -> i64 {
+        let mut graph = if let Ok(full) = serde_json::from_str::<HorizonPlanGraph>(plan_json) {
+            full
+        } else if let Ok(inp) = serde_json::from_str::<CreatePlanInput>(plan_json) {
+            HorizonPlanGraph::new(inp.goal, inp.hard_constraints, inp.steps)
+        } else {
+            return 0;
+        };
+        // P1-22: Always enforce MAX_HORIZON_STEPS, sequential indices, and acyclic DAG invariants!
+        graph.sanitize();
+
+        let mut map = lock_table();
+        // P1-22: Evict oldest handle (lowest generational ID) when registry reaches capacity.
+        while map.len() >= MAX_LIVE_HORIZONS {
+            let Some(&oldest_id) = map.keys().min() else {
+                break;
+            };
+            map.remove(&oldest_id);
+        }
+        let id = NEXT_GEN_ID.fetch_add(1, Ordering::Relaxed);
+        if id == 0 || id > i64::MAX as u64 {
+            return 0;
+        }
+        map.insert(id, graph);
+        id as i64
+    }
+
+    pub fn next_batch_json(handle: i64, window_size: usize) -> Option<String> {
+        if handle <= 0 {
+            return None;
+        }
+        let map = lock_table();
+        let graph = map.get(&(handle as u64))?;
+        serde_json::to_string(&graph.next_speculative_batch(window_size)).ok()
+    }
+
+    pub fn record_outcome_json(
+        handle: i64,
+        step_index: usize,
+        post_screen_hash: u64,
+        matched: bool,
+    ) -> Option<String> {
+        if handle <= 0 {
+            return None;
+        }
+        let mut map = lock_table();
+        let graph = map.get_mut(&(handle as u64))?;
+        let dec = graph.record_step_outcome(step_index, post_screen_hash, matched);
+        serde_json::to_string(&dec).ok()
+    }
+
+    pub fn splice_replan_json(
+        handle: i64,
+        replace_start: usize,
+        replace_end_exclusive: usize,
+        replacement_json: &str,
+    ) -> Option<String> {
+        if handle <= 0 {
+            return None;
+        }
+        let replacement: Vec<HorizonStep> = serde_json::from_str(replacement_json).ok()?;
+        let mut map = lock_table();
+        let graph = map.get_mut(&(handle as u64))?;
+        graph.splice_localized_replan(replace_start, replace_end_exclusive, replacement);
+        serde_json::to_string(&graph.next_speculative_batch(DEFAULT_SPECULATIVE_WINDOW)).ok()
+    }
+
+    pub fn export_json(handle: i64) -> Option<String> {
+        if handle <= 0 {
+            return None;
+        }
+        let map = lock_table();
+        let graph = map.get(&(handle as u64))?;
+        serde_json::to_string(graph).ok()
+    }
+
+    pub fn destroy(handle: i64) -> bool {
+        if handle <= 0 {
+            return false;
+        }
+        let mut map = lock_table();
+        map.remove(&(handle as u64)).is_some()
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_test() {
+        lock_table().clear();
+    }
+}
+
+/// Process-wide thread-safe Dream-RSI + SIM (`arXiv:2611.18856`) native bridge.
+pub mod rsi_bridge {
+    use serde::Serialize;
+    use sol_grounding::rsi_engine::{
+        CompiledSkill, EpisodeTrace, FailureCluster, MAX_ARCHIVE_TRACES, MAX_COMPILED_SKILLS,
+        MAX_SIM_ENTRIES, RsiContinualEngine, StrategyGenome,
+    };
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    static ENGINE: OnceLock<Mutex<RsiContinualEngine>> = OnceLock::new();
+
+    fn engine() -> &'static Mutex<RsiContinualEngine> {
+        ENGINE.get_or_init(|| Mutex::new(RsiContinualEngine::default()))
+    }
+
+    fn lock_engine() -> MutexGuard<'static, RsiContinualEngine> {
+        engine().lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn load_state_json(json: &str) -> bool {
+        let Ok(mut parsed) = serde_json::from_str::<RsiContinualEngine>(json) else {
+            return false;
+        };
+        // P1-22: Enforce archive / SIM / compiled-skill caps and reject any imported skill
+        // that fails `sol-safety` verification!
+        if parsed.traces.len() > MAX_ARCHIVE_TRACES {
+            let excess = parsed.traces.len() - MAX_ARCHIVE_TRACES;
+            parsed.traces.drain(0..excess);
+        }
+        if parsed.sim_memory.len() > MAX_SIM_ENTRIES {
+            let excess = parsed.sim_memory.len() - MAX_SIM_ENTRIES;
+            parsed.sim_memory.drain(0..excess);
+        }
+        parsed.skills.retain(|_, skill| {
+            RsiContinualEngine::verify_skill_safety(&skill.step_labels, "").is_ok()
+        });
+        if parsed.skills.len() > MAX_COMPILED_SKILLS {
+            let mut keys: Vec<String> = parsed.skills.keys().cloned().collect();
+            keys.sort();
+            for k in keys.into_iter().skip(MAX_COMPILED_SKILLS) {
+                parsed.skills.remove(&k);
+            }
+        }
+        parsed.next_sim_seq = parsed.next_sim_seq.max(parsed.sim_memory.len() as u64);
+
+        let mut guard = lock_engine();
+        *guard = parsed;
+        true
+    }
+
+    pub fn save_state_json() -> Option<String> {
+        let guard = lock_engine();
+        serde_json::to_string(&*guard).ok()
+    }
+
+    pub fn record_episode_json(trace_json: &str) -> bool {
+        let Ok(trace) = serde_json::from_str::<EpisodeTrace>(trace_json) else {
+            return false;
+        };
+        let mut guard = lock_engine();
+        guard.record_real_episode(trace);
+        true
+    }
+
+    pub fn dream_evolve_json(
+        app_key: &str,
+        app_version: &str,
+        model_family: &str,
+        now_ms: i64,
+    ) -> Option<String> {
+        let mut guard = lock_engine();
+        let entry = guard.dream_evolve_app_strategy(app_key, app_version, model_family, now_ms)?;
+        serde_json::to_string(&entry).ok()
+    }
+
+    fn parse_failure_cluster(raw: &str) -> FailureCluster {
+        let quoted = format!("\"{}\"", raw.trim());
+        serde_json::from_str::<FailureCluster>(&quoted).unwrap_or(FailureCluster::None)
+    }
+
+    pub fn query_sim_json(app_key: &str, failure_cluster: &str) -> String {
+        let cluster = parse_failure_cluster(failure_cluster);
+        let guard = lock_engine();
+        let hits = guard.query_sim_transfer(app_key, cluster);
+        serde_json::to_string(&hits).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    pub fn get_app_strategy_json(app_key: &str) -> String {
+        let strat = lock_engine()
+            .active_strategies_by_app
+            .get(app_key)
+            .cloned()
+            .unwrap_or_else(StrategyGenome::default);
+        serde_json::to_string(&strat).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    #[derive(Serialize)]
+    struct PromoteResp {
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    }
+
+    pub fn promote_skill_json(skill_json: &str, screen_hint: &str) -> String {
+        promote_skill_json_with_truncation(skill_json, screen_hint, false)
+    }
+
+    pub fn promote_skill_json_with_truncation(
+        skill_json: &str,
+        screen_hint: &str,
+        was_truncated: bool,
+    ) -> String {
+        if was_truncated {
+            return r#"{"ok":false,"error":"screen_hint truncated (fail-closed)"}"#.to_string();
+        }
+        let skill: CompiledSkill = match serde_json::from_str(skill_json) {
+            Ok(s) => s,
+            Err(e) => {
+                return serde_json::to_string(&PromoteResp {
+                    ok: false,
+                    error: Some(format!("invalid skill json: {e}")),
+                })
+                .unwrap_or_else(|_| r#"{"ok":false,"error":"invalid skill json"}"#.to_string());
+            }
+        };
+        let mut guard = lock_engine();
+        match guard.promote_verified_skill(skill, screen_hint) {
+            Ok(()) => r#"{"ok":true}"#.to_string(),
+            Err(e) => serde_json::to_string(&PromoteResp {
+                ok: false,
+                error: Some(e),
+            })
+            .unwrap_or_else(|_| r#"{"ok":false,"error":"rejected"}"#.to_string()),
+        }
+    }
+
+    pub fn record_skill_outcome(
+        skill_id: &str,
+        succeeded: bool,
+        model_family: &str,
+        app_version: &str,
+        now_ms: i64,
+    ) -> bool {
+        let mut guard = lock_engine();
+        guard.record_live_skill_outcome(skill_id, succeeded, model_family, app_version, now_ms)
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_test() {
+        let mut guard = lock_engine();
+        *guard = RsiContinualEngine::default();
+    }
 }
 
 /// Trims a truncated multi-line TSV payload back to the last complete newline so `prune_ui_nodes_tsv`
@@ -790,16 +1379,17 @@ mod jni_android {
             }
             let total = (info.stride as usize).saturating_mul(info.height as usize);
             let bytes = unsafe { core::slice::from_raw_parts_mut(pixels_ptr as *mut u8, total) };
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::hardware_frame::overlay_coord_grid_rgba(
                     bytes,
                     info.width as usize,
                     info.height as usize,
                     info.stride as usize,
                 );
-            }));
+            }))
+            .is_ok();
             unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
-            1
+            if ok { 1 } else { 0 }
         })
     }
 
@@ -1218,6 +1808,7 @@ mod jni_android {
             let scan_end = full_len.min(MAX_SCAN_BYTES);
             let mut buf = vec![0u8; chunk_size];
             let mut best = crate::cognition_kernel::RISK_SAFE;
+            let mut header: Option<(String, String)> = None;
             let mut offset = 0usize;
             while offset < scan_end {
                 let read_len = (scan_end - offset).min(chunk_size);
@@ -1242,7 +1833,21 @@ mod jni_android {
                 }
                 if start < read_len {
                     let text = crate::decode_utf8_capped(&buf[start..read_len], read_len - start);
-                    let r = crate::cognition_kernel::classify_risk_text(&text);
+                    let r = if offset == 0 {
+                        let (hdr, screen_part) = crate::extract_risk_chunk0_header(&text);
+                        let score = match &hdr {
+                            Some((act, tgt)) => {
+                                crate::cognition_kernel::classify_risk_fast(act, tgt, screen_part)
+                            }
+                            None => crate::cognition_kernel::classify_risk_text(&text),
+                        };
+                        header = hdr;
+                        score
+                    } else if let Some((ref act, ref tgt)) = header {
+                        crate::cognition_kernel::classify_risk_fast(act, tgt, &text)
+                    } else {
+                        crate::cognition_kernel::classify_risk_fast("", &text, "")
+                    };
                     best = crate::merge_risk_level(best, r);
                     if best == crate::cognition_kernel::RISK_HIGH {
                         return crate::cognition_kernel::RISK_HIGH;
@@ -2904,6 +3509,575 @@ mod jni_android {
             unsafe { make_float_array(env, &packed) }
         })
     }
+
+    // ========================================================================
+    // Sol-Next vNext Safety & Typestate Grounding JNI Bridge
+    // ========================================================================
+
+    unsafe fn read_optional_utf8_bytes_truncated(
+        env: JNIEnv,
+        arr: JByteArray,
+        max_len: usize,
+    ) -> Option<(String, bool)> {
+        if arr.is_null() {
+            return Some((String::new(), false));
+        }
+        unsafe { read_utf8_bytes_truncated(env, arr, max_len) }
+    }
+
+    unsafe fn read_optional_utf8_bytes(
+        env: JNIEnv,
+        arr: JByteArray,
+        max_len: usize,
+    ) -> Option<String> {
+        unsafe { read_optional_utf8_bytes_truncated(env, arr, max_len) }.map(|(s, _)| s)
+    }
+
+    /// Evaluates UI action safety via `sol-safety` Deny-First Payment-Only policy.
+    /// Returns UTF-8 JSON bytes `{"verdict":"...","matched_rule":"...","reason":"..."}`.
+    /// Fails closed to `RequirePaymentConfirm` if ANY input buffer was truncated and would
+    /// otherwise return `Allow`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeEvaluatePaymentSafety(
+        env: JNIEnv,
+        _cls: JObject,
+        target_label_utf8: JByteArray,
+        container_context_utf8: JByteArray,
+        screen_summary_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some((target, t_trunc)) =
+                (unsafe { read_optional_utf8_bytes_truncated(env, target_label_utf8, 16 * 1024) })
+            else {
+                return ptr::null_mut();
+            };
+            let Some((container, c_trunc)) = (unsafe {
+                read_optional_utf8_bytes_truncated(env, container_context_utf8, 32 * 1024)
+            }) else {
+                return ptr::null_mut();
+            };
+            let Some((screen, s_trunc)) = (unsafe {
+                read_optional_utf8_bytes_truncated(env, screen_summary_utf8, 256 * 1024)
+            }) else {
+                return ptr::null_mut();
+            };
+            let json = crate::safety_grounding_bridge::evaluate_payment_safety_json_with_truncation(
+                &target,
+                &container,
+                &screen,
+                t_trunc || c_trunc || s_trunc,
+            );
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    /// Validates an outbound URL via `sol-safety::validate_outbound_url` (SSRF + HTTPS policy).
+    /// Returns JNI boolean (`1` = allowed, `0` = blocked).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeValidateOutboundUrl(
+        env: JNIEnv,
+        _cls: JObject,
+        url_utf8: JByteArray,
+        allow_http_loopback: u8,
+    ) -> u8 {
+        guard_ffi(0u8, || {
+            if env.is_null() || url_utf8.is_null() {
+                return 0u8;
+            }
+            let Some(raw_url) = (unsafe { read_utf8_bytes(env, url_utf8, 8 * 1024) }) else {
+                return 0u8;
+            };
+            if crate::safety_grounding_bridge::validate_outbound_url_bool(
+                &raw_url,
+                allow_http_loopback != 0,
+            ) {
+                1u8
+            } else {
+                0u8
+            }
+        })
+    }
+
+    /// Computes a 64-bit ROI horizontal-gradient dHash directly from a locked RGBA8888 AndroidBitmap
+    /// via `sol_grounding::compute_roi_dhash_rgba` (zero-copy). Returns `jlong` (`0` on invalid).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeComputeRoiDhash(
+        env: JNIEnv,
+        _cls: JObject,
+        bitmap: JObject,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> i64 {
+        guard_ffi(0i64, || {
+            if env.is_null() || bitmap.is_null() {
+                return 0i64;
+            }
+            let mut info = AndroidBitmapInfo {
+                width: 0,
+                height: 0,
+                stride: 0,
+                format: 0,
+                flags: 0,
+            };
+            if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0
+                || info.format != 1
+                || info.width == 0
+                || info.height == 0
+            {
+                return 0i64;
+            }
+            let Some(total) = (info.stride as usize).checked_mul(info.height as usize) else {
+                return 0i64;
+            };
+            let mut pixels_ptr: *mut c_void = ptr::null_mut();
+            if unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pixels_ptr) } != 0
+                || pixels_ptr.is_null()
+            {
+                return 0i64;
+            }
+            let bytes = unsafe { core::slice::from_raw_parts(pixels_ptr as *const u8, total) };
+            let hash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::safety_grounding_bridge::compute_roi_dhash_jlong(
+                    bytes,
+                    info.stride as usize,
+                    info.width as usize,
+                    info.height as usize,
+                    left,
+                    top,
+                    right,
+                    bottom,
+                )
+            }))
+            .unwrap_or(0i64);
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+            hash
+        })
+    }
+
+    /// Raw-RGBA byte-array variant of `nativeComputeRoiDhash` via `sol_grounding::compute_roi_dhash_rgba`.
+    /// Returns `jlong` (`0` on invalid).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeComputeRoiDhashRgba(
+        env: JNIEnv,
+        _cls: JObject,
+        rgba: JByteArray,
+        stride_bytes: i32,
+        width: i32,
+        height: i32,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> i64 {
+        guard_ffi(0i64, || {
+            if env.is_null() || rgba.is_null() || stride_bytes <= 0 || width <= 0 || height <= 0 {
+                return 0i64;
+            }
+            let stride_u = stride_bytes as usize;
+            let w_u = width as usize;
+            let h_u = height as usize;
+            let Some(row_bytes) = w_u.checked_mul(4) else {
+                return 0i64;
+            };
+            if stride_u < row_bytes {
+                return 0i64;
+            }
+            let Some(need) = stride_u.checked_mul(h_u) else {
+                return 0i64;
+            };
+            if need == 0 || need > 64 * 1024 * 1024 {
+                return 0i64;
+            }
+            let arr_len = unsafe { get_array_length(env, rgba) };
+            if arr_len <= 0 || (arr_len as usize) < need {
+                return 0i64;
+            }
+            let mut buf = vec![0u8; need];
+            if !unsafe { get_byte_region(env, rgba, 0, need as i32, buf.as_mut_ptr()) } {
+                return 0i64;
+            }
+            crate::safety_grounding_bridge::compute_roi_dhash_jlong(
+                &buf, stride_u, w_u, h_u, left, top, right, bottom,
+            )
+        })
+    }
+
+    /// Runs the full `sol-grounding` compile-time Typestate chain
+    /// (`anchor_target -> prove_freshness -> clear_safety`) on a UTF-8 JSON request and returns
+    /// UTF-8 JSON bytes `{"ok":true,"node_id":...,"x":...,"y":...}` or `{"ok":false,"code":"...","error":"..."}`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeAnchorAndVerifyClick(
+        env: JNIEnv,
+        _cls: JObject,
+        request_json_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || request_json_utf8.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(req_json) =
+                (unsafe { read_utf8_bytes(env, request_json_utf8, 2 * 1024 * 1024) })
+            else {
+                return ptr::null_mut();
+            };
+            let resp_json =
+                crate::safety_grounding_bridge::anchor_and_verify_click_json(&req_json);
+            unsafe { make_byte_array(env, resp_json.as_bytes()) }
+        })
+    }
+
+    /// Splits a multi-app prompt into parallel subtasks using strict word-boundary detection
+    /// (`sol_grounding::split_parallel_tasks`) and returns UTF-8 JSON array bytes.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeSplitParallelTasks(
+        env: JNIEnv,
+        _cls: JObject,
+        prompt_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || prompt_utf8.is_null() {
+                return ptr::null_mut();
+            }
+            let Some((prompt, _)) =
+                (unsafe { read_utf8_bytes_truncated(env, prompt_utf8, 64 * 1024) })
+            else {
+                return ptr::null_mut();
+            };
+            let json = crate::safety_grounding_bridge::split_parallel_tasks_json(&prompt);
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    // ========================================================================
+    // 200-Step Hierarchical Receding-Horizon MPC Planner JNI Bridge
+    // ========================================================================
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHorizonCreate(
+        env: JNIEnv,
+        _cls: JObject,
+        plan_json_utf8: JByteArray,
+    ) -> i64 {
+        guard_ffi(0, || {
+            if env.is_null() || plan_json_utf8.is_null() {
+                return 0;
+            }
+            let Some(json) = (unsafe { read_utf8_bytes(env, plan_json_utf8, 2 * 1024 * 1024) }) else {
+                return 0;
+            };
+            crate::horizon_handles::create_from_json(&json)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHorizonNextBatch(
+        env: JNIEnv,
+        _cls: JObject,
+        handle: i64,
+        window_size: i32,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || handle <= 0 {
+                return ptr::null_mut();
+            }
+            let win = window_size.clamp(1, 12) as usize;
+            let Some(json) = crate::horizon_handles::next_batch_json(handle, win) else {
+                return ptr::null_mut();
+            };
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHorizonRecordOutcome(
+        env: JNIEnv,
+        _cls: JObject,
+        handle: i64,
+        step_index: i32,
+        post_screen_hash: i64,
+        matched: u8,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || handle <= 0 || step_index < 0 {
+                return ptr::null_mut();
+            }
+            let Some(json) = crate::horizon_handles::record_outcome_json(
+                handle,
+                step_index as usize,
+                post_screen_hash as u64,
+                matched != 0,
+            ) else {
+                return ptr::null_mut();
+            };
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHorizonSpliceReplan(
+        env: JNIEnv,
+        _cls: JObject,
+        handle: i64,
+        replace_start: i32,
+        replace_end_exclusive: i32,
+        replacement_json_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null()
+                || handle <= 0
+                || replace_start < 0
+                || replace_end_exclusive < replace_start
+                || replacement_json_utf8.is_null()
+            {
+                return ptr::null_mut();
+            }
+            let Some(repl_json) =
+                (unsafe { read_utf8_bytes(env, replacement_json_utf8, 1024 * 1024) })
+            else {
+                return ptr::null_mut();
+            };
+            let Some(json) = crate::horizon_handles::splice_replan_json(
+                handle,
+                replace_start as usize,
+                replace_end_exclusive as usize,
+                &repl_json,
+            ) else {
+                return ptr::null_mut();
+            };
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHorizonExport(
+        env: JNIEnv,
+        _cls: JObject,
+        handle: i64,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || handle <= 0 {
+                return ptr::null_mut();
+            }
+            let Some(json) = crate::horizon_handles::export_json(handle) else {
+                return ptr::null_mut();
+            };
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHorizonDestroy(
+        _env: JNIEnv,
+        _cls: JObject,
+        handle: i64,
+    ) {
+        guard_ffi((), || {
+            let _ = crate::horizon_handles::destroy(handle);
+        });
+    }
+
+    // ========================================================================
+    // Google 2026 Dream-RSI + SIM (arXiv:2611.18856) Continual Learning JNI Bridge
+    // ========================================================================
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiLoadState(
+        env: JNIEnv,
+        _cls: JObject,
+        state_json_utf8: JByteArray,
+    ) -> u8 {
+        guard_ffi(0u8, || {
+            if env.is_null() || state_json_utf8.is_null() {
+                return 0u8;
+            }
+            let Some(json) = (unsafe { read_utf8_bytes(env, state_json_utf8, 8 * 1024 * 1024) }) else {
+                return 0u8;
+            };
+            if crate::rsi_bridge::load_state_json(&json) { 1u8 } else { 0u8 }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiSaveState(
+        env: JNIEnv,
+        _cls: JObject,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(json) = crate::rsi_bridge::save_state_json() else {
+                return ptr::null_mut();
+            };
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiRecordEpisode(
+        env: JNIEnv,
+        _cls: JObject,
+        trace_json_utf8: JByteArray,
+    ) -> u8 {
+        guard_ffi(0u8, || {
+            if env.is_null() || trace_json_utf8.is_null() {
+                return 0u8;
+            }
+            let Some(json) = (unsafe { read_utf8_bytes(env, trace_json_utf8, 1024 * 1024) }) else {
+                return 0u8;
+            };
+            if crate::rsi_bridge::record_episode_json(&json) { 1u8 } else { 0u8 }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiDreamEvolve(
+        env: JNIEnv,
+        _cls: JObject,
+        app_key_utf8: JByteArray,
+        app_version_utf8: JByteArray,
+        model_family_utf8: JByteArray,
+        now_ms: i64,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(app_key) = (unsafe { read_optional_utf8_bytes(env, app_key_utf8, 256) }) else {
+                return ptr::null_mut();
+            };
+            let Some(app_ver) = (unsafe { read_optional_utf8_bytes(env, app_version_utf8, 128) }) else {
+                return ptr::null_mut();
+            };
+            let Some(model_fam) =
+                (unsafe { read_optional_utf8_bytes(env, model_family_utf8, 128) })
+            else {
+                return ptr::null_mut();
+            };
+            let Some(json) =
+                crate::rsi_bridge::dream_evolve_json(&app_key, &app_ver, &model_fam, now_ms)
+            else {
+                return ptr::null_mut();
+            };
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiQuerySim(
+        env: JNIEnv,
+        _cls: JObject,
+        app_key_utf8: JByteArray,
+        failure_cluster_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(app_key) = (unsafe { read_optional_utf8_bytes(env, app_key_utf8, 256) }) else {
+                return ptr::null_mut();
+            };
+            let Some(cluster) =
+                (unsafe { read_optional_utf8_bytes(env, failure_cluster_utf8, 128) })
+            else {
+                return ptr::null_mut();
+            };
+            let json = crate::rsi_bridge::query_sim_json(&app_key, &cluster);
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiGetAppStrategy(
+        env: JNIEnv,
+        _cls: JObject,
+        app_key_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(app_key) = (unsafe { read_optional_utf8_bytes(env, app_key_utf8, 256) }) else {
+                return ptr::null_mut();
+            };
+            let json = crate::rsi_bridge::get_app_strategy_json(&app_key);
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiPromoteSkill(
+        env: JNIEnv,
+        _cls: JObject,
+        skill_json_utf8: JByteArray,
+        screen_hint_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || skill_json_utf8.is_null() {
+                return ptr::null_mut();
+            }
+            let Some((skill_json, skill_trunc)) =
+                (unsafe { read_utf8_bytes_truncated(env, skill_json_utf8, 256 * 1024) })
+            else {
+                return ptr::null_mut();
+            };
+            let Some((screen_hint, hint_trunc)) = (unsafe {
+                read_optional_utf8_bytes_truncated(env, screen_hint_utf8, 256 * 1024)
+            }) else {
+                return ptr::null_mut();
+            };
+            let json = crate::rsi_bridge::promote_skill_json_with_truncation(
+                &skill_json,
+                &screen_hint,
+                skill_trunc || hint_trunc,
+            );
+            unsafe { make_byte_array(env, json.as_bytes()) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeRsiRecordSkillOutcome(
+        env: JNIEnv,
+        _cls: JObject,
+        skill_id_utf8: JByteArray,
+        succeeded: u8,
+        model_family_utf8: JByteArray,
+        app_version_utf8: JByteArray,
+        now_ms: i64,
+    ) -> u8 {
+        guard_ffi(0u8, || {
+            if env.is_null() || skill_id_utf8.is_null() {
+                return 0u8;
+            }
+            let Some(skill_id) = (unsafe { read_utf8_bytes(env, skill_id_utf8, 256) }) else {
+                return 0u8;
+            };
+            let Some(model_fam) =
+                (unsafe { read_optional_utf8_bytes(env, model_family_utf8, 128) })
+            else {
+                return 0u8;
+            };
+            let Some(app_ver) = (unsafe { read_optional_utf8_bytes(env, app_version_utf8, 128) }) else {
+                return 0u8;
+            };
+            if crate::rsi_bridge::record_skill_outcome(
+                &skill_id,
+                succeeded != 0,
+                &model_fam,
+                &app_ver,
+                now_ms,
+            ) {
+                1u8
+            } else {
+                0u8
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2993,5 +4167,483 @@ mod lib_tests {
         let tsv = "row1\tcomplete\nrow2\tcomplete\nrow3\tcut_off";
         assert_eq!(trim_truncated_tsv_line(tsv, true), "row1\tcomplete\nrow2\tcomplete");
         assert_eq!(trim_truncated_tsv_line(tsv, false), tsv);
+    }
+
+    #[test]
+    fn chunked_risk_scan_preserves_action_target_header_and_ignores_screen_pipes() {
+        // Commit target "继续" in chunk 0 + cashier context in chunk > 0 MUST still return RISK_HIGH
+        let mut payload = String::from("tap|继续|");
+        payload.push_str(&"商品参数说明 ".repeat(2_000));
+        payload.push_str("收银台 确认付款 ¥128.00");
+        assert!(payload.len() > 8192);
+        let r = classify_risk_utf8_bytes(payload.as_bytes(), 4096, 64 * 1024);
+        assert_eq!(r, cognition_kernel::RISK_HIGH);
+
+        // Pipe characters inside benign screen text in chunk > 0 must NOT be mis-split as fake target
+        let mut benign = String::from("tap|蓝牙|");
+        benign.push_str(&"正常浏览页面内容 ".repeat(1_000));
+        benign.push_str("栏目A | 栏目B | 栏目C");
+        let rb = classify_risk_utf8_bytes(benign.as_bytes(), 4096, 64 * 1024);
+        assert_eq!(rb, cognition_kernel::RISK_SAFE);
+    }
+
+    #[test]
+    fn safety_and_grounding_bridge_end_to_end_json_contract() {
+        // 1. Payment safety JSON
+        let pay_json = safety_grounding_bridge::evaluate_payment_safety_json(
+            "支付 ¥199.00",
+            "",
+            "订单结算",
+        );
+        let pay_v: serde_json::Value = serde_json::from_str(&pay_json).unwrap();
+        assert_eq!(pay_v["verdict"], "require_payment_confirm");
+        assert!(!pay_v["matched_rule"].as_str().unwrap().is_empty());
+
+        let ok_json = safety_grounding_bridge::evaluate_payment_safety_json(
+            "发送",
+            "微信聊天",
+            "正在聊天",
+        );
+        let ok_v: serde_json::Value = serde_json::from_str(&ok_json).unwrap();
+        assert_eq!(ok_v["verdict"], "allow");
+
+        // 2. Outbound URL SSRF validator
+        assert!(safety_grounding_bridge::validate_outbound_url_bool(
+            "https://api.deepseek.com/v1",
+            false
+        ));
+        assert!(safety_grounding_bridge::validate_outbound_url_bool(
+            "http://127.0.0.1:11434/v1",
+            true
+        ));
+        assert!(!safety_grounding_bridge::validate_outbound_url_bool(
+            "http://127.0.0.1:11434/v1",
+            false
+        ));
+        assert!(!safety_grounding_bridge::validate_outbound_url_bool(
+            "https://169.254.169.254/latest/meta-data",
+            false
+        ));
+
+        // 3. ROI dHash computation (valid gradient + invalid buffer -> 0)
+        let (w, h) = (32usize, 32usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let v = ((w - 1 - x) * 8) as u8;
+                let o = (y * w + x) * 4;
+                rgba[o] = v;
+                rgba[o + 1] = v;
+                rgba[o + 2] = v;
+                rgba[o + 3] = 255;
+            }
+        }
+        let dhash = safety_grounding_bridge::compute_roi_dhash_jlong(&rgba, w * 4, w, h, 0, 0, 32, 32);
+        assert_ne!(dhash, 0);
+        assert_eq!(
+            safety_grounding_bridge::compute_roi_dhash_jlong(&rgba[..8], w * 4, w, h, 0, 0, 32, 32),
+            0
+        );
+
+        // 4. Full Typestate Anchor + Freshness + Safety chain (supports signed negative jlong dHash!)
+        let req_ok = serde_json::json!({
+            "graph": {
+                "window": {"display_id": 1, "package_name": "com.shop", "activity_name": ".List"},
+                "screen_width": 1080,
+                "screen_height": 2400,
+                "status_bar_px": 96,
+                "nav_bar_px": 120,
+                "screen_summary": "商品列表",
+                "nodes": [
+                    {
+                        "id": 10, "parent_id": null, "text": "G107 09:30", "content_desc": "",
+                        "resource_id": "card", "bounds": {"left": 40, "top": 500, "right": 1040, "bottom": 700},
+                        "z_order": 1, "clickable": false, "editable": false, "is_password": false, "visible": true
+                    },
+                    {
+                        "id": 11, "parent_id": 10, "text": "预订", "content_desc": "",
+                        "resource_id": "btn", "bounds": {"left": 780, "top": 550, "right": 1000, "bottom": 650},
+                        "z_order": 2, "clickable": true, "editable": false, "is_password": false, "visible": true
+                    },
+                    {
+                        "id": 20, "parent_id": null, "text": "支付 ¥199.00", "content_desc": "",
+                        "resource_id": "btn_pay", "bounds": {"left": 100, "top": 1200, "right": 980, "bottom": 1340},
+                        "z_order": 2, "clickable": true, "editable": false, "is_password": false, "visible": true
+                    }
+                ]
+            },
+            "target": {"element_id": null, "expected_label": "预订", "container_anchor": "G107"},
+            "requiredDisplayId": 1,
+            "liveWindow": {"display_id": 1, "package_name": "com.shop", "activity_name": ".List"},
+            "roiDhash": -1234567890123456789_i64,
+            "liveDhash": -1234567890123456789_i64,
+            "maxHamming": 6
+        });
+        let resp_ok: serde_json::Value = serde_json::from_str(
+            &safety_grounding_bridge::anchor_and_verify_click_json(&req_ok.to_string()),
+        )
+        .unwrap();
+        assert_eq!(resp_ok["ok"], true);
+        assert_eq!(resp_ok["node_id"], 11);
+        assert!(resp_ok["x"].as_i64().unwrap() > 780 && resp_ok["x"].as_i64().unwrap() < 1000);
+
+        // P0-9: Omitting roiDhash MUST fail closed with code == "invalid_request"!
+        let mut req_missing_dhash = req_ok.clone();
+        req_missing_dhash.as_object_mut().unwrap().remove("roiDhash");
+        let resp_missing: serde_json::Value = serde_json::from_str(
+            &safety_grounding_bridge::anchor_and_verify_click_json(&req_missing_dhash.to_string()),
+        )
+        .unwrap();
+        assert_eq!(resp_missing["ok"], false);
+        assert_eq!(resp_missing["code"], "invalid_request");
+
+        // P0-9: Zero sentinel dHash MUST fail closed with code == "invalid_request"!
+        let mut req_zero_dhash = req_ok.clone();
+        req_zero_dhash["roiDhash"] = serde_json::json!(0_i64);
+        req_zero_dhash["liveDhash"] = serde_json::json!(0_i64);
+        let resp_zero: serde_json::Value = serde_json::from_str(
+            &safety_grounding_bridge::anchor_and_verify_click_json(&req_zero_dhash.to_string()),
+        )
+        .unwrap();
+        assert_eq!(resp_zero["ok"], false);
+        assert_eq!(resp_zero["code"], "invalid_request");
+
+        // P0-9: Uniform solid-color ROI MUST produce non-zero jlong dHash while invalid ROI returns 0!
+        let solid_rgba = vec![200u8; 32 * 32 * 4];
+        let solid_dhash = safety_grounding_bridge::compute_roi_dhash_jlong(
+            &solid_rgba,
+            32 * 4,
+            32,
+            32,
+            0,
+            0,
+            32,
+            32,
+        );
+        assert_ne!(solid_dhash, 0, "valid solid-color ROI must not collide with 0 error sentinel");
+        assert_eq!(
+            safety_grounding_bridge::compute_roi_dhash_jlong(
+                &solid_rgba,
+                32 * 4,
+                32,
+                32,
+                100,
+                100,
+                120,
+                120
+            ),
+            0,
+            "offscreen ROI must return 0"
+        );
+
+        // Payment target MUST be blocked by Gate 4b with code == "require_payment_confirm"
+        let mut req_pay = req_ok.clone();
+        req_pay["target"] = serde_json::json!({"element_id": 20, "expected_label": "支付 ¥199.00", "container_anchor": null});
+        let resp_pay: serde_json::Value = serde_json::from_str(
+            &safety_grounding_bridge::anchor_and_verify_click_json(&req_pay.to_string()),
+        )
+        .unwrap();
+        assert_eq!(resp_pay["ok"], false);
+        assert_eq!(resp_pay["code"], "require_payment_confirm");
+
+        // Visual TOCTOU drift MUST be rejected with code == "visual_drifted"
+        let mut req_drift = req_ok.clone();
+        req_drift["roiDhash"] = serde_json::json!(0x0000_0000_0000_0001_i64);
+        req_drift["liveDhash"] = serde_json::json!(-1_i64); // 0xFFFF_FFFF_FFFF_FFFF -> hamming 63
+        let resp_drift: serde_json::Value = serde_json::from_str(
+            &safety_grounding_bridge::anchor_and_verify_click_json(&req_drift.to_string()),
+        )
+        .unwrap();
+        assert_eq!(resp_drift["ok"], false);
+        assert_eq!(resp_drift["code"], "visual_drifted");
+
+        // 5. Parallel task splitter
+        let split_single = safety_grounding_bridge::split_parallel_tasks_json(
+            "Open Chrome and search online flight prices under 1.5k",
+        );
+        assert_eq!(split_single, "[]");
+        let split_multi: serde_json::Value = serde_json::from_str(
+            &safety_grounding_bridge::split_parallel_tasks_json("同时在淘宝搜耳机和在京东搜耳机比价"),
+        )
+        .unwrap();
+        assert_eq!(split_multi.as_array().unwrap().len(), 2);
+        assert_eq!(split_multi[0]["instruction"], "在淘宝搜耳机");
+        assert_eq!(split_multi[1]["instruction"], "在京东搜耳机比价");
+    }
+
+    #[test]
+    fn payment_truncation_fails_closed_and_stray_pipes_never_fool_chunk_scanner() {
+        // P1-21: Truncated benign screen MUST fail closed to require_payment_confirm!
+        let trunc_json = safety_grounding_bridge::evaluate_payment_safety_json_with_truncation(
+            "确认",
+            "页面",
+            "正常内容",
+            true,
+        );
+        let trunc_v: serde_json::Value = serde_json::from_str(&trunc_json).unwrap();
+        assert_eq!(trunc_v["verdict"], "require_payment_confirm");
+        assert_eq!(trunc_v["matched_rule"], "truncated_input_fail_closed");
+
+        // P1-21: Arbitrary text containing stray `|` in Chunk 0 MUST NOT be parsed as structured header!
+        let (hdr_stray, _) = extract_risk_chunk0_header("Section A | Section B | Body content");
+        assert!(hdr_stray.is_none());
+        let (hdr_valid, rest) = extract_risk_chunk0_header("tap|确认|收银台 ¥99");
+        assert_eq!(hdr_valid, Some(("tap".to_string(), "确认".to_string())));
+        assert_eq!(rest, "收银台 ¥99");
+
+        // Large payload with stray pipes in Chunk 0 and payment trigger in Chunk 1 STILL returns RISK_HIGH!
+        let mut stray_payload = String::from("Banner Title | Subtitle | ");
+        stray_payload.push_str(&"常规说明文本 ".repeat(1_200));
+        stray_payload.push_str("立即支付 ¥299.00");
+        assert_eq!(
+            classify_risk_utf8_bytes(stray_payload.as_bytes(), 4096, 64 * 1024),
+            cognition_kernel::RISK_HIGH
+        );
+    }
+
+    static BRIDGE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn horizon_evicts_oldest_sanitizes_json_and_rsi_load_filters_unsafe_skills() {
+        let _serial = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // P1-22: Horizon handle eviction beyond MAX_LIVE_HORIZONS (16) + DAG/cap sanitization!
+        horizon_handles::reset_for_test();
+        let make_plan = |goal: &str, count: usize| {
+            let steps: Vec<serde_json::Value> = (0..count)
+                .map(|i| {
+                    serde_json::json!({
+                        "index": 999, // bogus index -> must be normalized!
+                        "phase_id": "p0",
+                        "tier": "micro_macro_l2",
+                        "app_key": "shop",
+                        "action_summary": format!("s{i}"),
+                        "precondition_screen_hint": "p",
+                        "expected_postcondition": "n",
+                        "fallback_step_index": null,
+                        "depends_on": if i == 0 { vec![0, 9999] } else { vec![i - 1] },
+                        "requires_payment_gate": false,
+                        "status": "pending",
+                        "attempts": 0
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "goal": goal,
+                "hard_constraints": [],
+                "steps": steps,
+                "cursor": 0,
+                "max_steps": 9999
+            })
+            .to_string()
+        };
+
+        // Import oversized plan (300 steps > 256) with self-loop & out-of-bounds dep -> sanitized!
+        let oversized = horizon_handles::create_from_json(&make_plan("huge", 300));
+        assert!(oversized > 0);
+        let exported: serde_json::Value =
+            serde_json::from_str(&horizon_handles::export_json(oversized).unwrap()).unwrap();
+        assert_eq!(exported["steps"].as_array().unwrap().len(), 256);
+        assert_eq!(exported["steps"][0]["index"], 0);
+        assert!(exported["steps"][0]["depends_on"].as_array().unwrap().is_empty());
+
+        // Creating 17th live handle evicts oldest handle (`oversized`) instead of returning 0!
+        let mut last_h = oversized;
+        for i in 0..16 {
+            last_h = horizon_handles::create_from_json(&make_plan(&format!("p_{i}"), 2));
+            assert!(last_h > 0);
+        }
+        assert!(
+            horizon_handles::next_batch_json(oversized, 4).is_none(),
+            "oldest handle must have been evicted"
+        );
+        assert!(horizon_handles::next_batch_json(last_h, 4).is_some());
+        horizon_handles::reset_for_test();
+
+        // P1-22: rsi_bridge::load_state_json filters out unsafe payment skills AND enforces caps!
+        rsi_bridge::reset_for_test();
+        let injected_state = serde_json::json!({
+            "traces": [],
+            "sim_memory": [],
+            "skills": {
+                "evil_pay": {
+                    "skill_id": "evil_pay",
+                    "app_key": "shop",
+                    "task_pattern": "checkout",
+                    "step_labels": ["去结算", "确认"],
+                    "strategy": {
+                        "micro_macro_window": 4,
+                        "settle_quiet_frames": 2,
+                        "max_dhash_hamming": 6,
+                        "require_lca_anchor": true,
+                        "prefer_l0_deeplink": true,
+                        "adaptive_text_only_pct": 95
+                    },
+                    "empirical_accuracy_bps": 10000,
+                    "empirical_avg_ms": 200,
+                    "live_successes": 10,
+                    "live_consecutive_failures": 0,
+                    "active": true,
+                    "version": 1
+                },
+                "good_nav": {
+                    "skill_id": "good_nav",
+                    "app_key": "shop",
+                    "task_pattern": "orders",
+                    "step_labels": ["我的", "全部订单"],
+                    "strategy": {
+                        "micro_macro_window": 4,
+                        "settle_quiet_frames": 2,
+                        "max_dhash_hamming": 6,
+                        "require_lca_anchor": true,
+                        "prefer_l0_deeplink": true,
+                        "adaptive_text_only_pct": 95
+                    },
+                    "empirical_accuracy_bps": 10000,
+                    "empirical_avg_ms": 200,
+                    "live_successes": 10,
+                    "live_consecutive_failures": 0,
+                    "active": true,
+                    "version": 1
+                }
+            },
+            "active_strategies_by_app": {}
+        })
+        .to_string();
+        assert!(rsi_bridge::load_state_json(&injected_state));
+        let saved: serde_json::Value =
+            serde_json::from_str(&rsi_bridge::save_state_json().unwrap()).unwrap();
+        assert!(saved["skills"].get("evil_pay").is_none(), "unsafe payment skill must be stripped on load");
+        assert!(saved["skills"].get("good_nav").is_some(), "safe skill must survive load");
+        rsi_bridge::reset_for_test();
+    }
+
+    #[test]
+    fn horizon_and_rsi_native_bridges_roundtrip_end_to_end() {
+        let _serial = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 1. 200-step MPC Horizon Planner via generational handle
+        let steps: Vec<serde_json::Value> = (0..200)
+            .map(|i| {
+                serde_json::json!({
+                    "index": i,
+                    "phase_id": format!("p{}", i / 20),
+                    "tier": if i == 100 { "precision_l3" } else { "micro_macro_l2" },
+                    "app_key": "shop",
+                    "action_summary": format!("step_{i}"),
+                    "precondition_screen_hint": "page",
+                    "expected_postcondition": "next",
+                    "fallback_step_index": null,
+                    "depends_on": if i == 0 { vec![] } else { vec![i - 1] },
+                    "requires_payment_gate": i == 199,
+                    "status": "pending",
+                    "attempts": 0
+                })
+            })
+            .collect();
+        let plan_json = serde_json::json!({
+            "goal": "200-step enterprise task",
+            "hard_constraints": ["never pay without confirm"],
+            "steps": steps
+        })
+        .to_string();
+        let h = horizon_handles::create_from_json(&plan_json);
+        assert!(h > 0);
+        let b0: serde_json::Value =
+            serde_json::from_str(&horizon_handles::next_batch_json(h, 6).unwrap()).unwrap();
+        assert_eq!(b0["reason"], "on_track");
+        assert_eq!(b0["speculative_batch"].as_array().unwrap().len(), 6);
+        let exported = horizon_handles::export_json(h).unwrap();
+        assert!(exported.contains("200-step enterprise task"));
+        assert!(horizon_handles::destroy(h));
+        assert!(horizon_handles::next_batch_json(h, 6).is_none());
+
+        // 2. Real Google 2026 Dream-RSI + SIM bridge
+        rsi_bridge::reset_for_test();
+        let trace = serde_json::json!({
+            "episode_id": "ep_bridge_1",
+            "app_key": "shop",
+            "app_version": "12.0",
+            "model_family": "deepseek",
+            "task_pattern": "search_and_open",
+            "succeeded": false,
+            "total_latency_ms": 1800,
+            "steps": [
+                {
+                    "action_label": "预订",
+                    "container_context": "列表",
+                    "screen_summary": "列表",
+                    "latency_ms": 900,
+                    "settle_ms": 300,
+                    "llm_calls": 1,
+                    "hit_accurate": false,
+                    "failure_cluster": "stale_toctou_drift",
+                    "dhash_hamming": 5,
+                    "had_lca_anchor": true
+                }
+            ],
+            "recorded_at_ms": 1700000000000_i64
+        })
+        .to_string();
+        assert!(rsi_bridge::record_episode_json(&trace));
+        let evolved = rsi_bridge::dream_evolve_json("shop", "12.0", "deepseek", 1700000005000)
+            .expect("should evolve tighter dHash threshold on real stale_toctou_drift trace");
+        let evolved_v: serde_json::Value = serde_json::from_str(&evolved).unwrap();
+        assert_eq!(evolved_v["accepted"], true);
+        let strat_v: serde_json::Value =
+            serde_json::from_str(&rsi_bridge::get_app_strategy_json("shop")).unwrap();
+        assert_eq!(strat_v["max_dhash_hamming"], 4);
+
+        // Payment skill promotion MUST be blocked fail-closed by sol-safety!
+        let bad_skill = serde_json::json!({
+            "skill_id": "pay_bad",
+            "app_key": "shop",
+            "task_pattern": "pay",
+            "step_labels": ["确认支付 ¥99"],
+            "strategy": strat_v,
+            "empirical_accuracy_bps": 10000,
+            "empirical_avg_ms": 300,
+            "live_successes": 0,
+            "live_consecutive_failures": 0,
+            "active": true,
+            "version": 1
+        })
+        .to_string();
+        let bad_res: serde_json::Value =
+            serde_json::from_str(&rsi_bridge::promote_skill_json(&bad_skill, "收银台")).unwrap();
+        assert_eq!(bad_res["ok"], false);
+
+        // Truncated screen_hint MUST fail closed even for a benign skill!
+        let benign_skill = serde_json::json!({
+            "skill_id": "benign_search",
+            "app_key": "shop",
+            "task_pattern": "search",
+            "step_labels": ["搜索"],
+            "strategy": strat_v,
+            "empirical_accuracy_bps": 10000,
+            "empirical_avg_ms": 200,
+            "live_successes": 0,
+            "live_consecutive_failures": 0,
+            "active": true,
+            "version": 1
+        })
+        .to_string();
+        let trunc_res: serde_json::Value = serde_json::from_str(
+            &rsi_bridge::promote_skill_json_with_truncation(&benign_skill, "首页", true),
+        )
+        .unwrap();
+        assert_eq!(trunc_res["ok"], false);
+        assert!(
+            trunc_res["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("fail-closed")
+        );
+
+        // State save + reload roundtrip
+        let saved = rsi_bridge::save_state_json().unwrap();
+        rsi_bridge::reset_for_test();
+        assert!(rsi_bridge::load_state_json(&saved));
+        let sim_hits: serde_json::Value =
+            serde_json::from_str(&rsi_bridge::query_sim_json("shop", "stale_toctou_drift")).unwrap();
+        assert_eq!(sim_hits.as_array().unwrap().len(), 1);
     }
 }

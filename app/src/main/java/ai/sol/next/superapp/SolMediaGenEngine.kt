@@ -21,6 +21,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -29,6 +31,10 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -97,6 +103,41 @@ class SolMediaGenEngine(
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .callTimeout(210, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** SSRF-hardened, no-auto-redirect client strictly for downloading generated media assets. */
+    private val publicMediaDownloadHttp by lazy {
+        SolSharedHttp.baseClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(210, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (isBlockedHostLiteral(hostname)) {
+                        throw UnknownHostException("SSRF 安全策略已拦截媒体下载内网主机：$hostname")
+                    }
+                    val addrs = Dns.SYSTEM.lookup(hostname)
+                    if (addrs.isEmpty() || addrs.any { isBlockedInetAddress(it) }) {
+                        throw UnknownHostException("SSRF 安全策略已拦截解析到内网/环回段的媒体下载地址：$hostname")
+                    }
+                    return addrs
+                }
+            })
+            .build()
+    }
+
+    private val localMediaDownloadHttp by lazy {
+        SolSharedHttp.baseClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(210, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -187,7 +228,7 @@ class SolMediaGenEngine(
         val httpCode = openAiAttempt.first
         val rawBody = openAiAttempt.second
         if (httpCode in 200..299) {
-            val extracted = extractImageMediaOrUrl(rawBody, profile.apiKey)
+            val extracted = extractImageMediaOrUrl(rawBody, profile.apiKey, allowedAuthOrigin = base)
             if (extracted != null) {
                 return@withContext saveImageMediaResult(extracted, prompt, model, profile.name)
             }
@@ -343,6 +384,7 @@ class SolMediaGenEngine(
                     defaultExt = "mp4",
                     defaultMime = "video/mp4",
                     authKey = profile.apiKey,
+                    allowedAuthOrigin = base,
                 )
             }.getOrElse { e ->
                 if (e is CancellationException) throw e
@@ -556,7 +598,7 @@ class SolMediaGenEngine(
         msg["images"].asArr()?.firstOrNull().asObj()?.let { imgObj ->
             val u = imgObj["image_url"].asObj()?.get("url").asStr()
                 ?: imgObj["url"].asStr()
-            if (!u.isNullOrBlank()) return decodeDataUriOrDownload(u, profile.apiKey)
+            if (!u.isNullOrBlank()) return decodeDataUriOrDownload(u, profile.apiKey, allowedAuthOrigin = profile.baseUrl)
         }
         val content = msg["content"].asStr().orEmpty()
         if (content.isNotBlank()) {
@@ -635,6 +677,7 @@ class SolMediaGenEngine(
                     defaultExt = "mp4",
                     defaultMime = "video/mp4",
                     extraHeaders = mapOf("x-goog-api-key" to profile.apiKey),
+                    allowedAuthOrigin = rootBase,
                 )
             }.getOrElse { e ->
                 if (e is CancellationException) throw e
@@ -843,7 +886,11 @@ class SolMediaGenEngine(
         }
     }
 
-    private fun extractImageMediaOrUrl(raw: String, apiKey: String): DownloadedMedia? {
+    private fun extractImageMediaOrUrl(
+        raw: String,
+        apiKey: String,
+        allowedAuthOrigin: String = "",
+    ): DownloadedMedia? {
         val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
         val firstData = root["data"].asArr()?.firstOrNull().asObj() ?: root["data"].asObj()
         val firstImages = root["images"].asArr()?.firstOrNull().asObj()
@@ -859,7 +906,7 @@ class SolMediaGenEngine(
             ?: root["output"].asObj()?.get("url").asStr()
             ?: root["url"].asStr()
         if (!imgUrl.isNullOrBlank()) {
-            return runCatching { decodeDataUriOrDownload(imgUrl, apiKey) }.getOrNull()
+            return runCatching { decodeDataUriOrDownload(imgUrl, apiKey, allowedAuthOrigin) }.getOrNull()
         }
         return null
     }
@@ -891,7 +938,11 @@ class SolMediaGenEngine(
         return DownloadedMedia.InMemory(bytes, ext, mime)
     }
 
-    private fun decodeDataUriOrDownload(uriOrUrl: String, apiKey: String): DownloadedMedia {
+    private fun decodeDataUriOrDownload(
+        uriOrUrl: String,
+        apiKey: String,
+        allowedAuthOrigin: String = "",
+    ): DownloadedMedia {
         val trimmed = uriOrUrl.trim()
         if (trimmed.startsWith("data:image/", ignoreCase = true)) {
             return decodeBase64Image(trimmed)
@@ -903,6 +954,7 @@ class SolMediaGenEngine(
             defaultExt = "png",
             defaultMime = "image/png",
             authKey = apiKey,
+            allowedAuthOrigin = allowedAuthOrigin,
         )
     }
 
@@ -1082,8 +1134,8 @@ class SolMediaGenEngine(
 
     /**
      * Streams downloaded image/video payloads directly to a hidden temp file on disk with a strict
-     * byte cap (32 MB image / 150 MB video) and Content-Type + magic-header validation (rejecting
-     * HTML/JSON error responses returned with HTTP 200) — ZERO full-media heap ByteArray buffering!
+     * byte cap (32 MB image / 150 MB video), SSRF URL/DNS/redirect validation on every hop, and
+     * strict same-origin auth scoping (NEVER leaks provider API keys to third-party CDNs or across redirects!).
      */
     private fun downloadMediaToTempFile(
         url: String,
@@ -1092,81 +1144,129 @@ class SolMediaGenEngine(
         defaultMime: String,
         authKey: String = "",
         extraHeaders: Map<String, String> = emptyMap(),
+        allowedAuthOrigin: String = "",
     ): DownloadedMedia.TempFile {
-        val cleanUrl = url.trim()
-        val httpUrl = cleanUrl.toHttpUrlOrNull()
-            ?: throw IllegalArgumentException("媒体下载地址格式无效：$cleanUrl")
+        val originHttpUrl = allowedAuthOrigin.trim().toHttpUrlOrNull()
+        val allowConfiguredLocalOrigin = originHttpUrl != null && SolCcSwitchStore.isLocalEndpoint(allowedAuthOrigin)
+        var currentUrl = url.trim().toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("媒体下载地址格式无效：$url")
         val maxBytes = if (expectedKind == "video") MAX_VIDEO_DOWNLOAD_BYTES else MAX_IMAGE_DOWNLOAD_BYTES
         val folder = if (expectedKind == "video") "videos" else "images"
-        val rb = Request.Builder().url(httpUrl).get()
-        if (authKey.isNotBlank() && extraHeaders.isEmpty() && (cleanUrl.contains("/videos/") || cleanUrl.contains("/content"))) {
-            rb.header("Authorization", "Bearer $authKey")
-        }
-        for ((k, v) in extraHeaders) {
-            if (k.isNotBlank() && v.isNotBlank()) rb.header(k, v)
-        }
         val targetDir = fileAssistant.folderDir(folder)
         val tmpFile = File(targetDir, ".tmp_sol_${expectedKind}_${UUID.randomUUID().toString().replace("-", "").take(10)}.part")
         try {
-            http.newCall(rb.build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                val rawCt = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                validateMediaContentType(rawCt, expectedKind)
-                val body = resp.body ?: throw IllegalStateException("空响应体")
-                val declaredLen = body.contentLength()
-                if (declaredLen > maxBytes) {
-                    val capMb = maxBytes / (1024L * 1024L)
-                    throw IllegalStateException("媒体体积超过 ${capMb}MB 安全上限")
+            for (hop in 0..MAX_DOWNLOAD_REDIRECTS) {
+                val scheme = currentUrl.scheme.lowercase(Locale.ROOT)
+                if (scheme != "https" && scheme != "http") {
+                    throw SecurityException("SSRF 安全策略已拦截非法下载协议：$scheme")
                 }
-                var totalBytes = 0L
-                val headSample = ByteArray(512)
-                var headLen = 0
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { out ->
-                        val buf = ByteArray(32 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            if (headLen < headSample.size) {
-                                val copy = minOf(n, headSample.size - headLen)
-                                System.arraycopy(buf, 0, headSample, headLen, copy)
-                                headLen += copy
-                            }
-                            totalBytes += n
-                            if (totalBytes > maxBytes) {
-                                val capMb = maxBytes / (1024L * 1024L)
-                                throw IllegalStateException("媒体下载超过 ${capMb}MB 安全上限，已中止")
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        out.flush()
+                val matchesOrigin = isSameOrigin(currentUrl, originHttpUrl)
+                val isPermittedLocalHop = matchesOrigin && allowConfiguredLocalOrigin
+                if (!isPermittedLocalHop) {
+                    val host = currentUrl.host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+                    if (host.isEmpty() || isBlockedHostLiteral(host)) {
+                        throw SecurityException("SSRF 安全策略已拦截内网或本机媒体下载地址：$host")
+                    }
+                    val resolved = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+                    if (resolved == null || resolved.isEmpty()) {
+                        throw SecurityException("无法解析媒体下载域名：$host")
+                    }
+                    if (resolved.any { isBlockedInetAddress(it) }) {
+                        throw SecurityException("SSRF 安全策略已拦截解析到内网/环回段的媒体下载地址：$host")
                     }
                 }
-                if (totalBytes <= 0L) throw IllegalStateException("空响应体")
-                if (rawCt.isBlank() || rawCt == "application/octet-stream" || rawCt == "binary/octet-stream") {
-                    rejectHtmlOrJsonPayload(headSample, headLen)
+
+                // NEVER attach provider API keys when downloading from third-party CDNs or after a cross-origin redirect!
+                // Also require HTTPS when transmitting credentials to any non-local origin.
+                val canAttachAuth = matchesOrigin && (scheme == "https" || isPermittedLocalHop)
+                val rb = Request.Builder().url(currentUrl).get()
+                if (canAttachAuth) {
+                    if (authKey.isNotBlank() && extraHeaders.isEmpty()) {
+                        rb.header("Authorization", "Bearer $authKey")
+                    }
+                    for ((k, v) in extraHeaders) {
+                        if (k.isNotBlank() && v.isNotBlank()) rb.header(k, v)
+                    }
                 }
-                val ct = if (rawCt.isBlank() || rawCt == "application/octet-stream" || rawCt == "binary/octet-stream") {
-                    defaultMime
-                } else {
-                    rawCt
+
+                val client = if (isPermittedLocalHop) localMediaDownloadHttp else publicMediaDownloadHttp
+                client.newCall(rb.build()).execute().use { resp ->
+                    if (resp.code in 300..399) {
+                        val loc = resp.header("Location")?.trim().orEmpty()
+                        if (loc.isBlank() || hop >= MAX_DOWNLOAD_REDIRECTS) {
+                            throw SecurityException("媒体下载重定向异常或次数超限，已拦截")
+                        }
+                        currentUrl = currentUrl.resolve(loc)
+                            ?: throw SecurityException("SSRF 安全策略已拦截无效重定向目标")
+                        return@use
+                    }
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                    val rawCt = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    validateMediaContentType(rawCt, expectedKind)
+                    val body = resp.body ?: throw IllegalStateException("空响应体")
+                    val declaredLen = body.contentLength()
+                    if (declaredLen > maxBytes) {
+                        val capMb = maxBytes / (1024L * 1024L)
+                        throw IllegalStateException("媒体体积超过 ${capMb}MB 安全上限")
+                    }
+                    var totalBytes = 0L
+                    val headSample = ByteArray(512)
+                    var headLen = 0
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                if (headLen < headSample.size) {
+                                    val copy = minOf(n, headSample.size - headLen)
+                                    System.arraycopy(buf, 0, headSample, headLen, copy)
+                                    headLen += copy
+                                }
+                                totalBytes += n
+                                if (totalBytes > maxBytes) {
+                                    val capMb = maxBytes / (1024L * 1024L)
+                                    throw IllegalStateException("媒体下载超过 ${capMb}MB 安全上限，已中止")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            out.flush()
+                        }
+                    }
+                    if (totalBytes <= 0L) throw IllegalStateException("空响应体")
+                    if (rawCt.isBlank() || rawCt == "application/octet-stream" || rawCt == "binary/octet-stream") {
+                        rejectHtmlOrJsonPayload(headSample, headLen)
+                    }
+                    val ct = if (rawCt.isBlank() || rawCt == "application/octet-stream" || rawCt == "binary/octet-stream") {
+                        defaultMime
+                    } else {
+                        rawCt
+                    }
+                    val ext = when {
+                        ct.contains("webp") -> "webp"
+                        ct.contains("jpeg") || ct.contains("jpg") -> "jpg"
+                        ct.contains("png") -> "png"
+                        ct.contains("gif") -> "gif"
+                        ct.contains("mp4") -> "mp4"
+                        ct.contains("webm") -> "webm"
+                        ct.contains("quicktime") || ct.contains("mov") -> "mov"
+                        else -> defaultExt
+                    }
+                    return DownloadedMedia.TempFile(tmpFile, ext, ct)
                 }
-                val ext = when {
-                    ct.contains("webp") -> "webp"
-                    ct.contains("jpeg") || ct.contains("jpg") -> "jpg"
-                    ct.contains("png") -> "png"
-                    ct.contains("gif") -> "gif"
-                    ct.contains("mp4") -> "mp4"
-                    ct.contains("webm") -> "webm"
-                    ct.contains("quicktime") || ct.contains("mov") -> "mov"
-                    else -> defaultExt
-                }
-                return DownloadedMedia.TempFile(tmpFile, ext, ct)
             }
+            throw SecurityException("媒体下载重定向次数超过上限")
         } catch (t: Throwable) {
             runCatching { tmpFile.delete() }
             throw t
         }
+    }
+
+    private fun isSameOrigin(target: HttpUrl, origin: HttpUrl?): Boolean {
+        if (origin == null) return false
+        return target.scheme.equals(origin.scheme, ignoreCase = true) &&
+            target.host.equals(origin.host, ignoreCase = true) &&
+            target.port == origin.port
     }
 
     private fun parseErrorMessage(raw: String): String = runCatching {
@@ -1180,6 +1280,86 @@ class SolMediaGenEngine(
         private const val MAX_IMAGE_DOWNLOAD_BYTES = 32L * 1024L * 1024L
         private const val MAX_VIDEO_DOWNLOAD_BYTES = 150L * 1024L * 1024L
         private const val MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024
+        private const val MAX_DOWNLOAD_REDIRECTS = 5
+
+        private fun isBlockedHostLiteral(host: String): Boolean {
+            val h = host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").substringBefore('%')
+            if (h.isEmpty()) return true
+            if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true
+            if (h == "0.0.0.0" || h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1") return true
+            if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.") || h.startsWith("0.")) {
+                return true
+            }
+            val ipv4 = h.split('.')
+            if (ipv4.size == 4 && ipv4.all { it.toIntOrNull() in 0..255 }) {
+                val a = ipv4[0].toInt()
+                val b = ipv4[1].toInt()
+                if (a == 172 && b in 16..31) return true
+                if (a == 100 && b in 64..127) return true
+            }
+            if (h.contains(':')) {
+                if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80") ||
+                    h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")
+                ) {
+                    return true
+                }
+                if (h.startsWith("::ffff:")) {
+                    val mapped = h.removePrefix("::ffff:")
+                    if (isBlockedHostLiteral(mapped)) return true
+                    val hexParts = mapped.split(':')
+                    if (hexParts.size == 2) {
+                        val hi = hexParts[0].toIntOrNull(16)
+                        val lo = hexParts[1].toIntOrNull(16)
+                        if (hi != null && lo != null) {
+                            val o1 = (hi ushr 8) and 0xFF
+                            val o2 = hi and 0xFF
+                            val o3 = (lo ushr 8) and 0xFF
+                            val o4 = lo and 0xFF
+                            if (isBlockedHostLiteral("$o1.$o2.$o3.$o4")) return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+
+        private fun isBlockedInetAddress(addr: InetAddress): Boolean {
+            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress || addr.isMulticastAddress
+            ) {
+                return true
+            }
+            when (addr) {
+                is Inet4Address -> {
+                    val b = addr.address
+                    val o1 = b[0].toInt() and 0xFF
+                    val o2 = b[1].toInt() and 0xFF
+                    if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                    if (o1 == 169 && o2 == 254) return true
+                    if (o1 == 192 && o2 == 168) return true
+                    if (o1 == 172 && o2 in 16..31) return true
+                    if (o1 == 100 && o2 in 64..127) return true
+                }
+                is Inet6Address -> {
+                    val b = addr.address
+                    val first = b[0].toInt() and 0xFF
+                    if ((first and 0xFE) == 0xFC) return true
+                    val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                        (b[10].toInt() and 0xFF) == 0xFF &&
+                        (b[11].toInt() and 0xFF) == 0xFF
+                    if (isV4Mapped) {
+                        val o1 = b[12].toInt() and 0xFF
+                        val o2 = b[13].toInt() and 0xFF
+                        if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                        if (o1 == 169 && o2 == 254) return true
+                        if (o1 == 192 && o2 == 168) return true
+                        if (o1 == 172 && o2 in 16..31) return true
+                        if (o1 == 100 && o2 in 64..127) return true
+                    }
+                }
+            }
+            return false
+        }
 
         private fun JsonElement?.asObj(): JsonObject? = this as? JsonObject
         private fun JsonElement?.asArr(): JsonArray? = this as? JsonArray

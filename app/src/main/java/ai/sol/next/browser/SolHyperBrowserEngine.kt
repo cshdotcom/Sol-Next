@@ -14,10 +14,14 @@ import ai.sol.next.core.hyper.SolFastHttpBrowserPort
 import ai.sol.next.core.hyper.SolHyperBrowserPort
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -33,6 +37,10 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayInputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,7 +70,7 @@ class SolHyperBrowserEngine(
         @Volatile var currentUrl: String = "",
         @Volatile var currentTitle: String = "",
         @Volatile var lastUsedMs: Long = System.currentTimeMillis(),
-        @Volatile var pendingLoad: CompletableDeferred<String>? = null,
+        @Volatile var pendingLoad: CompletableDeferred<String?>? = null,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -296,6 +304,7 @@ class SolHyperBrowserEngine(
                     }
                 }
 
+                if (slot.destroyed.get()) return@withLock null
                 slot.lastUsedMs = System.currentTimeMillis()
                 BrowserBatchResult(
                     ok = allOk && blocker == null && !slot.destroyed.get(),
@@ -333,7 +342,7 @@ class SolHyperBrowserEngine(
     private suspend fun destroyTabSlot(slot: TabSlot) {
         slot.mutex.withLock {
             if (!slot.destroyed.compareAndSet(false, true)) return
-            slot.pendingLoad?.cancel()
+            slot.pendingLoad?.complete(null)
             slot.pendingLoad = null
             withContext(Dispatchers.Main) {
                 runCatching {
@@ -393,10 +402,44 @@ class SolHyperBrowserEngine(
                 wv.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val targetUrl = request?.url?.toString().orEmpty()
-                        if (targetUrl.isNotBlank() && SolBrowserSafetyGuard.validateUrl(targetUrl) != null) {
+                        if (targetUrl.isNotBlank() && isBlockedUrlLiteral(targetUrl)) {
                             return true // Block unsafe / SSRF redirect fail-closed
                         }
                         return false
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val targetUrl = request?.url?.toString().orEmpty()
+                        if (targetUrl.isNotBlank() && isBlockedSubresourceUrlWithDns(targetUrl)) {
+                            return WebResourceResponse(
+                                "text/plain",
+                                "UTF-8",
+                                403,
+                                "Blocked by SSRF policy",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0)),
+                            )
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?,
+                    ): Boolean {
+                        // Cleanly evict and destroy crashed/OOM-killed renderer tab without crashing host app!
+                        newSlot.destroyed.set(true)
+                        newSlot.pendingLoad?.complete(null)
+                        newSlot.pendingLoad = null
+                        tabs.remove(newSlot.tabId, newSlot)
+                        runCatching {
+                            (view?.parent as? ViewGroup)?.removeView(view)
+                            view?.destroy()
+                        }
+                        return true
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -417,13 +460,13 @@ class SolHyperBrowserEngine(
 
     private suspend fun loadUrlEventDriven(slot: TabSlot, url: String, timeoutMs: Long): String? {
         if (slot.destroyed.get()) return null
-        val deferred = CompletableDeferred<String>()
+        val deferred = CompletableDeferred<String?>()
         slot.pendingLoad = deferred
         withContext(Dispatchers.Main) {
             if (!slot.destroyed.get()) {
                 slot.webView.loadUrl(url)
             } else {
-                deferred.cancel()
+                deferred.complete(null)
             }
         }
         val res = withTimeoutOrNull(timeoutMs.coerceIn(2_000L, 25_000L)) { deferred.await() }
@@ -488,6 +531,118 @@ class SolHyperBrowserEngine(
             bodyText = o["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         )
     }.getOrDefault(ParsedDomSnap(bodyText = raw.take(1_200)))
+
+    private fun isBlockedUrlLiteral(rawUrl: String): Boolean {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return false
+        val lower = clean.lowercase(Locale.ROOT)
+        if (lower == "about:blank") return false
+        if (SolBrowserSafetyGuard.validateUrl(clean) != null) return true
+        val parsed = runCatching { Uri.parse(clean) }.getOrNull() ?: return true
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme != "http" && scheme != "https") return true
+        val host = parsed.host?.trim()?.lowercase(Locale.ROOT)?.removePrefix("[")?.removeSuffix("]").orEmpty()
+        return host.isEmpty() || isBlockedHostLiteral(host)
+    }
+
+    /**
+     * Runs on WebView's background resource-intercept thread: blocks non-HTTP(S) schemes,
+     * private/loopback/link-local literals, and any domain resolving via DNS to private/internal IPs.
+     */
+    private fun isBlockedSubresourceUrlWithDns(rawUrl: String): Boolean {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return false
+        val lower = clean.lowercase(Locale.ROOT)
+        if (lower == "about:blank" || lower.startsWith("data:") || lower.startsWith("blob:")) {
+            return false
+        }
+        if (isBlockedUrlLiteral(clean)) return true
+        val host = runCatching { Uri.parse(clean).host }.getOrNull()
+            ?.trim()?.lowercase(Locale.ROOT)?.removePrefix("[")?.removeSuffix("]").orEmpty()
+        if (host.isEmpty() || isBlockedHostLiteral(host)) return true
+        val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return true
+        if (addrs.isEmpty()) return true
+        return addrs.any { isBlockedInetAddress(it) }
+    }
+
+    private fun isBlockedHostLiteral(host: String): Boolean {
+        val h = host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").substringBefore('%')
+        if (h.isEmpty()) return true
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true
+        if (h == "0.0.0.0" || h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1") return true
+        if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.") || h.startsWith("0.")) {
+            return true
+        }
+        val ipv4 = h.split('.')
+        if (ipv4.size == 4 && ipv4.all { it.toIntOrNull() in 0..255 }) {
+            val a = ipv4[0].toInt()
+            val b = ipv4[1].toInt()
+            if (a == 172 && b in 16..31) return true
+            if (a == 100 && b in 64..127) return true
+        }
+        if (h.contains(':')) {
+            if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80") ||
+                h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")
+            ) {
+                return true
+            }
+            if (h.startsWith("::ffff:")) {
+                val mapped = h.removePrefix("::ffff:")
+                if (isBlockedHostLiteral(mapped)) return true
+                val hexParts = mapped.split(':')
+                if (hexParts.size == 2) {
+                    val hi = hexParts[0].toIntOrNull(16)
+                    val lo = hexParts[1].toIntOrNull(16)
+                    if (hi != null && lo != null) {
+                        val o1 = (hi ushr 8) and 0xFF
+                        val o2 = hi and 0xFF
+                        val o3 = (lo ushr 8) and 0xFF
+                        val o4 = lo and 0xFF
+                        if (isBlockedHostLiteral("$o1.$o2.$o3.$o4")) return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun isBlockedInetAddress(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
+            addr.isAnyLocalAddress || addr.isMulticastAddress
+        ) {
+            return true
+        }
+        when (addr) {
+            is Inet4Address -> {
+                val b = addr.address
+                val o1 = b[0].toInt() and 0xFF
+                val o2 = b[1].toInt() and 0xFF
+                if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                if (o1 == 169 && o2 == 254) return true
+                if (o1 == 192 && o2 == 168) return true
+                if (o1 == 172 && o2 in 16..31) return true
+                if (o1 == 100 && o2 in 64..127) return true
+            }
+            is Inet6Address -> {
+                val b = addr.address
+                val first = b[0].toInt() and 0xFF
+                if ((first and 0xFE) == 0xFC) return true
+                val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                    (b[10].toInt() and 0xFF) == 0xFF &&
+                    (b[11].toInt() and 0xFF) == 0xFF
+                if (isV4Mapped) {
+                    val o1 = b[12].toInt() and 0xFF
+                    val o2 = b[13].toInt() and 0xFF
+                    if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                    if (o1 == 169 && o2 == 254) return true
+                    if (o1 == 192 && o2 == 168) return true
+                    if (o1 == 172 && o2 in 16..31) return true
+                    if (o1 == 100 && o2 in 64..127) return true
+                }
+            }
+        }
+        return false
+    }
 
     private fun elapsedMs(t0: Long): Long = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
 }

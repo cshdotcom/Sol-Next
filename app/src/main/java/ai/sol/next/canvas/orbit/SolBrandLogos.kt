@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -28,52 +29,127 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import java.net.URI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
  * Maps any provider preset id, display name, base URL, or model ID to a canonical vector brand ID
- * accepted by [SolServiceBrandBadge].
+ * accepted by [SolServiceBrandBadge] using strict 3-tier priority:
+ *  1. [baseUrl] host & port (authoritative network origin),
+ *  2. [idOrName] checking gateways/platforms BEFORE model families,
+ *  3. [modelId] only as final fallback.
  */
 fun inferProviderBrandId(
     idOrName: String,
     baseUrl: String = "",
     modelId: String = "",
 ): String {
-    val hay = "$idOrName $baseUrl $modelId".lowercase()
+    // Tier 1: Authoritative baseUrl host/port matching
+    inferBrandFromBaseUrl(baseUrl)?.let { return it }
+
+    // Tier 2: idOrName — check gateways & platforms BEFORE model families
+    val name = idOrName.trim().lowercase()
+    if (name.isNotEmpty()) {
+        when {
+            "sub2" in name -> return "sub2api"
+            "newapi" in name || "new-api" in name || "new api" in name || "oneapi" in name || "one-api" in name -> return "newapi"
+            "openrouter" in name -> return "openrouter"
+            "siliconflow" in name || "硅基" in name -> return "siliconflow"
+            "cloudflare" in name -> return "cloudflare"
+            "groq" in name -> return "groq"
+            "github" in name -> return "github"
+            "volc" in name || "volces" in name || "doubao" in name || "火山" in name || "豆包" in name || "ark-code" in name -> return "volc"
+            "ollama" in name || "lm studio" in name || "lmstudio" in name || "本机" in name || "本地模型" in name -> return "ollama"
+            "together" in name -> return "together"
+            "notion" in name -> return "notion"
+            "sentry" in name -> return "sentry"
+            "linear" in name -> return "linear"
+            "figma" in name -> return "figma"
+            "supabase" in name -> return "supabase"
+            "vercel" in name -> return "vercel"
+            "stripe" in name -> return "stripe"
+            "slack" in name -> return "slack"
+            // Model families in idOrName
+            "deepseek" in name -> return "deepseek"
+            "anthropic" in name || "claude" in name -> return "claude"
+            "openai" in name || "chatgpt" in name || "gpt-" in name || "o1-" in name || "o3-" in name || "o4-" in name -> return "openai"
+            "gemini" in name || "google" in name -> return "gemini"
+            "qwen" in name || "dashscope" in name || "通义" in name || "千问" in name || "百炼" in name -> return "qwen"
+            "kimi" in name || "moonshot" in name || "月之暗面" in name -> return "kimi"
+            "zhipu" in name || "bigmodel" in name || "glm" in name || "智谱" in name -> return "zhipu"
+            "x.ai" in name || "xai" in name || "grok" in name -> return "xai"
+        }
+    }
+
+    // Tier 3: modelId final fallback
+    val model = modelId.trim().lowercase()
+    if (model.isNotEmpty()) {
+        when {
+            "@cf/" in model -> return "cloudflare"
+            "deepseek" in model -> return "deepseek"
+            "anthropic" in model || "claude" in model -> return "claude"
+            "gpt-" in model || "o1-" in model || "o3-" in model || "o4-" in model || "chatgpt" in model || "openai" in model -> return "openai"
+            "gemini" in model || "imagen" in model || "veo" in model -> return "gemini"
+            "doubao" in model || "ark-code" in model || "seedream" in model || "seedance" in model -> return "volc"
+            "qwen" in model || "qwq" in model || "wanx" in model -> return "qwen"
+            "kimi" in model || "moonshot" in model -> return "kimi"
+            "glm" in model || "cogview" in model || "cogvideo" in model -> return "zhipu"
+            "grok" in model -> return "xai"
+        }
+    }
+
+    return "ai_generic"
+}
+
+private fun inferBrandFromBaseUrl(baseUrl: String): String? {
+    val raw = baseUrl.trim().lowercase()
+    if (raw.isEmpty()) return null
+    val normalized = if ("://" in raw) raw else "https://$raw"
+    val parsed = runCatching { URI(normalized) }.getOrNull()
+    val host = parsed?.host?.lowercase().orEmpty()
+        .ifBlank {
+            raw.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+                .substringAfterLast('@').substringBefore(':')
+        }
+    val port = parsed?.port?.takeIf { it > 0 } ?: run {
+        val authority = raw.substringAfter("://").substringBefore('/').substringAfterLast('@')
+        authority.substringAfter(':', "").toIntOrNull() ?: -1
+    }
+    if (host.isEmpty()) return null
     return when {
-        "deepseek" in hay -> "deepseek"
-        "anthropic" in hay || "claude" in hay -> "claude"
-        "openai" in hay || "chatgpt" in hay || "gpt-" in hay || "o4-" in hay -> "openai"
-        "gemini" in hay || "generativelanguage.googleapis" in hay -> "gemini"
-        "openrouter" in hay -> "openrouter"
-        "cloudflare" in hay || "@cf/" in hay -> "cloudflare"
-        "groq" in hay -> "groq"
-        "siliconflow" in hay || "硅基" in hay -> "siliconflow"
-        "volc" in hay || "volces" in hay || "doubao" in hay || "火山" in hay || "ark-code" in hay -> "volc"
-        "qwen" in hay || "dashscope" in hay || "通义" in hay || "千问" in hay -> "qwen"
-        "kimi" in hay || "moonshot" in hay || "月之暗面" in hay -> "kimi"
-        "zhipu" in hay || "bigmodel" in hay || "glm" in hay || "智谱" in hay -> "zhipu"
-        "x.ai" in hay || "xai" in hay || "grok" in hay -> "xai"
-        "together" in hay -> "together"
-        "ollama" in hay || "11434" in hay || "lm studio" in hay || "1234" in hay -> "ollama"
-        "github" in hay || "models.inference.ai.azure" in hay -> "github"
-        "sub2" in hay -> "sub2api"
-        "newapi" in hay || "new-api" in hay || "oneapi" in hay -> "newapi"
-        "notion" in hay -> "notion"
-        "sentry" in hay -> "sentry"
-        "linear" in hay -> "linear"
-        "figma" in hay -> "figma"
-        "supabase" in hay -> "supabase"
-        "vercel" in hay -> "vercel"
-        "stripe" in hay -> "stripe"
-        "slack" in hay -> "slack"
-        else -> "ai_generic"
+        "openrouter.ai" in host -> "openrouter"
+        "cloudflare.com" in host -> "cloudflare"
+        "groq.com" in host -> "groq"
+        "siliconflow." in host -> "siliconflow"
+        "volces.com" in host || "volcengine.com" in host -> "volc"
+        "dashscope.aliyuncs.com" in host || "aliyuncs.com" in host -> "qwen"
+        "moonshot.cn" in host || "moonshot.ai" in host -> "kimi"
+        "bigmodel.cn" in host || "zhipuai.cn" in host -> "zhipu"
+        host == "api.x.ai" || host.endsWith(".x.ai") || host == "x.ai" -> "xai"
+        "together.xyz" in host || "together.ai" in host -> "together"
+        "models.inference.ai.azure.com" in host || "github.com" in host || "githubcopilot.com" in host -> "github"
+        "deepseek.com" in host -> "deepseek"
+        "anthropic.com" in host -> "claude"
+        "openai.com" in host -> "openai"
+        "generativelanguage.googleapis.com" in host || "aiplatform.googleapis.com" in host -> "gemini"
+        "notion.com" in host || "notion.so" in host -> "notion"
+        "sentry.io" in host || "sentry.dev" in host -> "sentry"
+        "linear.app" in host -> "linear"
+        "figma.com" in host -> "figma"
+        "supabase.com" in host || "supabase.co" in host -> "supabase"
+        "vercel.com" in host || "vercel.app" in host -> "vercel"
+        "stripe.com" in host -> "stripe"
+        "slack.com" in host -> "slack"
+        "sub2" in host -> "sub2api"
+        "newapi" in host || "new-api" in host || "oneapi" in host || "one-api" in host -> "newapi"
+        port == 11434 || port == 1234 || "ollama" in host -> "ollama"
+        else -> null
     }
 }
 
@@ -119,12 +195,15 @@ fun SolServiceBrandBadge(
         "ollama" -> Color(0xFF1F2937)
         else -> Color(0xFF2563EB)
     }
-    val borderCol = when (key) {
-        "notion" -> if (isDark) Color(0x44FFFFFF) else Color(0x28000000)
-        "cloudflare" -> Color(0x44F38020)
+    val isLightContainer = key == "cloudflare" || (key == "notion" && !isDark)
+    val borderCol = when {
+        key == "notion" && !isDark -> Color(0x28000000)
+        key == "cloudflare" -> Color(0x44F38020)
+        isDark && !isLightContainer -> Color(0x4DFFFFFF)
         else -> Color(0x26FFFFFF)
     }
     val corner = (size.value * 0.28f).dp
+    val density = LocalDensity.current
 
     Box(
         modifier = modifier
@@ -146,9 +225,11 @@ fun SolServiceBrandBadge(
             "stripe" -> Text(
                 text = "S",
                 color = Color.White,
-                fontSize = (size.value * 0.52f).sp,
+                fontSize = with(density) { (size * 0.52f).toSp() },
                 fontWeight = FontWeight.Black,
                 fontFamily = FontFamily.SansSerif,
+                maxLines = 1,
+                softWrap = false,
             )
             "groq" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawGroqGlyph() }
             "slack" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawSlackGlyph() }
@@ -161,13 +242,20 @@ fun SolServiceBrandBadge(
             "volc" -> Canvas(Modifier.fillMaxSize().padding(size * 0.17f)) { drawVolcPrismGlyph() }
             "qwen" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawQwenGlyph() }
             "kimi" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawKimiMoonGlyph() }
-            "zhipu" -> Text("GLM", color = Color.White, fontSize = (size.value * 0.28f).sp, fontWeight = FontWeight.Black)
+            "zhipu" -> Text(
+                text = "GLM",
+                color = Color.White,
+                fontSize = with(density) { (size * 0.28f).toSp() },
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                softWrap = false,
+            )
             "xai" -> Canvas(Modifier.fillMaxSize().padding(size * 0.20f)) { drawXaiGlyph() }
             "together" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawTogetherGlyph() }
             "sub2api" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawSub2GatewayGlyph() }
             "newapi" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawNewApiHubGlyph() }
             "ollama" -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawOllamaGlyph() }
-            else -> Canvas(Modifier.fillMaxSize().padding(size * 0.20f)) { drawGeminiSparkGlyph() }
+            else -> Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) { drawGenericAiNodeGlyph() }
         }
     }
 }
@@ -175,6 +263,7 @@ fun SolServiceBrandBadge(
 @Composable
 private fun NotionBrandGlyph(isDark: Boolean, size: Dp) {
     val fg = if (isDark) Color.White else Color(0xFF111111)
+    val density = LocalDensity.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize().padding(size * 0.14f)) {
             val w = this.size.width
@@ -199,9 +288,11 @@ private fun NotionBrandGlyph(isDark: Boolean, size: Dp) {
         Text(
             text = "N",
             color = fg,
-            fontSize = (size.value * 0.38f).sp,
+            fontSize = with(density) { (size * 0.38f).toSp() },
             fontWeight = FontWeight.Black,
             fontFamily = FontFamily.Serif,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(start = size * 0.09f, top = size * 0.07f),
         )
     }
@@ -210,38 +301,41 @@ private fun NotionBrandGlyph(isDark: Boolean, size: Dp) {
 private fun DrawScope.drawSentryGlyph() {
     val w = size.width
     val h = size.height
-    val strokeW = w * 0.12f
+    val strokeW = w * 0.115f
     val color = Color.White
     val st = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    // Iconic Sentry triangular A-frame with stepped warning arcs
+    // Iconic Sentry triangular A-frame with twin stepped arcs strictly bounded inside the frame
     val outer = Path().apply {
-        moveTo(w * 0.10f, h * 0.84f)
+        moveTo(w * 0.12f, h * 0.84f)
         lineTo(w * 0.45f, h * 0.16f)
-        cubicTo(w * 0.48f, h * 0.10f, w * 0.54f, h * 0.10f, w * 0.57f, h * 0.16f)
-        lineTo(w * 0.92f, h * 0.84f)
+        cubicTo(w * 0.48f, h * 0.10f, w * 0.52f, h * 0.10f, w * 0.55f, h * 0.16f)
+        lineTo(w * 0.88f, h * 0.84f)
         lineTo(w * 0.74f, h * 0.84f)
     }
     drawPath(outer, color = color, style = st)
     // Inner left base notch
-    drawLine(color, Offset(w * 0.10f, h * 0.84f), Offset(w * 0.28f, h * 0.84f), strokeWidth = strokeW, cap = StrokeCap.Round)
-    // Outer arc
+    drawLine(color, Offset(w * 0.12f, h * 0.84f), Offset(w * 0.24f, h * 0.84f), strokeWidth = strokeW, cap = StrokeCap.Round)
+    // Concentric outer & inner warning arcs anchored at (0.20w, 0.84h) — zero left-leg protrusion
+    val cx = w * 0.20f
+    val cy = h * 0.84f
+    val rOuter = w * 0.44f
     drawArc(
         color = color,
-        startAngle = -85f,
-        sweepAngle = 82f,
+        startAngle = -60f,
+        sweepAngle = 60f,
         useCenter = false,
-        topLeft = Offset(-w * 0.18f, h * 0.34f),
-        size = Size(w * 0.88f, h * 0.98f),
+        topLeft = Offset(cx - rOuter, cy - rOuter),
+        size = Size(rOuter * 2f, rOuter * 2f),
         style = st,
     )
-    // Inner arc
+    val rInner = w * 0.24f
     drawArc(
         color = Color(0xFFB3A9F0),
-        startAngle = -82f,
-        sweepAngle = 78f,
+        startAngle = -58f,
+        sweepAngle = 58f,
         useCenter = false,
-        topLeft = Offset(-w * 0.02f, h * 0.56f),
-        size = Size(w * 0.52f, h * 0.58f),
+        topLeft = Offset(cx - rInner, cy - rInner),
+        size = Size(rInner * 2f, rInner * 2f),
         style = st,
     )
 }
@@ -322,22 +416,86 @@ private fun DrawScope.drawLinearGlyph() {
 private fun DrawScope.drawFigmaGlyph() {
     val w = size.width
     val h = size.height
-    val r = w * 0.165f
-    val cxL = w * 0.34f
-    val cxR = w * 0.66f
-    val cyT = h * 0.20f
-    val cyM = h * 0.50f
-    val cyB = h * 0.80f
-    // Top-left red-orange capsule half
-    drawRoundRect(Color(0xFFF24E1E), Offset(cxL - r, cyT - r), Size(r * 2f, r * 2f), CornerRadius(r, r))
-    // Top-right coral
-    drawRoundRect(Color(0xFFFF7262), Offset(cxR - r, cyT - r), Size(r * 2f, r * 2f), CornerRadius(r, r))
-    // Mid-left purple
-    drawRoundRect(Color(0xFFA259FF), Offset(cxL - r, cyM - r), Size(r * 2f, r * 2f), CornerRadius(r, r))
-    // Mid-right cyan circle
-    drawCircle(Color(0xFF1ABCFE), radius = r, center = Offset(cxR, cyM))
-    // Bottom-left green drop
-    drawRoundRect(Color(0xFF0ACF83), Offset(cxL - r, cyB - r), Size(r * 2f, r * 2f), CornerRadius(r, r))
+    val r = minOf(w, h) / 6f
+    val d = r * 2f
+    val left = (w - d * 2f) / 2f
+    val top = (h - d * 3f) / 2f
+    val cr = CornerRadius(r, r)
+
+    // Top-left red-orange (rounded left corners, square right corners)
+    drawPath(
+        Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = left,
+                    top = top,
+                    right = left + d,
+                    bottom = top + d,
+                    topLeftCornerRadius = cr,
+                    topRightCornerRadius = CornerRadius.Zero,
+                    bottomRightCornerRadius = CornerRadius.Zero,
+                    bottomLeftCornerRadius = cr,
+                ),
+            )
+        },
+        color = Color(0xFFF24E1E),
+    )
+    // Top-right coral (square left corners, rounded right corners)
+    drawPath(
+        Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = left + d,
+                    top = top,
+                    right = left + d * 2f,
+                    bottom = top + d,
+                    topLeftCornerRadius = CornerRadius.Zero,
+                    topRightCornerRadius = cr,
+                    bottomRightCornerRadius = cr,
+                    bottomLeftCornerRadius = CornerRadius.Zero,
+                ),
+            )
+        },
+        color = Color(0xFFFF7262),
+    )
+    // Mid-left purple (rounded left corners, square right corners)
+    drawPath(
+        Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = left,
+                    top = top + d,
+                    right = left + d,
+                    bottom = top + d * 2f,
+                    topLeftCornerRadius = cr,
+                    topRightCornerRadius = CornerRadius.Zero,
+                    bottomRightCornerRadius = CornerRadius.Zero,
+                    bottomLeftCornerRadius = cr,
+                ),
+            )
+        },
+        color = Color(0xFFA259FF),
+    )
+    // Mid-right cyan full circle (exact 2r diameter, tangent to grid)
+    drawCircle(Color(0xFF1ABCFE), radius = r, center = Offset(left + d + r, top + d + r))
+    // Bottom-left green drop (rounded top-left, bottom-left, bottom-right; sharp top-right)
+    drawPath(
+        Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = left,
+                    top = top + d * 2f,
+                    right = left + d,
+                    bottom = top + d * 3f,
+                    topLeftCornerRadius = cr,
+                    topRightCornerRadius = CornerRadius.Zero,
+                    bottomRightCornerRadius = cr,
+                    bottomLeftCornerRadius = cr,
+                ),
+            )
+        },
+        color = Color(0xFF0ACF83),
+    )
 }
 
 private fun DrawScope.drawSupabaseGlyph() {
@@ -577,4 +735,23 @@ private fun DrawScope.drawOllamaGlyph() {
     drawCircle(Color.White, radius = w * 0.32f, center = Offset(w * 0.50f, h * 0.58f))
     drawCircle(Color(0xFF1F2937), radius = w * 0.055f, center = Offset(w * 0.39f, h * 0.54f))
     drawCircle(Color(0xFF1F2937), radius = w * 0.055f, center = Offset(w * 0.61f, h * 0.54f))
+}
+
+/** Distinct neutral white network-node glyph for generic/unknown AI providers (not Gemini sparkle). */
+private fun DrawScope.drawGenericAiNodeGlyph() {
+    val w = size.width
+    val h = size.height
+    val cx = w * 0.50f
+    val cy = h * 0.50f
+    val st = Stroke(width = w * 0.10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val n1 = Offset(w * 0.50f, h * 0.16f)
+    val n2 = Offset(w * 0.20f, h * 0.72f)
+    val n3 = Offset(w * 0.80f, h * 0.72f)
+    drawLine(Color.White.copy(alpha = 0.82f), Offset(cx, cy), n1, strokeWidth = st.width, cap = StrokeCap.Round)
+    drawLine(Color.White.copy(alpha = 0.82f), Offset(cx, cy), n2, strokeWidth = st.width, cap = StrokeCap.Round)
+    drawLine(Color.White.copy(alpha = 0.82f), Offset(cx, cy), n3, strokeWidth = st.width, cap = StrokeCap.Round)
+    drawCircle(Color.White, radius = w * 0.15f, center = Offset(cx, cy))
+    drawCircle(Color.White, radius = w * 0.10f, center = n1)
+    drawCircle(Color.White, radius = w * 0.10f, center = n2)
+    drawCircle(Color.White, radius = w * 0.10f, center = n3)
 }

@@ -108,12 +108,46 @@ class SolGroundedAgent(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     companion object {
-        /** Goal-driven unbounded execution: NO artificial step limit; only a true dead-stall fuse halts runaway loops. */
+        /** Goal-driven execution with generous safety caps to prevent runaway paid-API loops / OOM. */
         internal const val UNBOUNDED_STEP_BUDGET = true
+        internal const val MAX_NON_GAME_ROUNDS = 256
+        internal const val MAX_GAME_ROUNDS = 360
+        internal const val MAX_NON_GAME_IN_MEMORY_MESSAGES = 96
+        internal const val MAX_GAME_IN_MEMORY_MESSAGES = 160
         internal const val STALL_FUSE_LIMIT = 24
         internal const val EMPTY_LLM_FUSE_LIMIT = 8
         internal const val MAX_VERIFY_NUDGES = 2
         internal const val MAX_NARRATION_NUDGES = 4
+
+        private val RESUME_OR_CONFIRM_REPLY_REGEX = Regex(
+            """^(?:我?已处理(?:[，,、\s]*(?:请)?继续(?:执行)?)?|已?完成(?:[，,、\s]*继续)?|请?继续(?:执行|吧)?|好了|好的|好|行|可以|收到|明白|确认|没问题|开始吧|continue|resume|proceed|done|ok|okay|yes|yep|sure|go\s+ahead|all\s+set|finished|completed|i(?:'m|\s+am)?\s+done|続行|完了|계속|완료|continuer|weiter|continuar)[!！。.\s]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val HANDOFF_CANCEL_REGEX = Regex(
+            """(取消|停止|中止|放弃|\bcancel\b|\bstop\b|\babort\b|キャンセル|취소|중지|annuler|abbrechen|cancelar|отмена)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun isResumeOrConfirmReply(text: String): Boolean {
+            val clean = text.trim()
+            if (clean.isEmpty() || clean.length > 36) return false
+            return RESUME_OR_CONFIRM_REPLY_REGEX.matches(clean)
+        }
+
+        internal fun isChineseContext(userText: String, preferredLang: String = ""): Boolean {
+            val code = preferredLang.trim().lowercase(Locale.ROOT)
+            if (code.isNotEmpty() && code != "auto") {
+                return code.startsWith("zh")
+            }
+            // Auto mode: detect Japanese kana / Korean hangul explicitly as non-Chinese, then check CJK Han.
+            val hasJapaneseKana = userText.any { ch -> ch.code in 0x3040..0x30FF }
+            val hasKoreanHangul = userText.any { ch -> ch.code in 0xAC00..0xD7AF }
+            if (hasJapaneseKana || hasKoreanHangul) return false
+            val hasCjkHan = userText.any { ch -> ch.code in 0x4E00..0x9FFF }
+            if (hasCjkHan) return true
+            val hasLatinOrOtherScript = userText.any { it.isLetter() }
+            return !hasLatinOrOtherScript
+        }
         private val POPUP_DISMISS_REGEX = Regex(
             "(跳过|关闭|以后再说|暂不|我知道了|知道了|不再提示|稍后再说|忽略|同意并继续|继续访问|暂不开通)",
         )
@@ -983,12 +1017,12 @@ class SolGroundedAgent(
                 "metrics",
                 buildJsonObject {
                     put("type", "array")
-                    put("description", "最多 4 个关键指标卡，每项含 label(<=6字), value(简短纯中文或数字 <=6字，如 86%、已开启、128GB), 可选 tone(accent|ok|warn|bad)")
+                    put("description", "最多 4 个关键指标卡，每项含 label(<=10字，跟随用户语言), value(简短数字或与用户一致的语言 <=8字，如 86%、On/已开启、128GB), 可选 tone(accent|ok|warn|bad)")
                     put("items", buildJsonObject {
                         put("type", "object")
                         put("properties", buildJsonObject {
-                            put("label", prop("string", "简短中文指标名"))
-                            put("value", prop("string", "极简指标值（<=6字，严禁括号英文注释）"))
+                            put("label", prop("string", "简短指标名（跟随用户语言）"))
+                            put("value", prop("string", "极简指标值（<=8字，跟随用户语言）"))
                             put("tone", prop("string", "accent|ok|warn|bad"))
                         })
                     })
@@ -998,12 +1032,12 @@ class SolGroundedAgent(
                 "items",
                 buildJsonObject {
                     put("type", "array")
-                    put("description", "最多 6 条可勾选纯中文清单或对比要点，严禁含 #id 或包名，每项含 text, 可选 detail, checked")
+                    put("description", "最多 6 条可勾选清单或对比要点（跟随用户语言，严禁含 #id 或包名），每项含 text, 可选 detail, checked")
                     put("items", buildJsonObject {
                         put("type", "object")
                         put("properties", buildJsonObject {
-                            put("text", prop("string", "纯中文条目内容"))
-                            put("detail", prop("string", "简洁中文补充说明"))
+                            put("text", prop("string", "条目内容（跟随用户语言）"))
+                            put("detail", prop("string", "简洁补充说明（跟随用户语言）"))
                             put("checked", prop("boolean", "是否已完成"))
                         })
                     })
@@ -1013,11 +1047,11 @@ class SolGroundedAgent(
                 "actions",
                 buildJsonObject {
                     put("type", "array")
-                    put("description", "最多 3 个安全后续操作按钮（禁止支付/转账/删除类高危指令），每项含 label, prompt")
+                    put("description", "最多 3 个安全后续操作按钮（禁止支付/转账/删除类高危指令，跟随用户语言），每项含 label, prompt")
                     put("items", buildJsonObject {
                         put("type", "object")
                         put("properties", buildJsonObject {
-                            put("label", prop("string", "纯中文按钮文字"))
+                            put("label", prop("string", "按钮文字（跟随用户语言）"))
                             put("prompt", prop("string", "点击后执行的自然语言指令"))
                         })
                     })
@@ -1608,13 +1642,17 @@ class SolGroundedAgent(
             )
             val cleanAppendix = systemContextAppendix.trim()
             val prefLang = runCatching { preferredLanguageProvider().trim() }.getOrDefault("")
+            val isChineseUser = isChineseContext(cleanIntent, prefLang)
             val globalLangDirective = buildFullPowerLanguageDirective(prefLang)
             messages += SolMeshClient.ChatMessage("system", buildSystemPromptForTools(toolsForRun))
-            // Keep rich prior chat context (up to 6 prior rounds = 12 messages), stripping any stale historical
-            // Base64 screenshots so long sessions never accumulate old full-res images in RAM!
-            history.takeLast(12).forEach { prevMsg ->
-                messages += if (prevMsg.imageBase64Png != null) prevMsg.copy(imageBase64Png = null) else prevMsg
-            }
+            // Keep rich prior chat context (up to 6 prior rounds = 12 messages), stripping stale Base64
+            // screenshots AND sanitizing history topology so orphan tool/user turns NEVER trigger HTTP 400!
+            val sanitizedHistory = sanitizeMessageTopology(
+                history.takeLast(12)
+                    .filter { it.role != "system" }
+                    .map { prevMsg -> if (prevMsg.imageBase64Png != null) prevMsg.copy(imageBase64Png = null) else prevMsg },
+            )
+            messages.addAll(sanitizedHistory)
 
             var currentSnap: UiSnapshot? = null
             // Strict separation: native vision models receive pixels directly; pure-text models NEVER encode
@@ -1666,7 +1704,11 @@ class SolGroundedAgent(
 
             val nowDate = java.util.Date()
             val currentYearStr = java.text.SimpleDateFormat("yyyy", Locale.US).format(nowDate)
-            val currentTimeStr = java.text.SimpleDateFormat("yyyy年MM月dd日 EEEE HH:mm", Locale.CHINA).format(nowDate)
+            val currentTimeStr = if (isChineseUser) {
+                java.text.SimpleDateFormat("yyyy年MM月dd日 EEEE HH:mm", Locale.CHINA).format(nowDate)
+            } else {
+                java.text.SimpleDateFormat("yyyy-MM-dd EEEE HH:mm", Locale.US).format(nowDate)
+            }
             val isDataQuery = DATA_QUERY_REGEX.containsMatchIn(cleanIntent)
             val observedScreens = LinkedHashMap<String, String>()
             fun recordObservedScreen(snap: UiSnapshot?) {
@@ -1695,10 +1737,16 @@ class SolGroundedAgent(
             } else {
                 null
             }
+            gameState.horizonPlanner = createLiveHorizonPlanner(
+                explicitGoalText = explicitGoalText,
+                goalChecklist = goalChecklist,
+                isPureQa = isPureQa,
+            )
             var goalContractBlock = buildExplicitGoalContract(
                 goalText = explicitGoalText,
                 checklist = goalChecklist,
                 isPureQa = isPureQa,
+                liveHorizon = gameState.horizonPlanner,
             )
             val activeSteerDirectives = mutableListOf<String>()
             var instructionContract = extractInstructionContract(explicitGoalText, activeSteerDirectives)
@@ -1750,15 +1798,17 @@ class SolGroundedAgent(
             val hasInitialUserAttachment = imageBase64Png != null
             val initialImg = imageBase64Png ?: currentSnap?.imageBase64
             val initialMime = if (imageBase64Png != null) imageMime else (currentSnap?.imageMime ?: "image/jpeg")
-            val currentGoalIdx = messages.size
             if (initialImg != null) {
                 pruneHistoricalImagesInPlace(messages)
             }
-            messages += SolMeshClient.ChatMessage(
-                role = "user",
-                content = initialUserText,
-                imageBase64Png = initialImg,
-                imageMime = initialMime,
+            val currentGoalIdx = appendUserMessageMerged(
+                messages = messages,
+                msg = SolMeshClient.ChatMessage(
+                    role = "user",
+                    content = initialUserText,
+                    imageBase64Png = initialImg,
+                    imageMime = initialMime,
+                ),
             )
 
             var noChangeStreak = 0
@@ -1837,9 +1887,13 @@ class SolGroundedAgent(
             var actionExecutedAfterLastSteer = true
             var everExecutedUiAction = false
 
-            // Goal-driven unbounded execution loop: NO step limit — runs until goal is verified complete,
-            // user intervention is required, user stops, or a genuine unrecoverable dead-stall occurs!
+            // Goal-driven execution loop with hard safety upper bound (prevents infinite paid API burn / OOM)
             while (true) {
+                val maxRoundsForSession = if (gameState.isGameMode) MAX_GAME_ROUNDS else MAX_NON_GAME_ROUNDS
+                if (round >= maxRoundsForSession) {
+                    hitStallFuse = true
+                    break
+                }
                 currentCoroutineContext().ensureActive()
                 if (pauseGate != null) {
                     val refreshedAfterPause = awaitPauseAndRefreshSnapshot(
@@ -1863,27 +1917,33 @@ class SolGroundedAgent(
                 }
                 round++
 
-                // Marathon Heap Guard: bound in-memory messages during 2-hour+ (300-1000+ step) game grinds
-                if (gameState.isGameMode && messages.size > 160) {
+                // In-Memory Heap Guard: bound messages list for BOTH game marathons AND long non-game tasks!
+                val maxInMemoryMessages = if (gameState.isGameMode) MAX_GAME_IN_MEMORY_MESSAGES else MAX_NON_GAME_IN_MEMORY_MESSAGES
+                if (messages.size > maxInMemoryMessages) {
                     compactMarathonMessagesInPlace(messages, currentGoalIdx)
                 }
 
                 // Inject any live mid-task user steering directives cleanly
                 val consumedSteer = steerBus?.consumePending()
                 if (consumedSteer != null) {
-                    consumedSteer.newlyConsumed.forEach { d ->
+                    val actionableSteers = consumedSteer.newlyConsumed.filterNot { isResumeOrConfirmReply(it.text) }
+                    actionableSteers.forEach { d ->
                         taskRun.updateGoalWithUserSteer(d.text)
                         activeSteerDirectives += d.text
                     }
                     instructionContract = extractInstructionContract(explicitGoalText, activeSteerDirectives)
                     instructionContractBlock = instructionContract.formatPromptBlock()
-                    goalContractBlock = buildExplicitGoalContract(
-                        goalText = "$explicitGoalText\n最新中途指令：${activeSteerDirectives.takeLast(3).joinToString("；")}",
-                        checklist = goalChecklist,
-                        isPureQa = isPureQa,
-                    )
+                    if (activeSteerDirectives.isNotEmpty()) {
+                        goalContractBlock = buildExplicitGoalContract(
+                            goalText = "$explicitGoalText\n最新中途指令：${activeSteerDirectives.takeLast(3).joinToString("；")}",
+                            checklist = goalChecklist,
+                            isPureQa = isPureQa,
+                            liveHorizon = gameState.horizonPlanner,
+                        )
+                    }
                     justConsumedSteerInRound = true
-                    actionExecutedAfterLastSteer = consumedSteer.newlyConsumed.any { isStopNowSteer(it.text) }
+                    actionExecutedAfterLastSteer = actionableSteers.isEmpty() ||
+                        actionableSteers.any { isStopNowSteer(it.text) }
                     stallFuseStreak = 0
                     noChangeStreak = 0
                     currentSnap = appendSteerSnapshotToMessages(
@@ -1924,6 +1984,7 @@ class SolGroundedAgent(
                     goalIdx = currentGoalIdx,
                     goalContract = listOf(goalContractBlock, professionalDirectiveBlock).filter { it.isNotBlank() }.joinToString("\n\n"),
                     goalGraphProgress = goalGraph?.takeIf { it.isMultiMilestone() }?.formatLiveProgressBlock().orEmpty(),
+                    horizonDigest = gameState.horizonPlanner?.formatCompactPromptDigest(240).orEmpty(),
                     priorReportIndex = priorReportIndex,
                     notes = notes,
                     stepTimeline = stepTimeline,
@@ -1939,69 +2000,43 @@ class SolGroundedAgent(
                     maxPromptChars = modelPromptCharBudget,
                 )
                 // Adaptive Test-Time Compute Scaling (Snell et al.) + Blocker Handoff:
-                val screenProbeText = currentSnap?.formatForAgent(1_600).orEmpty()
-                val curElemCount = currentSnap?.elements?.size ?: 0
                 val isGameCanvasNow = currentSnap?.isGameOrCanvas == true
-                val rawBlockerKind = ai.sol.next.core.hyper.SolBlockerStateMachine.detectRawBlockerKind(
-                    screenOrDomText = screenProbeText,
-                    isGameOrCanvas = isGameCanvasNow,
-                )
-                val gameActiveBattleNoise = isGameCanvasNow && gameState.lastPixelDelta >= 2 &&
-                    rawBlockerKind != ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.CAPTCHA_OR_SLIDER &&
-                    !(rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD &&
-                        SolSensitiveGuard.isGamePaymentCheckoutScreen(screenProbeText))
-                if (!gameActiveBattleNoise && (
-                    rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD ||
-                        rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.CAPTCHA_OR_SLIDER ||
-                        (!isGameCanvasNow && rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.LOGIN_OR_AUTH)
-                    )
-                ) {
-                    consecutiveBlockerHits++
-                } else {
-                    consecutiveBlockerHits = 0
-                }
-                val blockerCheck = ai.sol.next.core.hyper.SolBlockerStateMachine.assess(
-                    screenOrDomText = screenProbeText,
-                    recentActionSignatures = recentActionKeys.toList(),
+                val blockerOutcome = evaluateRoundBlockerAndHandoff(
+                    currentSnap = currentSnap,
+                    gameLastPixelDelta = gameState.lastPixelDelta,
+                    recentActionKeys = recentActionKeys.toList(),
                     noChangeStreak = noChangeStreak,
-                    elementCount = curElemCount,
                     consecutiveBlockerHits = consecutiveBlockerHits,
-                    isGameOrCanvas = isGameCanvasNow,
+                    round = round,
+                    modelSupportsVision = modelSupportsVision,
+                    taskScratchpad = taskScratchpad,
+                    emitEvent = { ev -> send(ev) },
                 )
-                val immediateRound1Gate = blockerCheck.kind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.CAPTCHA_OR_SLIDER ||
-                    blockerCheck.kind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD
-                if (blockerCheck.action == ai.sol.next.core.hyper.SolBlockerStateMachine.RecoveryAction.HANDOFF_TO_USER &&
-                    (round > 1 || immediateRound1Gate)
-                ) {
-                    taskScratchpad.recordBlocker("${blockerCheck.kind.name}: ${blockerCheck.message.take(40)}")
-                    val handoff = handleHumanHandoffPrompt(
-                        onAskUser = onAskUser,
-                        progressHint = "🛡️ ${blockerCheck.message} · 暂停等待你亲自处理后继续…",
-                        question = "当前页面遇到需要您亲自处理的步骤（${blockerCheck.message}），完成后点击「我已处理，继续」，任务将从第 $round 步无缝续跑！",
-                        modelSupportsVision = modelSupportsVision,
-                        currentSnap = currentSnap,
-                        emitEvent = { ev -> send(ev) },
-                    )
-                    if (!handoff.resumed) {
-                        if (onAskUser == null) send(CognitiveEvent.ProgressHint("🛡️ ${blockerCheck.message}"))
-                        finalReply = blockerCheck.message
+                consecutiveBlockerHits = blockerOutcome.nextConsecutiveBlockerHits
+                when (blockerOutcome.action) {
+                    RoundBlockerAction.ABORT -> {
+                        finalReply = blockerOutcome.abortMessage
                         finalVerified = false
                         break
                     }
-                    consecutiveBlockerHits = 0
-                    noChangeStreak = 0
-                    stallFuseStreak = 0
-                    currentSnap = handoff.refreshedSnap ?: currentSnap
-                    lastSnapAtMs = System.currentTimeMillis()
-                    messages += SolMeshClient.ChatMessage(
-                        role = "user",
-                        content = "[用户已亲自完成验证/操作，回复：${handoff.userReply}] 请基于当前最新画面继续完成任务（严禁重启或遗忘前面进度）。",
-                    )
-                    continue
-                }
-                if (blockerCheck.action == ai.sol.next.core.hyper.SolBlockerStateMachine.RecoveryAction.ESCALATE_AND_REGROUND) {
-                    oscillationDetected = true
-                    send(CognitiveEvent.ProgressHint("⚡ ${blockerCheck.message}"))
+                    RoundBlockerAction.RESUMED_HANDOFF -> {
+                        noChangeStreak = 0
+                        stallFuseStreak = 0
+                        currentSnap = blockerOutcome.refreshedSnap ?: currentSnap
+                        lastSnapAtMs = System.currentTimeMillis()
+                        appendUserMessageMerged(
+                            messages,
+                            SolMeshClient.ChatMessage(
+                                role = "user",
+                                content = "[用户已亲自完成验证/操作，回复：${blockerOutcome.userReply}] 请基于当前最新画面继续完成任务（严禁重启或遗忘前面进度）。",
+                            ),
+                        )
+                        continue
+                    }
+                    RoundBlockerAction.ESCALATE -> {
+                        oscillationDetected = true
+                    }
+                    RoundBlockerAction.CONTINUE -> Unit
                 }
 
                 val (stepModelAlias, effort) = resolveStepModelAndEffort(
@@ -2019,79 +2054,18 @@ class SolGroundedAgent(
                 oscillationDetected = false
 
                 // Invention #1: Mid-SSE Speculative Execution for Safe Reversible Step 0 (`app_open`)!
-                // Launches the target app CONCURRENTLY while the LLM is still streaming Steps 2..6 of
-                // `ui_action_chain`, shaving 300-900ms off cross-app chains with 100% Sentinel safety!
-                val specStep0App = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                val specStep0Query = java.util.concurrent.atomic.AtomicReference<String>("")
-                val specStep0Output = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                val specStarted = java.util.concurrent.atomic.AtomicBoolean(false)
-                var specJob: kotlinx.coroutines.Job? = null
-                val qaThinkFilter = if (isPureQa) StreamingThinkFilter() else null
-
-                var completion = invokeLlmWithRetry(
-                    modelAlias = stepModelAlias,
-                    messages = requestMessages,
+                // Extracted into helper to keep `execute()` suspend state-machine bytecode compact!
+                val (initialCompletion, speculativeStep0Hit) = invokeLlmRoundWithSpeculativeStep0(
+                    stepModelAlias = stepModelAlias,
+                    requestMessages = requestMessages,
                     toolsJson = if (isPureQa) null else toolsForRun,
-                    reasoningEffort = effort,
-                    onRouteMeta = { lane, mdl, us, hedged, cacheHit ->
-                        trySend(CognitiveEvent.RouteSelected(lane, mdl, us, hedged, cacheHit))
-                    },
-                    onToken = { chunk ->
-                        if (isPureQa && qaThinkFilter != null) {
-                            val cleanChunk = qaThinkFilter.feed(chunk)
-                            if (cleanChunk.isNotEmpty()) trySend(CognitiveEvent.TokenDelta(cleanChunk))
-                        }
-                    },
-                    onProgressHint = { hint -> trySend(CognitiveEvent.ProgressHint(hint)) },
-                    onStreamBatchStep = { stepIdx, stepJson ->
-                        if (stepIdx == 0 && !isPureQa && os.isConnected() && specStarted.compareAndSet(false, true)) {
-                            val parsed = parseArgs(stepJson)
-                            val op = parsed.str("op").lowercase(Locale.ROOT)
-                            val appName = parsed.str("app")
-                            val queryStr = parsed.str("query")
-                            val hasExpect = parsed.str("expect_text").isNotBlank()
-                            if (op == "app_open" && appName.isNotBlank() && !hasExpect &&
-                                !HIGH_RISK_REGEX.containsMatchIn("$appName $queryStr")
-                            ) {
-                                val guard = SolSensitiveGuard.evaluateAppEntry(
-                                    appOrPkg = appName,
-                                    query = queryStr,
-                                    policy = sensitivePolicyProvider(),
-                                    turnApprovedCategories = turnApprovedCategories,
-                                )
-                                if (guard == null || !guard.requiresConfirmation) {
-                                    specStep0App.set(appName)
-                                    specStep0Query.set(queryStr)
-                                    specJob = launch(Dispatchers.IO) {
-                                        pauseGate?.invoke()
-                                        val out = runCatching {
-                                            if (queryStr.isNotBlank() || appName.contains("://")) {
-                                                os.openDeepLink(appName, queryStr)
-                                            } else {
-                                                os.openApp(appName)
-                                            }
-                                        }.getOrNull()
-                                        if (!out.isNullOrBlank() && !out.startsWith("执行失败") && !out.startsWith("未找到") && !out.contains("失败")) {
-                                            specStep0Output.set(out)
-                                            if (!out.startsWith("已在后台独立屏") && !out.startsWith("⚡ Deep-Link")) {
-                                                os.awaitForegroundChange(if (os.isZeroAnimationActive()) 110L else 240L)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
+                    effort = effort,
+                    isPureQa = isPureQa,
+                    turnApprovedCategories = turnApprovedCategories,
+                    pauseGate = pauseGate,
+                    onEvent = { ev -> trySend(ev) },
                 )
-                if (isPureQa && qaThinkFilter != null) {
-                    val trailing = qaThinkFilter.flush()
-                    if (trailing.isNotEmpty()) trySend(CognitiveEvent.TokenDelta(trailing))
-                }
-                specJob?.join()
-                val speculativeStep0Hit: Triple<String, String, String>? =
-                    specStep0App.get()?.let { appName ->
-                        specStep0Output.get()?.let { out -> Triple(appName, specStep0Query.get(), out) }
-                    }
+                var completion = initialCompletion
 
                 // Single-shot distillation guard: strip `imageBase64Png` from already-sent messages on
                 // non-native-vision models so a distilled image is NEVER re-distilled on subsequent turns!
@@ -2177,8 +2151,8 @@ class SolGroundedAgent(
                 // individually passes grounding, user-prohibition, sensitive-action, and CAPTCHA guards!
                 val fusedConsumedIndices = HashSet<Int>()
                 // Swarm Multi-Engineering-Core Parallel Read-Only Batch Accelerator:
-                // When an LLM emits >= 2 independent read-only/compute/research tools in the same round,
-                // run them concurrently across Swarm workers while preserving exact deterministic output order!
+                // Check pauseGate BEFORE starting any parallel read-only batch so a paused task never fires tools!
+                pauseGate?.invoke()
                 val preExecutedParallel = preExecuteParallelReadOnlyBatch(
                     toolCalls = resolvedToolCalls,
                     notes = notes,
@@ -2190,6 +2164,7 @@ class SolGroundedAgent(
                     turnApprovedCategories = turnApprovedCategories,
                     steerBus = steerBus,
                     onNoteUpdated = onNoteUpdated,
+                    pauseGate = pauseGate,
                     emitProgress = { msg -> send(CognitiveEvent.ProgressHint(msg)) },
                 )
 
@@ -2281,7 +2256,7 @@ class SolGroundedAgent(
 
                     // Handle ui_render_card directly (Android 17 Generative UI — emits interactive native Compose card!)
                     if (tc.name == "ui_render_card") {
-                        val spec = parseGenerativeUiCard(args)
+                        val spec = parseGenerativeUiCard(args, isChinese = isChineseUser)
                         if (spec != null) {
                             roundMadeProgress = true
                             send(CognitiveEvent.GenerativeUiCard(spec))
@@ -2309,9 +2284,15 @@ class SolGroundedAgent(
                         )
                         if (cleanReply != null) {
                             if (cleanReply.isNotEmpty()) {
-                                activeSteerDirectives += cleanReply
-                                actionExecutedAfterLastSteer = false
-                                taskRun.updateGoalWithUserSteer(cleanReply)
+                                if (!isResumeOrConfirmReply(cleanReply)) {
+                                    activeSteerDirectives += cleanReply
+                                    actionExecutedAfterLastSteer = false
+                                    taskRun.updateGoalWithUserSteer(cleanReply)
+                                } else {
+                                    // Resume/confirm replies ("继续", "我已处理", "continue", "done", "ok") acknowledge
+                                    // the human handoff and MUST NOT deadlock `task_finish` via `actionExecutedAfterLastSteer`!
+                                    actionExecutedAfterLastSteer = true
+                                }
                                 stepTimeline += "S${stepTimeline.size + 1}: ask_user → 用户回复「${cleanReply.take(28)}」"
                             }
                             stallFuseStreak = 0
@@ -2329,11 +2310,11 @@ class SolGroundedAgent(
                         val status = args.str("status").lowercase().ifBlank { "done" }
                         val summary = args.str("summary")
                             .ifBlank { ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(completion.text).trim() }
-                            .ifBlank { "任务已完成。" }
+                            .ifBlank { if (isChineseUser) "任务已完成。" else "Task completed." }
                             .replace("\\n", "\n")
                         val evidence = args.str("evidence")
                         val latestSteerIsStopOrReport = activeSteerDirectives.lastOrNull()?.let { ls ->
-                            Regex(
+                            isResumeOrConfirmReply(ls) || Regex(
                                 """(停下|停止|别点了|不要点|不用了|不用买|算了|取消|中止|直接汇报|汇报当前|就到这里|就这样|先这样|stop|cancel|abort|report\s+now)""",
                                 RegexOption.IGNORE_CASE,
                             ).containsMatchIn(ls)
@@ -2389,42 +2370,23 @@ class SolGroundedAgent(
                             toolCallId = tc.id,
                             content = if (completionVerified) "✓ 任务闭环 ($status)" else "⚠️ 任务未通过完成核验 ($status)",
                         )
-                        val shouldPolish = !isPureQa && shouldSynthesizeReport(
-                            summary = summary,
+                        finalReply = buildTaskFinishReply(
+                            effectiveModel = effectiveModel,
+                            isPureQa = isPureQa,
                             isDataQuery = isDataQuery,
-                            hasRichContext = notes.isNotEmpty() || observedScreens.size >= 2,
+                            isChineseUser = isChineseUser,
+                            cleanIntent = cleanIntent,
+                            currentTimeStr = currentTimeStr,
+                            currentYearStr = currentYearStr,
+                            notes = notes,
+                            observedScreens = observedScreens,
+                            stepTimeline = stepTimeline,
+                            currentSnap = currentSnap,
+                            summary = summary,
+                            evidence = evidence,
+                            globalLangDirective = globalLangDirective,
+                            preferredLang = prefLang,
                         )
-                        finalReply = if (shouldPolish) {
-                            synthesizeConversationalReport(
-                                modelAlias = effectiveModel,
-                                userIntent = cleanIntent,
-                                currentTimeStr = currentTimeStr,
-                                currentYearStr = currentYearStr,
-                                notes = notes,
-                                observedScreens = observedScreens,
-                                stepTimeline = stepTimeline,
-                                currentSnap = currentSnap,
-                                hitStepLimit = false,
-                                rawSummary = summary,
-                                rawEvidence = evidence,
-                            )
-                        } else {
-                            buildString {
-                                append(summary)
-                                val terse = summary.length < 18 || summary.trimEnd('。', '!') in setOf("任务已完成", "已完成", "执行完成", "完成")
-                                if (terse && evidence.isNotBlank() && evidence !in summary) {
-                                    append("\n\n").append(evidence.trim())
-                                }
-                                val userNotes = notes.entries.filter { (k, v) ->
-                                    v.isNotBlank() && !SCRATCHPAD_REPORT_REGEX.containsMatchIn(k) &&
-                                        !SCRATCHPAD_REPORT_REGEX.containsMatchIn(v) && v !in summary
-                                }
-                                if (userNotes.isNotEmpty()) {
-                                    append("\n\n### 关键明细\n")
-                                    userNotes.forEach { (k, v) -> append("- **").append(k).append("**：").append(v).append('\n') }
-                                }
-                            }.trim()
-                        }
                         finalVerified = completionVerified
                         if (finalVerified) {
                             recordLearnedAppSuccess(currentSnap?.pkg, cleanIntent, stepTimeline)
@@ -3085,6 +3047,14 @@ class SolGroundedAgent(
                             toolResultText = "$toolResultText\n${goalGraph.formatLiveProgressBlock()}"
                         }
                     }
+                    advanceHorizonPlanner(
+                        planner = gameState.horizonPlanner,
+                        snap = currentSnap,
+                        newlyDoneMilestones = newlyDoneMilestones,
+                        effectiveUiMutation = effectiveUiMutation,
+                        execOk = execResult.ok,
+                        diffChanged = lastDiff?.changed,
+                    )
 
                     // Track genuine non-UI progress (new task_note facts, report queries, plugin/MCP/A2A/frontier calls, sys_action, ui_inspect)
                     if (!roundMadeProgress && execResult.ok) {
@@ -3256,6 +3226,8 @@ class SolGroundedAgent(
                 hitStallFuse = hitStallFuse,
                 initialFinalReply = finalReply,
                 initialFinalVerified = finalVerified,
+                globalLangDirective = globalLangDirective,
+                preferredLang = prefLang,
                 emitEvent = { ev -> send(ev) },
             )
         }
@@ -3277,6 +3249,7 @@ class SolGroundedAgent(
         var lastPixelDelta: Int = -1,
         val surfacedWorldPriorStates: HashSet<String> = HashSet(8),
         val surfacedLearnedAppPkgs: HashSet<String> = HashSet(6),
+        var horizonPlanner: ai.sol.next.core.graph.SolHorizonLookaheadPlanner? = null,
     )
 
     private fun resolveStepModelAndEffort(
@@ -3321,6 +3294,98 @@ class SolGroundedAgent(
             else -> tierDecision.reasoningEffort
         }
         return tierDecision.modelAlias to effort
+    }
+
+    private enum class RoundBlockerAction { CONTINUE, ESCALATE, RESUMED_HANDOFF, ABORT }
+
+    private data class RoundBlockerOutcome(
+        val action: RoundBlockerAction,
+        val nextConsecutiveBlockerHits: Int,
+        val abortMessage: String = "",
+        val userReply: String = "",
+        val refreshedSnap: UiSnapshot? = null,
+    )
+
+    private suspend fun evaluateRoundBlockerAndHandoff(
+        currentSnap: UiSnapshot?,
+        gameLastPixelDelta: Int,
+        recentActionKeys: List<String>,
+        noChangeStreak: Int,
+        consecutiveBlockerHits: Int,
+        round: Int,
+        modelSupportsVision: Boolean,
+        taskScratchpad: SolTaskScratchpad,
+        emitEvent: suspend (CognitiveEvent) -> Unit,
+    ): RoundBlockerOutcome {
+        val screenProbeText = currentSnap?.formatForAgent(1_600).orEmpty()
+        val curElemCount = currentSnap?.elements?.size ?: 0
+        val isGameCanvasNow = currentSnap?.isGameOrCanvas == true
+        val rawBlockerKind = ai.sol.next.core.hyper.SolBlockerStateMachine.detectRawBlockerKind(
+            screenOrDomText = screenProbeText,
+            isGameOrCanvas = isGameCanvasNow,
+        )
+        val gameActiveBattleNoise = isGameCanvasNow && gameLastPixelDelta >= 2 &&
+            rawBlockerKind != ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.CAPTCHA_OR_SLIDER &&
+            !(rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD &&
+                SolSensitiveGuard.isGamePaymentCheckoutScreen(screenProbeText))
+        val nextHits = if (!gameActiveBattleNoise && (
+            rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD ||
+                rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.CAPTCHA_OR_SLIDER ||
+                (!isGameCanvasNow && rawBlockerKind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.LOGIN_OR_AUTH)
+            )
+        ) {
+            consecutiveBlockerHits + 1
+        } else {
+            0
+        }
+        val blockerCheck = ai.sol.next.core.hyper.SolBlockerStateMachine.assess(
+            screenOrDomText = screenProbeText,
+            recentActionSignatures = recentActionKeys,
+            noChangeStreak = noChangeStreak,
+            elementCount = curElemCount,
+            consecutiveBlockerHits = nextHits,
+            isGameOrCanvas = isGameCanvasNow,
+        )
+        val immediateRound1Gate = blockerCheck.kind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.CAPTCHA_OR_SLIDER ||
+            blockerCheck.kind == ai.sol.next.core.hyper.SolBlockerStateMachine.BlockerKind.PAYMENT_OR_PASSWORD
+        if (blockerCheck.action == ai.sol.next.core.hyper.SolBlockerStateMachine.RecoveryAction.HANDOFF_TO_USER &&
+            (round > 1 || immediateRound1Gate)
+        ) {
+            taskScratchpad.recordBlocker("${blockerCheck.kind.name}: ${blockerCheck.message.take(40)}")
+            val handoff = handleHumanHandoffPrompt(
+                onAskUser = onAskUser,
+                progressHint = "🛡️ ${blockerCheck.message} · 暂停等待你亲自处理后继续…",
+                question = "当前页面遇到需要您亲自处理的步骤（${blockerCheck.message}），完成后点击「我已处理，继续」，任务将从第 $round 步无缝续跑！",
+                modelSupportsVision = modelSupportsVision,
+                currentSnap = currentSnap,
+                emitEvent = emitEvent,
+            )
+            if (!handoff.resumed) {
+                if (onAskUser == null) emitEvent(CognitiveEvent.ProgressHint("🛡️ ${blockerCheck.message}"))
+                return RoundBlockerOutcome(
+                    action = RoundBlockerAction.ABORT,
+                    nextConsecutiveBlockerHits = nextHits,
+                    abortMessage = blockerCheck.message,
+                )
+            }
+            return RoundBlockerOutcome(
+                action = RoundBlockerAction.RESUMED_HANDOFF,
+                nextConsecutiveBlockerHits = 0,
+                userReply = handoff.userReply,
+                refreshedSnap = handoff.refreshedSnap,
+            )
+        }
+        if (blockerCheck.action == ai.sol.next.core.hyper.SolBlockerStateMachine.RecoveryAction.ESCALATE_AND_REGROUND) {
+            emitEvent(CognitiveEvent.ProgressHint("⚡ ${blockerCheck.message}"))
+            return RoundBlockerOutcome(
+                action = RoundBlockerAction.ESCALATE,
+                nextConsecutiveBlockerHits = nextHits,
+            )
+        }
+        return RoundBlockerOutcome(
+            action = RoundBlockerAction.CONTINUE,
+            nextConsecutiveBlockerHits = nextHits,
+        )
     }
 
     private data class HumanHandoffOutcome(
@@ -3578,11 +3643,14 @@ class SolGroundedAgent(
                     keepUserUploadedGoalAttachment = hasInitialUserAttachment && round <= 1,
                 )
             }
-            messages += SolMeshClient.ChatMessage(
-                role = "user",
-                content = "⚠️ 尚未完成核验（$nudgeReason）。请紧盯核心目标直接调用工具完成剩余步骤；只有全部目标核实达成，或确实遇到需用户登录/支付/风控拦截时，才调用 task_finish。\n${refreshed?.formatForAgent(2600).orEmpty()}",
-                imageBase64Png = nudgeImg,
-                imageMime = refreshed?.imageMime ?: "image/jpeg",
+            appendUserMessageMerged(
+                messages,
+                SolMeshClient.ChatMessage(
+                    role = "user",
+                    content = "⚠️ 尚未完成核验（$nudgeReason）。请紧盯核心目标直接调用工具完成剩余步骤；只有全部目标核实达成，或确实遇到需用户登录/支付/风控拦截时，才调用 task_finish。\n${refreshed?.formatForAgent(2600).orEmpty()}",
+                    imageBase64Png = nudgeImg,
+                    imageMime = refreshed?.imageMime ?: "image/jpeg",
+                ),
             )
             return TextOnlyRoundOutcome(
                 shouldContinue = true,
@@ -3702,6 +3770,161 @@ class SolGroundedAgent(
         }
     }
 
+    private suspend fun invokeLlmRoundWithSpeculativeStep0(
+        stepModelAlias: String,
+        requestMessages: List<SolMeshClient.ChatMessage>,
+        toolsJson: JsonArray?,
+        effort: String,
+        isPureQa: Boolean,
+        turnApprovedCategories: Set<SolSensitiveGuard.SensitiveCategory>,
+        pauseGate: (suspend () -> Unit)?,
+        onEvent: (CognitiveEvent) -> Unit,
+    ): Pair<SolMeshClient.StreamCompletion, Triple<String, String, String>?> = kotlinx.coroutines.coroutineScope {
+        val specStep0App = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val specStep0Query = java.util.concurrent.atomic.AtomicReference<String>("")
+        val specStep0Output = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val specStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+        var specJob: kotlinx.coroutines.Job? = null
+        val qaThinkFilter = if (isPureQa) StreamingThinkFilter() else null
+
+        val completion = try {
+            invokeLlmWithRetry(
+                modelAlias = stepModelAlias,
+                messages = requestMessages,
+                toolsJson = toolsJson,
+                reasoningEffort = effort,
+                onRouteMeta = { lane, mdl, us, hedged, cacheHit ->
+                    onEvent(CognitiveEvent.RouteSelected(lane, mdl, us, hedged, cacheHit))
+                },
+                onToken = { chunk ->
+                    if (isPureQa && qaThinkFilter != null) {
+                        val cleanChunk = qaThinkFilter.feed(chunk)
+                        if (cleanChunk.isNotEmpty()) onEvent(CognitiveEvent.TokenDelta(cleanChunk))
+                    }
+                },
+                onProgressHint = { hint -> onEvent(CognitiveEvent.ProgressHint(hint)) },
+                onBeforeRetry = {
+                    specJob?.cancel()
+                    specJob = null
+                    specStarted.set(false)
+                    specStep0App.set(null)
+                    specStep0Query.set("")
+                    specStep0Output.set(null)
+                },
+                onStreamBatchStep = { stepIdx, stepJson ->
+                    if (stepIdx == 0 && !isPureQa && os.isConnected() && specStarted.compareAndSet(false, true)) {
+                        val parsed = parseArgs(stepJson)
+                        val op = parsed.str("op").lowercase(Locale.ROOT)
+                        val appName = parsed.str("app")
+                        val queryStr = parsed.str("query")
+                        val hasExpect = parsed.str("expect_text").isNotBlank()
+                        if (op == "app_open" && appName.isNotBlank() && !hasExpect &&
+                            !HIGH_RISK_REGEX.containsMatchIn("$appName $queryStr")
+                        ) {
+                            val guard = SolSensitiveGuard.evaluateAppEntry(
+                                appOrPkg = appName,
+                                query = queryStr,
+                                policy = sensitivePolicyProvider(),
+                                turnApprovedCategories = turnApprovedCategories,
+                            )
+                            if (guard == null || !guard.requiresConfirmation) {
+                                specStep0App.set(appName)
+                                specStep0Query.set(queryStr)
+                                specJob = launch(Dispatchers.IO) {
+                                    pauseGate?.invoke()
+                                    val out = runCatching {
+                                        if (queryStr.isNotBlank() || appName.contains("://")) {
+                                            os.openDeepLink(appName, queryStr)
+                                        } else {
+                                            os.openApp(appName)
+                                        }
+                                    }.getOrNull()
+                                    if (!out.isNullOrBlank() && !out.startsWith("执行失败") && !out.startsWith("未找到") && !out.contains("失败")) {
+                                        specStep0Output.set(out)
+                                        if (!out.startsWith("已在后台独立屏") && !out.startsWith("⚡ Deep-Link")) {
+                                            os.awaitForegroundChange(if (os.isZeroAnimationActive()) 110L else 240L)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+        } catch (t: Throwable) {
+            specJob?.cancel()
+            throw t
+        }
+        if (isPureQa && qaThinkFilter != null) {
+            val trailing = qaThinkFilter.flush()
+            if (trailing.isNotEmpty()) onEvent(CognitiveEvent.TokenDelta(trailing))
+        }
+        specJob?.join()
+        val hit: Triple<String, String, String>? =
+            specStep0App.get()?.let { appName ->
+                specStep0Output.get()?.let { out -> Triple(appName, specStep0Query.get(), out) }
+            }
+        completion to hit
+    }
+
+    private suspend fun buildTaskFinishReply(
+        effectiveModel: String,
+        isPureQa: Boolean,
+        isDataQuery: Boolean,
+        isChineseUser: Boolean,
+        cleanIntent: String,
+        currentTimeStr: String,
+        currentYearStr: String,
+        notes: Map<String, String>,
+        observedScreens: Map<String, String>,
+        stepTimeline: List<String>,
+        currentSnap: UiSnapshot?,
+        summary: String,
+        evidence: String,
+        globalLangDirective: String,
+        preferredLang: String,
+    ): String {
+        val shouldPolish = !isPureQa && shouldSynthesizeReport(
+            summary = summary,
+            isDataQuery = isDataQuery,
+            hasRichContext = notes.isNotEmpty() || observedScreens.size >= 2,
+        )
+        return if (shouldPolish) {
+            synthesizeConversationalReport(
+                modelAlias = effectiveModel,
+                userIntent = cleanIntent,
+                currentTimeStr = currentTimeStr,
+                currentYearStr = currentYearStr,
+                notes = notes,
+                observedScreens = observedScreens,
+                stepTimeline = stepTimeline,
+                currentSnap = currentSnap,
+                hitStepLimit = false,
+                rawSummary = summary,
+                rawEvidence = evidence,
+                globalLangDirective = globalLangDirective,
+                preferredLang = preferredLang,
+            )
+        } else {
+            buildString {
+                append(summary)
+                val terse = summary.length < 18 || summary.trimEnd('。', '!') in setOf("任务已完成", "已完成", "执行完成", "完成")
+                if (terse && evidence.isNotBlank() && evidence !in summary) {
+                    append("\n\n").append(evidence.trim())
+                }
+                val userNotes = notes.entries.filter { (k, v) ->
+                    v.isNotBlank() && !SCRATCHPAD_REPORT_REGEX.containsMatchIn(k) &&
+                        !SCRATCHPAD_REPORT_REGEX.containsMatchIn(v) && v !in summary
+                }
+                if (userNotes.isNotEmpty()) {
+                    append(if (isChineseUser) "\n\n### 关键明细\n" else "\n\n### Key Details\n")
+                    val sep = if (isChineseUser) "：" else ": "
+                    userNotes.forEach { (k, v) -> append("- **").append(k).append("**").append(sep).append(v).append('\n') }
+                }
+            }.trim()
+        }
+    }
+
     private suspend fun maybeRecoverLengthTruncatedCompletion(
         completion: SolMeshClient.StreamCompletion,
         modelAlias: String,
@@ -3777,8 +4000,15 @@ class SolGroundedAgent(
             val compacted = ArrayList<SolMeshClient.ChatMessage>(safeHeadEnd + (messages.size - cutStart))
             for (i in 0 until safeHeadEnd) compacted += messages[i]
             for (i in cutStart until messages.size) compacted += messages[i]
+            val sanitized = sanitizeMessageTopology(compacted)
             messages.clear()
-            messages.addAll(compacted)
+            messages.addAll(sanitized)
+        } else {
+            val sanitized = sanitizeMessageTopology(messages)
+            if (sanitized.size != messages.size) {
+                messages.clear()
+                messages.addAll(sanitized)
+            }
         }
     }
 
@@ -3798,7 +4028,7 @@ class SolGroundedAgent(
             true,
             true,
         )
-        if (handoffReply == null || handoffReply.contains("取消") || handoffReply.contains("停止")) {
+        if (handoffReply == null || HANDOFF_CANCEL_REGEX.containsMatchIn(handoffReply)) {
             return HumanHandoffOutcome(resumed = false)
         }
         val refreshed = runCatching {
@@ -4499,23 +4729,26 @@ class SolGroundedAgent(
                     ToolExecResult(ok = false, output = "局部放大截屏失败")
                 }
             } else if (mode == "burst" || mode == "video") {
-                // Temporal 3-frame burst capture (~600ms spacing) for watching playing videos / Douyin feeds
+                // Temporal 3-frame burst capture (~320ms spacing) for watching playing videos / Douyin feeds
                 // so pure text-only models (via visionDistiller) and vision models observe motion & evolving subtitles!
-                val frames = ArrayList<UiSnapshot>(3)
+                val burstSpacingMs = 320L
+                val burstStartNs = System.nanoTime()
+                val frames = ArrayList<Pair<Long, UiSnapshot>>(3)
                 for (i in 0 until 3) {
-                    if (i > 0) delay(320L)
+                    if (i > 0) delay(burstSpacingMs)
+                    val offsetMs = ((System.nanoTime() - burstStartNs) / 1_000_000L).coerceAtLeast(0L)
                     val s = os.captureGroundedSnapshot(
                         includeAnnotatedImage = true,
                         encodeImage = modelSupportsVision && i == 2,
                     )
-                    if (s != null) frames += s
+                    if (s != null) frames += (offsetMs to s)
                 }
-                val latest = frames.lastOrNull()
+                val latest = frames.lastOrNull()?.second
                 if (latest != null) {
                     val timelineSummary = buildString {
-                        appendLine("[🎬 视频/动态连帧观测（共 ${frames.size} 帧，间隔 600ms）]")
-                        frames.forEachIndexed { idx, f ->
-                            val ts = String.format(Locale.US, "%.1fs", idx * 0.6)
+                        appendLine("[🎬 视频/动态连帧观测（共 ${frames.size} 帧，目标间隔 ${burstSpacingMs}ms）]")
+                        frames.forEachIndexed { idx, (offsetMs, f) ->
+                            val ts = String.format(Locale.US, "%.2fs", offsetMs / 1000.0)
                             val dhashShort = f.frameDHash.take(8).ifBlank { "none" }
                             val ocrLine = f.ocrSummary.replace("\n", " ").trim().take(260)
                             val topLabels = f.elements.map { it.displayName }.filter { it.isNotBlank() }.distinct().take(12).joinToString(" | ")
@@ -4523,7 +4756,7 @@ class SolGroundedAgent(
                             append(ocrLine.ifBlank { topLabels.ifBlank { "(无文字)" } })
                             appendLine()
                         }
-                        val hashes = frames.map { it.frameDHash }.filter { it.isNotBlank() }.distinct()
+                        val hashes = frames.map { it.second.frameDHash }.filter { it.isNotBlank() }.distinct()
                         append("  动态判定：").append(if (hashes.size >= 2) "画面持续播放/变化中" else "画面基本静止或暂停中")
                     }.trim()
                     ToolExecResult(
@@ -5480,45 +5713,111 @@ class SolGroundedAgent(
                 }
             }
 
-            // Mid-chain high-risk & SolSensitiveGuard safety brake: exclude typed chat body & reason,
-            // and honor sensitivePolicy.allowPayment cleanly!
+            // Per-step high-risk & SolSensitiveGuard safety brake (EVERY step idx >= 0, NEVER skip step 0!):
+            // Resolves step element id & (x, y) against liveSnap, evaluates raw target candidates individually
+            // (NEVER prepending "click "), excludes typed chat body/reason, and catches raw-coord taps on payment screens!
             val liveScreenText = buildCombinedScreenText(liveSnap)
-            val stepRiskText = when (op) {
-                "type" -> buildString {
-                    liveSnap?.focusedInput?.let { fi ->
-                        if (fi.hint.isNotBlank()) append(fi.hint).append(' ')
-                        if (fi.isPassword && SolSensitiveGuard.isPaymentScreen(liveScreenText)) append("支付密码 ")
-                    }
-                    append(stepObj.str("target"))
-                    if (stepObj.bool("submit") == true) append(" submit")
-                }.trim()
-                "app_open" -> "${stepObj.str("app")} ${stepObj.str("query")}".trim()
-                else -> "${stepObj.str("text")} ${stepObj.str("near_text")} ${stepObj.str("target")} ${stepObj.str("find_text")}".trim()
+            val stepIsGameCanvas = liveSnap?.isGameOrCanvas == true
+            val stepOnPayScreen = if (stepIsGameCanvas) {
+                SolSensitiveGuard.isGamePaymentCheckoutScreen(liveScreenText)
+            } else {
+                SolSensitiveGuard.isPaymentScreen(liveScreenText)
             }
-            val midChainSensitiveHit = if (idx > 0) {
-                val guardHit = if (op == "app_open") {
-                    SolSensitiveGuard.evaluateAppEntry(
-                        appOrPkg = stepObj.str("app"),
-                        query = stepObj.str("query"),
-                        policy = sensitivePolicy,
-                        turnApprovedCategories = turnApprovedCategories,
+            val stepWPx = liveSnap?.widthPx ?: 0
+            val stepHPx = liveSnap?.heightPx ?: 0
+            val stepIdLabel = stepObj.elementId("id")?.let { liveSnap?.elementById(it)?.displayName }.orEmpty()
+            val stepXNorm = stepObj.normCoord("x", stepWPx) ?: stepObj.normCoord("x1", stepWPx)
+            val stepYNorm = stepObj.normCoord("y", stepHPx) ?: stepObj.normCoord("y1", stepHPx)
+            val stepCoordLabel = if (stepIdLabel.isBlank() && stepXNorm != null && stepYNorm != null) {
+                resolveElementLabelAtCoord(stepXNorm, stepYNorm, liveSnap)
+            } else {
+                ""
+            }
+            val stepIsClickLike = op in setOf("", "click", "tap", "double_tap", "doubletap", "hold", "long_press", "press_hold", "gesture", "rapid_tap")
+            val stepCandidates = when (op) {
+                "type" -> buildList {
+                    liveSnap?.focusedInput?.let { fi ->
+                        if (fi.hint.isNotBlank()) add(fi.hint)
+                        if (fi.isPassword && SolSensitiveGuard.isPaymentScreen(liveScreenText)) add("支付密码")
+                    }
+                    stepObj.str("target").takeIf { it.isNotBlank() }?.let(::add)
+                    if (stepObj.bool("submit") == true) add("submit")
+                }
+                "app_open" -> emptyList()
+                else -> listOf(
+                    stepIdLabel,
+                    stepCoordLabel,
+                    stepObj.str("text"),
+                    stepObj.str("near_text"),
+                    stepObj.str("target"),
+                    stepObj.str("find_text"),
+                ).map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.ROOT) }
+            }
+            val stepRiskText = when (op) {
+                "app_open" -> "${stepObj.str("app")} ${stepObj.str("query")}".trim()
+                else -> stepCandidates.joinToString(" ").trim()
+            }
+            val stepRawCoordOnPayScreen = stepIsClickLike &&
+                stepXNorm != null &&
+                stepYNorm != null &&
+                stepIdLabel.isBlank() &&
+                stepCoordLabel.isBlank() &&
+                stepObj.str("text").isBlank() &&
+                stepOnPayScreen &&
+                !SolSensitiveGuard.isPointsOrTaskScreen(liveScreenText)
+            val stepGuardHit = if (op == "app_open") {
+                SolSensitiveGuard.evaluateAppEntry(
+                    appOrPkg = stepObj.str("app"),
+                    query = stepObj.str("query"),
+                    policy = sensitivePolicy,
+                    turnApprovedCategories = turnApprovedCategories,
+                )
+            } else if (stepRawCoordOnPayScreen) {
+                SolSensitiveGuard.SensitiveDecision(
+                    category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
+                    title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
+                    detail = "检测到链式第 ${idx + 1} 步在支付/收银台页面点击坐标 ($stepXNorm,$stepYNorm)。为保障资金安全，请确认后继续。",
+                    requiresConfirmation = !sensitivePolicy.allowPayment,
+                )
+            } else {
+                val effectiveTool = if (stepIsClickLike) "ui_click" else "ui_$op"
+                val evalList = (stepCandidates + listOfNotNull(stepRiskText.takeIf { it.isNotBlank() }))
+                    .distinctBy { it.lowercase(Locale.ROOT) }
+                val decisions = if (evalList.isEmpty()) {
+                    listOfNotNull(
+                        SolSensitiveGuard.evaluateAction(
+                            toolName = effectiveTool,
+                            actionText = "",
+                            currentPackage = liveSnap?.pkg.orEmpty(),
+                            screenText = liveScreenText,
+                            policy = sensitivePolicy,
+                            turnApprovedCategories = turnApprovedCategories,
+                            isGameCanvas = stepIsGameCanvas,
+                        ),
                     )
                 } else {
-                    SolSensitiveGuard.evaluateAction(
-                        toolName = "ui_$op",
-                        actionText = stepRiskText,
-                        currentPackage = liveSnap?.pkg.orEmpty(),
-                        screenText = liveScreenText,
-                        policy = sensitivePolicy,
-                        turnApprovedCategories = turnApprovedCategories,
-                        isGameCanvas = liveSnap?.isGameOrCanvas == true,
-                    )
+                    evalList.mapNotNull { cand ->
+                        SolSensitiveGuard.evaluateAction(
+                            toolName = effectiveTool,
+                            actionText = cand,
+                            currentPackage = liveSnap?.pkg.orEmpty(),
+                            screenText = liveScreenText,
+                            policy = sensitivePolicy,
+                            turnApprovedCategories = turnApprovedCategories,
+                            isGameCanvas = stepIsGameCanvas,
+                        )
+                    }
                 }
-                (guardHit?.requiresConfirmation == true) ||
-                    (!sensitivePolicy.allowPayment && isHighRiskAction(stepRiskText, liveSnap))
-            } else {
-                false
+                decisions.firstOrNull { it.category == SolSensitiveGuard.SensitiveCategory.PAYMENT && it.requiresConfirmation }
+                    ?: decisions.firstOrNull { it.requiresConfirmation }
+                    ?: decisions.firstOrNull { it.category == SolSensitiveGuard.SensitiveCategory.PAYMENT }
+                    ?: decisions.firstOrNull()
             }
+            val midChainSensitiveHit = (stepGuardHit?.requiresConfirmation == true) ||
+                (!sensitivePolicy.allowPayment && (
+                    stepCandidates.any { isHighRiskAction(it, liveSnap) } ||
+                        (stepRiskText.isNotBlank() && isHighRiskAction(stepRiskText, liveSnap))
+                    ))
             if (midChainSensitiveHit) {
                 logLines += "🛡️ 第 ${idx + 1} 步触发敏感操作保护熔断，交回主循环核验"
                 return ToolExecResult(
@@ -6184,17 +6483,31 @@ class SolGroundedAgent(
         hitStepLimit: Boolean,
         rawSummary: String,
         rawEvidence: String,
+        globalLangDirective: String = "",
+        preferredLang: String = "",
     ): String {
-        val synthesisSystem = """
+        val langRule = globalLangDirective.trim().ifBlank {
+            buildFullPowerLanguageDirective(preferredLang)
+        }
+        val synthesisSystem = buildString {
+            appendLine(
+                """
 你是 Sol Next，用户手机上贴心、靠谱、表达自然的 AI 助手。你刚刚帮用户操作完手机，现在请直接用自然对话的语气给用户汇报结果（就像平时你在聊天里认真回复用户一样）。
 
 回复要求：
-1. **开门见山先给结论**：先用 1~2 句自然口语直接回答用户的核心问题，用 `**加粗**` 标出最关键的数字、总数、总金额或结论；
-2. **条理清晰的明细整理**：使用简洁小标题（`###`）和要点列表（`- ` 或 `1. `），把在各个页面真实看到的商品名称、时间、金额、月份统计、状态或执行结果清晰列出来；
-3. **绝对忠于真实所见**：只总结下方提供的真实记录和屏幕摘录，严禁编造任何未看到的商品、订单号或金额；
-4. **坦诚说明范围与下一步**：如果本次任务因页面持续无响应、异常阻碍或列表受限而触发安全暂停，请如实说明目前已完成/查到哪个范围、卡在什么页面或原因（不要装作已经全部完成，也不要编造“达到步数上限”），并在结尾自然给出下一步建议；
-5. **零系统黑话**：严禁出现“当前进度：”“正在查”“#12”“pkg=”“SubSettings”等内部草稿或技术字样。
-""".trimIndent()
+1. **严格语言匹配**：始终使用用户提问或偏好的语言作答，绝不擅自切换为其他语言；
+2. **开门见山先给结论**：先用 1~2 句自然口语直接回答用户的核心问题，用 `**加粗**` 标出最关键的数字、总数、总金额或结论；
+3. **条理清晰的明细整理**：使用简洁小标题（`###`）和要点列表（`- ` 或 `1. `），把在各个页面真实看到的商品名称、时间、金额、月份统计、状态或执行结果清晰列出来；
+4. **绝对忠于真实所见**：只总结下方提供的真实记录和屏幕摘录，严禁编造任何未看到的商品、订单号或金额；
+5. **坦诚说明范围与下一步**：如果本次任务因页面持续无响应、异常阻碍或列表受限而触发安全暂停，请如实说明目前已完成/查到哪个范围、卡在什么页面或原因（不要装作已经全部完成，也不要编造“达到步数上限”），并在结尾自然给出下一步建议；
+6. **零系统黑话**：严禁出现“当前进度：”“正在查”“#12”“pkg=”“SubSettings”等内部草稿或技术字样。
+                """.trimIndent(),
+            )
+            if (langRule.isNotBlank()) {
+                appendLine()
+                append(langRule)
+            }
+        }.trim()
 
         val contextPrompt = buildString {
             appendLine("【用户需求】$userIntent")
@@ -6223,7 +6536,7 @@ class SolGroundedAgent(
             if (stepTimeline.isNotEmpty()) {
                 appendLine("\n【执行轨迹】${stepTimeline.takeLast(28).joinToString(" -> ")}")
             }
-            append("\n请基于以上真实内容，用自然对话的口吻直接回复用户：")
+            append("\n请基于以上真实内容，严格使用用户的语言，用自然对话的口吻直接回复用户：")
         }
 
         val synthEffort = "low"
@@ -6250,6 +6563,7 @@ class SolGroundedAgent(
             hitStepLimit = hitStepLimit,
             rawSummary = rawSummary,
             rawEvidence = rawEvidence,
+            preferredLang = preferredLang,
         )
     }
 
@@ -6260,53 +6574,157 @@ class SolGroundedAgent(
         hitStepLimit: Boolean,
         rawSummary: String,
         rawEvidence: String,
-    ): String = buildString {
-        if (hitStepLimit) {
-            appendLine("我刚才已经按你的要求持续操作并推进了任务，但当前页面连续多轮未产生有效变化（可能遇到加载卡住、弹窗拦截或权限/登录限制），为防止原地空转已先暂停并向你汇报目前真实查到的进展：")
-        } else if (rawSummary.isNotBlank() && !SCRATCHPAD_REPORT_REGEX.containsMatchIn(rawSummary)) {
-            appendLine(rawSummary)
-        } else {
-            appendLine("我已经帮你查了「${userIntent.take(28)}」，以下是目前在页面里看到的信息：")
-        }
-        val cleanNotes = notes.entries.filter { (_, v) -> v.isNotBlank() }
-        if (cleanNotes.isNotEmpty()) {
-            appendLine("\n### 已记录内容")
-            cleanNotes.forEach { (k, v) ->
-                val label = if (k.contains("当前进度")) "已查看范围" else k
-                appendLine("- **$label**：$v")
+        preferredLang: String = "",
+    ): String {
+        val isZh = isChineseContext(userIntent, preferredLang)
+        return buildString {
+            if (hitStepLimit) {
+                appendLine(
+                    if (isZh) {
+                        "我刚才已经按你的要求持续操作并推进了任务，但当前页面连续多轮未产生有效变化（可能遇到加载卡住、弹窗拦截或权限/登录限制），为防止原地空转已先暂停并向你汇报目前真实查到的进展："
+                    } else {
+                        "I kept working on your request, but the screen showed no effective progress across multiple consecutive rounds (possibly due to loading delays, a blocking dialog, or a permission/sign-in gate). I paused safely to report what was verified so far:"
+                    },
+                )
+            } else if (rawSummary.isNotBlank() && !SCRATCHPAD_REPORT_REGEX.containsMatchIn(rawSummary)) {
+                appendLine(rawSummary)
+            } else {
+                appendLine(
+                    if (isZh) {
+                        "我已经帮你查了「${userIntent.take(28)}」，以下是目前在页面里看到的信息："
+                    } else {
+                        "I checked \"${userIntent.take(40)}\". Here is what was observed on screen:"
+                    },
+                )
             }
-        }
-        if (rawEvidence.isNotBlank() && rawEvidence !in rawSummary) {
-            appendLine("\n### 页面核验信息")
-            appendLine("- $rawEvidence")
-        }
-        val screenLines = observedScreens.values.toList().takeLast(5)
-        if (cleanNotes.isEmpty() && screenLines.isNotEmpty()) {
-            appendLine("\n### 页面可见内容")
-            screenLines.forEach { line -> appendLine("- ${line.substringAfter("] ").take(140)}") }
-        }
-        if (hitStepLimit) {
-            append("\n如页面已恢复或处理完弹窗/登录，直接点下方「继续执行」或告诉我一声，我会接着刚才的进度继续做到彻底完成。")
-        }
-    }.trim()
+            val cleanNotes = notes.entries.filter { (_, v) -> v.isNotBlank() }
+            if (cleanNotes.isNotEmpty()) {
+                appendLine(if (isZh) "\n### 已记录内容" else "\n### Recorded Details")
+                cleanNotes.forEach { (k, v) ->
+                    val label = if (k.contains("当前进度")) {
+                        if (isZh) "已查看范围" else "Checked Scope"
+                    } else k
+                    val sep = if (isZh) "：" else ": "
+                    appendLine("- **$label**$sep$v")
+                }
+            }
+            if (rawEvidence.isNotBlank() && rawEvidence !in rawSummary) {
+                appendLine(if (isZh) "\n### 页面核验信息" else "\n### Verification Evidence")
+                appendLine("- $rawEvidence")
+            }
+            val screenLines = observedScreens.values.toList().takeLast(5)
+            if (cleanNotes.isEmpty() && screenLines.isNotEmpty()) {
+                appendLine(if (isZh) "\n### 页面可见内容" else "\n### Visible Screen Info")
+                screenLines.forEach { line -> appendLine("- ${line.substringAfter("] ").take(140)}") }
+            }
+            if (hitStepLimit) {
+                append(
+                    if (isZh) {
+                        "\n如页面已恢复或处理完弹窗/登录，直接点下方「继续执行」或告诉我一声，我会接着刚才的进度继续做到彻底完成。"
+                    } else {
+                        "\nOnce the screen recovers or any dialog/sign-in is cleared, tap Continue or let me know and I will pick up right where we left off."
+                    },
+                )
+            }
+        }.trim()
+    }
 
     /**
      * Explicit Goal Contract pinned across the ENTIRE unbounded execution lifecycle so long, complex
      * multi-app tasks NEVER drift, forget a sub-goal, or quit halfway!
      */
+    private fun createLiveHorizonPlanner(
+        explicitGoalText: String,
+        goalChecklist: List<String>,
+        isPureQa: Boolean,
+    ): ai.sol.next.core.graph.SolHorizonLookaheadPlanner? {
+        if (isPureQa || goalChecklist.size < 2) return null
+        val horizonSteps = goalChecklist.take(ai.sol.next.core.graph.SolHorizonLookaheadPlanner.MAX_HORIZON_STEPS)
+            .mapIndexed { idx, clause ->
+                ai.sol.next.core.graph.SolHorizonLookaheadPlanner.HorizonStep(
+                    index = idx,
+                    phaseId = "p${idx / 10}",
+                    actionSummary = clause,
+                    dependsOn = if (idx == 0) emptyList() else listOf(idx - 1),
+                )
+            }
+        return ai.sol.next.core.graph.SolHorizonLookaheadPlanner.fromActionPlan(
+            goal = explicitGoalText.trim().take(280),
+            hardConstraints = listOf("仅付款需询问用户"),
+            rawSteps = horizonSteps,
+        )
+    }
+
+    private fun advanceHorizonPlanner(
+        planner: ai.sol.next.core.graph.SolHorizonLookaheadPlanner?,
+        snap: UiSnapshot?,
+        newlyDoneMilestones: List<String>,
+        effectiveUiMutation: Boolean,
+        execOk: Boolean,
+        diffChanged: Boolean?,
+    ) {
+        if (planner == null) return
+        val postHash = (snap?.structuralHash?.ifBlank { snap.frameDHash }
+            ?: "${snap?.pkg.orEmpty()}|${snap?.activity.orEmpty()}").hashCode().toLong()
+        if (newlyDoneMilestones.isNotEmpty()) {
+            for (doneClause in newlyDoneMilestones) {
+                val stepsNow = planner.snapshotSteps()
+                val matchIdx = stepsNow.indexOfFirst {
+                    it.status != ai.sol.next.core.graph.SolHorizonLookaheadPlanner.StepStatus.VERIFIED &&
+                        it.actionSummary == doneClause
+                }.takeIf { it >= 0 } ?: planner.cursor
+                if (matchIdx in 0 until planner.totalSteps()) {
+                    planner.recordStepOutcome(
+                        stepIndex = matchIdx,
+                        postScreenHash = postHash,
+                        postconditionMatched = true,
+                    )
+                }
+            }
+        } else if (effectiveUiMutation && (!execOk || diffChanged == false)) {
+            val curIdx = planner.cursor
+            if (curIdx in 0 until planner.totalSteps()) {
+                planner.recordStepOutcome(
+                    stepIndex = curIdx,
+                    postScreenHash = postHash,
+                    postconditionMatched = false,
+                )
+            }
+        }
+    }
+
     internal fun buildExplicitGoalContract(
         goalText: String,
         checklist: List<String>,
         isPureQa: Boolean,
+        liveHorizon: ai.sol.next.core.graph.SolHorizonLookaheadPlanner? = null,
     ): String {
         if (isPureQa || goalText.isBlank()) return ""
         return buildString {
             appendLine("[🎯 核心任务目标与完成标准 · 无步数限制 · 不完成绝不结束]")
             appendLine("最终目标：${goalText.trim().take(280)}")
             if (checklist.size >= 2) {
+                val horizon = liveHorizon ?: run {
+                    val horizonSteps = checklist.take(ai.sol.next.core.graph.SolHorizonLookaheadPlanner.MAX_HORIZON_STEPS)
+                        .mapIndexed { idx, clause ->
+                            ai.sol.next.core.graph.SolHorizonLookaheadPlanner.HorizonStep(
+                                index = idx,
+                                phaseId = "p${idx / 10}",
+                                actionSummary = clause,
+                                dependsOn = if (idx == 0) emptyList() else listOf(idx - 1),
+                            )
+                        }
+                    ai.sol.next.core.graph.SolHorizonLookaheadPlanner.fromActionPlan(
+                        goal = goalText.trim().take(280),
+                        hardConstraints = listOf("仅付款需询问用户"),
+                        rawSteps = horizonSteps,
+                    )
+                }
+                appendLine(horizon.formatCompactPromptDigest(240))
                 appendLine("必须逐项核验的子目标清单（共 ${checklist.size} 项）：")
                 checklist.forEachIndexed { idx, clause ->
-                    appendLine("  ${idx + 1}. [ ] $clause")
+                    val payTag = if (horizon.snapshotSteps().getOrNull(idx)?.requiresPaymentGate == true) " [付款确认门禁]" else ""
+                    appendLine("  ${idx + 1}. [ ] $clause$payTag")
                 }
             }
             append("完成准则：只有上述全部目标在屏幕或工具返回中核实达成后，才允许调用 task_finish(status=\"done\")；未完成前严禁提前结束或以步数受限为由中止。")
@@ -6361,6 +6779,7 @@ class SolGroundedAgent(
         goalIdx: Int,
         goalContract: String = "",
         goalGraphProgress: String = "",
+        horizonDigest: String = "",
         priorReportIndex: String = "",
         notes: Map<String, String> = emptyMap(),
         stepTimeline: List<String> = emptyList(),
@@ -6434,7 +6853,7 @@ class SolGroundedAgent(
         val goalPosInTrimmed: Int
         val trimmed = if (!needsCompaction) {
             goalPosInTrimmed = safeGoalIdx
-            val tailItems = listOf(instructionContract, pinnedLedger, scratchpadBlock, gameLedgerBlock, goalGraphProgress, reflexionBlock)
+            val tailItems = listOf(instructionContract, pinnedLedger, scratchpadBlock, gameLedgerBlock, goalGraphProgress, horizonDigest, reflexionBlock)
             val tailExtra = tailItems.filter { it.isNotBlank() }.joinToString("\n\n")
             val uncompacted = if (tailExtra.isNotBlank() && all.last().role != "assistant") {
                 val last = all.last()
@@ -6512,6 +6931,9 @@ class SolGroundedAgent(
                 if (goalGraphProgress.isNotBlank()) {
                     append("\n").append(goalGraphProgress)
                 }
+                if (horizonDigest.isNotBlank()) {
+                    append("\n").append(horizonDigest)
+                }
                 if (priorReportIndex.isNotBlank() && priorReportIndex !in headGoal.content) {
                     append("\n").append(priorReportIndex)
                 }
@@ -6541,36 +6963,141 @@ class SolGroundedAgent(
             }
             listOf(all[0], headGoal) + tail
         }
-        if (!allowImages) {
-            return trimmed.map { if (it.imageBase64Png != null) it.copy(imageBase64Png = null) else it }
-        }
-        val cap = maxRetainedImages.coerceIn(1, 3)
-        val keptImageIndices = HashSet<Int>(cap)
-        for (i in trimmed.lastIndex downTo 0) {
-            if (trimmed[i].imageBase64Png != null) {
-                keptImageIndices += i
-                if (keptImageIndices.size >= cap) break
-            }
-        }
-        val compactOlderGameFrames = gameLedgerBlock.isNotBlank() || maxRetainedImages > 1
-        return trimmed.mapIndexed { idx, msg ->
-            if (idx !in keptImageIndices && msg.imageBase64Png != null) {
-                // NEVER call compactPrunedFrameMessageContent on `headGoal` (`idx == goalPosInTrimmed`)!
-                // On non-game normal trajectories, ONLY strip `imageBase64Png = null` so prior prefix tokens
-                // remain 100% immutable for server-side KV-cache hits!
-                val isProtectedGoal = idx == 0 || idx == goalPosInTrimmed || idx == safeGoalIdx
-                if (!isProtectedGoal && compactOlderGameFrames && msg.content.length > 180) {
-                    msg.copy(
-                        content = SolGameBrainEngine.compactPrunedFrameMessageContent(msg.content),
-                        imageBase64Png = null,
-                    )
-                } else {
-                    msg.copy(imageBase64Png = null)
+        val result = if (!allowImages) {
+            trimmed.map { if (it.imageBase64Png != null) it.copy(imageBase64Png = null) else it }
+        } else {
+            val cap = maxRetainedImages.coerceIn(1, 3)
+            val keptImageIndices = HashSet<Int>(cap)
+            for (i in trimmed.lastIndex downTo 0) {
+                if (trimmed[i].imageBase64Png != null) {
+                    keptImageIndices += i
+                    if (keptImageIndices.size >= cap) break
                 }
-            } else {
-                msg
+            }
+            val compactOlderGameFrames = gameLedgerBlock.isNotBlank() || maxRetainedImages > 1
+            trimmed.mapIndexed { idx, msg ->
+                if (idx !in keptImageIndices && msg.imageBase64Png != null) {
+                    // NEVER call compactPrunedFrameMessageContent on `headGoal` (`idx == goalPosInTrimmed`)!
+                    // On non-game normal trajectories, ONLY strip `imageBase64Png = null` so prior prefix tokens
+                    // remain 100% immutable for server-side KV-cache hits!
+                    val isProtectedGoal = idx == 0 || idx == goalPosInTrimmed || idx == safeGoalIdx
+                    if (!isProtectedGoal && compactOlderGameFrames && msg.content.length > 180) {
+                        msg.copy(
+                            content = SolGameBrainEngine.compactPrunedFrameMessageContent(msg.content),
+                            imageBase64Png = null,
+                        )
+                    } else {
+                        msg.copy(imageBase64Png = null)
+                    }
+                } else {
+                    msg
+                }
             }
         }
+        return sanitizeMessageTopology(result)
+    }
+
+    /**
+     * Enforces strict OpenAI / DeepSeek / Claude / Gemini message-sequence topology:
+     * 1. Preserves any leading `system` messages untouched.
+     * 2. Drops orphan `role="tool"` messages that do not immediately match a pending `tool_call_id`
+     *    from the preceding `assistant(toolCalls)` turn (prevents HTTP 400 `tool_call_id not found`).
+     * 3. Ensures every `assistant(toolCalls)` block is closed by matching `role="tool"` results before
+     *    any subsequent `user` / `assistant` message (synthesizes minimal ack if truncated).
+     * 4. Merges consecutive `role="user"` messages into a single turn (prevents HTTP 400 alternation errors).
+     */
+    internal fun sanitizeMessageTopology(
+        raw: List<SolMeshClient.ChatMessage>,
+    ): List<SolMeshClient.ChatMessage> {
+        if (raw.isEmpty()) return emptyList()
+        val out = ArrayList<SolMeshClient.ChatMessage>(raw.size)
+        val pendingToolIds = LinkedHashSet<String>()
+
+        fun closeDanglingToolCalls() {
+            if (pendingToolIds.isEmpty()) return
+            for (missingId in pendingToolIds) {
+                out += SolMeshClient.ChatMessage(
+                    role = "tool",
+                    toolCallId = missingId,
+                    content = "ok",
+                )
+            }
+            pendingToolIds.clear()
+        }
+
+        for (msg in raw) {
+            val role = msg.role.trim().lowercase(Locale.ROOT)
+            when (role) {
+                "system" -> {
+                    if (out.isEmpty() || out.all { it.role.equals("system", ignoreCase = true) }) {
+                        out += msg
+                    }
+                }
+                "tool" -> {
+                    val tcId = msg.toolCallId?.trim().orEmpty()
+                    if (tcId.isNotEmpty() && pendingToolIds.remove(tcId)) {
+                        out += msg
+                    }
+                    // Orphan tool messages with no active matching assistant(toolCalls) are dropped!
+                }
+                "assistant" -> {
+                    closeDanglingToolCalls()
+                    val calls = msg.toolCalls.filter { it.id.isNotBlank() }
+                    if (calls.isNotEmpty()) {
+                        out += msg.copy(toolCalls = calls)
+                        calls.forEach { pendingToolIds += it.id }
+                    } else {
+                        out += msg.copy(toolCalls = emptyList())
+                    }
+                }
+                "user" -> {
+                    closeDanglingToolCalls()
+                    if (out.lastOrNull()?.role.equals("user", ignoreCase = true)) {
+                        val prev = out.last()
+                        val mergedContent = when {
+                            prev.content.isBlank() -> msg.content
+                            msg.content.isBlank() -> prev.content
+                            else -> "${prev.content}\n\n${msg.content}"
+                        }
+                        out[out.lastIndex] = prev.copy(
+                            content = mergedContent,
+                            imageBase64Png = msg.imageBase64Png ?: prev.imageBase64Png,
+                            imageMime = if (msg.imageBase64Png != null) msg.imageMime else prev.imageMime,
+                        )
+                    } else {
+                        out += msg
+                    }
+                }
+                else -> {
+                    closeDanglingToolCalls()
+                    out += msg
+                }
+            }
+        }
+        closeDanglingToolCalls()
+        return out
+    }
+
+    private fun appendUserMessageMerged(
+        messages: MutableList<SolMeshClient.ChatMessage>,
+        msg: SolMeshClient.ChatMessage,
+    ): Int {
+        if (messages.lastOrNull()?.role.equals("user", ignoreCase = true)) {
+            val prev = messages.last()
+            val mergedContent = when {
+                prev.content.isBlank() -> msg.content
+                msg.content.isBlank() -> prev.content
+                else -> "${prev.content}\n\n${msg.content}"
+            }
+            messages[messages.lastIndex] = prev.copy(
+                content = mergedContent,
+                imageBase64Png = msg.imageBase64Png ?: prev.imageBase64Png,
+                imageMime = if (msg.imageBase64Png != null) msg.imageMime else prev.imageMime,
+            )
+            return messages.lastIndex
+        }
+        messages += msg
+        return messages.lastIndex
     }
 
     /**
@@ -6631,7 +7158,9 @@ class SolGroundedAgent(
     /** Emergency CLI-style context compaction preserving strict system -> user -> assistant -> tool alignment. */
     internal fun emergencyCompactMessages(all: List<SolMeshClient.ChatMessage>): List<SolMeshClient.ChatMessage> {
         if (all.size <= 4) {
-            return all.map { it.copy(imageBase64Png = null, content = it.content.take(4_000)) }
+            return sanitizeMessageTopology(
+                all.map { it.copy(imageBase64Png = null, content = it.content.take(4_000)) },
+            )
         }
         val sys = all.first()
         val goal = all.getOrNull(1)?.copy(imageBase64Png = null, content = all[1].content.take(2_400))
@@ -6644,11 +7173,13 @@ class SolGroundedAgent(
         } else {
             listOf(all.last().copy(imageBase64Png = null, content = all.last().content.take(2_000)))
         }
-        return buildList {
-            add(sys)
-            if (goal != null) add(goal)
-            addAll(tail)
-        }
+        return sanitizeMessageTopology(
+            buildList {
+                add(sys)
+                if (goal != null) add(goal)
+                addAll(tail)
+            },
+        )
     }
 
     private suspend fun invokeLlmWithRetry(
@@ -6660,6 +7191,7 @@ class SolGroundedAgent(
         onToken: (String) -> Unit,
         onStreamBatchStep: ((stepIndex: Int, stepJson: String) -> Unit)? = null,
         onProgressHint: ((String) -> Unit)? = null,
+        onBeforeRetry: (() -> Unit)? = null,
     ): SolMeshClient.StreamCompletion {
         val effLow = reasoningEffort.trim().lowercase(Locale.ROOT)
         val isFastStep = effLow in setOf("none", "off", "0", "disabled", "minimal", "low", "fast") &&
@@ -6674,10 +7206,13 @@ class SolGroundedAgent(
                 ai.sol.next.core.v2.SolAnyModelMasterEngine.recommendedTimeoutMs(reasoningEffort),
             )
         }
-        var activeMessages = messages
+        var activeMessages = sanitizeMessageTopology(messages)
         var compactedOnce = false
         var lastErr: Throwable? = null
         for (attempt in 0..RETRY_BACKOFF_MS.size) {
+            if (attempt >= 1) {
+                onBeforeRetry?.invoke()
+            }
             // Zero-Extra-Token Multi-Model Failover: ALWAYS invoke ONLY 1 model per attempt (1.0× token cost!).
             // On transient failure when a distinct backup model lane is configured, seamlessly fail over on retry!
             val backupModel = strongModelAliasProvider().trim()
@@ -6732,14 +7267,17 @@ class SolGroundedAgent(
                 }
             } catch (te: TimeoutCancellationException) {
                 lastErr = te
+                onBeforeRetry?.invoke()
                 runCatching { mesh.evictIdleConnections() }
                 if (attempt >= RETRY_BACKOFF_MS.size) throw te
                 onProgressHint?.invoke("⚡ 响应超时，已清理卡顿连接并自动重连（第 ${attempt + 1} 次）…")
                 delay(RETRY_BACKOFF_MS[attempt].coerceAtMost(2_500L))
             } catch (ce: CancellationException) {
+                onBeforeRetry?.invoke()
                 throw ce
             } catch (t: Throwable) {
                 lastErr = t
+                onBeforeRetry?.invoke()
                 // CLI Auto-Compact: if provider rejected prompt length, compact transparently and retry!
                 if (!compactedOnce && SolMeshClient.isContextLengthOverflow(t)) {
                     compactedOnce = true
@@ -6801,9 +7339,6 @@ class SolGroundedAgent(
     private fun isHighRiskAction(actionText: String, snap: UiSnapshot?): Boolean {
         val clean = actionText.trim()
         if (clean.isEmpty()) return false
-        val sanitized = SolSensitiveGuard.stripBenignSettingsPhrases(BENIGN_SETTINGS_REGEX.replace(clean, " "))
-        if (sanitized.isEmpty()) return false
-        if (HIGH_RISK_REGEX.containsMatchIn(sanitized)) return true
         val screenText = buildString {
             snap?.elements?.forEach { el ->
                 val d = el.displayName
@@ -6811,10 +7346,25 @@ class SolGroundedAgent(
             }
             if (!snap?.ocrSummary.isNullOrBlank()) append(snap?.ocrSummary)
         }
+        // Deny-First: delegate to SolSensitiveGuard first so 36-lang payments, currency amounts,
+        // `支付宝`/`微信支付`/`继续`/`立即领取` on cashier screens can NEVER bypass confirmation!
+        if (SolSensitiveGuard.evaluateAction(
+                toolName = "ui_click",
+                actionText = clean,
+                currentPackage = snap?.pkg.orEmpty(),
+                screenText = screenText,
+                isGameCanvas = snap?.isGameOrCanvas == true,
+            )?.requiresConfirmation == true
+        ) {
+            return true
+        }
+        val sanitized = SolSensitiveGuard.stripBenignSettingsPhrases(BENIGN_SETTINGS_REGEX.replace(clean, " "))
+        if (sanitized.isEmpty()) return false
+        if (HIGH_RISK_REGEX.containsMatchIn(sanitized)) return true
         val low = sanitized.lowercase(Locale.ROOT)
         if (SolSensitiveGuard.isPaymentScreen(screenText) &&
-            (low in setOf("确认", "确定", "继续", "支付", "confirm", "pay", "submit") ||
-                Regex("""(?:^|[\s点击按选])(?:确认|确定|支付|付款|下单|提交|confirm|pay|submit)(?:按钮|键)?(?:\s|$)""", RegexOption.IGNORE_CASE).containsMatchIn(low))
+            (low in setOf("确认", "确定", "继续", "支付", "confirm", "continue", "pay", "submit") ||
+                Regex("""(?:^|[\s点击按选])(?:确认|确定|继续|支付|付款|下单|提交|confirm|continue|pay|submit)(?:按钮|键)?(?:\s|$)""", RegexOption.IGNORE_CASE).containsMatchIn(low))
         ) {
             return true
         }
@@ -6920,14 +7470,15 @@ class SolGroundedAgent(
             .trim()
             .take(maxLen)
 
-    internal fun compactGenUiMetricValue(raw: String): String {
+    internal fun compactGenUiMetricValue(raw: String, isChinese: Boolean = true): String {
         val cleaned = sanitizeGenUiText(raw, 28)
         if (cleaned.isEmpty()) return ""
         val lower = cleaned.lowercase(Locale.ROOT)
         return when {
-            lower.startsWith("off") || lower == "disabled" || lower == "false" -> "已关闭"
+            lower.startsWith("off") && (lower.length == 3 || lower[3] in setOf(' ', '(', '（', ':')) ||
+                lower == "disabled" || lower == "false" -> if (isChinese) "已关闭" else "Off"
             lower.startsWith("on") && (lower.length == 2 || lower[2] in setOf(' ', '(', '（', ':')) ||
-                lower == "enabled" || lower == "true" -> "已开启"
+                lower == "enabled" || lower == "true" -> if (isChinese) "已开启" else "On"
             cleaned.length <= 8 -> cleaned
             else -> {
                 val noParen = cleaned.replace(Regex("""\s*[（(][^）)]*[）)]"""), "").trim()
@@ -6936,15 +7487,18 @@ class SolGroundedAgent(
         }
     }
 
-    internal fun parseGenerativeUiCard(args: JsonObject): ai.sol.next.core.ui.SolGenerativeUiSpec? {
+    internal fun parseGenerativeUiCard(
+        args: JsonObject,
+        isChinese: Boolean = true,
+    ): ai.sol.next.core.ui.SolGenerativeUiSpec? {
         val title = sanitizeGenUiText(args.str("title"), 32)
         if (title.isBlank()) return null
         val subtitle = sanitizeGenUiText(args.str("subtitle"), 48)
-        val badge = sanitizeGenUiText(args.str("badge"), 8).ifBlank { "实时卡片" }
+        val badge = sanitizeGenUiText(args.str("badge"), 12).ifBlank { if (isChinese) "实时卡片" else "Live Card" }
         val metrics = runCatching { args["metrics"]?.jsonArray }.getOrNull()?.take(4)?.mapNotNull { el ->
             val o = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
             val lbl = sanitizeGenUiText(o.str("label"), 10)
-            val v = compactGenUiMetricValue(o.str("value"))
+            val v = compactGenUiMetricValue(o.str("value"), isChinese = isChinese)
             val tone = o.str("tone").lowercase(Locale.ROOT).takeIf { it in setOf("accent", "ok", "warn", "bad") } ?: "accent"
             if (lbl.isBlank() || v.isBlank()) null else ai.sol.next.core.ui.SolGenerativeUiSpec.GenMetric(
                 label = lbl,
@@ -7263,6 +7817,8 @@ class SolGroundedAgent(
         hitStallFuse: Boolean,
         initialFinalReply: String,
         initialFinalVerified: Boolean,
+        globalLangDirective: String = "",
+        preferredLang: String = "",
         emitEvent: suspend (CognitiveEvent) -> Unit,
     ) {
         var finalReply = initialFinalReply
@@ -7282,6 +7838,8 @@ class SolGroundedAgent(
                 hitStepLimit = hitStallFuse,
                 rawSummary = "",
                 rawEvidence = "",
+                globalLangDirective = globalLangDirective,
+                preferredLang = preferredLang,
             )
             emitEvent(CognitiveEvent.TokenDelta(finalReply))
         }
@@ -7534,38 +8092,70 @@ class SolGroundedAgent(
     ): SolSensitiveGuard.SensitiveDecision? {
         val wPx = currentSnap?.widthPx ?: 0
         val hPx = currentSnap?.heightPx ?: 0
-        val coordResolvedLabel = if (toolName == "ui_click" && targetIdLabel.isBlank()) {
-            resolveElementLabelAtCoord(
-                validatedArgs.normCoord("x", wPx),
-                validatedArgs.normCoord("y", hPx),
-                currentSnap,
-            )
-        } else ""
-        val seqLabels = when (toolName) {
-            "ui_tap_sequence" -> runCatching {
-                validatedArgs["taps"]?.jsonArray?.joinToString(" ") { item ->
-                    runCatching {
-                        val o = item.jsonObject
-                        val cLbl = resolveElementLabelAtCoord(o.normCoord("x", wPx), o.normCoord("y", hPx), currentSnap)
-                        "${o.str("label")} $cLbl".trim()
-                    }.getOrDefault("")
-                }
-            }.getOrNull().orEmpty()
-            "ui_action_chain" -> runCatching {
-                validatedArgs["steps"]?.jsonArray?.joinToString(" ") { item ->
-                    runCatching {
-                        val o = item.jsonObject
-                        val idLbl = o.elementId("id")?.let { currentSnap?.elementById(it)?.displayName }.orEmpty()
-                        val cLbl = if (idLbl.isBlank()) resolveElementLabelAtCoord(o.normCoord("x", wPx), o.normCoord("y", hPx), currentSnap) else ""
-                        val subTok = if (o.str("op").equals("type", ignoreCase = true) && o.bool("submit") == true) " submit" else ""
-                        "$idLbl $cLbl ${o.str("op")} ${o.str("text")} ${o.str("near_text")} ${o.str("target")} ${o.str("app")} ${o.str("query")} ${o.str("find_text")} ${o.str("reason")}$subTok"
-                    }.getOrDefault("")
-                }
-            }.getOrNull().orEmpty()
-            else -> ""
-        }
         val currentScreenText = buildCombinedScreenText(currentSnap)
         val currentPkg = currentSnap?.pkg?.ifBlank { os.currentForegroundPackage() } ?: os.currentForegroundPackage()
+        val isGameCanvas = currentSnap?.isGameOrCanvas == true
+        val onPayCheckoutScreen = if (isGameCanvas) {
+            SolSensitiveGuard.isGamePaymentCheckoutScreen(currentScreenText)
+        } else {
+            SolSensitiveGuard.isPaymentScreen(currentScreenText)
+        }
+        val onPointsOrTaskScreen = SolSensitiveGuard.isPointsOrTaskScreen(currentScreenText)
+
+        fun pickStrongest(decisions: List<SolSensitiveGuard.SensitiveDecision>): SolSensitiveGuard.SensitiveDecision? =
+            decisions.firstOrNull { it.category == SolSensitiveGuard.SensitiveCategory.PAYMENT && it.requiresConfirmation }
+                ?: decisions.firstOrNull { it.requiresConfirmation }
+                ?: decisions.firstOrNull { it.category == SolSensitiveGuard.SensitiveCategory.PAYMENT }
+                ?: decisions.firstOrNull()
+
+        fun evaluateCandidates(effectiveTool: String, candidates: List<String>): SolSensitiveGuard.SensitiveDecision? {
+            val cleanList = candidates.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.ROOT) }
+            val combined = cleanList.joinToString(" ").trim()
+            val toCheck = if (cleanList.isEmpty()) {
+                listOf("")
+            } else {
+                (cleanList + listOfNotNull(combined.takeIf { it.isNotEmpty() })).distinctBy { it.lowercase(Locale.ROOT) }
+            }
+            val decisions = toCheck.mapNotNull { cand ->
+                SolSensitiveGuard.evaluateAction(
+                    toolName = effectiveTool,
+                    actionText = cand,
+                    currentPackage = currentPkg,
+                    screenText = currentScreenText,
+                    policy = policy,
+                    turnApprovedCategories = turnApprovedCategories,
+                    isGameCanvas = isGameCanvas,
+                )
+            }
+            val best = pickStrongest(decisions)
+            if (best?.category == SolSensitiveGuard.SensitiveCategory.PAYMENT && best.requiresConfirmation) {
+                return best
+            }
+            if (!policy.allowPayment) {
+                val highRiskHit = toCheck.firstOrNull { it.isNotBlank() && isHighRiskAction(it, currentSnap) }
+                if (highRiskHit != null) {
+                    val inferred = SolSensitiveGuard.inferCategory(highRiskHit)
+                    if (inferred == SolSensitiveGuard.SensitiveCategory.PAYMENT) {
+                        return SolSensitiveGuard.SensitiveDecision(
+                            category = inferred,
+                            title = inferred.dialogTitle,
+                            detail = "即将执行付款操作：$effectiveTool (${highRiskHit.take(80)})",
+                            requiresConfirmation = !policy.allowPayment,
+                        )
+                    }
+                }
+            }
+            return best
+        }
+
+        if (toolName == "app_open") {
+            return SolSensitiveGuard.evaluateAppEntry(
+                appOrPkg = validatedArgs.str("app"),
+                query = validatedArgs.str("query"),
+                policy = policy,
+                turnApprovedCategories = turnApprovedCategories,
+            )
+        }
 
         // Explicit gate for `ui_compound_action` (`app_search` & `fill_form` submit_button / payment password fields)
         if (toolName == "ui_compound_action") {
@@ -7580,35 +8170,264 @@ class SolGroundedAgent(
                 "fill_form" -> {
                     val submitBtn = validatedArgs.str("submit_button")
                     val fieldTargets = runCatching {
-                        json.parseToJsonElement(validatedArgs.str("fields_json")).jsonArray.joinToString(" ") { el ->
-                            (el as? JsonObject)?.str("target").orEmpty()
+                        json.parseToJsonElement(validatedArgs.str("fields_json")).jsonArray.mapNotNull { el ->
+                            (el as? JsonObject)?.str("target")?.takeIf { it.isNotBlank() }
                         }
-                    }.getOrDefault("")
-                    val compoundRisk = "$submitBtn $fieldTargets".trim()
-                    val eval = if (submitBtn.isNotBlank()) {
-                        SolSensitiveGuard.evaluateAction(
-                            toolName = "ui_click",
-                            actionText = submitBtn,
-                            currentPackage = currentPkg,
-                            screenText = currentScreenText,
-                            policy = policy,
-                            turnApprovedCategories = turnApprovedCategories,
-                        )
-                    } else null
-                    eval ?: if (compoundRisk.isNotBlank() && isHighRiskAction(compoundRisk, currentSnap)) {
-                        SolSensitiveGuard.SensitiveDecision(
+                    }.getOrDefault(emptyList())
+                    val compoundRisk = (listOfNotNull(submitBtn.takeIf { it.isNotBlank() }) + fieldTargets).joinToString(" ").trim()
+                    val fillCandidates = buildList {
+                        if (submitBtn.isNotBlank()) add(submitBtn)
+                        addAll(fieldTargets)
+                        if (compoundRisk.isNotBlank()) add(compoundRisk)
+                    }
+                    val eval = if (fillCandidates.isNotEmpty()) {
+                        evaluateCandidates("ui_click", fillCandidates)
+                    } else {
+                        null
+                    }
+                    if (eval?.category == SolSensitiveGuard.SensitiveCategory.PAYMENT && eval.requiresConfirmation) {
+                        return eval
+                    }
+                    if (!policy.allowPayment && compoundRisk.isNotBlank() && isHighRiskAction(compoundRisk, currentSnap)) {
+                        return SolSensitiveGuard.SensitiveDecision(
                             category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
                             title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
                             detail = "即将执行复合填表提交：${compoundRisk.take(64)}。为保障资金安全，请确认后继续。",
                             requiresConfirmation = !policy.allowPayment,
                         )
-                    } else null
+                    }
+                    eval
                 }
                 else -> null
             }
         }
 
-        val isGameCanvas = currentSnap?.isGameOrCanvas == true
+        // Gate game auto-execution tools whenever the live screen is a payment / recharge checkout screen
+        // (zero popups during normal gameplay because `onPayCheckoutScreen` is false!).
+        if (toolName == "jcc_skill_plan") {
+            val jccAction = validatedArgs.str("action").ifBlank { validatedArgs.str("mode") }.lowercase(Locale.ROOT).ifBlank { "evaluate" }
+            val jccAutoExecute = validatedArgs.bool("auto_execute") ?: validatedArgs.bool("autoExecute") ?: (jccAction != "evaluate")
+            val willMutateUi = jccAction != "record_win" && jccAutoExecute
+            if (willMutateUi && onPayCheckoutScreen && !onPointsOrTaskScreen) {
+                return SolSensitiveGuard.SensitiveDecision(
+                    category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
+                    title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
+                    detail = "检测到在支付/收银台页面触发游戏自动操作（jcc_skill_plan/$jccAction）。为保障资金安全，请确认后继续。",
+                    requiresConfirmation = !policy.allowPayment,
+                )
+            }
+            return null
+        }
+
+        if (toolName == "realtime_play") {
+            if (onPayCheckoutScreen && !onPointsOrTaskScreen) {
+                return SolSensitiveGuard.SensitiveDecision(
+                    category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
+                    title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
+                    detail = "检测到在支付/收银台页面触发实时游戏触控（realtime_play）。为保障资金安全，请确认后继续。",
+                    requiresConfirmation = !policy.allowPayment,
+                )
+            }
+            return null
+        }
+
+        if (!isUiMutating) return null
+
+        if (toolName == "ui_click") {
+            val clickX = validatedArgs.normCoord("x", wPx)
+            val clickY = validatedArgs.normCoord("y", hPx)
+            val coordResolvedLabel = if (targetIdLabel.isBlank() && clickX != null && clickY != null) {
+                resolveElementLabelAtCoord(clickX, clickY, currentSnap)
+            } else {
+                ""
+            }
+            val clickText = validatedArgs.str("text")
+            val isRawCoordClickOnPaymentScreen = clickX != null &&
+                clickY != null &&
+                targetIdLabel.isBlank() &&
+                coordResolvedLabel.isBlank() &&
+                clickText.isBlank() &&
+                onPayCheckoutScreen &&
+                !onPointsOrTaskScreen
+            if (isRawCoordClickOnPaymentScreen) {
+                return SolSensitiveGuard.SensitiveDecision(
+                    category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
+                    title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
+                    detail = "检测到在支付/收银台页面点击坐标 ($clickX,$clickY)。为保障资金安全，请确认后继续。",
+                    requiresConfirmation = !policy.allowPayment,
+                )
+            }
+            return evaluateCandidates("ui_click", listOf(targetIdLabel, coordResolvedLabel, clickText))
+        }
+
+        if (toolName == "ui_gesture") {
+            val kind = validatedArgs.str("kind").lowercase(Locale.ROOT)
+            val fromIdLbl = validatedArgs.elementId("from_id")?.let { currentSnap?.elementById(it)?.displayName }.orEmpty()
+            val toIdLbl = validatedArgs.elementId("to_id")?.let { currentSnap?.elementById(it)?.displayName }.orEmpty()
+            val isRapidOrSpamTap = kind == "rapid_tap" || kind == "spam_tap"
+            val gx = validatedArgs.normCoord("x", wPx) ?: validatedArgs.normCoord("x1", wPx) ?: if (isRapidOrSpamTap) 500 else null
+            val gy = validatedArgs.normCoord("y", hPx) ?: validatedArgs.normCoord("y1", hPx) ?: if (isRapidOrSpamTap) 600 else null
+            val gx2 = validatedArgs.normCoord("x2", wPx)
+            val gy2 = validatedArgs.normCoord("y2", hPx)
+            val coordLbl1 = if (targetIdLabel.isBlank() && fromIdLbl.isBlank() && gx != null && gy != null) {
+                resolveElementLabelAtCoord(gx, gy, currentSnap)
+            } else {
+                ""
+            }
+            val coordLbl2 = if (toIdLbl.isBlank() && gx2 != null && gy2 != null) {
+                resolveElementLabelAtCoord(gx2, gy2, currentSnap)
+            } else {
+                ""
+            }
+            val gestureCandidates = mutableListOf<String>()
+            listOf(
+                targetIdLabel,
+                fromIdLbl,
+                toIdLbl,
+                coordLbl1,
+                coordLbl2,
+                validatedArgs.str("text"),
+                validatedArgs.str("from_text"),
+                validatedArgs.str("to_text"),
+                validatedArgs.str("target"),
+            ).filter { it.isNotBlank() }.forEach { gestureCandidates += it }
+
+            var unresolvedTrackCoord: Pair<Int, Int>? = null
+            runCatching { validatedArgs["tracks"]?.jsonArray }.getOrNull()?.forEach { item ->
+                val o = runCatching { item.jsonObject }.getOrNull() ?: return@forEach
+                val tx1 = o.normCoord("x1", wPx) ?: o.normCoord("x", wPx)
+                val ty1 = o.normCoord("y1", hPx) ?: o.normCoord("y", hPx)
+                val tx2 = o.normCoord("x2", wPx)
+                val ty2 = o.normCoord("y2", hPx)
+                val lbl1 = if (tx1 != null && ty1 != null) resolveElementLabelAtCoord(tx1, ty1, currentSnap) else ""
+                val lbl2 = if (tx2 != null && ty2 != null) resolveElementLabelAtCoord(tx2, ty2, currentSnap) else ""
+                if (lbl1.isNotBlank()) gestureCandidates += lbl1
+                if (lbl2.isNotBlank()) gestureCandidates += lbl2
+                if (tx1 != null && ty1 != null && lbl1.isBlank() && unresolvedTrackCoord == null) {
+                    unresolvedTrackCoord = tx1 to ty1
+                }
+            }
+            runCatching { validatedArgs["points"]?.jsonArray }.getOrNull()?.forEach { item ->
+                val o = runCatching { item.jsonObject }.getOrNull() ?: return@forEach
+                val px = o.normCoord("x", wPx)
+                val py = o.normCoord("y", hPx)
+                if (px != null && py != null) {
+                    val pl = resolveElementLabelAtCoord(px, py, currentSnap)
+                    if (pl.isNotBlank()) gestureCandidates += pl
+                }
+            }
+
+            val gestureDecision = evaluateCandidates("ui_gesture", gestureCandidates)
+            if (gestureDecision?.category == SolSensitiveGuard.SensitiveCategory.PAYMENT && gestureDecision.requiresConfirmation) {
+                return gestureDecision
+            }
+            val isTapLikeGesture = kind in setOf(
+                "", "double_tap", "doubletap", "hold", "long_press", "press_hold",
+                "rapid_tap", "spam_tap", "multi_touch", "multitouch", "tap", "click",
+            ) || (validatedArgs.normCoord("x", wPx) != null && validatedArgs.normCoord("y", hPx) != null)
+            val primaryRawCoordOnPay = gx != null &&
+                gy != null &&
+                targetIdLabel.isBlank() &&
+                fromIdLbl.isBlank() &&
+                coordLbl1.isBlank() &&
+                validatedArgs.str("text").isBlank() &&
+                validatedArgs.str("from_text").isBlank()
+            val rawCoordPair = when {
+                primaryRawCoordOnPay -> gx!! to gy!!
+                unresolvedTrackCoord != null -> unresolvedTrackCoord
+                else -> null
+            }
+            if (isTapLikeGesture && rawCoordPair != null && onPayCheckoutScreen && !onPointsOrTaskScreen) {
+                return SolSensitiveGuard.SensitiveDecision(
+                    category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
+                    title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
+                    detail = "检测到在支付/收银台页面执行手势(${kind.ifBlank { "tap" }})点击坐标 (${rawCoordPair.first},${rawCoordPair.second})。为保障资金安全，请确认后继续。",
+                    requiresConfirmation = !policy.allowPayment,
+                )
+            }
+            return gestureDecision
+        }
+
+        if (toolName == "ui_tap_sequence") {
+            val tapDecisions = mutableListOf<SolSensitiveGuard.SensitiveDecision>()
+            val rawTaps = runCatching { validatedArgs["taps"]?.jsonArray }.getOrNull().orEmpty()
+            for (item in rawTaps) {
+                val o = runCatching { item.jsonObject }.getOrNull() ?: continue
+                val tx = o.normCoord("x", wPx)
+                val ty = o.normCoord("y", hPx)
+                val itemLabel = o.str("label")
+                val cLbl = if (tx != null && ty != null) resolveElementLabelAtCoord(tx, ty, currentSnap) else ""
+                evaluateCandidates("ui_tap_sequence", listOf(itemLabel, cLbl))?.let { tapDecisions += it }
+                if (tx != null && ty != null && itemLabel.isBlank() && cLbl.isBlank() && onPayCheckoutScreen && !onPointsOrTaskScreen) {
+                    tapDecisions += SolSensitiveGuard.SensitiveDecision(
+                        category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
+                        title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
+                        detail = "检测到在支付/收银台页面连点坐标 ($tx,$ty)。为保障资金安全，请确认后继续。",
+                        requiresConfirmation = !policy.allowPayment,
+                    )
+                }
+            }
+            return pickStrongest(tapDecisions) ?: evaluateCandidates("ui_tap_sequence", emptyList())
+        }
+
+        if (toolName == "ui_action_chain") {
+            val chainDecisions = mutableListOf<SolSensitiveGuard.SensitiveDecision>()
+            val rawSteps = runCatching { validatedArgs["steps"]?.jsonArray }.getOrNull().orEmpty()
+            for ((idx, item) in rawSteps.withIndex()) {
+                val o = runCatching { item.jsonObject }.getOrNull() ?: continue
+                val op = o.str("op").lowercase(Locale.ROOT)
+                if (op == "app_open") {
+                    SolSensitiveGuard.evaluateAppEntry(
+                        appOrPkg = o.str("app"),
+                        query = o.str("query"),
+                        policy = policy,
+                        turnApprovedCategories = turnApprovedCategories,
+                    )?.let { chainDecisions += it }
+                    continue
+                }
+                val idLbl = o.elementId("id")?.let { currentSnap?.elementById(it)?.displayName }.orEmpty()
+                val sx = o.normCoord("x", wPx) ?: o.normCoord("x1", wPx)
+                val sy = o.normCoord("y", hPx) ?: o.normCoord("y1", hPx)
+                val cLbl = if (idLbl.isBlank() && sx != null && sy != null) {
+                    resolveElementLabelAtCoord(sx, sy, currentSnap)
+                } else {
+                    ""
+                }
+                val stepIsClickLike = op in setOf("", "click", "tap", "double_tap", "doubletap", "hold", "long_press", "press_hold", "gesture", "rapid_tap", "spam_tap")
+                val stepCandidates = if (op == "type") {
+                    buildList {
+                        currentSnap?.focusedInput?.let { fi ->
+                            if (fi.hint.isNotBlank()) add(fi.hint)
+                            if (fi.isPassword && SolSensitiveGuard.isPaymentScreen(currentScreenText)) add("支付密码")
+                        }
+                        o.str("target").takeIf { it.isNotBlank() }?.let(::add)
+                        if (o.bool("submit") == true) add("submit")
+                    }
+                } else {
+                    listOf(idLbl, cLbl, o.str("text"), o.str("near_text"), o.str("target"), o.str("find_text"))
+                }
+                val effectiveTool = if (stepIsClickLike) "ui_click" else "ui_$op"
+                evaluateCandidates(effectiveTool, stepCandidates)?.let { chainDecisions += it }
+                if (stepIsClickLike &&
+                    sx != null &&
+                    sy != null &&
+                    idLbl.isBlank() &&
+                    cLbl.isBlank() &&
+                    o.str("text").isBlank() &&
+                    onPayCheckoutScreen &&
+                    !onPointsOrTaskScreen
+                ) {
+                    chainDecisions += SolSensitiveGuard.SensitiveDecision(
+                        category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
+                        title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
+                        detail = "检测到链式第 ${idx + 1} 步在支付/收银台页面点击坐标 ($sx,$sy)。为保障资金安全，请确认后继续。",
+                        requiresConfirmation = !policy.allowPayment,
+                    )
+                }
+            }
+            return pickStrongest(chainDecisions)
+        }
+
         val focusedInputLabel = if (toolName == "ui_type") {
             currentSnap?.focusedInput?.let { fi ->
                 buildString {
@@ -7617,63 +8436,22 @@ class SolGroundedAgent(
                 }.trim()
             }.orEmpty()
         } else ""
-        val typeSubmitToken = if (toolName == "ui_type" && validatedArgs.bool("submit") == true) " submit" else ""
+        val typeSubmitToken = if (toolName == "ui_type" && validatedArgs.bool("submit") == true) "submit" else ""
         // Never scan typed chat text (`ui_type.text`) or explanatory `reason` strings against payment regexes!
-        val riskText = when (toolName) {
-            "ui_type" -> "$targetIdLabel $focusedInputLabel ${validatedArgs.str("target")}$typeSubmitToken".trim()
-            "ui_click" -> "$targetIdLabel $coordResolvedLabel ${validatedArgs.str("text")}".trim()
-            "ui_tap_sequence" -> seqLabels.trim()
-            "ui_action_chain" -> seqLabels.trim()
-            else -> "$targetIdLabel $coordResolvedLabel $focusedInputLabel $seqLabels ${validatedArgs.str("app")} ${validatedArgs.str("query")} ${validatedArgs.str("op")} ${validatedArgs.str("target")} ${validatedArgs.str("value")}$typeSubmitToken".trim()
-        }
-        val onPayCheckoutScreen = if (isGameCanvas) {
-            SolSensitiveGuard.isGamePaymentCheckoutScreen(currentScreenText)
-        } else {
-            SolSensitiveGuard.isPaymentScreen(currentScreenText)
-        }
-        val isRawCoordClickOnPaymentScreen = toolName == "ui_click" &&
-            validatedArgs.normCoord("x", wPx) != null &&
-            validatedArgs.normCoord("y", hPx) != null &&
-            targetIdLabel.isBlank() &&
-            coordResolvedLabel.isBlank() &&
-            validatedArgs.str("text").isBlank() &&
-            onPayCheckoutScreen &&
-            !SolSensitiveGuard.isPointsOrTaskScreen(currentScreenText)
-
-        return when {
-            toolName == "app_open" -> SolSensitiveGuard.evaluateAppEntry(
-                appOrPkg = validatedArgs.str("app"),
-                query = validatedArgs.str("query"),
-                policy = policy,
-                turnApprovedCategories = turnApprovedCategories,
+        val genericCandidates = when (toolName) {
+            "ui_type" -> listOf(targetIdLabel, focusedInputLabel, validatedArgs.str("target"), typeSubmitToken)
+            else -> listOf(
+                targetIdLabel,
+                focusedInputLabel,
+                validatedArgs.str("app"),
+                validatedArgs.str("query"),
+                validatedArgs.str("op"),
+                validatedArgs.str("target"),
+                validatedArgs.str("value"),
+                typeSubmitToken,
             )
-            isRawCoordClickOnPaymentScreen -> SolSensitiveGuard.SensitiveDecision(
-                category = SolSensitiveGuard.SensitiveCategory.PAYMENT,
-                title = SolSensitiveGuard.SensitiveCategory.PAYMENT.dialogTitle,
-                detail = "检测到在支付/收银台页面点击坐标 (${validatedArgs.normCoord("x", wPx)},${validatedArgs.normCoord("y", hPx)})。为保障资金安全，请确认后继续。",
-                requiresConfirmation = !policy.allowPayment,
-            )
-            isUiMutating -> SolSensitiveGuard.evaluateAction(
-                toolName = toolName,
-                actionText = riskText,
-                currentPackage = currentPkg,
-                screenText = currentScreenText,
-                policy = policy,
-                turnApprovedCategories = turnApprovedCategories,
-                isGameCanvas = isGameCanvas,
-            ) ?: if (!policy.allowPayment && isHighRiskAction(riskText, currentSnap)) {
-                val inferred = SolSensitiveGuard.inferCategory(riskText)
-                if (inferred == SolSensitiveGuard.SensitiveCategory.PAYMENT) {
-                    SolSensitiveGuard.SensitiveDecision(
-                        category = inferred,
-                        title = inferred.dialogTitle,
-                        detail = "即将执行付款操作：$toolName (${riskText.trim().take(80)})",
-                        requiresConfirmation = !policy.allowPayment,
-                    )
-                } else null
-            } else null
-            else -> null
         }
+        return evaluateCandidates(toolName, genericCandidates)
     }
 
     private fun recordVerifiedLedgerEvidence(
@@ -7821,20 +8599,26 @@ class SolGroundedAgent(
             pauseGate?.invoke()
             val stArgs = parseArgs(st.argsJson)
             val stPolicy = sensitivePolicyProvider()
-            val stRisk = "${stArgs.str("app")} ${stArgs.str("query")} ${stArgs.str("text")} ${stArgs.str("target")}"
-            val stGuard = if (st.tool == "app_open") {
-                SolSensitiveGuard.evaluateAppEntry(stArgs.str("app"), stArgs.str("query"), stPolicy, turnApprovedCategories)
-            } else {
-                SolSensitiveGuard.evaluateAction(st.tool, stRisk, os.currentForegroundPackage(), "", stPolicy, turnApprovedCategories)
-            }
-            if (!requestSensitiveApproval(stGuard)) {
-                replayAllOk = false
-                break
-            }
-            val liveSnapForReplay = if (st.tool in setOf("ui_click", "ui_type")) {
+            // Capture live snapshot FIRST so step id / (x,y) and live screenText are resolved BEFORE
+            // SolSensitiveGuard evaluation — blocking stale or hidden payment buttons during RSI replay!
+            val liveSnapForReplay = if (st.tool in setOf("ui_click", "ui_type", "ui_gesture", "ui_tap_sequence", "ui_action_chain", "ui_compound_action", "jcc_skill_plan", "realtime_play")) {
                 runCatching { os.captureGroundedSnapshot(includeAnnotatedImage = false, encodeImage = false) }.getOrNull()
             } else {
                 null
+            }
+            val stTargetIdLabel = stArgs.elementId("id")?.let { liveSnapForReplay?.elementById(it)?.displayName }.orEmpty()
+            val stGuard = evaluateToolSensitiveDecision(
+                toolName = st.tool,
+                validatedArgs = stArgs,
+                targetIdLabel = stTargetIdLabel,
+                isUiMutating = st.tool != "app_open",
+                currentSnap = liveSnapForReplay,
+                policy = stPolicy,
+                turnApprovedCategories = turnApprovedCategories,
+            )
+            if (!requestSensitiveApproval(stGuard)) {
+                replayAllOk = false
+                break
             }
             val r = runCatching {
                 withTimeout(TOOL_TIMEOUT_MS) {
@@ -8292,7 +9076,7 @@ class SolGroundedAgent(
                     keepRecentImages = keepRecentImages,
                 )
             }
-            messages += merged
+            appendUserMessageMerged(messages, merged)
             return curSnap
         }
         if (needsVisualOnNextTurn) {
@@ -8355,18 +9139,21 @@ class SolGroundedAgent(
                         keepRecentImages = keepRecentImages,
                     )
                 }
-                messages += SolMeshClient.ChatMessage(
-                    role = "user",
-                    content = fullText,
-                    imageBase64Png = nextImg,
-                    imageMime = visSnap.imageMime,
+                appendUserMessageMerged(
+                    messages,
+                    SolMeshClient.ChatMessage(
+                        role = "user",
+                        content = fullText,
+                        imageBase64Png = nextImg,
+                        imageMime = visSnap.imageMime,
+                    ),
                 )
                 return visSnap
             } else if (!pendingRecoveryHint.isNullOrBlank()) {
-                messages += SolMeshClient.ChatMessage(role = "user", content = pendingRecoveryHint)
+                appendUserMessageMerged(messages, SolMeshClient.ChatMessage(role = "user", content = pendingRecoveryHint))
             }
         } else if (!pendingRecoveryHint.isNullOrBlank()) {
-            messages += SolMeshClient.ChatMessage(role = "user", content = pendingRecoveryHint)
+            appendUserMessageMerged(messages, SolMeshClient.ChatMessage(role = "user", content = pendingRecoveryHint))
         }
         return curSnap
     }
@@ -8429,6 +9216,7 @@ class SolGroundedAgent(
         turnApprovedCategories: MutableSet<SolSensitiveGuard.SensitiveCategory>,
         steerBus: LiveSteerBus?,
         onNoteUpdated: ((String, String) -> Unit)?,
+        pauseGate: (suspend () -> Unit)? = null,
         emitProgress: suspend (String) -> Unit,
     ): Map<String, ToolExecResult> {
         val parallelCandidates = toolCalls.filter {
@@ -8441,6 +9229,7 @@ class SolGroundedAgent(
         val batchTargets = leadingReadOnly.filter { ai.sol.next.core.hyper.SolSwarmCoreEngine.isParallelSafeTool(it.name) }
         if (batchTargets.size < 2) return emptyMap()
 
+        pauseGate?.invoke()
         emitProgress("⚡ Swarm 蜂群并行核：并发加速执行 ${batchTargets.size} 项独立查询…")
         val outcome = ai.sol.next.core.hyper.SolSwarmCoreEngine.executeParallelBatch(
             inputs = batchTargets,
@@ -8452,6 +9241,7 @@ class SolGroundedAgent(
             onPreemptedResult = { ToolExecResult(ok = false, output = "⏸️ 检测到用户中途新指令，已中止该并发查询") },
             onErrorResult = { _, err -> ToolExecResult(ok = false, output = "并发工具异常：${err.message?.take(100)}") },
             executor = { tc ->
+                pauseGate?.invoke()
                 val parsedArgs = canonicalizeToolArgs(tc.name, parseArgs(tc.argumentsJson))
                 executeTool(
                     name = tc.name,
@@ -8465,6 +9255,7 @@ class SolGroundedAgent(
                     turnApprovedCategories = turnApprovedCategories,
                     speculativeStep0 = null,
                     onNoteUpdated = onNoteUpdated,
+                    pauseGate = pauseGate,
                 )
             },
         )

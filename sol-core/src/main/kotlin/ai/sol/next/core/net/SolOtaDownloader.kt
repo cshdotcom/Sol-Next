@@ -16,6 +16,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -100,9 +101,14 @@ object SolOtaDownloader {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private val SHA256_HEX_RE = Regex("^[0-9a-f]{64}$")
+
+    /**
+     * Fail-closed SHA-256 verification: rejects empty, non-64-char, or non-hex digests!
+     */
     fun verifyFileSha256(file: File, expectedSha256: String): Boolean {
         val cleanExpected = expectedSha256.trim().lowercase()
-        if (cleanExpected.length != 64) return true
+        if (!SHA256_HEX_RE.matches(cleanExpected)) return false
         if (!file.isFile) return false
         val actual = runCatching { sha256Hex(file) }.getOrNull().orEmpty()
         return actual.equals(cleanExpected, ignoreCase = true)
@@ -128,7 +134,11 @@ object SolOtaDownloader {
             return@withContext DownloadResult(ok = false, error = "更新链接非 HTTPS 安全协议，已拦截下载")
         }
 
-        val cleanSha = expectedSha256.trim().lowercase().takeIf { it.length == 64 }.orEmpty()
+        val rawSha = expectedSha256.trim().lowercase()
+        if (rawSha.isNotEmpty() && !SHA256_HEX_RE.matches(rawSha)) {
+            return@withContext DownloadResult(ok = false, error = "更新包 SHA-256 校验值格式无效，已拒绝下载")
+        }
+        val cleanSha = rawSha
         val startedMs = System.nanoTime() / 1_000_000L
 
         // Instant zero-byte resume win if existing partFile already matches expected SHA-256!
@@ -148,11 +158,33 @@ object SolOtaDownloader {
             }
         }
 
-        val probeClient = client.newBuilder()
+        // Harden HTTP client against HTTPS -> HTTP redirect downgrades!
+        val safeClient = client.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .addNetworkInterceptor { chain ->
+                val reqUrl = chain.request().url.toString()
+                if (!isAllowedUrl(reqUrl, allowLocalhostForTest)) {
+                    throw IOException("Blocked insecure redirect target (HTTPS required): $reqUrl")
+                }
+                val resp = chain.proceed(chain.request())
+                if (resp.isRedirect) {
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    val resolved = if (loc.isNotEmpty()) chain.request().url.resolve(loc)?.toString() else null
+                    if (resolved != null && !isAllowedUrl(resolved, allowLocalhostForTest)) {
+                        resp.close()
+                        throw IOException("Blocked HTTPS->HTTP redirect downgrade: $resolved")
+                    }
+                }
+                resp
+            }
+            .build()
+
+        val probeClient = safeClient.newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)
-            .followSslRedirects(true)
+            .followSslRedirects(false)
             .build()
 
         // Step 1: Non-blocking throughput race across candidate mirrors!
@@ -181,7 +213,7 @@ object SolOtaDownloader {
                     urls = rangeMirrors,
                     totalBytes = primary.totalBytes,
                     partFile = partFile,
-                    client = client,
+                    client = safeClient,
                     streams = streamCount,
                     startedMs = startedMs,
                     onProgress = onProgress,
@@ -210,7 +242,7 @@ object SolOtaDownloader {
                 downloadSingleStream(
                     url = url,
                     partFile = partFile,
-                    client = client,
+                    client = safeClient,
                     minBytes = minBytes,
                     expectedTotalBytes = expectedTotal,
                     resumeExisting = resumeExisting,
@@ -252,12 +284,25 @@ object SolOtaDownloader {
         minBytes: Long,
     ): List<MirrorProbe> = coroutineScope {
         if (urls.size == 1) {
-            return@coroutineScope listOfNotNull(probeSingleMirrorSuspend(urls.first(), probeClient, minBytes))
+            val probed = try {
+                probeSingleMirrorSuspend(urls.first(), probeClient, minBytes)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            return@coroutineScope listOfNotNull(probed)
         }
         val ch = Channel<ProbeOutcome>(capacity = urls.size)
         val jobs = urls.map { url ->
             launch(Dispatchers.IO) {
-                val probed = runCatching { probeSingleMirrorSuspend(url, probeClient, minBytes) }.getOrNull()
+                val probed = try {
+                    probeSingleMirrorSuspend(url, probeClient, minBytes)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
                 ch.trySend(ProbeOutcome(probed))
             }
         }
@@ -491,8 +536,8 @@ object SolOtaDownloader {
                         throw IllegalStateException("Mirror returned non-APK content-type: $contentType")
                     }
                     val bounds = parseContentRangeBounds(resp.header("Content-Range"))
-                    if (bounds != null && (bounds.start != curStart || bounds.total != totalBytes)) {
-                        throw IllegalStateException("Mismatched Content-Range (${bounds.start}/${bounds.total} vs expected $curStart/$totalBytes)")
+                    if (bounds == null || bounds.start != curStart || bounds.total != totalBytes) {
+                        throw IllegalStateException("Missing or mismatched Content-Range (${bounds?.start}/${bounds?.total} vs expected $curStart/$totalBytes)")
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty chunk body")
                     RandomAccessFile(partFile, "rw").use { raf ->
@@ -575,20 +620,31 @@ object SolOtaDownloader {
 
                     val isPartialResume: Boolean
                     val targetTotal: Long
-                    if (resp.code == 206 && existingLen > 0L) {
+                    if (resp.code == 206) {
                         val bounds = parseContentRangeBounds(resp.header("Content-Range"))
-                        if (bounds != null && bounds.start == existingLen && (expectedTotalBytes <= 0L || bounds.total == expectedTotalBytes)) {
-                            isPartialResume = true
-                            targetTotal = bounds.total
+                        if (existingLen > 0L) {
+                            if (bounds != null && bounds.start == existingLen && (expectedTotalBytes <= 0L || bounds.total == expectedTotalBytes)) {
+                                isPartialResume = true
+                                targetTotal = bounds.total
+                            } else {
+                                // Server returned missing/mismatched Content-Range -> wipe corrupt partial and restart from 0
+                                runCatching { if (partFile.exists()) partFile.delete() }
+                                if (attempt < 2) return@use
+                                return DownloadResult(ok = false, error = "HTTP 206 Content-Range 缺失或异常")
+                            }
                         } else {
-                            // Server returned mismatched Content-Range -> wipe corrupt partial and restart from 0
-                            runCatching { if (partFile.exists()) partFile.delete() }
-                            return@use
+                            if (bounds == null || bounds.start != 0L || (expectedTotalBytes > 0L && bounds.total != expectedTotalBytes)) {
+                                return DownloadResult(ok = false, error = "HTTP 206 Content-Range 缺失或偏移异常")
+                            }
+                            isPartialResume = false
+                            targetTotal = bounds.total
                         }
-                    } else {
+                    } else if (resp.code == 200) {
                         isPartialResume = false
                         val cl = body.contentLength()
                         targetTotal = if (cl > 0L) cl else expectedTotalBytes
+                    } else {
+                        return DownloadResult(ok = false, error = "HTTP ${resp.code}")
                     }
 
                     var copied = if (isPartialResume) existingLen else 0L
@@ -688,9 +744,11 @@ object SolOtaDownloader {
         parseContentRangeBounds(header)?.total ?: -1L
 
     private fun isAllowedUrl(url: String, allowLocalhostForTest: Boolean): Boolean {
-        if (url.startsWith("https://", ignoreCase = true)) return true
-        if (allowLocalhostForTest && (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost"))) {
-            return true
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        if (parsed.scheme.equals("https", ignoreCase = true)) return true
+        if (allowLocalhostForTest && parsed.scheme.equals("http", ignoreCase = true)) {
+            val host = parsed.host.trim().removePrefix("[").removeSuffix("]").lowercase()
+            return host == "localhost" || host == "127.0.0.1" || host == "::1"
         }
         return false
     }

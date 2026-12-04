@@ -1,0 +1,406 @@
+//! `sol-server` — Production Rust 2024 VPS Backend for Sol Next vNext.
+//!
+//! Modular `axum 0.8 + tokio + rusqlite (bundled WAL via r2d2) + argon2 + pbkdf2` backend:
+//! - `db`: SQLite WAL connection pool with idempotent migrations compatible with live `auth.sqlite3`
+//! - `rate_limit`: Bounded-memory token-bucket rate limiter keyed by IP and account identifier
+//! - `auth`: Argon2id + transparent PBKDF2 auto-upgrade, 30-day bounded sessions, atomic lockout,
+//!   fail-closed Google OAuth, real GitHub API OAuth
+//! - `community`: Authenticated Plugin Plaza (with ownership protection) & Global Social Square
+//! - `relay`: Persistent monotonic E2EE relay with constant-time `room_auth_mac` auth & boot_id tracking
+//! - `ota`: Zero-traversal OTA manifest & APK server with HTTP `Range` (`206`) and `HEAD` support
+
+pub mod auth;
+pub mod community;
+pub mod db;
+pub mod ota;
+pub mod rate_limit;
+pub mod relay;
+
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{delete, get, patch, post};
+use axum::Json;
+use db::{DbError, DbPool};
+use rate_limit::RateLimiter;
+use relay::RelayNotifierMap;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use uuid::Uuid;
+
+pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+pub const PASSWORD_HASH_CONCURRENCY: usize = 4;
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub db_path: PathBuf,
+    pub ota_root: PathBuf,
+    pub public_base_url: String,
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    pub google_redirect_uri: String,
+    pub google_tokeninfo_url: String,
+    pub google_token_url: String,
+    pub google_userinfo_url: String,
+    pub github_user_api_url: String,
+    pub session_ttl_ms: i64,
+    pub cors_allowed_origins: Vec<String>,
+    pub trust_proxy_headers: bool,
+    pub ip_rate_limit_capacity: f64,
+    pub ip_rate_limit_refill_per_sec: f64,
+    pub account_rate_limit_capacity: f64,
+    pub account_rate_limit_refill_per_sec: f64,
+    pub relay_ip_rate_limit_capacity: f64,
+    pub relay_ip_rate_limit_refill_per_sec: f64,
+    pub max_bridge_rooms: i64,
+}
+
+impl ServerConfig {
+    pub fn from_env() -> Self {
+        let db_path = std::env::var("SOL_AUTH_DB")
+            .or_else(|_| std::env::var("SOL_AUTH_DB_PATH"))
+            .unwrap_or_else(|_| "/var/lib/sol-auth-cloud/auth.sqlite3".to_string());
+
+        let ota_root = std::env::var("SOL_OTA_ROOT").unwrap_or_else(|_| {
+            let static_root = std::env::var("SOL_STATIC_ROOT")
+                .unwrap_or_else(|_| "/var/lib/sol-auth-cloud/static".to_string());
+            PathBuf::from(static_root)
+                .join("sol-public")
+                .to_string_lossy()
+                .to_string()
+        });
+
+        let public_base_url = std::env::var("SOL_PUBLIC_BASE_URL")
+            .unwrap_or_else(|_| "https://webui.67-230-181-51.sslip.io/sol-world".to_string())
+            .trim_end_matches('/')
+            .to_string();
+
+        let google_client_id = std::env::var("SOL_GOOGLE_CLIENT_ID")
+            .or_else(|_| std::env::var("GOOGLE_CLIENT_ID"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let google_client_secret = std::env::var("SOL_GOOGLE_CLIENT_SECRET")
+            .or_else(|_| std::env::var("GOOGLE_CLIENT_SECRET"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let google_redirect_uri = std::env::var("SOL_GOOGLE_REDIRECT_URI")
+            .unwrap_or_else(|_| format!("{public_base_url}/v1/auth/oauth/google/callback"))
+            .trim()
+            .to_string();
+
+        let ttl_days: i64 = std::env::var("SOL_SESSION_TTL_DAYS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(30)
+            .clamp(1, 365);
+
+        let cors_raw = std::env::var("SOL_CORS_ORIGINS")
+            .unwrap_or_else(|_| "https://webui.67-230-181-51.sslip.io".to_string());
+        let cors_allowed_origins: Vec<String> = cors_raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let trust_proxy_headers = std::env::var("SOL_TRUST_PROXY")
+            .map(|v| !matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no"))
+            .unwrap_or(true);
+
+        Self {
+            db_path: PathBuf::from(db_path),
+            ota_root: PathBuf::from(ota_root),
+            public_base_url,
+            google_client_id,
+            google_client_secret,
+            google_redirect_uri,
+            google_tokeninfo_url: "https://oauth2.googleapis.com/tokeninfo".to_string(),
+            google_token_url: "https://oauth2.googleapis.com/token".to_string(),
+            google_userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".to_string(),
+            github_user_api_url: "https://api.github.com/user".to_string(),
+            session_ttl_ms: ttl_days * 24 * 3600 * 1000,
+            cors_allowed_origins,
+            trust_proxy_headers,
+            ip_rate_limit_capacity: 60.0,
+            ip_rate_limit_refill_per_sec: 1.5,
+            account_rate_limit_capacity: 30.0,
+            account_rate_limit_refill_per_sec: 0.5,
+            relay_ip_rate_limit_capacity: 180.0,
+            relay_ip_rate_limit_refill_per_sec: 15.0,
+            max_bridge_rooms: relay::MAX_BRIDGE_ROOMS,
+        }
+    }
+
+    /// Convenience constructor for integration tests using isolated temp SQLite & OTA directories.
+    pub fn for_test(db_path: PathBuf, ota_root: PathBuf) -> Self {
+        Self {
+            db_path,
+            ota_root,
+            public_base_url: "https://example.test/sol-world".to_string(),
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
+            google_redirect_uri: "https://example.test/sol-world/v1/auth/oauth/google/callback"
+                .to_string(),
+            google_tokeninfo_url: "https://oauth2.googleapis.com/tokeninfo".to_string(),
+            google_token_url: "https://oauth2.googleapis.com/token".to_string(),
+            google_userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".to_string(),
+            github_user_api_url: "https://api.github.com/user".to_string(),
+            session_ttl_ms: auth::DEFAULT_SESSION_TTL_MS,
+            cors_allowed_origins: vec!["https://example.test".to_string()],
+            trust_proxy_headers: true,
+            ip_rate_limit_capacity: 200.0,
+            ip_rate_limit_refill_per_sec: 20.0,
+            account_rate_limit_capacity: 100.0,
+            account_rate_limit_refill_per_sec: 10.0,
+            relay_ip_rate_limit_capacity: 180.0,
+            relay_ip_rate_limit_refill_per_sec: 15.0,
+            max_bridge_rooms: relay::MAX_BRIDGE_ROOMS,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: DbPool,
+    pub config: Arc<ServerConfig>,
+    pub rate_limiter: Arc<RateLimiter>,
+    pub http_client: reqwest::Client,
+    pub boot_id: Arc<String>,
+    pub relay_notifiers: Arc<RelayNotifierMap>,
+    pub password_hash_sem: Arc<Semaphore>,
+}
+
+impl AppState {
+    pub fn from_config(config: ServerConfig) -> Result<Self, DbError> {
+        let db = db::init_pool(&config.db_path)?;
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest client build");
+        let boot_id = format!("boot_{}", &Uuid::new_v4().simple().to_string()[..12]);
+
+        Ok(Self {
+            db,
+            config: Arc::new(config),
+            rate_limiter: Arc::new(RateLimiter::default_production()),
+            http_client,
+            boot_id: Arc::new(boot_id),
+            relay_notifiers: Arc::new(RelayNotifierMap::new()),
+            password_hash_sem: Arc::new(Semaphore::new(PASSWORD_HASH_CONCURRENCY)),
+        })
+    }
+}
+
+async fn health_handler(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    let pool = state.db.clone();
+    let check = tokio::task::spawn_blocking(move || db::health_check(&pool)).await;
+    match check {
+        Ok(Ok(())) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "service": "sol-server",
+                "version": env!("CARGO_PKG_VERSION"),
+                "boot_id": state.boot_id.as_str(),
+                "db": "ok"
+            })),
+        ),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "service": "sol-server",
+                "error": "db_unavailable"
+            })),
+        ),
+    }
+}
+
+/// Security headers + strict zero-PII/zero-query request logging middleware.
+/// NEVER logs query strings, Authorization headers, tokens, or request bodies.
+async fn security_and_safe_log_middleware(req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    // Strictly log path ONLY (no query string, no room_auth_mac, no OAuth codes!)
+    let safe_path = req.uri().path().to_string();
+    let started = Instant::now();
+
+    let mut resp = next.run(req).await;
+    let status = resp.status();
+    let elapsed_ms = started.elapsed().as_millis();
+
+    tracing::info!(
+        method = %method,
+        path = %safe_path,
+        status = status.as_u16(),
+        latency_ms = elapsed_ms,
+        "http_request"
+    );
+
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+
+    resp
+}
+
+fn build_cors_layer(origins: &[String]) -> CorsLayer {
+    let mut cors = CorsLayer::new()
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::RANGE,
+            header::ACCEPT,
+            HeaderName::from_static("x-room-auth"),
+        ])
+        .expose_headers([
+            header::CONTENT_RANGE,
+            header::CONTENT_LENGTH,
+            header::ACCEPT_RANGES,
+            HeaderName::from_static("x-content-type-options"),
+        ]);
+
+    if origins.iter().any(|o| o == "*") {
+        cors = cors.allow_origin(AllowOrigin::any());
+    } else {
+        let parsed: Vec<HeaderValue> = origins
+            .iter()
+            .filter_map(|o| HeaderValue::from_str(o).ok())
+            .collect();
+        if !parsed.is_empty() {
+            cors = cors.allow_origin(AllowOrigin::list(parsed));
+        }
+    }
+    cors
+}
+
+/// Constructs the full production Axum router (reused directly by integration tests via `oneshot`).
+pub fn build_router(state: AppState) -> Router {
+    let cors = build_cors_layer(&state.config.cors_allowed_origins);
+
+    Router::new()
+        // Health checks (live SQLite `SELECT 1`)
+        .route("/", get(health_handler))
+        .route("/health", get(health_handler))
+        .route("/v1/health", get(health_handler))
+        .route("/v1/world/status", get(health_handler))
+        // Auth routes
+        .route("/v1/auth/providers", get(auth::providers))
+        .route("/v1/auth/register", post(auth::register))
+        .route("/v1/auth/login", post(auth::login))
+        .route("/v1/auth/me", get(auth::me))
+        .route("/v1/auth/logout", post(auth::logout))
+        .route(
+            "/v1/auth/profile",
+            patch(auth::update_profile).post(auth::update_profile),
+        )
+        .route("/v1/auth/password", post(auth::change_password))
+        .route("/v1/auth/account", delete(auth::delete_account))
+        .route("/v1/auth/account/delete", post(auth::delete_account))
+        .route("/v1/auth/oauth", post(auth::legacy_oauth))
+        .route("/v1/auth/oauth/google/idtoken", post(auth::google_idtoken))
+        .route("/v1/auth/oauth/google/start", get(auth::google_start))
+        .route("/v1/auth/oauth/google/callback", get(auth::google_callback))
+        .route("/v1/auth/oauth/github", post(auth::github_oauth))
+        .route("/v1/auth/sub2/entitlement", get(auth::sub2_entitlement))
+        .route("/v1/auth/otp/send", post(auth::otp_unconfigured))
+        .route("/v1/auth/otp/verify", post(auth::otp_unconfigured))
+        .route("/v1/auth/password/reset", post(auth::otp_unconfigured))
+        // Community: Open Plugin Plaza
+        .route("/v1/plugins/catalog", get(community::plugins_catalog))
+        .route("/v1/plugins/submit", post(community::plugins_submit))
+        .route(
+            "/v1/plugins/{id}/install",
+            post(community::plugin_install_by_path),
+        )
+        .route("/v1/plugins/install", post(community::plugin_install_legacy))
+        // Community: Global Social Square
+        .route("/v1/social/feed", get(community::social_feed))
+        .route(
+            "/v1/social/posts/{id}/replies",
+            get(community::social_post_replies),
+        )
+        .route("/v1/social/posts", post(community::social_create_post))
+        .route(
+            "/v1/social/posts/{id}/like",
+            post(community::social_toggle_like),
+        )
+        .route(
+            "/v1/social/posts/{id}/repost",
+            post(community::social_toggle_repost),
+        )
+        .route("/v1/social/like", post(community::social_toggle_like_legacy))
+        .route(
+            "/v1/social/repost",
+            post(community::social_toggle_repost_legacy),
+        )
+        .route("/v1/social/follow", post(community::social_follow))
+        .route("/v1/social/bump-friend", post(community::social_bump_friend))
+        .route("/v1/social/report", post(community::social_report))
+        // E2EE Desktop Bridge Relay
+        .route("/v1/bridge/bind", post(relay::bridge_bind))
+        .route("/v1/bridge/push", post(relay::bridge_push))
+        .route("/v1/bridge/poll", get(relay::bridge_poll))
+        // OTA Manifest & Hardened File Downloads
+        .route("/v1/ota/latest", get(ota::ota_latest))
+        .route(
+            "/v1/ota/assets/sol-public/{*path}",
+            get(ota::ota_asset_public),
+        )
+        .route(
+            "/v1/ota/assets/sol-updates/models/sensevoice-small-int8/{fname}",
+            get(ota::ota_sensevoice_model),
+        )
+        .route(
+            "/v1/ota/assets/sol-updates/{*path}",
+            get(ota::ota_updates_compat),
+        )
+        // Direct `/assets/*` aliases so both rewritten (`/v1/ota/assets/*`) and direct
+        // Nginx pass-through (`/assets/sol-public/*`, `/assets/sol-updates/*`) work identically.
+        .route(
+            "/assets/sol-public/{*path}",
+            get(ota::ota_asset_public),
+        )
+        .route(
+            "/assets/sol-updates/models/sensevoice-small-int8/{fname}",
+            get(ota::ota_sensevoice_model),
+        )
+        .route(
+            "/assets/sol-updates/{*path}",
+            get(ota::ota_updates_compat),
+        )
+        .route("/v1/ota/download/{*path}", get(ota::ota_download))
+        // Global Security Layers
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn(security_and_safe_log_middleware))
+        .layer(cors)
+        .with_state(state)
+}

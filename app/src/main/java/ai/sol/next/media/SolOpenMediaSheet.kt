@@ -352,15 +352,31 @@ fun SolOpenMediaSheet(
                 0 -> {
                     val activeVideo = state.currentVideo
                     if (activeVideo != null) {
-                        EmbeddedVideoPlayerCard(
-                            palette = palette,
-                            engine = engine,
-                            video = activeVideo,
-                            pictureMode = state.videoPictureMode,
-                            onSelectPictureMode = { engine.setVideoPictureMode(it) },
-                            onEnterFullscreen = { fullscreenVideo = activeVideo },
-                            onClose = { engine.selectVideo(null) },
-                        )
+                        if (fullscreenVideo == null) {
+                            EmbeddedVideoPlayerCard(
+                                palette = palette,
+                                engine = engine,
+                                video = activeVideo,
+                                pictureMode = state.videoPictureMode,
+                                onSelectPictureMode = { engine.setVideoPictureMode(it) },
+                                onEnterFullscreen = { fullscreenVideo = activeVideo },
+                                onClose = {
+                                    fullscreenVideo = null
+                                    engine.selectVideo(null)
+                                },
+                            )
+                        } else {
+                            // Unmount inline MediaPlayer while fullscreen dialog is active to avoid dual audio
+                            FullscreenVideoActiveBanner(
+                                palette = palette,
+                                title = activeVideo.title,
+                                onReturnFullscreen = { fullscreenVideo = activeVideo },
+                                onClose = {
+                                    fullscreenVideo = null
+                                    engine.selectVideo(null)
+                                },
+                            )
+                        }
                     }
                     NowPlayingStageTab(
                         palette = palette,
@@ -467,9 +483,16 @@ fun SolOpenMediaSheet(
                     },
                     onRemoveAudio = { engine.removeItem(it.id, MediaKind.AUDIO) },
                     onSelectVideo = { engine.selectVideo(it) },
-                    onCloseVideo = { engine.selectVideo(null) },
-                    onRemoveVideo = { engine.removeItem(it.id, MediaKind.VIDEO) },
+                    onCloseVideo = {
+                        fullscreenVideo = null
+                        engine.selectVideo(null)
+                    },
+                    onRemoveVideo = {
+                        if (fullscreenVideo?.id == it.id) fullscreenVideo = null
+                        engine.removeItem(it.id, MediaKind.VIDEO)
+                    },
                     onSelectPictureMode = { engine.setVideoPictureMode(it) },
+                    isFullscreenVideoActive = fullscreenVideo != null,
                     onEnterFullscreenVideo = { fullscreenVideo = it },
                     onSearchMusic = { q ->
                         searchQuery = q
@@ -2038,6 +2061,7 @@ private fun LibraryAndDiscoveryTab(
     onCloseVideo: () -> Unit,
     onRemoveVideo: (OpenMediaItem) -> Unit,
     onSelectPictureMode: (VideoPictureMode) -> Unit,
+    isFullscreenVideoActive: Boolean,
     onEnterFullscreenVideo: (OpenMediaItem) -> Unit,
     onSearchMusic: (String) -> Unit,
     onSearchVideo: (String) -> Unit,
@@ -2159,15 +2183,24 @@ private fun LibraryAndDiscoveryTab(
         // Video Player + Video Library + Public Discovery / Web Media Extractor
         val activeVideo = state.currentVideo
         if (activeVideo != null) {
-            EmbeddedVideoPlayerCard(
-                palette = palette,
-                engine = engine,
-                video = activeVideo,
-                pictureMode = state.videoPictureMode,
-                onSelectPictureMode = onSelectPictureMode,
-                onEnterFullscreen = { onEnterFullscreenVideo(activeVideo) },
-                onClose = onCloseVideo,
-            )
+            if (!isFullscreenVideoActive) {
+                EmbeddedVideoPlayerCard(
+                    palette = palette,
+                    engine = engine,
+                    video = activeVideo,
+                    pictureMode = state.videoPictureMode,
+                    onSelectPictureMode = onSelectPictureMode,
+                    onEnterFullscreen = { onEnterFullscreenVideo(activeVideo) },
+                    onClose = onCloseVideo,
+                )
+            } else {
+                FullscreenVideoActiveBanner(
+                    palette = palette,
+                    title = activeVideo.title,
+                    onReturnFullscreen = { onEnterFullscreenVideo(activeVideo) },
+                    onClose = onCloseVideo,
+                )
+            }
         }
 
         Row(
@@ -2523,6 +2556,44 @@ private fun CleanMediaRow(
 }
 
 // EmbeddedVideoPlayerCard, FullscreenVideoDialog & MagnetTorrentHubTab live in SolAdaptiveVideoAndMagnetUi.kt
+
+@Composable
+private fun FullscreenVideoActiveBanner(
+    palette: OrbitPalette,
+    title: String,
+    onReturnFullscreen: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.surface,
+        border = BorderStroke(0.75.dp, palette.blue.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "全屏播放中 · $title",
+                style = SolType.BodyStrong.copy(fontSize = 13.sp),
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onReturnFullscreen, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                Text("全屏", fontSize = 12.sp, color = palette.blue)
+            }
+            TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                Text("关闭", fontSize = 12.sp, color = palette.ink3)
+            }
+        }
+    }
+}
 
 // ==================== Shared Refined Audiophile UI Primitives ====================
 

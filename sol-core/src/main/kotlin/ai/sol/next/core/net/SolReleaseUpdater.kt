@@ -18,6 +18,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -314,7 +315,14 @@ object SolReleaseUpdater {
         // stale CDN caches, or assetless releases — ALWAYS probed when configured so the highest versionCode
         // wins AND its direct VPS APK mirror is merged into downloadMirrors!)
         val cleanLegacyUrl = legacyOtaJsonUrl.trim()
-        if (cleanLegacyUrl.startsWith("https://", ignoreCase = true) || cleanLegacyUrl.startsWith("http://127.0.0.1") || cleanLegacyUrl.startsWith("http://localhost")) {
+        val parsedLegacy = cleanLegacyUrl.toHttpUrlOrNull()
+        val legacyHost = parsedLegacy?.host?.trim()?.removePrefix("[")?.removeSuffix("]")?.lowercase().orEmpty()
+        val isAllowedLegacyUrl = parsedLegacy != null && (
+            parsedLegacy.scheme.equals("https", ignoreCase = true) ||
+                (parsedLegacy.scheme.equals("http", ignoreCase = true) &&
+                    (legacyHost == "localhost" || legacyHost == "127.0.0.1" || legacyHost == "::1"))
+            )
+        if (isAllowedLegacyUrl) {
             val legacyRes = checkStructuredOtaJson(
                 url = cleanLegacyUrl,
                 currentVersion = currentVersion,
@@ -629,11 +637,18 @@ object SolReleaseUpdater {
         return tag.removePrefix("sol-next-alpha-").removePrefix("v").ifBlank { tag }
     }
 
+    private fun majorVersionOf(v: String): Int =
+        v.trim().removePrefix("v").substringBefore('.').toIntOrNull() ?: 0
+
+    private fun isLegacyNineSeriesWithoutCode(version: String, versionCode: Int): Boolean =
+        versionCode == 0 && majorVersionOf(version) >= 9
+
     /**
      * Authoritative release comparison: when both [latestVersionCode] and [currentVersionCode] are > 0,
      * compares monotonic Android `versionCode` first so display-version resets (e.g. `9.5.4` -> `0.3.0`
-     * with `versionCode 954 -> 1005`) NEVER invert upgrade/downgrade ordering. Falls back cleanly to
-     * semver [compareVersions] when versionCode metadata is absent.
+     * with `versionCode 954 -> 1005`) NEVER invert upgrade/downgrade ordering. Also guards against
+     * legacy `9.x.x` releases (`versionCode == 0`) triggering a downgrade loop over modern `0.x.x`
+     * builds (`currentVersionCode >= 1000`).
      */
     fun isReleaseNewer(
         latestVersion: String,
@@ -644,6 +659,10 @@ object SolReleaseUpdater {
         if (latestVersionCode > 0 && currentVersionCode > 0) {
             return latestVersionCode > currentVersionCode
         }
+        // Prevent legacy 9.5.4 (versionCode == 0) from downgrading modern 0.3.x builds (versionCode >= 1000)!
+        if (currentVersionCode >= 1000 && isLegacyNineSeriesWithoutCode(latestVersion, latestVersionCode)) {
+            return false
+        }
         return compareVersions(latestVersion, currentVersion) > 0
     }
 
@@ -652,6 +671,11 @@ object SolReleaseUpdater {
             val cmp = a.latestVersionCode.compareTo(b.latestVersionCode)
             if (cmp != 0) return cmp
         }
+        // Always prefer a modern release (versionCode >= 1000) over a legacy 9.x.x release lacking versionCode!
+        val aLegacy = isLegacyNineSeriesWithoutCode(a.latestVersion, a.latestVersionCode)
+        val bLegacy = isLegacyNineSeriesWithoutCode(b.latestVersion, b.latestVersionCode)
+        if (a.latestVersionCode >= 1000 && bLegacy) return 1
+        if (b.latestVersionCode >= 1000 && aLegacy) return -1
         val verCmp = compareVersions(a.latestVersion, b.latestVersion)
         if (verCmp != 0) return verCmp
         if (a.isNewer != b.isNewer) return if (a.isNewer) 1 else -1
@@ -870,9 +894,20 @@ object SolReleaseUpdater {
         }.getOrNull()
     }
 
-    internal fun isDirectOfficialGitHubApiUrl(url: String): Boolean {
-        val host = runCatching { URI(url.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
-        return host == "api.github.com" || host == "127.0.0.1" || host == "localhost"
+    internal fun isDirectOfficialGitHubApiUrl(
+        url: String,
+        allowLocalhostForTest: Boolean = false,
+    ): Boolean {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        val host = parsed.host.lowercase()
+        if (host == "api.github.com") {
+            return parsed.scheme.equals("https", ignoreCase = true)
+        }
+        if (allowLocalhostForTest && (host == "127.0.0.1" || host == "localhost")) {
+            return parsed.scheme.equals("http", ignoreCase = true) || parsed.scheme.equals("https", ignoreCase = true)
+        }
+        return false
     }
 
     private fun JsonObject.str(k: String): String = (this[k] as? JsonPrimitive)?.contentOrNull.orEmpty()

@@ -17,10 +17,13 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Dns
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.URI
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -155,6 +158,9 @@ object SolBrowserSafetyGuard {
         if (scheme != "http" && scheme != "https") {
             return BrowserBlocker("SSRF_BLOCKED", "安全策略仅允许 http/https 协议，已拦截：$scheme")
         }
+        if (!uri.rawUserInfo.isNullOrEmpty()) {
+            return BrowserBlocker("SSRF_BLOCKED", "安全策略禁止 URL 中携带凭据/userinfo：${uri.rawAuthority.orEmpty()}")
+        }
         val rawHost = uri.host?.trim().orEmpty()
         if (rawHost.isEmpty()) return BrowserBlocker("INVALID_URL", "URL 缺少主机名")
         // Strip IPv6 brackets `[...]` and any `%zone` scope identifier before inspection!
@@ -166,6 +172,7 @@ object SolBrowserSafetyGuard {
             .lowercase(Locale.ROOT)
         if (host.isEmpty()) return BrowserBlocker("INVALID_URL", "URL 缺少主机名")
         if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") ||
+            host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" ||
             host == "0.0.0.0" || host == "::1" || host == "::" ||
             host.startsWith("127.") || host.startsWith("169.254.") ||
             SolMeshClient.isPrivateHost(host) ||
@@ -177,10 +184,60 @@ object SolBrowserSafetyGuard {
     }
 
     /**
+     * Authoritative resolved-IP SSRF verifier (used for both literal checks and DNS-pinning against
+     * DNS rebinding): returns `true` ONLY for globally routable public IPv4/IPv6 addresses.
+     */
+    fun isSafePublicAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return false
+        }
+        val b = addr.address
+        if (b.size == 4) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224) return false
+            if (b0 == 169 && b1 == 254) return false // Link-local & cloud metadata 169.254.169.254
+            if (b0 == 172 && b1 in 16..31) return false // RFC1918
+            if (b0 == 192 && b1 == 168) return false // RFC1918
+            if (b0 == 100 && b1 in 64..127) return false // CGNAT 100.64.0.0/10
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return false // Benchmark/testing 198.18.0.0/15
+            return true
+        }
+        if (b.size == 16) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            // IPv6 ULA fc00::/7 (fc00..fdff), Link-Local fe80::/10, Site-Local fec0::/10, Multicast ff00::/8
+            if ((b0 and 0xFE) == 0xFC) return false
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false
+            if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return false
+            if (b0 == 0xFF) return false
+            // 6to4 prefix 2002::/16 encodes an IPv4 address in bytes 2..5
+            if (b0 == 0x20 && b1 == 0x02) {
+                val embedded = runCatching { InetAddress.getByAddress(b.copyOfRange(2, 6)) }.getOrNull()
+                    ?: return false
+                return isSafePublicAddress(embedded)
+            }
+            // IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d)
+            val prefixZero10 = (0 until 10).all { b[it] == 0.toByte() }
+            val isMapped = prefixZero10 && b[10] == 0xFF.toByte() && b[11] == 0xFF.toByte()
+            val isCompat = prefixZero10 && b[10] == 0.toByte() && b[11] == 0.toByte()
+            if (isMapped || isCompat) {
+                val v4 = runCatching { InetAddress.getByAddress(b.copyOfRange(12, 16)) }.getOrNull()
+                    ?: return false
+                return isSafePublicAddress(v4)
+            }
+            return true
+        }
+        return false
+    }
+
+    /**
      * Pure-literal (zero DNS) IPv4/IPv6 SSRF classifier blocking loopback (`::1`, `127/8`),
      * unspecified (`::`, `0/8`), IPv4-mapped IPv6 (`::ffff:127.0.0.1`, `::ffff:10.0.0.1`, `::ffff:7f00:1`),
      * IPv6 ULA (`fc00::/7`), IPv6 link-local (`fe80::/10`), multicast, private RFC1918, CGNAT (`100.64/10`),
-     * and obfuscated decimal/hex single-integer IPv4 addresses.
+     * 6to4 private embeddings (`2002::/16`), and obfuscated decimal/hex single-integer IPv4 addresses.
      */
     internal fun isBlockedIpLiteral(host: String): Boolean {
         val clean = host.trim().removePrefix("[").removeSuffix("]").substringBefore('%').lowercase(Locale.ROOT)
@@ -195,45 +252,7 @@ object SolBrowserSafetyGuard {
         val isIpLiteral = clean.contains(':') || clean.all { it.isDigit() || it == '.' }
         if (!isIpLiteral) return false
         val addr = runCatching { InetAddress.getByName(clean) }.getOrNull() ?: return true
-        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress || addr.isMulticastAddress
-        ) {
-            return true
-        }
-        val b = addr.address
-        if (b.size == 4) {
-            val b0 = b[0].toInt() and 0xFF
-            val b1 = b[1].toInt() and 0xFF
-            return b0 == 0 ||
-                b0 == 10 ||
-                b0 == 127 ||
-                (b0 == 169 && b1 == 254) ||
-                (b0 == 172 && b1 in 16..31) ||
-                (b0 == 192 && b1 == 168) ||
-                (b0 == 100 && b1 in 64..127)
-        }
-        if (b.size == 16) {
-            val b0 = b[0].toInt() and 0xFF
-            val b1 = b[1].toInt() and 0xFF
-            // IPv6 ULA fc00::/7 (fc00..fdff) or Link-Local fe80::/10 or Site-Local fec0::/10
-            if ((b0 and 0xFE) == 0xFC) return true
-            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
-            if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return true
-            // IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d)
-            val prefixZero10 = (0 until 10).all { b[it] == 0.toByte() }
-            val isMapped = prefixZero10 && b[10] == 0xFF.toByte() && b[11] == 0xFF.toByte()
-            val isCompat = prefixZero10 && b[10] == 0.toByte() && b[11] == 0.toByte()
-            if (isMapped || isCompat) {
-                val v4_0 = b[12].toInt() and 0xFF
-                val v4_1 = b[13].toInt() and 0xFF
-                return v4_0 == 0 || v4_0 == 10 || v4_0 == 127 ||
-                    (v4_0 == 169 && v4_1 == 254) ||
-                    (v4_0 == 172 && v4_1 in 16..31) ||
-                    (v4_0 == 192 && v4_1 == 168) ||
-                    (v4_0 == 100 && v4_1 in 64..127)
-            }
-        }
-        return false
+        return !isSafePublicAddress(addr)
     }
 
     fun inspectPageContent(url: String, title: String, bodyText: String): BrowserBlocker? {
@@ -292,12 +311,34 @@ class SolFastHttpBrowserPort(
         private const val MAX_RESPONSE_BODY_BYTES = 2 * 1024 * 1024 // 2 MiB hard stream cap against OOM
     }
 
-    // Disable automatic redirects so EVERY 3xx Location target is SSRF-validated before following!
+    private class SsrfBlockedException(message: String) : IOException(message)
+
+    // Disable automatic redirects AND pin DNS validation so EVERY hop & resolved IP is SSRF-verified
+    // (blocks DNS rebinding to 127.0.0.1 / 169.254.169.254 / RFC1918 / IPv6 ULA!).
     private val client = SolSharedHttp.baseClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .apply {
+            if (!allowLoopbackForTests) {
+                dns(
+                    object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> {
+                            val bracketed = if (':' in hostname && !hostname.startsWith("[")) "[$hostname]" else hostname
+                            SolBrowserSafetyGuard.validateUrl("http://$bracketed/")?.let { blocked ->
+                                throw SsrfBlockedException(blocked.reason)
+                            }
+                            val resolved = Dns.SYSTEM.lookup(hostname)
+                            if (resolved.isEmpty() || resolved.any { !SolBrowserSafetyGuard.isSafePublicAddress(it) }) {
+                                throw SsrfBlockedException("安全策略拦截内网/保留 IP DNS 解析：$hostname")
+                            }
+                            return resolved
+                        }
+                    },
+                )
+            }
+        }
         .build()
 
     private fun readBoundedBodyUtf8(body: okhttp3.ResponseBody?): String {
@@ -475,15 +516,28 @@ class SolFastHttpBrowserPort(
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
-            BrowserBatchResult(
-                ok = false,
-                tabId = request.tabId,
-                finalUrl = url,
-                domSummary = "请求失败：${err.message.orEmpty().take(180)}",
-                elapsedMs = elapsedMs(t0),
-                stepLogs = logs + "error",
-                usedHttpFastPath = true,
-            )
+            val ssrfErr = (err as? SsrfBlockedException) ?: (err.cause as? SsrfBlockedException)
+            if (ssrfErr != null) {
+                BrowserBatchResult(
+                    ok = false,
+                    tabId = request.tabId,
+                    finalUrl = url,
+                    blocker = BrowserBlocker("SSRF_BLOCKED", ssrfErr.message ?: "安全策略拦截内网请求"),
+                    elapsedMs = elapsedMs(t0),
+                    stepLogs = logs + "blocked:SSRF_BLOCKED",
+                    usedHttpFastPath = true,
+                )
+            } else {
+                BrowserBatchResult(
+                    ok = false,
+                    tabId = request.tabId,
+                    finalUrl = url,
+                    domSummary = "请求失败：${err.message.orEmpty().take(180)}",
+                    elapsedMs = elapsedMs(t0),
+                    stepLogs = logs + "error",
+                    usedHttpFastPath = true,
+                )
+            }
         }
     }
 

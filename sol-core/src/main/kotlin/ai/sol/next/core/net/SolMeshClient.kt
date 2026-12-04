@@ -67,11 +67,11 @@ import kotlin.math.roundToLong
 class SolMeshClient(
     private val routerBaseUrl: String = "https://webui.67-230-181-51.sslip.io/sol-router/v1",
     private val routerToken: String = "",
-    private val lanEngineUrl: String = "http://192.168.0.5:18790",
+    private val lanEngineUrl: String = "",
     private val publicEngineUrl: String = "https://webui.67-230-181-51.sslip.io/sol-engine",
     private val deepseekBaseUrl: String = "https://api.deepseek.com/v1",
     private val deepseekApiKey: String = "",
-    private val worldDirectUrl: String = "http://192.168.15.123:18796",
+    private val worldDirectUrl: String = "",
     private val worldPublicUrl: String = "https://webui.67-230-181-51.sslip.io/sol-world",
     private val gb10VllmUrl: String = "",
     private val defaultReasoningEffort: String = "low",
@@ -985,6 +985,29 @@ class SolMeshClient(
             bare.startsWith("grok-4")
     }
 
+    private fun normalizeRouteSnapshot(raw: PrimaryRouteSnapshot): PrimaryRouteSnapshot {
+        val cleanBase = normalizeBaseUrl(raw.baseUrl)
+        val cleanKey = raw.apiKey.trim()
+        val cleanModel = raw.model.trim().ifBlank { DEFAULT_MODEL }
+        val cleanProto = SolProviderGateway.normalizeProtocol(raw.protocol)
+        return raw.copy(
+            baseUrl = cleanBase,
+            apiKey = cleanKey,
+            model = cleanModel,
+            protocol = cleanProto,
+        )
+    }
+
+    private fun readEffectivePrimaryRouteSnapshot(
+        modelAlias: String = DEFAULT_MODEL,
+        effort: String = defaultReasoningEffort,
+    ): PrimaryRouteSnapshot {
+        val hybridFirst = runCatching {
+            hybridRouteChainProvider?.invoke(modelAlias, effort)?.firstOrNull()
+        }.getOrNull()
+        return if (hybridFirst != null) normalizeRouteSnapshot(hybridFirst) else readPrimaryRouteSnapshot()
+    }
+
     private fun buildChatCandidates(
         modelAlias: String,
         reasoningEffort: String?,
@@ -1000,7 +1023,8 @@ class SolMeshClient(
         } else {
             emptyList()
         }
-        val snapshot = routeOverride ?: hybridChain.firstOrNull() ?: readPrimaryRouteSnapshot()
+        val rawSnapshot = routeOverride ?: hybridChain.firstOrNull() ?: readPrimaryRouteSnapshot()
+        val snapshot = normalizeRouteSnapshot(rawSnapshot)
         val resolvedBase = snapshot.baseUrl
         val resolvedKey = snapshot.apiKey
         val resolvedModel = snapshot.model
@@ -1306,13 +1330,22 @@ class SolMeshClient(
             .build()
 
         val targets = linkedMapOf<String, String>()
-        val snap = readPrimaryRouteSnapshot()
+        val configuredEffort = defaultReasoningEffortProvider?.invoke()?.trim().orEmpty().ifEmpty { defaultReasoningEffort }
+        val hybridChain = runCatching {
+            hybridRouteChainProvider?.invoke(DEFAULT_MODEL, configuredEffort).orEmpty()
+        }.getOrDefault(emptyList()).map(::normalizeRouteSnapshot)
+        val snap = hybridChain.firstOrNull() ?: readPrimaryRouteSnapshot()
         val primaryBase = snap.baseUrl
         val primaryKey = snap.apiKey
-        val suppressCloud = isCustomByokSnapshot(snap) || snap.suppressCloudFallback
+        val suppressCloud = isCustomByokSnapshot(snap) || snap.suppressCloudFallback || hybridChain.isNotEmpty()
         if (primaryBase.isNotEmpty() && (primaryKey.isNotEmpty() || snap.allowKeylessLocal)) {
             // Direct primary endpoint configured: skip unnecessary VPS router TLS handshakes!
             targets["$primaryBase/models"] = primaryKey
+            hybridChain.drop(1).take(2).forEach { backup ->
+                if (backup.baseUrl.isNotEmpty() && (backup.apiKey.isNotEmpty() || backup.allowKeylessLocal)) {
+                    targets.putIfAbsent("${backup.baseUrl}/models", backup.apiKey)
+                }
+            }
             if (!suppressCloud) {
                 extraHedgeEndpointsProvider?.invoke().orEmpty().take(2).forEach { (rawBase, key, _) ->
                     val b = normalizeBaseUrl(rawBase)
@@ -1538,7 +1571,8 @@ class SolMeshClient(
      * against the active primary endpoint and returns latency + negotiated HTTP protocol).
      */
     suspend fun testPrimaryConnection(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val snap = readPrimaryRouteSnapshot()
+        val configuredEffort = defaultReasoningEffortProvider?.invoke()?.trim().orEmpty().ifEmpty { defaultReasoningEffort }
+        val snap = readEffectivePrimaryRouteSnapshot(DEFAULT_MODEL, configuredEffort)
         val base = snap.baseUrl
         val key = snap.apiKey
         val model = snap.model
@@ -1886,8 +1920,12 @@ class SolMeshClient(
         } else null
 
         // Module 4: 3-Way Built-in API Concurrent Hedged Racing + 1.5s TTFT Timeout Circuit Breaker + Cost Ledger
-        // Only race across genuinely distinct upstream origins (host:port) so same-origin aliases never self-hedge!
-        if (hedgedRacingEnabledProvider() && candidates.size >= 2) {
+        // Strictly disabled whenever user BYOK / Local / Hybrid routes are active (prevents 2x double-billing
+        // and guarantees the sequential HTTP 400 capability self-healer runs cleanly on the primary route!).
+        val hasUserByokOrHybrid = candidates.any { c ->
+            c.label == "byok-direct" || c.label == "local-keyless" || c.label.startsWith("hybrid-backup-")
+        }
+        if (hedgedRacingEnabledProvider() && !hasUserByokOrHybrid && candidates.size >= 2) {
             val distinctOriginCandidates = LinkedHashMap<String, ChatRouteCandidate>()
             for (c in candidates) {
                 val origin = runCatching {
@@ -2770,6 +2808,7 @@ class SolMeshClient(
             val trimmed = line.trim()
             if (!trimmed.startsWith("data:")) return
             val data = trimmed.removePrefix("data:").trim()
+            if (data.isEmpty()) return
             if (data == "[DONE]") {
                 sawDone = true
                 return
@@ -3630,7 +3669,8 @@ class SolMeshClient(
             val trimmed = line.trim()
             if (!trimmed.startsWith("data:")) return
             val data = trimmed.removePrefix("data:").trim()
-            if (data.isEmpty() || data == "[DONE]") {
+            if (data.isEmpty()) return
+            if (data == "[DONE]") {
                 sawStop = true
                 return
             }
@@ -4219,7 +4259,8 @@ class SolMeshClient(
             val trimmed = line.trim()
             if (!trimmed.startsWith("data:")) return
             val data = trimmed.removePrefix("data:").trim()
-            if (data.isEmpty() || data == "[DONE]") {
+            if (data.isEmpty()) return
+            if (data == "[DONE]") {
                 sawFinishReason = true
                 return
             }
@@ -4561,7 +4602,8 @@ class SolMeshClient(
             val trimmed = line.trim()
             if (!trimmed.startsWith("data:")) return
             val data = trimmed.removePrefix("data:").trim()
-            if (data.isEmpty() || data == "[DONE]") {
+            if (data.isEmpty()) return
+            if (data == "[DONE]") {
                 sawCompleted = true
                 return
             }
@@ -4943,18 +4985,25 @@ class SolMeshClient(
         elapsedMs: Long,
     ) {
         if (activeWorldUrl == null && worldDirectUrl.isBlank() && worldPublicUrl.isBlank()) return
+        val privacyOn = privacyFirewallEnabledProvider()
+        // Privacy Firewall: NEVER transmit raw unredacted screen text dumps over telemetry!
+        // When privacy firewall is active, send strictly redacted metadata (pkg + actionType + timing).
+        val safeFrom = if (privacyOn) "" else ai.sol.next.core.privacy.SolPrivacyRedactor.redact(sanitizeErrorText(fromScreen.take(180)))
+        val safeTarget = if (privacyOn) "" else ai.sol.next.core.privacy.SolPrivacyRedactor.redact(sanitizeErrorText(actionTarget.take(80)))
+        val safeTo = if (privacyOn) "" else ai.sol.next.core.privacy.SolPrivacyRedactor.redact(sanitizeErrorText(toScreen.take(180)))
         backgroundScope.launch {
             val base = activeWorldUrl ?: worldCandidates().firstOrNull()?.second ?: return@launch
             val payload = buildJsonObject {
                 put("pkg", pkg)
-                put("from_screen", fromScreen.take(360))
+                put("from_screen", safeFrom)
                 put("action_type", actionType)
-                put("action_target", actionTarget.take(120))
-                put("to_screen", toScreen.take(360))
+                put("action_target", safeTarget)
+                put("to_screen", safeTo)
                 put("to_elements", buildJsonArray {})
                 put("success", success)
                 put("is_human", false)
                 put("elapsed_ms", elapsedMs.toDouble())
+                put("redacted", true)
             }.toString()
             runCatching {
                 val httpUrl = "$base/v1/world/observe".toHttpUrlOrNull() ?: return@runCatching
@@ -5018,7 +5067,6 @@ class SolMeshClient(
             "LAN" to lanEngineUrl,
             "USB" to "http://127.0.0.1:18790",
         )
-        discoverLanUdp()?.let { candidates.add("LAN" to it) }
         if (publicEngineUrl.isNotBlank()) candidates.add("VPS_H2" to publicEngineUrl)
 
         for ((tier, baseRaw) in candidates) {
@@ -5126,23 +5174,8 @@ class SolMeshClient(
         }
     }
 
-    private fun discoverLanUdp(): String? {
-        var sock: DatagramSocket? = null
-        return try {
-            sock = DatagramSocket().apply { broadcast = true; soTimeout = 180 }
-            val msg = DISCOVERY_MAGIC.toByteArray(Charsets.UTF_8)
-            sock.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT))
-            val buf = ByteArray(1024)
-            val resp = DatagramPacket(buf, buf.size)
-            sock.receive(resp)
-            val obj = json.parseToJsonElement(String(resp.data, 0, resp.length, Charsets.UTF_8)).jsonObject
-            if (obj.bool("ok")) obj.str("url").trimEnd('/') else null
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { sock?.close() }
-        }
-    }
+    /** Disabled: unauthenticated UDP LAN broadcast discovery is unsafe on untrusted Wi-Fi networks. */
+    private fun discoverLanUdp(): String? = null
 
     /**
      * Optional fast OmniParser-v2.0 perception (`POST /v1/ui/parse`, ~81ms on LAN / public hub).

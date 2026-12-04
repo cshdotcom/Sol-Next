@@ -17,6 +17,7 @@ import ai.sol.next.ui.theme.SolType
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -39,6 +40,8 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -3346,7 +3349,13 @@ private enum class FileCategoryTab(val labelZh: String) {
 }
 
 private data class ManagedFileEntry(
-    val file: File,
+    val id: String,
+    val displayName: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val file: File?,
+    val contentUri: Uri?,
+    val mimeType: String?,
     val isAppOwned: Boolean,
     val sourceLabel: String,
 )
@@ -3358,13 +3367,55 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
     var activeTab by remember { mutableStateOf(FileCategoryTab.RECORDINGS) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     var statusTip by remember { mutableStateOf<String?>(null) }
-    var busyFilePath by remember { mutableStateOf<String?>(null) }
+    var busyEntryId by remember { mutableStateOf<String?>(null) }
     var entries by remember { mutableStateOf<List<ManagedFileEntry>>(emptyList()) }
+    var safPickedEntries by remember { mutableStateOf<List<ManagedFileEntry>>(emptyList()) }
+
+    val safFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { pickedUri: Uri? ->
+        if (pickedUri != null) {
+            scope.launch {
+                val entry = withContext(Dispatchers.IO) {
+                    runCatching {
+                        app.contentResolver.takePersistableUriPermission(
+                            pickedUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    resolveSafManagedEntry(app, pickedUri)
+                }
+                if (entry != null) {
+                    safPickedEntries = (listOf(entry) + safPickedEntries.filterNot { it.id == entry.id }).take(20)
+                    statusTip = "已通过系统文件选择器载入：${entry.displayName}"
+                } else {
+                    statusTip = "未能读取所选文件元数据"
+                }
+            }
+        }
+    }
 
     LaunchedEffect(activeTab, refreshNonce) {
         entries = withContext(Dispatchers.IO) {
             scanManagedFiles(app, activeTab)
         }
+    }
+
+    val displayedEntries = remember(entries, safPickedEntries, activeTab) {
+        val matchingSaf = safPickedEntries.filter { entry ->
+            when (activeTab) {
+                FileCategoryTab.RECORDINGS -> {
+                    val lower = entry.displayName.lowercase(Locale.US)
+                    lower.endsWith(".m4a") || lower.endsWith(".mp3") || lower.endsWith(".wav") ||
+                        lower.endsWith(".aac") || lower.endsWith(".ogg") ||
+                        entry.mimeType?.startsWith("audio/") == true
+                }
+                FileCategoryTab.DOCS -> !entry.displayName.endsWith(".apk", ignoreCase = true)
+                FileCategoryTab.APKS -> entry.displayName.endsWith(".apk", ignoreCase = true)
+            }
+        }
+        val seen = HashSet<String>()
+        (matchingSaf + entries).filter { seen.add(it.id) }
     }
 
     UtilitySegmentedBar(
@@ -3377,31 +3428,44 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
         },
     )
 
-    val totalBytes = remember(entries) { entries.sumOf { it.file.length() } }
+    val totalBytes = remember(displayedEntries) { displayedEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "${entries.size} 个文件 · ${formatHumanBytes(totalBytes)}",
+            text = "${displayedEntries.size} 个文件 · ${formatHumanBytes(totalBytes)}",
             style = SolType.Caption.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
             color = palette.ink3,
         )
-        TextButton(
-            onClick = {
-                refreshNonce++
-                statusTip = "已刷新文件列表"
-            },
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-        ) { Text("刷新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.blue) }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = {
+                    val mimeFilter = when (activeTab) {
+                        FileCategoryTab.RECORDINGS -> arrayOf("audio/*")
+                        FileCategoryTab.APKS -> arrayOf("application/vnd.android.package-archive", "*/*")
+                        FileCategoryTab.DOCS -> arrayOf("*/*")
+                    }
+                    safFilePicker.launch(mimeFilter)
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) { Text("系统文件", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.ink2) }
+            TextButton(
+                onClick = {
+                    refreshNonce++
+                    statusTip = "已刷新文件列表"
+                },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) { Text("刷新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.blue) }
+        }
     }
 
     if (!statusTip.isNullOrBlank()) {
         StatusPillBanner(text = statusTip!!, palette = palette)
     }
 
-    if (entries.isEmpty()) {
+    if (displayedEntries.isEmpty()) {
         SolSpecularGlassCard(
             containerColor = palette.surface,
             borderColor = palette.border,
@@ -3411,9 +3475,9 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
         ) {
             Text(
                 text = when (activeTab) {
-                    FileCategoryTab.RECORDINGS -> "录音目录为空，前往「录音机」录制音频后会显示在这里。"
-                    FileCategoryTab.DOCS -> "未在 Downloads 或应用导出目录找到文档与报告。"
-                    FileCategoryTab.APKS -> "未在 Downloads 或更新缓存找到 .apk 安装包。"
+                    FileCategoryTab.RECORDINGS -> "录音目录为空，前往「录音机」录制音频后会显示在这里，或点击右上角「系统文件」选取。"
+                    FileCategoryTab.DOCS -> "未在应用目录或 MediaStore 下载库找到文档与报告，可点「系统文件」通过 SAF 选择外部文档。"
+                    FileCategoryTab.APKS -> "未在 MediaStore 下载库或更新缓存找到 .apk 安装包，可点「系统文件」选择外部 APK。"
                 },
                 style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
                 color = palette.ink3,
@@ -3422,10 +3486,9 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
     } else {
         val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            entries.forEach { entry ->
-                val f = entry.file
-                val isApk = f.name.endsWith(".apk", ignoreCase = true)
-                val badgeAccent = fileTypeAccent(f.name, palette)
+            displayedEntries.forEach { entry ->
+                val isApk = entry.displayName.endsWith(".apk", ignoreCase = true)
+                val badgeAccent = fileTypeAccent(entry.displayName, palette)
                 SolSpecularGlassCard(
                     containerColor = palette.surface,
                     borderColor = palette.border,
@@ -3445,39 +3508,39 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
                                 .background(badgeAccent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            UtilityGlyphIcon(fileTypeGlyph(f.name), tint = badgeAccent, size = 19.dp)
+                            UtilityGlyphIcon(fileTypeGlyph(entry.displayName), tint = badgeAccent, size = 19.dp)
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = f.name,
+                                text = entry.displayName,
                                 style = SolType.BodyStrong.copy(fontSize = 14.sp),
                                 color = palette.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${formatHumanBytes(f.length())} · ${entry.sourceLabel} · ${fmt.format(Date(f.lastModified()))}",
+                                text = "${formatHumanBytes(entry.sizeBytes)} · ${entry.sourceLabel} · ${fmt.format(Date(entry.lastModifiedMs))}",
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
                                 color = palette.ink3,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        val isBusyRow = busyFilePath == f.absolutePath
+                        val isBusyRow = busyEntryId == entry.id
                         OutlinedButton(
-                            enabled = busyFilePath == null,
+                            enabled = busyEntryId == null,
                             onClick = {
                                 scope.launch {
-                                    busyFilePath = f.absolutePath
-                                    statusTip = if (isApk) "正在准备安装包：${f.name}…" else "正在准备打开：${f.name}…"
+                                    busyEntryId = entry.id
+                                    statusTip = if (isApk) "正在准备安装包：${entry.displayName}…" else "正在准备打开：${entry.displayName}…"
                                     try {
                                         statusTip = if (isApk) {
-                                            installLocalApkSafely(app, context, f)
+                                            installManagedApkSafely(app, context, entry)
                                         } else {
-                                            openLocalFileViaProvider(app, context, f)
+                                            openManagedFileViaProvider(app, context, entry)
                                         }
                                     } finally {
-                                        busyFilePath = null
+                                        busyEntryId = null
                                     }
                                 }
                             },
@@ -3495,16 +3558,16 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
                                 softWrap = false,
                             )
                         }
-                        if (entry.isAppOwned) {
+                        if (entry.isAppOwned && entry.file != null) {
                             TextButton(
-                                enabled = busyFilePath == null,
+                                enabled = busyEntryId == null,
                                 onClick = {
                                     scope.launch {
                                         val deleted = withContext(Dispatchers.IO) {
-                                            runCatching { f.delete() }.getOrDefault(false)
+                                            runCatching { entry.file.delete() }.getOrDefault(false)
                                         }
                                         refreshNonce++
-                                        statusTip = if (deleted) "已删除 ${f.name}" else "删除失败：${f.name}"
+                                        statusTip = if (deleted) "已删除 ${entry.displayName}" else "删除失败：${entry.displayName}"
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
@@ -3517,42 +3580,225 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
     }
 }
 
-private fun scanManagedFiles(app: SolNextApp, tab: FileCategoryTab): List<ManagedFileEntry> {
-    val downloadsDir = runCatching {
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-    }.getOrNull()
-    val results = mutableListOf<ManagedFileEntry>()
-    val seenPaths = HashSet<String>()
+private fun resolveSafManagedEntry(app: SolNextApp, uri: Uri): ManagedFileEntry? {
+    var displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "外部文件"
+    var sizeBytes = 0L
+    val mimeType = runCatching { app.contentResolver.getType(uri) }.getOrNull()
+    runCatching {
+        app.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) {
+                    cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                }
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                }
+            }
+        }
+    }
+    return ManagedFileEntry(
+        id = "saf:$uri",
+        displayName = displayName,
+        sizeBytes = sizeBytes,
+        lastModifiedMs = System.currentTimeMillis(),
+        file = null,
+        contentUri = uri,
+        mimeType = mimeType,
+        isAppOwned = false,
+        sourceLabel = "SAF 系统文件",
+    )
+}
 
-    fun collectFrom(dir: File?, isAppOwned: Boolean, label: String, predicate: (File) -> Boolean) {
+private fun scanManagedFiles(app: SolNextApp, tab: FileCategoryTab): List<ManagedFileEntry> {
+    val results = mutableListOf<ManagedFileEntry>()
+    val seenKeys = HashSet<String>()
+
+    fun collectFromDir(dir: File?, isAppOwned: Boolean, label: String, predicate: (File) -> Boolean) {
         if (dir == null || !dir.exists() || !dir.isDirectory) return
         val listed = runCatching { dir.listFiles() }.getOrNull() ?: return
         for (f in listed) {
-            if (f.isFile && predicate(f) && seenPaths.add(f.absolutePath)) {
-                results += ManagedFileEntry(f, isAppOwned, label)
+            if (f.isFile && predicate(f)) {
+                val key = "file:${f.absolutePath}"
+                if (seenKeys.add(key)) {
+                    results += ManagedFileEntry(
+                        id = key,
+                        displayName = f.name,
+                        sizeBytes = f.length().coerceAtLeast(0L),
+                        lastModifiedMs = f.lastModified(),
+                        file = f,
+                        contentUri = null,
+                        mimeType = null,
+                        isAppOwned = isAppOwned,
+                        sourceLabel = label,
+                    )
+                }
             }
         }
     }
 
-    when (tab) {
-        FileCategoryTab.RECORDINGS -> {
-            collectFrom(File(app.filesDir, "recordings"), true, "应用录音") { true }
-        }
-        FileCategoryTab.DOCS -> {
-            collectFrom(File(app.filesDir, "office_docs"), true, "办公文档") { true }
-            collectFrom(File(app.filesDir, "sol_files/docs"), true, "生成文档") { true }
-            collectFrom(File(app.filesDir, "mini_apps"), true, "小应用") { true }
-            collectFrom(File(app.cacheDir, "exports"), true, "导出报告") { true }
-            collectFrom(downloadsDir?.let { File(it, "SolNext") }, false, "Downloads/SolNext") { !it.name.endsWith(".apk", ignoreCase = true) }
-            collectFrom(downloadsDir, false, "Downloads") { !it.name.endsWith(".apk", ignoreCase = true) }
-        }
-        FileCategoryTab.APKS -> {
-            collectFrom(downloadsDir, false, "Downloads") { it.name.endsWith(".apk", ignoreCase = true) }
-            collectFrom(File(app.cacheDir, "sol-updates"), true, "安装缓存") { it.name.endsWith(".apk", ignoreCase = true) }
-            collectFrom(File(app.cacheDir, "ota"), true, "更新缓存") { it.name.endsWith(".apk", ignoreCase = true) }
+    fun collectFromMediaStoreDownloads(isApkOnly: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Downloads._ID,
+            MediaStore.Downloads.DISPLAY_NAME,
+            MediaStore.Downloads.SIZE,
+            MediaStore.Downloads.DATE_MODIFIED,
+            MediaStore.Downloads.MIME_TYPE,
+            MediaStore.Downloads.RELATIVE_PATH,
+        )
+        runCatching {
+            app.contentResolver.query(
+                collection,
+                projection,
+                null,
+                null,
+                "${MediaStore.Downloads.DATE_MODIFIED} DESC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.Downloads._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Downloads.SIZE)
+                val modCol = cursor.getColumnIndex(MediaStore.Downloads.DATE_MODIFIED)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Downloads.MIME_TYPE)
+                val relCol = cursor.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
+                var count = 0
+                while (cursor.moveToNext() && count < 60) {
+                    if (idCol < 0 || nameCol < 0) continue
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol)?.trim().orEmpty()
+                    if (name.isBlank()) continue
+                    val isApk = name.endsWith(".apk", ignoreCase = true)
+                    if (isApkOnly != isApk) continue
+                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val modSec = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) else 0L
+                    val mime = if (mimeCol >= 0 && !cursor.isNull(mimeCol)) cursor.getString(mimeCol) else null
+                    val relPath = if (relCol >= 0 && !cursor.isNull(relCol)) cursor.getString(relCol).orEmpty() else ""
+                    val contentUri = ContentUris.withAppendedId(collection, id)
+                    val dedupKey = "ms:$contentUri"
+                    if (seenKeys.add(dedupKey)) {
+                        val label = if (relPath.contains("SolNext", ignoreCase = true)) {
+                            "MediaStore/SolNext"
+                        } else {
+                            "Downloads (MediaStore)"
+                        }
+                        results += ManagedFileEntry(
+                            id = dedupKey,
+                            displayName = name,
+                            sizeBytes = size,
+                            lastModifiedMs = if (modSec > 0L) modSec * 1000L else System.currentTimeMillis(),
+                            file = null,
+                            contentUri = contentUri,
+                            mimeType = mime,
+                            isAppOwned = false,
+                            sourceLabel = label,
+                        )
+                        count++
+                    }
+                }
+            }
         }
     }
-    return results.sortedByDescending { it.file.lastModified() }.take(50)
+
+    val legacyDownloadsDir = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+    } else {
+        null
+    }
+    val appPrivateDownloads = runCatching { app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+    val appPrivateDocs = runCatching { app.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) }.getOrNull()
+
+    when (tab) {
+        FileCategoryTab.RECORDINGS -> {
+            collectFromDir(File(app.filesDir, "recordings"), true, "应用录音") { true }
+            collectFromDir(runCatching { app.getExternalFilesDir(Environment.DIRECTORY_MUSIC) }.getOrNull(), true, "私有音频") { true }
+        }
+        FileCategoryTab.DOCS -> {
+            collectFromDir(File(app.filesDir, "office_docs"), true, "办公文档") { true }
+            collectFromDir(File(app.filesDir, "sol_files/docs"), true, "生成文档") { true }
+            collectFromDir(File(app.filesDir, "mini_apps"), true, "小应用") { true }
+            collectFromDir(File(app.cacheDir, "exports"), true, "导出报告") { true }
+            collectFromDir(appPrivateDocs, true, "应用文档") { !it.name.endsWith(".apk", ignoreCase = true) }
+            collectFromDir(appPrivateDownloads, true, "应用下载") { !it.name.endsWith(".apk", ignoreCase = true) }
+            collectFromMediaStoreDownloads(isApkOnly = false)
+            // Graceful legacy fallback only on pre-Android 10 devices
+            collectFromDir(legacyDownloadsDir?.let { File(it, "SolNext") }, false, "Downloads/SolNext") { !it.name.endsWith(".apk", ignoreCase = true) }
+            collectFromDir(legacyDownloadsDir, false, "Downloads") { !it.name.endsWith(".apk", ignoreCase = true) }
+        }
+        FileCategoryTab.APKS -> {
+            collectFromDir(File(app.cacheDir, "sol-updates"), true, "安装缓存") { it.name.endsWith(".apk", ignoreCase = true) }
+            collectFromDir(File(app.cacheDir, "ota"), true, "更新缓存") { it.name.endsWith(".apk", ignoreCase = true) }
+            collectFromDir(appPrivateDownloads, true, "应用下载") { it.name.endsWith(".apk", ignoreCase = true) }
+            collectFromMediaStoreDownloads(isApkOnly = true)
+            collectFromDir(legacyDownloadsDir, false, "Downloads") { it.name.endsWith(".apk", ignoreCase = true) }
+        }
+    }
+    return results.sortedByDescending { it.lastModifiedMs }.take(50)
+}
+
+private suspend fun installManagedApkSafely(app: SolNextApp, context: Context, entry: ManagedFileEntry): String {
+    if (entry.file != null) {
+        return installLocalApkSafely(app, context, entry.file)
+    }
+    val uri = entry.contentUri ?: return "无法定位安装包源文件"
+    return try {
+        val stagedFile = withContext(Dispatchers.IO) {
+            val otaDir = File(app.cacheDir, "ota").apply { mkdirs() }
+            val safeName = entry.displayName.replace(Regex("""[^A-Za-z0-9._\-\u4e00-\u9fa5]"""), "_")
+                .ifBlank { "package_${System.currentTimeMillis()}.apk" }
+            val target = File(otaDir, if (safeName.endsWith(".apk", true)) safeName else "$safeName.apk")
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                    output.flush()
+                }
+            } ?: throw java.io.FileNotFoundException("无法读取所选 APK 内容流")
+            target
+        }
+        installLocalApkSafely(app, context, stagedFile)
+    } catch (err: Throwable) {
+        if (err is kotlinx.coroutines.CancellationException) throw err
+        "拉起安装器失败：${err.message ?: "无法读取所选安装包"}"
+    }
+}
+
+private suspend fun openManagedFileViaProvider(app: SolNextApp, context: Context, entry: ManagedFileEntry): String {
+    if (entry.file != null) {
+        return openLocalFileViaProvider(app, context, entry.file)
+    }
+    val uri = entry.contentUri ?: return "无法定位源文件"
+    return try {
+        val ext = entry.displayName.substringAfterLast('.', "").lowercase(Locale.US)
+        val mime = entry.mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: when (ext) {
+                "md", "txt", "log" -> "text/plain"
+                "html", "htm" -> "text/html"
+                "m4a", "aac" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "pdf" -> "application/pdf"
+                else -> "*/*"
+            }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        withContext(Dispatchers.Main) {
+            context.startActivity(intent)
+        }
+        "正在打开：${entry.displayName}"
+    } catch (err: Throwable) {
+        if (err is kotlinx.coroutines.CancellationException) throw err
+        if (err is ActivityNotFoundException) "系统未安装可打开此类型文件（${entry.displayName}）的应用"
+        else "打开文件失败：${err.message ?: "未知错误"}"
+    }
 }
 
 private suspend fun installLocalApkSafely(app: SolNextApp, context: Context, apkFile: File): String {

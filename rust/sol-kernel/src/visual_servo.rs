@@ -162,6 +162,15 @@ pub fn detect_active_viewport_rgba(
 /// - `1` = High-contrast entity saliency boosted
 /// - `2` = Warm / red target boosted (enemy outlines, red markers, bosses)
 /// - `3` = Vivid green / bio target boosted (distinct from muted background fog/dark trunks)
+#[inline]
+fn sanitize_vp_norms(vp_l: f32, vp_t: f32, vp_r: f32, vp_b: f32) -> (f32, f32, f32, f32) {
+    let l = if vp_l.is_finite() { vp_l.clamp(0.0, 989.0) } else { 0.0 };
+    let t = if vp_t.is_finite() { vp_t.clamp(0.0, 989.0) } else { 0.0 };
+    let r = if vp_r.is_finite() { vp_r.clamp(l + 10.0, 999.0) } else { 999.0 };
+    let b = if vp_b.is_finite() { vp_b.clamp(t + 10.0, 999.0) } else { 999.0 };
+    (l, t, r, b)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_servo_frame_rgba(
     cur: &[u8],
@@ -175,15 +184,17 @@ pub fn analyze_servo_frame_rgba(
     vp_b_norm: f32,
     cue_mode: i32,
 ) -> ServoFrameResult {
-    if width < 32 || height < 32 || stride_bytes < width * 4 {
+    if width < 32 || height < 32 || stride_bytes < width.saturating_mul(4) {
         return ServoFrameResult::empty();
     }
+    let (vp_l_norm, vp_t_norm, vp_r_norm, vp_b_norm) =
+        sanitize_vp_norms(vp_l_norm, vp_t_norm, vp_r_norm, vp_b_norm);
     let max_x = width - 1;
     let max_y = height - 1;
-    let vpl = ((vp_l_norm.clamp(0.0, 999.0) / 999.0) * max_x as f32).round() as usize;
-    let vpt = ((vp_t_norm.clamp(0.0, 999.0) / 999.0) * max_y as f32).round() as usize;
-    let vpr = ((vp_r_norm.clamp(0.0, 999.0) / 999.0) * max_x as f32).round().max((vpl + 32) as f32).min(max_x as f32) as usize;
-    let vpb = ((vp_b_norm.clamp(0.0, 999.0) / 999.0) * max_y as f32).round().max((vpt + 32) as f32).min(max_y as f32) as usize;
+    let vpl = ((vp_l_norm / 999.0) * max_x as f32).round() as usize;
+    let vpt = ((vp_t_norm / 999.0) * max_y as f32).round() as usize;
+    let vpr = ((vp_r_norm / 999.0) * max_x as f32).round().max((vpl + 32) as f32).min(max_x as f32) as usize;
+    let vpb = ((vp_b_norm / 999.0) * max_y as f32).round().max((vpt + 32) as f32).min(max_y as f32) as usize;
     let vpw = (vpr - vpl).max(1);
     let vph = (vpb - vpt).max(1);
 
@@ -458,37 +469,41 @@ pub fn analyze_servo_frame_rgba(
     };
     let motion_clean = has_prev && global_motion < 0.14;
 
-    // 4. Fuse motion + saliency with 3×3 cluster smoothing (suppresses 1-cell noise, locks humanoid bodies!)
-    let mut fused = [0.0f32; ROWS * COLS];
+    // 4. Fuse motion + saliency with 2-pass peak computation (zero scanline-order bias!)
+    let mut clean_m = [0.0f32; ROWS * COLS];
     let mut peak_motion = 0.0f32;
     let mut peak_saliency = 0.0f32;
 
-    for gy in 0..ROWS {
-        for gx in 0..COLS {
-            let idx = gy * COLS + gx;
-            let m = if motion_clean {
-                (motion_grid[idx] - global_motion * 1.15).max(0.0)
-            } else {
-                0.0
-            };
-            let s = sal_grid[idx];
-            if m > peak_motion {
-                peak_motion = m;
-            }
-            if s > peak_saliency {
-                peak_saliency = s;
-            }
-            let combined = if motion_clean && peak_motion > 0.12 {
-                // Strong motion lock dominates cleanly over any static background!
-                m * 1.35 + s * 0.25
-            } else if motion_clean {
-                m * 1.10 + s * 0.55
-            } else {
-                // Single-frame or mid-turn saliency mode
-                s * if cue_mode >= 1 { 0.95 } else { 0.80 }
-            };
-            fused[idx] = combined;
+    for idx in 0..(ROWS * COLS) {
+        let m = if motion_clean {
+            (motion_grid[idx] - global_motion * 1.15).max(0.0)
+        } else {
+            0.0
+        };
+        clean_m[idx] = m;
+        let s = sal_grid[idx];
+        if m > peak_motion {
+            peak_motion = m;
         }
+        if s > peak_saliency {
+            peak_saliency = s;
+        }
+    }
+
+    let mut fused = [0.0f32; ROWS * COLS];
+    let strong_motion_lock = motion_clean && peak_motion > 0.12;
+    for idx in 0..(ROWS * COLS) {
+        let m = clean_m[idx];
+        let s = sal_grid[idx];
+        fused[idx] = if strong_motion_lock {
+            // Strong motion lock dominates cleanly over any static background across the entire frame!
+            m * 1.35 + s * 0.25
+        } else if motion_clean {
+            m * 1.10 + s * 0.55
+        } else {
+            // Single-frame or mid-turn saliency mode
+            s * if cue_mode >= 1 { 0.95 } else { 0.80 }
+        };
     }
 
     let mut smooth = [0.0f32; ROWS * COLS];
@@ -634,15 +649,17 @@ pub fn measure_horizontal_shift_rgba(
     vp_r_norm: f32,
     vp_b_norm: f32,
 ) -> f32 {
-    if width < 64 || height < 32 || stride_bytes < width * 4 {
+    if width < 64 || height < 32 || stride_bytes < width.saturating_mul(4) {
         return 0.0;
     }
+    let (vp_l_norm, vp_t_norm, vp_r_norm, vp_b_norm) =
+        sanitize_vp_norms(vp_l_norm, vp_t_norm, vp_r_norm, vp_b_norm);
     let max_x = width - 1;
     let max_y = height - 1;
-    let vpl = ((vp_l_norm.clamp(0.0, 999.0) / 999.0) * max_x as f32).round() as usize;
-    let vpt = ((vp_t_norm.clamp(0.0, 999.0) / 999.0) * max_y as f32).round() as usize;
-    let vpr = ((vp_r_norm.clamp(0.0, 999.0) / 999.0) * max_x as f32).round().max((vpl + 32) as f32).min(max_x as f32) as usize;
-    let vpb = ((vp_b_norm.clamp(0.0, 999.0) / 999.0) * max_y as f32).round().max((vpt + 32) as f32).min(max_y as f32) as usize;
+    let vpl = ((vp_l_norm / 999.0) * max_x as f32).round() as usize;
+    let vpt = ((vp_t_norm / 999.0) * max_y as f32).round() as usize;
+    let vpr = ((vp_r_norm / 999.0) * max_x as f32).round().max((vpl + 32) as f32).min(max_x as f32) as usize;
+    let vpb = ((vp_b_norm / 999.0) * max_y as f32).round().max((vpt + 32) as f32).min(max_y as f32) as usize;
     let vpw = (vpr - vpl).max(32);
     let vph = (vpb - vpt).max(32);
 
@@ -714,15 +731,17 @@ pub fn analyze_sync_frame_rgba(
     vp_b_norm: f32,
     cue_mode: i32,
 ) -> ServoFrameResult {
-    if width < 32 || height < 32 || stride_bytes < width * 4 {
+    if width < 32 || height < 32 || stride_bytes < width.saturating_mul(4) {
         return ServoFrameResult::empty();
     }
+    let (vp_l_norm, vp_t_norm, vp_r_norm, vp_b_norm) =
+        sanitize_vp_norms(vp_l_norm, vp_t_norm, vp_r_norm, vp_b_norm);
     let max_x = width - 1;
     let max_y = height - 1;
-    let vpl = ((vp_l_norm.clamp(0.0, 999.0) / 999.0) * max_x as f32).round() as usize;
-    let vpt = ((vp_t_norm.clamp(0.0, 999.0) / 999.0) * max_y as f32).round() as usize;
-    let vpr = ((vp_r_norm.clamp(0.0, 999.0) / 999.0) * max_x as f32).round().max((vpl + 32) as f32).min(max_x as f32) as usize;
-    let vpb = ((vp_b_norm.clamp(0.0, 999.0) / 999.0) * max_y as f32).round().max((vpt + 32) as f32).min(max_y as f32) as usize;
+    let vpl = ((vp_l_norm / 999.0) * max_x as f32).round() as usize;
+    let vpt = ((vp_t_norm / 999.0) * max_y as f32).round() as usize;
+    let vpr = ((vp_r_norm / 999.0) * max_x as f32).round().max((vpl + 32) as f32).min(max_x as f32) as usize;
+    let vpb = ((vp_b_norm / 999.0) * max_y as f32).round().max((vpt + 32) as f32).min(max_y as f32) as usize;
     let vpw = (vpr - vpl).max(1);
     let vph = (vpb - vpt).max(1);
 
@@ -1018,7 +1037,9 @@ pub fn analyze_sync_frame_rgba(
     // Ego-motion compensation allows motion lock even during active camera pans!
     let motion_clean = has_prev && global_motion < 0.24;
 
-    let mut fused = [0.0f32; ROWS * COLS];
+    // Two-pass fusion: compute final peak_motion across all cells BEFORE applying fusion weights
+    // so upper-left static objects never outscore lower-right moving targets due to scanline order.
+    let mut clean_m = [0.0f32; ROWS * COLS];
     let mut peak_motion = 0.0f32;
     let mut peak_saliency = 0.0f32;
     for idx in 0..(ROWS * COLS) {
@@ -1027,10 +1048,18 @@ pub fn analyze_sync_frame_rgba(
         } else {
             0.0
         };
+        clean_m[idx] = m;
         let s = sal_grid[idx];
         if m > peak_motion { peak_motion = m; }
         if s > peak_saliency { peak_saliency = s; }
-        fused[idx] = if motion_clean && peak_motion > 0.11 {
+    }
+
+    let mut fused = [0.0f32; ROWS * COLS];
+    let strong_motion_lock = motion_clean && peak_motion > 0.11;
+    for idx in 0..(ROWS * COLS) {
+        let m = clean_m[idx];
+        let s = sal_grid[idx];
+        fused[idx] = if strong_motion_lock {
             m * 1.38 + s * 0.28
         } else if motion_clean {
             m * 1.10 + s * 0.58
@@ -1238,5 +1267,33 @@ mod tests {
         fill_rect(&mut floor, w, 0, 0, w, h, 55, 92, 36);
         let fl = analyze_sync_frame_rgba(&floor, None, w, h, w * 4, 0.0, 0.0, 999.0, 999.0, 0);
         assert!(fl.horizon_pitch_err < -0.60, "expected floor-stare err < -0.60, got {}", fl.horizon_pitch_err);
+    }
+
+    #[test]
+    fn non_finite_viewport_and_lower_right_motion_never_emit_nan_or_scanline_bias() {
+        let (w, h) = (320usize, 180usize);
+        let mut prev = vec![0u8; w * h * 4];
+        fill_rect(&mut prev, w, 0, 0, w, 70, 98, 134, 110);
+        fill_rect(&mut prev, w, 0, 70, w, h, 56, 94, 38);
+        // Static bright salient object in upper-left (scanned BEFORE lower-right)
+        fill_rect(&mut prev, w, 40, 68, 68, 100, 220, 120, 40);
+        let mut cur = prev.clone();
+        // Independently moving enemy appears in lower-right (scanned AFTER upper-left)
+        fill_rect(&mut cur, w, 230, 90, 265, 140, 175, 210, 65);
+
+        let r = analyze_servo_frame_rgba(&cur, Some(&prev), w, h, w * 4, 0.0, 0.0, 999.0, 999.0, 0);
+        assert!(r.found);
+        assert!(
+            r.target_x_norm > 600.0,
+            "moving lower-right target must beat static upper-left object, got tx={}",
+            r.target_x_norm
+        );
+
+        // NaN viewport bounds must never produce NaN fallback coordinates
+        let empty = vec![20u8; w * h * 4];
+        let r_nan = analyze_servo_frame_rgba(&empty, None, w, h, w * 4, f32::NAN, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0);
+        assert!(r_nan.target_x_norm.is_finite() && r_nan.target_y_norm.is_finite());
+        let s_nan = analyze_sync_frame_rgba(&empty, None, w, h, w * 4, f32::NAN, 995.0, 10.0, f32::NAN, 0);
+        assert!(s_nan.target_x_norm.is_finite() && s_nan.target_y_norm.is_finite());
     }
 }

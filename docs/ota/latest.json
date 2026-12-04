@@ -1,27 +1,31 @@
 {
-  "tag": "v0.3.1",
-  "versionName": "0.3.1",
-  "versionCode": 1012,
-  "arm64Url": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk",
-  "arm64Sha256": "524b5abff4e3b6130c4a78aaf4e221c5ff39c0a15a346df05c9c9f27bd549f40",
-  "arm64SizeBytes": 175517083,
-  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk",
-  "universalUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-universal.apk",
-  "universalSha256": "b401013a4018d9fa105f95c4b4c0ecd1e66ddb5c1a799ef9c88624d0fcc7c183",
-  "universalSizeBytes": 199681279,
-  "universalGithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk",
-  "notes": "Sol Next v0.3.1 (Build 1012): 3D Roaming Living Pet & Phone-Operating Animation, Model Brand Logos + Live Balance Test + Hybrid Subscription/API Co-Routing, Zero-Blindspot 36-Language UI & Full-Power Multilingual AI, Open-Source Plugin Plaza, X-Style Global Square & NFC/BLE Bump-to-Friend, AI History Migration, Local Token Auditor & All-App Privacy Monitor.",
+  "tag": "v0.3.2",
+  "versionName": "0.3.2",
+  "versionCode": 1013,
+  "arm64Url": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+  "arm64Sha256": "2cae139e646782515c1f73ac56ab07a03863ca3f08f646421c4145fcb11701f3",
+  "arm64SizeBytes": 176977838,
+  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+  "universalUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+  "universalSha256": "2d0775a1a7a95a668c970726a7c0cc6fe1ccddf4bcbe93047cf0f56d39122d2d",
+  "universalSizeBytes": 201943598,
+  "universalGithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+  "notes": "Sol Next v0.3.2 (Build 1013) 新功能上线：新增 144Hz 极速触控与高帧率独立虚拟屏直通预览，跨应用执行与滑屏如 FPS 游戏般跟手丝滑；新增 200 步超长程预判任务规划器，可提前预判后续多达 200 步流程、并行批量推进并遇变即时局部重规划；新增持续自我进化引擎（RSI 引擎），可从真实执行轨迹中自动复盘并固化高频操作策略，让常用 App 越用越快、越用越稳；新增“仅付款询问用户”36 国语言全局智能门控，常规任务全程无打扰自动执行，仅涉及真实资金付款前弹窗确认、遇验证码自动暂停交由人工完成；新增全新 Rust 原生高性能云端服务与跨平台桌面加密桥接（sol-bridge），支持 macOS/Linux 单文件零依赖启动并随时在手机远程操控电脑代码与终端；新增全界面 36 国语言（含阿拉伯语 RTL 镜像与深浅色主题）及端侧算力自检实时展示 ARM64 向量指令与 Vulkan GPU 加速能力。",
   "mirrors": [
-    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk",
-    "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk",
-    "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk"
+    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+    "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+    "https://edgeone.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+    "https://hk.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+    "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk"
   ],
   "universalMirrors": [
-    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-universal.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk",
-    "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk",
-    "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk"
+    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+    "https://cdn.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+    "https://edgeone.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+    "https://hk.gh-proxy.org/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+    "https://ghfast.top/https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk"
   ],
   "website": "https://chongyangzhang92-hub.github.io/Sol-Next/"
 }

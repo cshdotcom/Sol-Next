@@ -28,12 +28,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -65,12 +67,15 @@ class SolPreviewRuntimeBridge(
     val nxMmu: SolAgenticNxMmu = SolAgenticNxMmu()
 
     private val probeClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
     private val consumedBrowserSteering = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val pendingWorkMode = java.util.concurrent.atomic.AtomicReference("auto")
+    private val v030DispatchMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile
     private var flashcardQuizActivatedAtMs: Long = 0L
 
@@ -427,9 +432,9 @@ class SolPreviewRuntimeBridge(
         onApprovalRequest: suspend (ApprovalView) -> Boolean,
         onMediaReady: (List<ai.sol.next.core.v2.ThreadMediaView>) -> Unit = {},
         onFinish: (status: String, summary: String, media: List<ai.sol.next.core.v2.ThreadMediaView>) -> Unit,
-    ): Boolean {
+    ): Boolean = v030DispatchMutex.withLock {
         var cleanTask = task.trim()
-        if (cleanTask.isEmpty()) return false
+        if (cleanTask.isEmpty()) return@withLock false
         val t0 = System.nanoTime()
         val syntheticRun = RunView(
             id = runId,
@@ -438,9 +443,42 @@ class SolPreviewRuntimeBridge(
             status = "running",
             createdAt = System.currentTimeMillis(),
         )
+        val controllerLock = Any()
         var pendingResume: (suspend (Boolean) -> Unit)? = null
         var finished = false
         var activeApprovalJob: Job? = null
+        val resumingApprovalJob = java.util.concurrent.atomic.AtomicReference<Job?>(null)
+
+        fun finishOnce(
+            status: String,
+            summaryText: String,
+            media: List<ai.sol.next.core.v2.ThreadMediaView>,
+        ) {
+            val orphanJob: Job?
+            val shouldInvoke: Boolean
+            synchronized(controllerLock) {
+                if (finished) {
+                    shouldInvoke = false
+                    orphanJob = null
+                } else {
+                    finished = true
+                    pendingResume = null
+                    shouldInvoke = true
+                    val current = activeApprovalJob
+                    activeApprovalJob = null
+                    orphanJob = if (current != null && current !== resumingApprovalJob.get()) current else null
+                }
+            }
+            if (shouldInvoke) {
+                onFinish(
+                    status,
+                    summaryText.ifBlank { if (status == "failed" || status == "denied") "操作未完成。" else "已完成。" },
+                    media,
+                )
+            }
+            orphanJob?.cancel()
+        }
+
         val controller = object : SolLocalFrontendPort.RunController {
             override fun updateStep(step: RunStepView, totalEstimate: Int?) {
                 onStep(step)
@@ -452,44 +490,92 @@ class SolPreviewRuntimeBridge(
             }
 
             override fun registerApprovalResume(onDecision: suspend (Boolean) -> Unit) {
-                pendingResume = onDecision
-            }
-
-            override fun requestApproval(approval: ApprovalView) {
-                val resume = pendingResume
-                pendingResume = null
-                activeApprovalJob?.cancel()
-                activeApprovalJob = app.appScope.launch(Dispatchers.IO) {
-                    val approved = try {
-                        onApprovalRequest(approval)
-                    } catch (ce: CancellationException) {
-                        runCatching { resume?.invoke(false) }
-                        throw ce
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (resume != null) {
-                        try {
-                            resume(approved)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            if (!finished) {
-                                finished = true
-                                onFinish("failed", t.message ?: "执行失败", emptyList())
-                            }
-                        }
-                    } else if (!approved && !finished) {
-                        finished = true
-                        onFinish("denied", "已取消该高风险操作。", emptyList())
+                synchronized(controllerLock) {
+                    if (!finished) {
+                        pendingResume = onDecision
                     }
                 }
             }
 
+            override fun requestApproval(approval: ApprovalView) {
+                val resume: (suspend (Boolean) -> Unit)?
+                val prevJob: Job?
+                val alreadyFinished: Boolean
+                synchronized(controllerLock) {
+                    if (finished) {
+                        alreadyFinished = true
+                        resume = null
+                        prevJob = null
+                    } else {
+                        alreadyFinished = false
+                        resume = pendingResume
+                        pendingResume = null
+                        prevJob = activeApprovalJob
+                        activeApprovalJob = null
+                    }
+                }
+                if (alreadyFinished) return
+                prevJob?.cancel()
+
+                lateinit var launchedJob: Job
+                launchedJob = app.appScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    try {
+                        val approved = try {
+                            onApprovalRequest(approval)
+                        } catch (ce: CancellationException) {
+                            if (resume != null) {
+                                resumingApprovalJob.set(launchedJob)
+                                try {
+                                    withContext(NonCancellable) {
+                                        runCatching { resume(false) }
+                                    }
+                                } finally {
+                                    resumingApprovalJob.compareAndSet(launchedJob, null)
+                                }
+                            }
+                            throw ce
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (resume != null) {
+                            resumingApprovalJob.set(launchedJob)
+                            try {
+                                resume(approved)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                finishOnce("failed", t.message ?: "执行失败", emptyList())
+                            } finally {
+                                resumingApprovalJob.compareAndSet(launchedJob, null)
+                            }
+                        } else if (!approved) {
+                            finishOnce("denied", "已取消该高风险操作。", emptyList())
+                        }
+                    } finally {
+                        synchronized(controllerLock) {
+                            if (activeApprovalJob === launchedJob) {
+                                activeApprovalJob = null
+                            }
+                        }
+                    }
+                }
+                val startAllowed = synchronized(controllerLock) {
+                    if (finished) {
+                        false
+                    } else {
+                        activeApprovalJob = launchedJob
+                        true
+                    }
+                }
+                if (startAllowed) {
+                    launchedJob.start()
+                } else {
+                    launchedJob.cancel()
+                }
+            }
+
             override fun finish(status: String, summary: LocalizedText) {
-                if (finished) return
-                finished = true
-                onFinish(status, summary.text.orEmpty().ifBlank { if (status == "failed" || status == "denied") "操作未完成。" else "已完成。" }, emptyList())
+                finishOnce(status, summary.text.orEmpty(), emptyList())
             }
 
             override fun finishWithMedia(
@@ -497,21 +583,34 @@ class SolPreviewRuntimeBridge(
                 summary: LocalizedText,
                 media: List<ai.sol.next.core.v2.ThreadMediaView>,
             ) {
-                if (finished) return
-                finished = true
-                onFinish(status, summary.text.orEmpty().ifBlank { if (status == "failed" || status == "denied") "操作未完成。" else "已完成。" }, media)
+                finishOnce(status, summary.text.orEmpty(), media)
             }
         }
 
+        fun cancelOrphanedApprovalJob() {
+            val orphan = synchronized(controllerLock) {
+                pendingResume = null
+                val j = activeApprovalJob
+                activeApprovalJob = null
+                j
+            }
+            orphan?.cancel()
+        }
+
         suspend fun awaitPendingApprovalIfNeeded() {
-            val job = activeApprovalJob ?: return
-            try {
-                if (!finished) {
-                    job.join()
+            while (true) {
+                val (job, isDone) = synchronized(controllerLock) { activeApprovalJob to finished }
+                if (job == null) return
+                if (isDone) {
+                    job.cancel()
+                    return
                 }
-            } catch (ce: CancellationException) {
-                job.cancel()
-                throw ce
+                try {
+                    job.join()
+                } catch (ce: CancellationException) {
+                    job.cancel()
+                    throw ce
+                }
             }
         }
 
@@ -714,11 +813,16 @@ class SolPreviewRuntimeBridge(
         return false
         }
 
-        val handled = dispatchBody()
-        if (handled) {
-            awaitPendingApprovalIfNeeded()
+        val handled = try {
+            val didHandle = dispatchBody()
+            if (didHandle) {
+                awaitPendingApprovalIfNeeded()
+            }
+            didHandle
+        } finally {
+            cancelOrphanedApprovalJob()
         }
-        return handled
+        return@withLock handled
     }
 
     /** Expands a user-defined personal macro title into its prompt template (or returns original text). */
@@ -1264,11 +1368,10 @@ class SolPreviewRuntimeBridge(
             } else {
                 controller.finish(status, LocalizedText.literal(fullMsg))
             }
-        } catch (e: CancellationException) {
+        } finally {
             outcomeDeferred.cancel()
             mirrorJob.cancel()
             confirmJob.cancel()
-            throw e
         }
     }
 

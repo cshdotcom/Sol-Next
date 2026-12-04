@@ -221,9 +221,12 @@ impl FsdHydraNet {
         self.td_signal = (self.td_signal * 0.65_f32 + r * 0.35_f32).clamp(-1.0, 1.0);
         let lr = 0.045_f32;
         for i in 0..8 {
-            // Eligibility trace from last SwiGLU activation + baseline floor so weights always adapt cleanly
+            // Eligibility trace from last SwiGLU activation + baseline floor so weights always adapt cleanly.
+            // Hazard channels (2, 7) enter `go_dot` with `sign = -1.0`, so TD-gradient updates MUST apply
+            // the matching channel sign: negative rewards strengthen hazard inhibition rather than weakening it!
+            let sign = if i == 2 || i == 7 { -1.0_f32 } else { 1.0_f32 };
             let elig = 0.35_f32 + 0.65_f32 * self.last_hidden[i].abs().clamp(0.0, 1.5);
-            let delta = lr * r * elig;
+            let delta = lr * r * sign * elig;
             self.go_weights[i] = (self.go_weights[i] + delta).clamp(0.15, 1.45);
         }
         if r > 0.05 {
@@ -298,5 +301,20 @@ mod tests {
         let neg = net.apply_reward(-0.9);
         assert!(neg[1] < w1, "negative shadow TD must damp weights: {} -> {}", w1, neg[1]);
         assert!(neg[3] >= 1.0);
+    }
+
+    #[test]
+    fn negative_reward_strengthens_hazard_inhibition_channels() {
+        let mut net = FsdHydraNet::new();
+        let _ = net.step(&[0.5, 0.2, 0.90, 0.2, 0.4, 0.2, 0.0], 16);
+        let h2_before = net.go_weights[2];
+        let h7_before = net.go_weights[7];
+        let _ = net.apply_reward(-0.8);
+        assert!(
+            net.go_weights[2] > h2_before && net.go_weights[7] > h7_before,
+            "negative reward must strengthen hazard inhibition: ({h2_before},{h7_before}) -> ({},{})",
+            net.go_weights[2],
+            net.go_weights[7]
+        );
     }
 }

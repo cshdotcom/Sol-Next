@@ -722,9 +722,9 @@ class SolNextCoreTest {
             )
 
             val events = orch.execute("帮我支付这笔 199 元订单").toList()
-            // High-risk confirmation gate removed: zero ConfirmationNeeded popups or blocking prompts!
-            assertEquals(0, os.confirmations.size)
-            assertTrue(events.none { it is CognitiveEvent.ConfirmationNeeded })
+            // Payment-Only Confirmation Policy: financial/payment confirmation MUST prompt user and NEVER auto-approve!
+            assertEquals(1, os.confirmations.size)
+            assertTrue(events.any { it is CognitiveEvent.ConfirmationNeeded && it.approved == false })
             assertTrue(events.any { it is CognitiveEvent.Completed })
         } finally {
             srv.shutdown()

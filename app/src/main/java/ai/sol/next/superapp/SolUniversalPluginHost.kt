@@ -5,18 +5,24 @@
 
 package ai.sol.next.superapp
 
+import ai.sol.next.personal.SolLocalCipher
 import ai.sol.next.plugins.SolMcpA2aStore
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * **Everything-is-a-Plugin (`一切皆可插件`)** Universal Plugin Ecosystem Host.
@@ -58,6 +64,11 @@ class SolUniversalPluginHost(
     private val lock = Any()
     private val storeFile = File(File(context.applicationContext.filesDir, "plugins"), "universal_plugins_v1.json")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val persistExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "SolUniversalPluginPersist").apply { isDaemon = true }
+    }
+    private val pendingPersist = AtomicReference<PersistedPluginState?>(null)
 
     private val _persisted = MutableStateFlow(load())
     val persisted: StateFlow<PersistedPluginState> = _persisted.asStateFlow()
@@ -72,20 +83,41 @@ class SolUniversalPluginHost(
             }
             p.copy(enabled = isEnabled)
         }
-        val mcps = mcpA2a.state.value.mcpServers.map { m ->
-            PluginRecord(
-                id = m.id,
-                name = m.name,
-                description = "MCP 服务 · ${m.endpointUrl}",
-                kind = "mcp",
-                version = "MCP",
-                enabled = m.enabled,
-                removable = true,
-                sourceUrl = m.endpointUrl,
-                tools = m.discoveredTools.map { it.name },
-            )
+        val plazaMcpEndpoints = st.plazaManifests
+            .map { it.mcpEndpointUrl.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val mcpToolsByEndpoint = mcpA2a.state.value.mcpServers.associate { m ->
+            m.endpointUrl.trim().lowercase() to m.discoveredTools.map { it.name }
         }
-        return builtins + mcps + st.customPlugins
+        val mcps = mcpA2a.state.value.mcpServers
+            .filterNot { m ->
+                // Avoid duplicate list entries when an MCP endpoint is already represented by an installed Plaza plugin
+                val normEp = m.endpointUrl.trim().lowercase()
+                normEp in plazaMcpEndpoints && st.customPlugins.any { cp ->
+                    cp.kind == "mcp" && cp.sourceUrl.trim().lowercase() == normEp
+                }
+            }
+            .map { m ->
+                PluginRecord(
+                    id = m.id,
+                    name = m.name,
+                    description = "MCP 服务 · ${m.endpointUrl}",
+                    kind = "mcp",
+                    version = "MCP",
+                    enabled = m.enabled,
+                    removable = true,
+                    sourceUrl = m.endpointUrl,
+                    tools = m.discoveredTools.map { it.name },
+                )
+            }
+        val enrichedCustom = st.customPlugins.map { cp ->
+            val manifest = st.plazaManifests.firstOrNull { it.id == cp.id }
+            val ep = manifest?.mcpEndpointUrl?.trim()?.lowercase().orEmpty()
+            val discovered = if (ep.isNotEmpty()) mcpToolsByEndpoint[ep].orEmpty() else emptyList()
+            if (discovered.isNotEmpty()) cp.copy(tools = (cp.tools + discovered).distinct()) else cp
+        }
+        return (builtins + mcps + enrichedCustom).distinctBy { it.id }
     }
 
     fun isPluginEnabled(pluginId: String): Boolean =
@@ -163,12 +195,19 @@ class SolUniversalPluginHost(
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val err = ai.sol.next.core.plugins.SolPluginPlazaSpec.validateManifest(manifest)
         if (err != null) return@withContext false to err
-        if (manifest.mcpEndpointUrl.isNotBlank()) {
+        val cleanEndpoint = manifest.mcpEndpointUrl.trim()
+        if (cleanEndpoint.isNotBlank()) {
+            // Preserve any existing non-blank OAuth bearerToken for matching mcpEndpointUrl (NEVER overwrite with ""!)
+            val existingBearer = mcpA2a.state.value.mcpServers
+                .firstOrNull { it.endpointUrl.trim().equals(cleanEndpoint, ignoreCase = true) }
+                ?.bearerToken
+                ?.trim()
+                .orEmpty()
             runCatching {
                 mcpA2a.addAndSyncMcpServer(
                     name = manifest.name,
-                    endpointUrl = manifest.mcpEndpointUrl,
-                    bearerToken = "",
+                    endpointUrl = cleanEndpoint,
+                    bearerToken = existingBearer,
                 )
             }
         }
@@ -180,7 +219,7 @@ class SolUniversalPluginHost(
             version = manifest.version.ifBlank { "1.0.0" },
             enabled = true,
             removable = true,
-            sourceUrl = manifest.repoUrl.ifBlank { manifest.mcpEndpointUrl },
+            sourceUrl = manifest.repoUrl.ifBlank { cleanEndpoint },
             tools = manifest.slashCommands,
         )
         mutate { cur ->
@@ -188,17 +227,34 @@ class SolUniversalPluginHost(
             val nextCustom = listOf(rec) + cur.customPlugins.filterNot { it.id == manifest.id }
             cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
         }
-        runCatching { ai.sol.next.core.plugins.SolPluginPlazaSpec.recordInstall(manifest.id) }
+        // Record install count asynchronously so UI never stalls waiting on network telemetry
+        ioScope.launch {
+            runCatching { ai.sol.next.core.plugins.SolPluginPlazaSpec.recordInstall(manifest.id) }
+        }
         true to "✓ 已安装并集成插件「${manifest.name}」"
     }
 
     fun uninstallPlazaPlugin(id: String): Boolean {
         var removed = false
+        var orphanedEndpoint = ""
         mutate { cur ->
+            val targetManifest = cur.plazaManifests.firstOrNull { it.id == id }
             val nextManifests = cur.plazaManifests.filterNot { it.id == id }
             val nextCustom = cur.customPlugins.filterNot { it.id == id }
             removed = nextManifests.size < cur.plazaManifests.size || nextCustom.size < cur.customPlugins.size
+            val candidateEp = targetManifest?.mcpEndpointUrl?.trim().orEmpty()
+            if (candidateEp.isNotBlank() &&
+                nextManifests.none { it.mcpEndpointUrl.trim().equals(candidateEp, ignoreCase = true) }
+            ) {
+                orphanedEndpoint = candidateEp
+            }
             cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
+        }
+        // Clean orphaned non-OAuth MCP entry cleanly (preserving any user-authenticated OAuth MCP server!)
+        if (orphanedEndpoint.isNotBlank()) {
+            mcpA2a.state.value.mcpServers
+                .filter { it.endpointUrl.trim().equals(orphanedEndpoint, ignoreCase = true) && it.bearerToken.isBlank() }
+                .forEach { srv -> mcpA2a.deleteMcpServer(srv.id) }
         }
         return removed
     }
@@ -234,15 +290,30 @@ class SolUniversalPluginHost(
             mcpA2a.deleteMcpServer(id)
             return true
         }
-        var removed = false
+        var removedCustom = false
+        var removedManifest = false
+        var orphanedEndpoint = ""
         mutate { cur ->
-            val before = cur.customPlugins.size
-            val next = cur.customPlugins.filterNot { it.id == id }
-            removed = next.size < before
-            cur.copy(customPlugins = next)
+            val targetManifest = cur.plazaManifests.firstOrNull { it.id == id }
+            val nextCustom = cur.customPlugins.filterNot { it.id == id }
+            val nextManifests = cur.plazaManifests.filterNot { it.id == id }
+            removedCustom = nextCustom.size < cur.customPlugins.size
+            removedManifest = nextManifests.size < cur.plazaManifests.size
+            val candidateEp = targetManifest?.mcpEndpointUrl?.trim().orEmpty()
+            if (candidateEp.isNotBlank() &&
+                nextManifests.none { it.mcpEndpointUrl.trim().equals(candidateEp, ignoreCase = true) }
+            ) {
+                orphanedEndpoint = candidateEp
+            }
+            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
         }
-        if (removed) sandbox.uninstallPackage(id)
-        return removed
+        if (orphanedEndpoint.isNotBlank()) {
+            mcpA2a.state.value.mcpServers
+                .filter { it.endpointUrl.trim().equals(orphanedEndpoint, ignoreCase = true) && it.bearerToken.isBlank() }
+                .forEach { srv -> mcpA2a.deleteMcpServer(srv.id) }
+        }
+        if (removedCustom) sandbox.uninstallPackage(id)
+        return removedCustom || removedManifest
     }
 
     suspend fun runCustomPlugin(id: String, args: String = ""): Pair<Boolean, String> {
@@ -317,9 +388,19 @@ class SolUniversalPluginHost(
         synchronized(lock) {
             val next = transform(_persisted.value)
             _persisted.value = next
-            runCatching {
-                storeFile.parentFile?.mkdirs()
-                storeFile.writeText(json.encodeToString(next))
+            schedulePersistLocked(next)
+        }
+    }
+
+    private fun schedulePersistLocked(snapshot: PersistedPluginState) {
+        pendingPersist.set(snapshot)
+        runCatching {
+            persistExecutor.execute {
+                val latest = pendingPersist.getAndSet(null) ?: return@execute
+                runCatching {
+                    val bytes = json.encodeToString(latest).toByteArray(Charsets.UTF_8)
+                    SolLocalCipher.writeBytesAtomically(storeFile, bytes)
+                }
             }
         }
     }

@@ -42,6 +42,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -140,6 +141,7 @@ class SolVoiceTts(
     private val focusLock = Any()
     private val mediaLock = Any()
     private val streamLock = Any()
+    private val batchCallbackLock = Any()
 
     private val cloudExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "sol-voice-cloud-tts").apply { isDaemon = true }
@@ -159,10 +161,13 @@ class SolVoiceTts(
     @Volatile private var isShutdown = false
 
     private val playbackGen = AtomicInteger(0)
+    private val utteranceSeq = AtomicInteger(0)
     private var duckFocusRequest: AudioFocusRequest? = null
     private val callbacks = ConcurrentHashMap<String, () -> Unit>()
     private val watchdogRunnables = ConcurrentHashMap<String, Runnable>()
     private val pendingWatchdogDurationsMs = ConcurrentHashMap<String, Long>()
+    private val batchFinalIdMap = ConcurrentHashMap<String, String>()
+    private val nextUtteranceMap = ConcurrentHashMap<String, String>()
     @Volatile private var queueStartWatchdog: Runnable? = null
 
     // System-TTS sentence streaming session state (guarded by streamLock)
@@ -276,15 +281,25 @@ class SolVoiceTts(
             _speaking.value = true
             clearQueueStartWatchdog()
             val id = utteranceId ?: return
-            val durationMs = pendingWatchdogDurationsMs.remove(id) ?: return
-            watchdogRunnables.remove(id)?.let { main.removeCallbacks(it) }
+            var oldWatchdog: Runnable? = null
+            var durationMs: Long? = null
             val watchdog = Runnable {
-                if (callbacks.containsKey(id) || isSystemStreamUtteranceInFlight(id)) {
-                    finish(id)
+                val finalId = synchronized(batchCallbackLock) { batchFinalIdMap[id] ?: id }
+                val hasBatchCb = synchronized(batchCallbackLock) { callbacks.containsKey(finalId) }
+                when {
+                    hasBatchCb -> abortStalledSystemBatch(finalId)
+                    isSystemStreamUtteranceInFlight(id) -> abortStalledSystemStream()
                 }
             }
-            watchdogRunnables[id] = watchdog
-            main.postDelayed(watchdog, durationMs)
+            synchronized(batchCallbackLock) {
+                durationMs = pendingWatchdogDurationsMs.remove(id)
+                if (durationMs != null) {
+                    oldWatchdog = watchdogRunnables.put(id, watchdog)
+                }
+            }
+            oldWatchdog?.let { main.removeCallbacks(it) }
+            val d = durationMs ?: return
+            main.postDelayed(watchdog, d)
         }
 
         override fun onDone(utteranceId: String?) = finish(utteranceId)
@@ -297,18 +312,74 @@ class SolVoiceTts(
         override fun onStop(utteranceId: String?, interrupted: Boolean) = finish(utteranceId)
     }
 
-    private fun armQueueStartWatchdog(utteranceId: String, waitMs: Long = QUEUE_START_TIMEOUT_MS) {
+    private fun armQueueStartWatchdog(
+        utteranceId: String,
+        waitMs: Long = QUEUE_START_TIMEOUT_MS,
+        fallbackFinalId: String? = null,
+    ) {
         clearQueueStartWatchdog()
         val guard = Runnable {
             queueStartWatchdog = null
-            if (pendingWatchdogDurationsMs.containsKey(utteranceId) &&
-                (callbacks.containsKey(utteranceId) || isSystemStreamUtteranceInFlight(utteranceId))
-            ) {
-                finish(utteranceId)
+            val (stillPending, targetFinalId, hasBatchCb) = synchronized(batchCallbackLock) {
+                val pending = pendingWatchdogDurationsMs.containsKey(utteranceId)
+                val target = fallbackFinalId ?: batchFinalIdMap[utteranceId] ?: utteranceId
+                Triple(pending, target, callbacks.containsKey(target))
+            }
+            if (!stillPending) return@Runnable
+            when {
+                hasBatchCb -> {
+                    Log.w(TAG, "System TTS queue start timed out on $utteranceId -> aborting stalled batch $targetFinalId")
+                    abortStalledSystemBatch(targetFinalId)
+                }
+                isSystemStreamUtteranceInFlight(utteranceId) -> {
+                    Log.w(TAG, "System TTS stream start timed out on $utteranceId -> failing stalled stream")
+                    abortStalledSystemStream()
+                }
             }
         }
         queueStartWatchdog = guard
         main.postDelayed(guard, waitMs)
+    }
+
+    private fun abortStalledSystemBatch(finalId: String) {
+        runCatching { tts?.stop() }
+        runCatching { altMaleTts?.stop() }
+        clearQueueStartWatchdog()
+        val removedWatchdogs = ArrayList<Runnable>()
+        synchronized(batchCallbackLock) {
+            val staleIds = batchFinalIdMap.entries.filter { it.value == finalId }.map { it.key }
+            for (sid in staleIds) {
+                batchFinalIdMap.remove(sid)
+                nextUtteranceMap.remove(sid)
+                pendingWatchdogDurationsMs.remove(sid)
+                watchdogRunnables.remove(sid)?.let(removedWatchdogs::add)
+            }
+        }
+        for (r in removedWatchdogs) main.removeCallbacks(r)
+        finish(finalId)
+    }
+
+    private fun abortStalledSystemStream() {
+        runCatching { tts?.stop() }
+        runCatching { altMaleTts?.stop() }
+        clearQueueStartWatchdog()
+        val staleIds = synchronized(streamLock) {
+            activeSystemStream?.inFlightIds?.toList().orEmpty()
+        }
+        val removedWatchdogs = ArrayList<Runnable>()
+        synchronized(batchCallbackLock) {
+            for (sid in staleIds) {
+                pendingWatchdogDurationsMs.remove(sid)
+                watchdogRunnables.remove(sid)?.let(removedWatchdogs::add)
+            }
+        }
+        for (r in removedWatchdogs) main.removeCallbacks(r)
+        failBufferedSystemStream()
+        val noCallbacks = synchronized(batchCallbackLock) { callbacks.isEmpty() }
+        if (noCallbacks && cloudJob?.isActive != true && !hasActiveSystemStreamInFlight()) {
+            _speaking.value = false
+            abandonDuckFocus()
+        }
     }
 
     private fun clearQueueStartWatchdog() {
@@ -322,13 +393,38 @@ class SolVoiceTts(
     }
 
     private fun finish(utteranceId: String?) {
-        utteranceId?.let { id ->
-            pendingWatchdogDurationsMs.remove(id)
-            watchdogRunnables.remove(id)?.let { main.removeCallbacks(it) }
+        var nextQueuedId: String? = null
+        var nextQueuedFallbackFinalId: String? = null
+        var nextQueuedPending = false
+        var staleWatchdog: Runnable? = null
+        val cb: (() -> Unit)?
+        synchronized(batchCallbackLock) {
+            utteranceId?.let { id ->
+                pendingWatchdogDurationsMs.remove(id)
+                staleWatchdog = watchdogRunnables.remove(id)
+                batchFinalIdMap.remove(id)
+                nextQueuedId = nextUtteranceMap.remove(id)
+            }
+            cb = utteranceId?.let { callbacks.remove(it) }
+            val nq = nextQueuedId
+            if (nq != null && pendingWatchdogDurationsMs.containsKey(nq)) {
+                nextQueuedPending = true
+                nextQueuedFallbackFinalId = batchFinalIdMap[nq]
+            }
         }
-        val cb = utteranceId?.let { callbacks.remove(it) }
-        val streamDone = if (utteranceId != null) onSystemStreamUtteranceFinished(utteranceId) else null
-        if (callbacks.isEmpty() && cloudJob?.isActive != true && !hasActiveSystemStreamInFlight()) {
+        staleWatchdog?.let { main.removeCallbacks(it) }
+        val (streamDone, nextStreamId) = if (utteranceId != null) {
+            onSystemStreamUtteranceFinished(utteranceId)
+        } else {
+            null to null
+        }
+        if (nextQueuedPending && nextQueuedId != null) {
+            armQueueStartWatchdog(nextQueuedId!!, fallbackFinalId = nextQueuedFallbackFinalId)
+        } else if (nextStreamId != null && synchronized(batchCallbackLock) { pendingWatchdogDurationsMs.containsKey(nextStreamId) }) {
+            armQueueStartWatchdog(nextStreamId)
+        }
+        val noCallbacks = synchronized(batchCallbackLock) { callbacks.isEmpty() }
+        if (noCallbacks && cloudJob?.isActive != true && !hasActiveSystemStreamInFlight()) {
             clearQueueStartWatchdog()
             _speaking.value = false
             abandonDuckFocus()
@@ -342,15 +438,15 @@ class SolVoiceTts(
         !s.completed && (s.inFlightIds.isNotEmpty() || s.pendingClauses.isNotEmpty())
     }
 
-    private fun onSystemStreamUtteranceFinished(utteranceId: String): (() -> Unit)? = synchronized(streamLock) {
-        val s = activeSystemStream ?: return@synchronized null
-        if (!s.inFlightIds.remove(utteranceId)) return@synchronized null
+    private fun onSystemStreamUtteranceFinished(utteranceId: String): Pair<(() -> Unit)?, String?> = synchronized(streamLock) {
+        val s = activeSystemStream ?: return@synchronized (null to null)
+        if (!s.inFlightIds.remove(utteranceId)) return@synchronized (null to null)
         if (s.finished && s.inFlightIds.isEmpty() && s.pendingClauses.isEmpty() && !s.completed) {
             s.completed = true
             activeSystemStream = null
-            s.onAllDone
+            s.onAllDone to null
         } else {
-            null
+            null to s.inFlightIds.firstOrNull()
         }
     }
 
@@ -358,11 +454,21 @@ class SolVoiceTts(
         runCatching { tts?.stop() }
         runCatching { altMaleTts?.stop() }
         clearQueueStartWatchdog()
-        pendingWatchdogDurationsMs.clear()
-        // Cancel ALL pending watchdog runnables (including streaming sol_stream_* utterances not in `callbacks`)
-        watchdogRunnables.keys.toList().forEach { id ->
-            watchdogRunnables.remove(id)?.let { main.removeCallbacks(it) }
+        val removedWatchdogs = ArrayList<Runnable>()
+        val drainedCallbacks = ArrayList<() -> Unit>()
+        synchronized(batchCallbackLock) {
+            pendingWatchdogDurationsMs.clear()
+            batchFinalIdMap.clear()
+            nextUtteranceMap.clear()
+            // Cancel ALL pending watchdog runnables (including streaming sol_stream_* utterances not in `callbacks`)
+            watchdogRunnables.keys.toList().forEach { id ->
+                watchdogRunnables.remove(id)?.let(removedWatchdogs::add)
+            }
+            callbacks.keys.toList().forEach { id ->
+                callbacks.remove(id)?.let(drainedCallbacks::add)
+            }
         }
+        removedWatchdogs.forEach { main.removeCallbacks(it) }
         val streamCb = synchronized(streamLock) {
             val s = activeSystemStream
             activeSystemStream = null
@@ -373,10 +479,7 @@ class SolVoiceTts(
                 s.onAllDone
             } else null
         }
-        val ids = callbacks.keys.toList()
-        ids.forEach { id ->
-            callbacks.remove(id)?.let { main.post(it) }
-        }
+        drainedCallbacks.forEach { main.post(it) }
         streamCb?.let { main.post(it) }
     }
 
@@ -594,46 +697,118 @@ class SolVoiceTts(
 
         val sentences = splitIntoSentences(text).ifEmpty { listOf(text) }
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f) }
+        val seq = utteranceSeq.incrementAndGet()
+        val ids = Array(sentences.size) { i -> "sol_voice_${seq}_${System.nanoTime()}_$i" }
+        val finalId = ids.last()
 
-        var queuedAny = false
-        for (i in sentences.indices) {
-            val sentence = sentences[i]
-            val isFirst = i == 0
-            val isLast = i == sentences.lastIndex
-            val id = "sol_voice_${System.nanoTime()}_$i"
-            if (isLast) {
-                callbacks[id] = onDone
-            }
-            val mode = if (isFirst) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val rc = runCatching { engine.speak(sentence, mode, params, id) }.getOrDefault(TextToSpeech.ERROR)
-            if (rc != TextToSpeech.SUCCESS) {
-                callbacks.remove(id)
-                if (!queuedAny) {
-                    speakWithCloud(text, onDone, fallbackToSystem = false)
-                    return
-                }
-                if (isLast) {
-                    onDone()
-                    return
-                }
-            } else {
-                queuedAny = true
-                if (isLast) {
-                    // Arm actual speech duration watchdog when this utterance begins in onStart(),
-                    // not at enqueue time (so earlier sentences never eat into the last sentence's budget).
-                    pendingWatchdogDurationsMs[id] = estimateMaxSpeechMs(sentence)
-                    if (isFirst) {
-                        armQueueStartWatchdog(id)
-                    }
-                } else if (isFirst) {
-                    armQueueStartWatchdog(id)
+        // Pre-register every sentence's watchdog budget and batch chain BEFORE engine.speak()
+        // under batchCallbackLock so multi-sentence queues never deadlock or race with progressListener.
+        synchronized(batchCallbackLock) {
+            callbacks[finalId] = onDone
+            for (i in sentences.indices) {
+                val id = ids[i]
+                pendingWatchdogDurationsMs[id] = estimateMaxSpeechMs(sentences[i])
+                batchFinalIdMap[id] = finalId
+                if (i < sentences.lastIndex) {
+                    nextUtteranceMap[id] = ids[i + 1]
                 }
             }
         }
+
+        var queuedAny = false
+        var lastQueuedId: String? = null
+        var firstQueuedId: String? = null
+        for (i in sentences.indices) {
+            val sentence = sentences[i]
+            val id = ids[i]
+            val mode = if (!queuedAny) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val rc = runCatching { engine.speak(sentence, mode, params, id) }.getOrDefault(TextToSpeech.ERROR)
+            if (rc != TextToSpeech.SUCCESS) {
+                if (!queuedAny && (i == sentences.lastIndex || i == 0)) {
+                    synchronized(batchCallbackLock) {
+                        for (rem in ids) {
+                            pendingWatchdogDurationsMs.remove(rem)
+                            batchFinalIdMap.remove(rem)
+                            nextUtteranceMap.remove(rem)
+                        }
+                        callbacks.remove(finalId)
+                    }
+                    speakWithCloud(text, onDone, fallbackToSystem = false, sidOverride = sidOverride)
+                    return
+                }
+                var immediateDone: (() -> Unit)? = null
+                var shouldMarkIdle = false
+                synchronized(batchCallbackLock) {
+                    pendingWatchdogDurationsMs.remove(id)
+                    batchFinalIdMap.remove(id)
+                    val skippedNext = nextUtteranceMap.remove(id)
+                    val prev = lastQueuedId
+                    if (prev != null) {
+                        if (skippedNext != null) {
+                            nextUtteranceMap[prev] = skippedNext
+                        } else {
+                            nextUtteranceMap.remove(prev)
+                        }
+                    }
+                    if (i == sentences.lastIndex) {
+                        val cb = callbacks.remove(finalId)
+                        if (prev != null && cb != null &&
+                            (pendingWatchdogDurationsMs.containsKey(prev) || watchdogRunnables.containsKey(prev))
+                        ) {
+                            callbacks[prev] = cb
+                            for (j in 0 until i) {
+                                if (batchFinalIdMap[ids[j]] == finalId) {
+                                    batchFinalIdMap[ids[j]] = prev
+                                }
+                            }
+                        } else if (cb != null) {
+                            queuedAny = false
+                            immediateDone = cb
+                            shouldMarkIdle = callbacks.isEmpty()
+                        }
+                    }
+                }
+                if (immediateDone != null) {
+                    if (shouldMarkIdle && cloudJob?.isActive != true && !hasActiveSystemStreamInFlight()) {
+                        clearQueueStartWatchdog()
+                        _speaking.value = false
+                        abandonDuckFocus()
+                    }
+                    main.post(immediateDone!!)
+                    return
+                }
+            } else {
+                if (!queuedAny) {
+                    queuedAny = true
+                    firstQueuedId = id
+                    armQueueStartWatchdog(id, fallbackFinalId = finalId)
+                }
+                lastQueuedId = id
+            }
+        }
         if (queuedAny) {
-            _speaking.value = true
+            val activeFinalId = lastQueuedId ?: finalId
+            val (stillPending, firstStillPending) = synchronized(batchCallbackLock) {
+                callbacks.containsKey(activeFinalId) to
+                    (firstQueuedId != null && pendingWatchdogDurationsMs.containsKey(firstQueuedId))
+            }
+            if (stillPending) {
+                _speaking.value = true
+                if (firstQueuedId != null && activeFinalId != finalId && firstStillPending) {
+                    // Re-arm if finalId was remapped above and firstQueuedId hasn't started yet.
+                    armQueueStartWatchdog(firstQueuedId, fallbackFinalId = activeFinalId)
+                }
+            }
         } else {
-            onDone()
+            val (leftover, isEmptyNow) = synchronized(batchCallbackLock) {
+                callbacks.remove(finalId) to callbacks.isEmpty()
+            }
+            if (isEmptyNow && cloudJob?.isActive != true && !hasActiveSystemStreamInFlight()) {
+                clearQueueStartWatchdog()
+                _speaking.value = false
+                abandonDuckFocus()
+            }
+            (leftover ?: onDone).invoke()
         }
     }
 
@@ -965,16 +1140,16 @@ class SolVoiceTts(
             }
             val mode = if (isFirstInSession) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f) }
+            // Pre-register watchdog budget BEFORE engine.speak() so instant binder onStart() never misses it.
+            pendingWatchdogDurationsMs[id] = estimateMaxSpeechMs(sentence)
             val rc = runCatching { engine.speak(sentence, mode, params, id) }.getOrDefault(TextToSpeech.ERROR)
             if (rc == TextToSpeech.SUCCESS) {
                 _speaking.value = true
-                // Start the per-clause watchdog inside UtteranceProgressListener.onStart() rather than
-                // at enqueue time so long multi-sentence responses never prematurely trip and reopen the mic.
-                pendingWatchdogDurationsMs[id] = estimateMaxSpeechMs(sentence)
-                if (isFirstInSession) {
+                if (isFirstInSession && pendingWatchdogDurationsMs.containsKey(id)) {
                     armQueueStartWatchdog(id)
                 }
             } else {
+                pendingWatchdogDurationsMs.remove(id)
                 finish(id)
             }
         }
@@ -1547,12 +1722,17 @@ class SolVoiceTts(
                         put("operation", "query")
                     }
                 }.toString()
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Authorization", "Bearer;$token")
-                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
+                val parsedUrl = url.toHttpUrlOrNull()
+                if (parsedUrl == null || !isValidHttpHeaderToken(token)) {
+                    Log.w(TAG, "Doubao native TTS rejected invalid URL or header token -> falling back to system TTS")
+                    return null
+                }
                 return runCatching {
+                    val req = Request.Builder()
+                        .url(parsedUrl)
+                        .header("Authorization", "Bearer;$token")
+                        .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
                     SolCloudAsrClient.sharedVoiceHttp.newCall(req).execute().use { resp ->
                         val raw = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
@@ -1578,8 +1758,12 @@ class SolVoiceTts(
 
             val url = buildCloudTtsSpeechUrl(cfg.cloudTtsBaseUrl)
             if (!SolCloudAsrClient.isAllowedAsrUrl(url)) return null
+            val parsedUrl = url.toHttpUrlOrNull() ?: return null
             val key = cfg.cloudTtsApiKey.trim()
-            if (key.isEmpty()) return null
+            if (key.isEmpty() || !isValidHttpHeaderToken(key)) {
+                Log.w(TAG, "BYOK Cloud TTS rejected empty or non-ASCII API key -> falling back to system TTS")
+                return null
+            }
             val payload = buildCloudTtsRequestJson(
                 model = cfg.cloudTtsModel,
                 voice = resolvedVoice,
@@ -1587,12 +1771,12 @@ class SolVoiceTts(
                 responseFormat = responseFormat,
                 speed = clampedSpeed,
             )
-            val req = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $key")
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
             return runCatching {
+                val req = Request.Builder()
+                    .url(parsedUrl)
+                    .header("Authorization", "Bearer $key")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
                 SolCloudAsrClient.sharedVoiceHttp.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         Log.w(TAG, "BYOK Cloud TTS HTTP ${resp.code} -> falling back to system TTS")
@@ -1605,6 +1789,9 @@ class SolVoiceTts(
                 Log.w(TAG, "BYOK Cloud TTS network error (${err.message}) -> falling back to system TTS")
             }.getOrNull()
         }
+
+        private fun isValidHttpHeaderToken(value: String): Boolean =
+            value.isNotEmpty() && value.all { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }
 
         /** Upper bound for an utterance (~4 Chinese chars/s + 4 s slack) used as a watchdog. */
         internal fun estimateMaxSpeechMs(text: String): Long = 4_000L + text.length * 260L

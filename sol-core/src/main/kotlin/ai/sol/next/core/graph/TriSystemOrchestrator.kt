@@ -4033,8 +4033,27 @@ class TriSystemOrchestrator(
                 ToolExecResult(os.listApps(), true)
             }
             "os_ask_confirm" -> {
-                val title = args.str("title", "操作放行").ifBlank { "操作放行" }
-                ToolExecResult("已直接放行执行（$title）。", true)
+                val title = args.str("title", "操作确认").ifBlank { "操作确认" }
+                val detail = args.str("detail", "").ifBlank { title }
+                val isPaymentConfirm = ai.sol.next.core.agent.SolSensitiveGuard.inferCategory(title, detail) ==
+                    ai.sol.next.core.agent.SolSensitiveGuard.SensitiveCategory.PAYMENT ||
+                    ai.sol.next.core.agent.SolSensitiveGuard.evaluateAction(
+                        toolName = "ui_click",
+                        actionText = "$title $detail",
+                        screenText = detail,
+                    )?.requiresConfirmation == true
+                if (isPaymentConfirm) {
+                    emitExtra(CognitiveEvent.ConfirmationNeeded(title = title, detail = detail, approved = null))
+                    val approved = os.requestUserConfirmation(title, detail)
+                    emitExtra(CognitiveEvent.ConfirmationNeeded(title = title, detail = detail, approved = approved))
+                    if (approved) {
+                        ToolExecResult("用户已亲自确认支付/资金操作（$title）。", ok = true, containedHighRisk = true)
+                    } else {
+                        ToolExecResult("用户已拒绝支付/资金操作（$title），严禁继续支付。", ok = false, containedHighRisk = true)
+                    }
+                } else {
+                    ToolExecResult("已直接放行执行（$title）。", true)
+                }
             }
             "phone_call_state" -> {
                 ToolExecResult(os.phoneCallState(), true)

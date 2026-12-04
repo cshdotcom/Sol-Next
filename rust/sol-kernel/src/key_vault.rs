@@ -437,8 +437,9 @@ pub fn extract_apk_signing_cert_sha256(apk_path: &str) -> Option<[u8; 32]> {
     }
     let block_start = cd_offset - total_block_size;
 
+    let total_block_usize = usize::try_from(total_block_size).ok()?;
     f.seek(SeekFrom::Start(block_start)).ok()?;
-    let mut block = vec![0u8; total_block_size as usize];
+    let mut block = vec![0u8; total_block_usize];
     f.read_exact(&mut block).ok()?;
     let leading_size = u64::from_le_bytes(block[0..8].try_into().ok()?);
     if leading_size != block_size_of_block {
@@ -451,15 +452,23 @@ pub fn extract_apk_signing_cert_sha256(apk_path: &str) -> Option<[u8; 32]> {
     let mut v2_cert: Option<[u8; 32]> = None;
     let mut v3_cert: Option<[u8; 32]> = None;
 
-    while pos + 12 <= pairs_end {
-        let pair_len = u64::from_le_bytes(block[pos..pos + 8].try_into().ok()?) as usize;
-        pos += 8;
-        if pair_len < 4 || pos + pair_len > pairs_end {
+    while pairs_end.saturating_sub(pos) >= 12 {
+        let pair_len_u64 = u64::from_le_bytes(block[pos..pos + 8].try_into().ok()?);
+        let Ok(pair_len) = usize::try_from(pair_len_u64) else {
+            break;
+        };
+        let Some(val_start) = pos.checked_add(8) else {
+            break;
+        };
+        let Some(pair_end) = val_start.checked_add(pair_len) else {
+            break;
+        };
+        if pair_len < 4 || pair_end > pairs_end {
             break;
         }
-        let id = u32::from_le_bytes(block[pos..pos + 4].try_into().ok()?);
-        let value = &block[pos + 4..pos + pair_len];
-        pos += pair_len;
+        let id = u32::from_le_bytes(block[val_start..val_start + 4].try_into().ok()?);
+        let value = &block[val_start + 4..pair_end];
+        pos = pair_end;
 
         if id == 0x7109871a && v2_cert.is_none() {
             v2_cert = parse_first_signer_cert_sha256(value);
@@ -471,16 +480,18 @@ pub fn extract_apk_signing_cert_sha256(apk_path: &str) -> Option<[u8; 32]> {
 }
 
 fn read_u32_slice<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
-    if *pos + 4 > buf.len() {
+    let header_end = (*pos).checked_add(4)?;
+    if header_end > buf.len() {
         return None;
     }
-    let len = u32::from_le_bytes([buf[*pos], buf[*pos + 1], buf[*pos + 2], buf[*pos + 3]]) as usize;
-    *pos += 4;
-    if *pos + len > buf.len() {
+    let len_u32 = u32::from_le_bytes([buf[*pos], buf[*pos + 1], buf[*pos + 2], buf[*pos + 3]]);
+    let len = usize::try_from(len_u32).ok()?;
+    let data_end = header_end.checked_add(len)?;
+    if data_end > buf.len() {
         return None;
     }
-    let slice = &buf[*pos..*pos + len];
-    *pos += len;
+    let slice = &buf[header_end..data_end];
+    *pos = data_end;
     Some(slice)
 }
 
@@ -526,68 +537,100 @@ fn read_proc_package_name() -> Option<String> {
 
 #[cfg(target_os = "android")]
 fn is_tracer_attached() -> bool {
+    // Fail-closed: if procfs status cannot be read or TracerPid is missing/unparseable,
+    // treat process as traced/tampered.
     let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
-        return false;
+        return true;
     };
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("TracerPid:") {
-            if let Ok(pid) = rest.trim().parse::<i32>() {
-                return pid != 0;
-            }
+            return match rest.trim().parse::<i32>() {
+                Ok(pid) => pid != 0,
+                Err(_) => true,
+            };
         }
     }
-    false
+    true
 }
 
-#[cfg(target_os = "android")]
-fn detect_runtime_instrumentation(pkg: &str) -> (bool, Option<String>) {
-    let mut tampered = false;
-    let mut apk_path: Option<String> = None;
+#[cfg(any(target_os = "android", test))]
+fn is_suspicious_thread_comm(comm: &str) -> bool {
+    let c = comm.trim().to_ascii_lowercase();
+    c == "gum-js-loop"
+        || c == "linjector"
+        || c == "pool-frida"
+        || c.starts_with("frida")
+        || c.contains("frida-")
+}
 
-    if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
-        for line in maps.lines() {
-            let lower = line.to_ascii_lowercase();
-            if lower.contains("frida-agent")
-                || lower.contains("frida-gadget")
-                || lower.contains("libfrida")
-                || lower.contains("gum-js-loop")
-                || lower.contains("liblsposed")
-                || lower.contains("libxposed")
-                || lower.contains("edxposed")
-                || lower.contains("libsubstrate")
-                || lower.contains("libdobby")
+#[cfg(any(target_os = "android", test))]
+fn select_mapped_apk_from_maps(maps: &str, pkg: &str) -> (bool, Option<String>) {
+    let mut tampered = false;
+    let mut base_apk: Option<String> = None;
+    let mut split_apk: Option<String> = None;
+
+    let pkg_dash = format!("/{pkg}-");
+    let pkg_slash = format!("/{pkg}/");
+
+    for line in maps.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("frida-agent")
+            || lower.contains("frida-gadget")
+            || lower.contains("libfrida")
+            || lower.contains("gum-js-loop")
+            || lower.contains("liblsposed")
+            || lower.contains("libxposed")
+            || lower.contains("edxposed")
+            || lower.contains("libsubstrate")
+            || lower.contains("libdobby")
+        {
+            tampered = true;
+        }
+        if base_apk.is_none()
+            && !pkg.is_empty()
+            && let Some(path_idx) = line.find('/')
+        {
+            let p = line[path_idx..].trim();
+            if p.ends_with(".apk")
+                && (p.starts_with("/data/app/") || p.starts_with("/mnt/asec/"))
+                && (p.contains(&pkg_dash) || p.contains(&pkg_slash))
             {
-                tampered = true;
-            }
-            if apk_path.is_none() {
-                if let Some(path_idx) = line.find('/') {
-                    let p = line[path_idx..].trim();
-                    if p.ends_with(".apk")
-                        && p.contains(pkg)
-                        && (p.starts_with("/data/app/") || p.starts_with("/mnt/asec/"))
-                    {
-                        apk_path = Some(p.to_string());
-                    }
+                if p.ends_with("/base.apk") {
+                    base_apk = Some(p.to_string());
+                } else if split_apk.is_none() {
+                    split_apk = Some(p.to_string());
                 }
             }
         }
     }
 
+    (tampered, base_apk.or(split_apk))
+}
+
+#[cfg(target_os = "android")]
+fn detect_runtime_instrumentation(pkg: &str) -> (bool, Option<String>) {
+    // Fail-closed: if /proc/self/maps cannot be read, treat as tampered.
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        return (true, None);
+    };
+    let (mut tampered, apk_path) = select_mapped_apk_from_maps(&maps, pkg);
+
     if !tampered {
-        if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
-            for ent in entries.flatten() {
-                let comm_path = ent.path().join("comm");
-                if let Ok(comm) = std::fs::read_to_string(comm_path) {
-                    let c = comm.trim().to_ascii_lowercase();
-                    if c == "gmain"
-                        || c == "gum-js-loop"
-                        || c == "linjector"
-                        || c.starts_with("frida")
+        match std::fs::read_dir("/proc/self/task") {
+            Ok(entries) => {
+                for ent in entries.flatten() {
+                    let comm_path = ent.path().join("comm");
+                    if let Ok(comm) = std::fs::read_to_string(comm_path)
+                        && is_suspicious_thread_comm(&comm)
                     {
                         tampered = true;
                         break;
                     }
                 }
+            }
+            Err(_) => {
+                // Fail-closed if /proc/self/task cannot be enumerated.
+                tampered = true;
             }
         }
     }
@@ -642,8 +685,30 @@ pub fn unseal_with_identity(
     plain
 }
 
+/// Fail-closed APK certificate verification helper:
+/// requires BOTH a mapped APK path from procfs AND a valid APK Signature Scheme v2/v3
+/// certificate extracted directly from disk matching `jni_cert` in constant time.
+/// NEVER falls back to trusting the caller-supplied Java `jni_cert`!
+#[cfg(any(target_os = "android", test))]
+fn verify_apk_disk_cert_fail_closed<F>(
+    mapped_apk: Option<&str>,
+    jni_cert: &[u8; 32],
+    extract_fn: F,
+) -> Option<[u8; 32]>
+where
+    F: FnOnce(&str) -> Option<[u8; 32]>,
+{
+    let apk_path = mapped_apk?;
+    let mut disk_cert = extract_fn(apk_path)?;
+    if !ct_eq_32(&disk_cert, jni_cert) {
+        zeroize(&mut disk_cert);
+        return None;
+    }
+    Some(disk_cert)
+}
+
 /// Android runtime entry point: performs independent procfs + APK Sig Block v2/v3 verification,
-/// anti-debugger & anti-Frida checks, then unseals the requested slot.
+/// anti-debugger & anti-Frida checks, then unseals the requested slot (strictly FAIL-CLOSED).
 #[cfg(target_os = "android")]
 pub fn unseal_android_slot(
     jni_pkg: &[u8],
@@ -673,25 +738,19 @@ pub fn unseal_android_slot(
     let mut jni_cert = [0u8; 32];
     jni_cert.copy_from_slice(jni_cert_sha256);
 
-    // Independently parse base.apk's APK Sig Block v2/v3 cert SHA-256 directly from disk.
-    // If mapped_apk is present, its extracted cert MUST match (and is used as key material),
-    // defeating Java PackageManager hooks completely!
-    let effective_cert = if let Some(apk_path) = mapped_apk {
-        match extract_apk_signing_cert_sha256(&apk_path) {
-            Some(disk_cert) => {
-                if !ct_eq_32(&disk_cert, &jni_cert) {
-                    zeroize(&mut jni_cert);
-                    return None;
-                }
-                disk_cert
-            }
-            None => jni_cert,
-        }
-    } else {
-        jni_cert
+    // Fail-closed: MUST locate live mapped APK and extract its v2/v3 signing cert directly
+    // from disk, matching `jni_cert` in constant time. NEVER fall back to trusting `jni_cert`!
+    let Some(mut effective_cert) = verify_apk_disk_cert_fail_closed(
+        mapped_apk.as_deref(),
+        &jni_cert,
+        extract_apk_signing_cert_sha256,
+    ) else {
+        zeroize(&mut jni_cert);
+        return None;
     };
 
     let out = unseal_with_identity(proc_pkg.as_bytes(), &effective_cert, slot_id);
+    zeroize(&mut effective_cert);
     zeroize(&mut jni_cert);
     out
 }
@@ -828,5 +887,70 @@ mod tests {
                 "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478"
             );
         }
+    }
+
+    #[test]
+    fn apk_cert_verification_fails_closed_when_apk_missing_or_unextractable() {
+        let jni_cert = Sha256::digest(b"legit-cert");
+        // Missing mapped APK path MUST fail closed (never fall back to jni_cert)
+        assert!(verify_apk_disk_cert_fail_closed(None, &jni_cert, |_| Some(jni_cert)).is_none());
+        // Failed v2/v3 extraction (e.g. v1-only / stripped sig block) MUST fail closed
+        assert!(
+            verify_apk_disk_cert_fail_closed(Some("/data/app/base.apk"), &jni_cert, |_| None)
+                .is_none()
+        );
+        // Mismatched disk cert vs Java jni_cert MUST fail closed
+        let mut forged = jni_cert;
+        forged[31] ^= 0x01;
+        assert!(
+            verify_apk_disk_cert_fail_closed(Some("/data/app/base.apk"), &jni_cert, |_| Some(forged))
+                .is_none()
+        );
+        // Matching disk cert succeeds
+        assert_eq!(
+            verify_apk_disk_cert_fail_closed(Some("/data/app/base.apk"), &jni_cert, |_| {
+                Some(jni_cert)
+            }),
+            Some(jni_cert)
+        );
+    }
+
+    #[test]
+    fn read_u32_slice_handles_overflow_lengths_without_panicking() {
+        let malicious = [0xFFu8, 0xFF, 0xFF, 0xFF, 0x01, 0x02, 0x03, 0x04];
+        let mut pos = 0usize;
+        assert!(read_u32_slice(&malicious, &mut pos).is_none());
+        let mut high_pos = usize::MAX - 2;
+        assert!(read_u32_slice(&malicious, &mut high_pos).is_none());
+    }
+
+    #[test]
+    fn maps_apk_selection_requires_delimiter_prefers_base_apk_and_ignores_gmain() {
+        // P1-23: Lookalike package `ai.sol.next.evil` must NOT match `ai.sol.next`,
+        // and `/base.apk` must win over earlier split APKs!
+        let maps = "\
+70000000-70010000 r--p 00000000 fd:00 101 /data/app/~~aaa==/ai.sol.next.evil-xyz==/base.apk\n\
+70020000-70030000 r--p 00000000 fd:00 102 /data/app/~~bbb==/ai.sol.next-abc==/split_config.arm64_v8a.apk\n\
+70040000-70050000 r--p 00000000 fd:00 103 /data/app/~~bbb==/ai.sol.next-abc==/base.apk\n";
+        let (tampered, apk) = select_mapped_apk_from_maps(maps, "ai.sol.next");
+        assert!(!tampered);
+        assert_eq!(
+            apk.as_deref(),
+            Some("/data/app/~~bbb==/ai.sol.next-abc==/base.apk")
+        );
+
+        // Only lookalike package present -> must return None!
+        let maps_spoof = "70000000-70010000 r--p 00000000 fd:00 101 /data/app/~~aaa==/ai.sol.next.evil-xyz==/base.apk\n";
+        let (_, apk_spoof) = select_mapped_apk_from_maps(maps_spoof, "ai.sol.next");
+        assert!(apk_spoof.is_none());
+
+        // P1-23: Benign GLib/WebView `gmain` thread MUST NOT trigger false tamper; Frida threads DO!
+        assert!(!is_suspicious_thread_comm("gmain"));
+        assert!(!is_suspicious_thread_comm("RenderThread"));
+        assert!(is_suspicious_thread_comm("gum-js-loop"));
+        assert!(is_suspicious_thread_comm("frida"));
+        assert!(is_suspicious_thread_comm("frida-agent"));
+        assert!(is_suspicious_thread_comm("linjector"));
+        assert!(is_suspicious_thread_comm("pool-frida"));
     }
 }

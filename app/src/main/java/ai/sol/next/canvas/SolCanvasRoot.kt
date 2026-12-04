@@ -161,6 +161,8 @@ fun SolCanvasRoot(
     onConsumeOpenStarPet: () -> Unit = {},
     openDesktopCliInitially: Boolean = false,
     onConsumeOpenDesktopCli: () -> Unit = {},
+    openPluginPlazaInitially: Boolean = false,
+    onConsumeOpenPluginPlaza: () -> Unit = {},
     permissionRefreshTick: Int = 0,
     onRequestAllRuntimePermissions: () -> Unit = {},
     onRequestCallPermissions: () -> Unit = {},
@@ -192,6 +194,7 @@ fun SolCanvasRoot(
     val bgConnected by app.bgHelper.connected.collectAsState()
     val onboardingSkipped by app.settings.onboardingWirelessSkipped.collectAsState()
     val mandatoryPermsVerified by app.settings.mandatoryPermsVerified.collectAsState()
+    val onboardingCompletedOnce by app.settings.onboardingCompletedOnce.collectAsState()
     var gatePollTick by remember { mutableIntStateOf(0) }
     val permAudit = remember(permissionRefreshTick, gatePollTick, osConnected) {
         ai.sol.next.os.SolPermissionBootstrap.audit(app)
@@ -204,8 +207,10 @@ fun SolCanvasRoot(
         ai.sol.next.os.SolPermissionBootstrap.missingCallPermissions(app).isEmpty()
     }
     val a11yReady = permAudit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
-    val overlayReady = permAudit.specialItems.firstOrNull { it.id == "overlay" }?.granted == true
-    val batteryReady = permAudit.specialItems.firstOrNull { it.id == "battery" }?.granted == true
+    val overlayItem = permAudit.specialItems.firstOrNull { it.id == "overlay" }
+    val batteryItem = permAudit.specialItems.firstOrNull { it.id == "battery" }
+    val overlayGateReady = if (overlayItem?.critical == true) overlayItem.granted else true
+    val batteryGateReady = if (batteryItem?.critical == true) batteryItem.granted else true
     val isHarmonySystem = remember { app.isHarmonyEdition }
     val isSignedIn = remember(
         userAccount,
@@ -218,24 +223,29 @@ fun SolCanvasRoot(
     ) {
         ai.sol.next.os.SolPermissionBootstrap.hasWorkspaceAccess(app)
     }
-    val runtimeStepReady = micReady && notifReady && callPermsReady
-    val mandatoryPermsReady = runtimeStepReady && a11yReady && overlayReady && batteryReady
-    LaunchedEffect(isSignedIn, mandatoryPermsReady) {
-        if (isSignedIn && mandatoryPermsReady) {
+    // Strictly aligned with SolPermissionBootstrap.isStartupGatePassed / audit(context):
+    // ONLY core permissions (Microphone + Accessibility) gate mandatory completion; optional
+    // Notifications / Calls / Contacts / Overlay / Battery are non-blocking recommendations.
+    val corePermsReady = micReady && a11yReady && overlayGateReady && batteryGateReady
+    LaunchedEffect(isSignedIn, corePermsReady, isHarmonySystem, bgConnected, onboardingSkipped) {
+        if (isSignedIn && corePermsReady) {
             if (!mandatoryPermsVerified) app.settings.setMandatoryPermsVerified(true)
-            if (!app.settings.onboardingCompletedOnce.value) app.settings.setOnboardingCompletedOnce(true)
+            if ((isHarmonySystem || bgConnected || onboardingSkipped) && !onboardingCompletedOnce) {
+                app.settings.setOnboardingCompletedOnce(true)
+            }
         }
     }
     val startupGateStage = ai.sol.next.os.SolPermissionBootstrap.evaluateStartupGate(
         isSignedIn = isSignedIn,
-        runtimeStepGranted = runtimeStepReady,
+        runtimeStepGranted = micReady,
         accessibilityGranted = a11yReady,
-        overlayGranted = overlayReady,
-        batteryGranted = batteryReady,
+        overlayGranted = overlayGateReady,
+        batteryGranted = batteryGateReady,
         wirelessConnected = bgConnected,
         isHarmonySystem = isHarmonySystem,
         mandatoryPermissionsVerifiedOnce = mandatoryPermsVerified,
         wirelessDeferredAfterMandatory = onboardingSkipped,
+        onboardingCompletedOnce = onboardingCompletedOnce,
     )
     val startupGatePassed = startupGateStage == ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.READY
 
@@ -288,19 +298,20 @@ fun SolCanvasRoot(
                     android.widget.Toast.makeText(app, "已切换账号，请重新登录", android.widget.Toast.LENGTH_SHORT).show()
                 },
                 onEnterWorkspace = {
-                    if (mandatoryPermsReady) {
+                    if (corePermsReady) {
                         app.settings.setMandatoryPermsVerified(true)
-                        app.settings.setOnboardingCompletedOnce(true)
-                        gatePollTick += 1
                     }
+                    app.settings.setOnboardingCompletedOnce(true)
+                    app.settings.setOnboardingWirelessSkipped(true)
+                    gatePollTick += 1
                 },
                 onSkipWirelessStep = {
-                    if (mandatoryPermsReady) {
+                    if (corePermsReady) {
                         app.settings.setMandatoryPermsVerified(true)
-                        app.settings.setOnboardingCompletedOnce(true)
-                        app.settings.setOnboardingWirelessSkipped(true)
-                        gatePollTick += 1
                     }
+                    app.settings.setOnboardingCompletedOnce(true)
+                    app.settings.setOnboardingWirelessSkipped(true)
+                    gatePollTick += 1
                 },
             )
             if (pendingDeepLinkConfirm != null) {
@@ -329,6 +340,8 @@ fun SolCanvasRoot(
                 onConsumeOpenStarPet = onConsumeOpenStarPet,
                 openDesktopCliInitially = openDesktopCliInitially,
                 onConsumeOpenDesktopCli = onConsumeOpenDesktopCli,
+                openPluginPlazaInitially = openPluginPlazaInitially,
+                onConsumeOpenPluginPlaza = onConsumeOpenPluginPlaza,
                 permissionRefreshTick = permissionRefreshTick,
                 onRequestAllRuntimePermissions = onRequestAllRuntimePermissions,
                 onRequestCallPermissions = onRequestCallPermissions,
@@ -367,6 +380,8 @@ private fun SolCanvasWorkspaceRoot(
     onConsumeOpenStarPet: () -> Unit = {},
     openDesktopCliInitially: Boolean = false,
     onConsumeOpenDesktopCli: () -> Unit = {},
+    openPluginPlazaInitially: Boolean = false,
+    onConsumeOpenPluginPlaza: () -> Unit = {},
     permissionRefreshTick: Int = 0,
     onRequestAllRuntimePermissions: () -> Unit = {},
     onRequestCallPermissions: () -> Unit = {},
@@ -427,6 +442,7 @@ private fun SolCanvasWorkspaceRoot(
     var trialCreditSheetOpen by remember { mutableStateOf(false) }
     var flashMiniAppSheetOpen by remember { mutableStateOf(false) }
     var settingsInitialSheet by remember { mutableStateOf<String?>(null) }
+    var pendingCallNumber by rememberSaveable { mutableStateOf<String?>(null) }
     var dismissedCuePayload by remember { mutableStateOf<String?>(null) }
     var dismissedTaskPillId by rememberSaveable { mutableStateOf<String?>(null) }
     var dismissedChatTurnId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -585,11 +601,15 @@ private fun SolCanvasWorkspaceRoot(
                     val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                     val ocrText = runCatching {
                         val rec = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-                        suspendCancellableCoroutine<String> { cont ->
-                            rec.process(InputImage.fromBitmap(bmp, 0))
-                                .addOnSuccessListener { res -> if (cont.isActive) cont.resume(res.text.orEmpty()) }
-                                .addOnFailureListener { if (cont.isActive) cont.resume("") }
-                        }.also { runCatching { rec.close() } }
+                        try {
+                            suspendCancellableCoroutine<String> { cont ->
+                                rec.process(InputImage.fromBitmap(bmp, 0))
+                                    .addOnSuccessListener { res -> if (cont.isActive) cont.resume(res.text.orEmpty()) }
+                                    .addOnFailureListener { if (cont.isActive) cont.resume("") }
+                            }
+                        } finally {
+                            runCatching { rec.close() }
+                        }
                     }.getOrDefault("")
                     Triple(bmp, b64, ocrText)
                 }.getOrNull()
@@ -999,12 +1019,12 @@ private fun SolCanvasWorkspaceRoot(
             if (!petReply.isNullOrBlank()) {
                 app.tokenSaver.recordExternalZeroTokenSave(700L)
                 app.conversations.upsertTurn(
-                    threadId = activeThreadId,
+                    threadId = app.conversations.activeThreadId.value,
                     turn = SolConversationStore.PersistedTurn(
                         id = "pet_${System.currentTimeMillis()}",
                         intentText = clean,
                         replyText = petReply,
-                        routeInfo = "星光伴生 · 零算力直达",
+                        routeInfo = "对话 · 星光伴生",
                         system0Fast = true,
                         totalMs = 1L,
                     ),
@@ -1012,63 +1032,66 @@ private fun SolCanvasWorkspaceRoot(
                 return
             }
             // Zero-token 0ms direct launcher for Sol Next's built-in open-source OS modules
+            // Strictly requires an explicit launch verb so normal words like "music"/"word"/"map"/"files" NEVER hijack chat!
             val lowerClean = clean.lowercase()
+            val launchVerb = """(?:打开|开启|进入|启动|切到|切换到|open\s+|launch\s+|start\s+)"""
+            val viewVerb = """(?:打开|开启|进入|启动|查看|检测|open\s+|launch\s+|show\s+|check\s+)"""
             val launchedBuiltIn: String? = when {
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动|切到)?\s*(拨号盘|电话拨号|拨号器|dialer)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(拨号盘|电话拨号|拨号器|dialer)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.DIALER
                     essentialAppsSheetOpen = true
                     "已为你打开内置拨号盘 📞"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(计算器|科学计算器|calculator)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(计算器|科学计算器|calculator)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.CALCULATOR
                     essentialAppsSheetOpen = true
                     "已为你打开内置科学计算器 🧮"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(时钟|世界时钟|秒表|倒计时|计时器|clock|timer)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(时钟|世界时钟|秒表|倒计时|计时器|clock|timer)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.CLOCK
                     essentialAppsSheetOpen = true
                     "已为你打开内置时钟与秒表 ⏰"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(日历|月历|calendar)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(日历|月历|calendar)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.CALENDAR
                     essentialAppsSheetOpen = true
                     "已为你打开内置月历 📅"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(录音|录音机|语音备忘录|recorder)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(录音|录音机|语音备忘录|recorder)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.RECORDER
                     essentialAppsSheetOpen = true
                     "已为你打开内置录音机 🎙️"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(手电筒|指南针|水平仪|传感器工具|flashlight|compass)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(手电筒|指南针|水平仪|传感器工具|flashlight|compass)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.TOOLS_SENSORS
                     essentialAppsSheetOpen = true
                     "已为你打开手电筒与指南针工具箱 🔦"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(浏览器|内置浏览器|隐私浏览器|轻浏览器|browser)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(浏览器|内置浏览器|隐私浏览器|轻浏览器|browser)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.BROWSER
                     essentialAppsSheetOpen = true
                     "已为你打开内置隐私浏览器 🌐"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(文件管理|文件管理器|我的文件|files)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(文件管理|文件管理器|我的文件|files)$""")) -> {
                     essentialInitialApp = ai.sol.next.osapps.EssentialAppKind.FILES
                     essentialAppsSheetOpen = true
                     "已为你打开内置文件管理器 📁"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(开源音乐|音乐播放器|听歌|电台|music)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(开源音乐|音乐播放器|听歌|电台|music)$""")) -> {
                     openMediaInitialTab = 0
                     openMediaSheetOpen = true
                     "已为你打开内置开源音乐播放器 🎵"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(开源视频|视频播放器|看视频|媒体爬虫|video)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(开源视频|视频播放器|看视频|媒体爬虫|video)$""")) -> {
                     openMediaInitialTab = 1
                     openMediaSheetOpen = true
                     "已为你打开内置开源视频播放器 🎬"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(开源地图|导航地图|地图导航|osm地图|map)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(开源地图|导航地图|地图导航|osm地图|map)$""")) -> {
                     openMapSheetOpen = true
                     "已为你打开内置开源导航地图 🗺️"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(开源wps|开源办公|办公套件|文档编辑|word|excel|ppt|表格|演示|wps)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(开源wps|开源办公|办公套件|文档编辑|word|excel|ppt|表格|演示|wps)$""")) -> {
                     openOfficeInitialTab = when {
                         lowerClean.contains("excel") || lowerClean.contains("表格") -> 1
                         lowerClean.contains("ppt") || lowerClean.contains("演示") -> 2
@@ -1077,19 +1100,19 @@ private fun SolCanvasWorkspaceRoot(
                     openOfficeSheetOpen = true
                     "已为你打开内置办公文档工坊 📄"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动|切到)?\s*(车载模式|驾驶模式|车机模式|车机投屏|android\s*auto|car\s*mode)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(车载模式|驾驶模式|车机模式|车机投屏|android\s*auto|car\s*mode)$""")) -> {
                     carDrivingSheetOpen = true
                     "已为你切入防眩光车载驾驶模式（支持多协议车机投屏）🚗"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动|查看)?\s*(蓝牙耳机|耳机中心|耳机设置|耳机唤醒|找耳机|bluetooth\s*headset)$""")) -> {
+                lowerClean.matches(Regex("""^$viewVerb\s*(蓝牙耳机|耳机中心|耳机设置|耳机唤醒|找耳机|bluetooth\s*headset)$""")) -> {
                     bluetoothHeadsetSheetOpen = true
                     "已为你打开蓝牙耳机中心 🎧"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动|查看|检测)?\s*(电池健康|电池健康度|电池检测|电池诊断|电池状态|电池寿命|battery\s*health)$""")) -> {
+                lowerClean.matches(Regex("""^$viewVerb\s*(电池健康|电池健康度|电池检测|电池诊断|电池状态|电池寿命|battery\s*health)$""")) -> {
                     batteryHealthSheetOpen = true
                     "已为你打开电池健康度检测 🔋"
                 }
-                lowerClean.matches(Regex("""^(打开|开启|进入|启动)?\s*(主题|主题工坊|主题风格|换肤|换个主题|theme)$""")) -> {
+                lowerClean.matches(Regex("""^$launchVerb\s*(主题|主题工坊|主题风格|换肤|换个主题|theme)$""")) -> {
                     themeStudioSheetOpen = true
                     "已为你打开开源主题与界面风格工坊 🎨"
                 }
@@ -1230,6 +1253,13 @@ private fun SolCanvasWorkspaceRoot(
             onConsumeOpenDesktopCli()
         }
     }
+    LaunchedEffect(openPluginPlazaInitially) {
+        if (openPluginPlazaInitially) {
+            settingsInitialSheet = "plugin_plaza"
+            activeTab = SolTab.SETTINGS
+            onConsumeOpenPluginPlaza()
+        }
+    }
 
     // Notice + Battery cue ONLY — zero automatic ClipboardManager reads (eliminates Android 16 toast spam!).
     val magicCue = remember(permissionRefreshTick, activeTab, isRunning) {
@@ -1340,7 +1370,14 @@ private fun SolCanvasWorkspaceRoot(
                 app.vscreenPool.setWallVisible(false)
             }
             trialCreditSheetOpen -> trialCreditSheetOpen = false
-            addCustomModelDialogOpen -> addCustomModelDialogOpen = false
+            flashMiniAppSheetOpen -> {
+                flashMiniAppSheetOpen = false
+                app.miniAppStore.consumePendingOpenMiniApp()
+            }
+            addCustomModelDialogOpen -> {
+                addCustomModelDialogOpen = false
+                editingCustomProfile = null
+            }
             loginSheetOpen -> loginSheetOpen = false
             drawerOpen -> scope.launch { drawerState.close() }
             essentialAppsSheetOpen -> essentialAppsSheetOpen = false
@@ -1396,6 +1433,25 @@ private fun SolCanvasWorkspaceRoot(
         scope.launch { drawerState.close() }
     }
 
+    fun startFreshChat(closeDrawer: Boolean = false) {
+        if (pipExpanded) app.session.setVirtualPhoneExpanded(false)
+        attachedImageBmp = null
+        attachedImageBase64 = null
+        attachedImageOcr = ""
+        attachedImageBusy = false
+        attachedFileName = null
+        attachedFileSizeLabel = null
+        attachedFileContent = null
+        app.session.setActiveAgent(null)
+        orbitMode = SolOrbitMode.CHAT
+        app.conversations.createNewThread()
+        if (closeDrawer) {
+            openTab(SolTab.CHAT)
+        } else {
+            activeTab = SolTab.CHAT
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = activeTab == SolTab.CHAT || activeTab == SolTab.TASKS || drawerOpen,
@@ -1425,10 +1481,7 @@ private fun SolCanvasWorkspaceRoot(
                     selectGeminiMode(m)
                 },
                 onNewChat = {
-                    if (pipExpanded) app.session.setVirtualPhoneExpanded(false)
-                    orbitMode = SolOrbitMode.CHAT
-                    app.conversations.createNewThread()
-                    openTab(SolTab.CHAT)
+                    startFreshChat(closeDrawer = true)
                 },
                 onOpenLibrary = {
                     scope.launch { drawerState.close() }
@@ -1502,8 +1555,9 @@ private fun SolCanvasWorkspaceRoot(
             )
         },
     ) {
-        val rootBgPalette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark)
-        Box(Modifier.fillMaxSize().background(rootBgPalette.bg)) {
+        // Hoist a single OrbitPalette instance for the entire root shell & modal sheets
+        val orbitPalette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark)
+        Box(Modifier.fillMaxSize().background(orbitPalette.bg)) {
             // Normalize SolTab.CHAT & SolTab.TASKS to the same AnimatedContent route key so switching between
             // Chat and Task modes NEVER tears down & remounts SolOrbitMainScreen / EditText (preserving draft
             // text, IME connection, and SolComposerPrefillBus across mode switches and external intents!).
@@ -1584,10 +1638,7 @@ private fun SolCanvasWorkspaceRoot(
                             scope.launch { drawerState.open() }
                         },
                         onNewChat = {
-                            if (pipExpanded) app.session.setVirtualPhoneExpanded(false)
-                            orbitMode = SolOrbitMode.CHAT
-                            app.conversations.createNewThread()
-                            activeTab = SolTab.CHAT
+                            startFreshChat(closeDrawer = false)
                         },
                         onOpenAccount = { loginSheetOpen = true },
                         onOpenReportArchive = { reportArchiveSheetOpen = true },
@@ -2083,16 +2134,98 @@ private fun SolCanvasWorkspaceRoot(
                     )
 
                     // --- Native Material 3: AI 智能电话（内置端侧四级语音） ---
-                    SolTab.CALL -> ai.sol.next.canvas.orbit.SolOrbitAiCallScreen(
-                        isDark = isThemeDark,
-                        app = app,
-                        callState = callState,
-                        onBack = { activeTab = SolTab.CHAT },
-                        onOpenCallHistory = { callHistoryOpen = true },
-                        onRequestCallPermissions = onRequestCallPermissions,
-                        onStartWirelessPairing = onStartWirelessPairing,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    SolTab.CALL -> Box(Modifier.fillMaxSize()) {
+                        ai.sol.next.canvas.orbit.SolOrbitAiCallScreen(
+                            isDark = isThemeDark,
+                            app = app,
+                            callState = callState,
+                            onBack = { activeTab = SolTab.CHAT },
+                            onOpenCallHistory = { callHistoryOpen = true },
+                            onRequestCallPermissions = onRequestCallPermissions,
+                            onStartWirelessPairing = onStartWirelessPairing,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        val stagedNum = pendingCallNumber
+                        if (!stagedNum.isNullOrBlank()) {
+                            androidx.compose.material3.Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = orbitPalette.menuBg,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, orbitPalette.blue.copy(alpha = 0.4f)),
+                                shadowElevation = 8.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = ai.sol.next.i18n.solTr("待拨打号码", "Number to dial"),
+                                            style = SolType.Micro.copy(fontSize = 11.sp),
+                                            color = orbitPalette.ink3,
+                                        )
+                                        Text(
+                                            text = stagedNum,
+                                            style = SolType.BodyStrong.copy(fontSize = 15.sp),
+                                            color = orbitPalette.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    androidx.compose.material3.Surface(
+                                        onClick = {
+                                            val numToDial = stagedNum
+                                            pendingCallNumber = null
+                                            scope.launch {
+                                                val msg = app.calls.dial(numToDial)
+                                                showToast(msg)
+                                            }
+                                        },
+                                        shape = SolShapes.Pill,
+                                        color = orbitPalette.blue,
+                                    ) {
+                                        Text(
+                                            text = ai.sol.next.i18n.solTr("立即拨打", "Dial Now"),
+                                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                            color = orbitPalette.onBlue,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    androidx.compose.material3.Surface(
+                                        onClick = {
+                                            val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("sol_call_number", stagedNum))
+                                            showToast("已复制号码：$stagedNum")
+                                            pendingCallNumber = null
+                                        },
+                                        shape = SolShapes.Pill,
+                                        color = orbitPalette.surfaceHigh,
+                                    ) {
+                                        Text(
+                                            text = ai.sol.next.i18n.solTr("复制", "Copy"),
+                                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                            color = orbitPalette.ink2,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .clickable { pendingCallNumber = null },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("✕", fontSize = 13.sp, color = orbitPalette.ink3)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // --- Native Material 3: 设置 ---
                     SolTab.SETTINGS -> ai.sol.next.canvas.orbit.SolOrbitSettingsScreen(
@@ -2189,7 +2322,7 @@ private fun SolCanvasWorkspaceRoot(
                 )
             }
 
-            // Living 3D Pet Dynamic Island Bar (mounts only when user enabled the toggle in Pet Center or Settings)
+            // Living 3D Pet Dynamic Island Bar (placed cleanly below OrbitTopBar so it NEVER blocks TopBar clicks!)
             if (!anyOverlaySheetOpen && !drawerOpen && !loginSheetOpen && activeTab != SolTab.VOICE_LIVE) {
                 ai.sol.next.pet.Sol3DPetDynamicIslandBar(
                     app = app,
@@ -2198,14 +2331,14 @@ private fun SolCanvasWorkspaceRoot(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 6.dp),
+                        .padding(top = 56.dp),
                 )
             }
 
             // Native Material 3 Free Login & Account Sheet (Phone SMS OTP · Email · Google · WeChat · QQ · Apple · GitHub · Huawei/Feishu)
             if (loginSheetOpen) {
                 ai.sol.next.canvas.orbit.OrbitLoginBottomSheet(
-                    palette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark),
+                    palette = orbitPalette,
                     authManager = app.auth,
                     currentAccount = userAccount,
                     onDismiss = { loginSheetOpen = false },
@@ -2223,7 +2356,7 @@ private fun SolCanvasWorkspaceRoot(
             if (addCustomModelDialogOpen) {
                 val targetEdit = editingCustomProfile
                 ai.sol.next.canvas.orbit.OrbitAddCustomModelDialog(
-                    palette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark),
+                    palette = orbitPalette,
                     subscriptionOAuth = app.subscriptionOAuth,
                     editingProfile = targetEdit,
                     onDismiss = {
@@ -2290,7 +2423,7 @@ private fun SolCanvasWorkspaceRoot(
             // Native Material 3 `+` ModalBottomSheet (Attachments + Quick Tools)
             if (capabilitySheetOpen) {
                 ai.sol.next.canvas.orbit.OrbitPlusToolsBottomSheet(
-                    palette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark),
+                    palette = orbitPalette,
                     virtualScreenActive = virtualScreen.active,
                     notificationReadoutEnabled = notificationReadoutEnabled,
                     onDismiss = { capabilitySheetOpen = false },
@@ -2598,9 +2731,11 @@ private fun SolCanvasWorkspaceRoot(
                     },
                     onPlaceAiCall = { num ->
                         essentialAppsSheetOpen = false
+                        val cleanNum = num.trim()
+                        pendingCallNumber = cleanNum.takeIf { it.isNotBlank() }
                         activeTab = SolTab.CALL
-                        if (num.isNotBlank()) {
-                            showToast("已切到 AI 智能电话，号码：$num")
+                        if (cleanNum.isNotBlank()) {
+                            showToast("已切到 AI 智能电话，号码：$cleanNum")
                         }
                     },
                 )
@@ -2705,17 +2840,25 @@ private fun SolCanvasWorkspaceRoot(
                         }
                     },
                     onShareFile = {
-                        scope.launch(Dispatchers.IO) {
-                            val content = ai.sol.next.core.chat.SolTaskReportStore.formatMarkdownSingle(rec)
-                            val name = ai.sol.next.core.chat.SolTaskReportStore.suggestedExportFileName(rec.title, "md")
-                            ai.sol.next.personal.SolReportExporter.shareAsFile(app, name, "text/markdown", content, rec.title)
+                        scope.launch {
+                            val (name, content) = withContext(Dispatchers.IO) {
+                                val md = ai.sol.next.core.chat.SolTaskReportStore.formatMarkdownSingle(rec)
+                                val fn = ai.sol.next.core.chat.SolTaskReportStore.suggestedExportFileName(rec.title, "md")
+                                fn to md
+                            }
+                            val shared = withContext(Dispatchers.Main) {
+                                ai.sol.next.personal.SolReportExporter.shareAsFile(app, name, "text/markdown", content, rec.title)
+                            }
+                            if (!shared) {
+                                showToast("分享文件失败")
+                            }
                         }
                     },
                 )
             }
 
             // Confirm Report Deletion Dialog (Native Material 3 Light/Dark)
-            val m3Pal = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark)
+            val m3Pal = orbitPalette
             pendingDeleteReport?.let { (repId, repTitle) ->
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { pendingDeleteReport = null },
@@ -2897,7 +3040,10 @@ private fun SolCanvasWorkspaceRoot(
                 ai.sol.next.hub.SolFlashMiniAppSheet(
                     app = app,
                     palette = m3Pal,
-                    onDismiss = { flashMiniAppSheetOpen = false },
+                    onDismiss = {
+                        flashMiniAppSheetOpen = false
+                        app.miniAppStore.consumePendingOpenMiniApp()
+                    },
                     onToast = ::showToast,
                 )
             }
@@ -2966,7 +3112,7 @@ private fun SolCanvasWorkspaceRoot(
 
             // Explicit user confirmation dialog for external/unverified EXTRA_SCREEN_RADAR intents (Codex #2 P0 #1)
             if (pendingScreenRadarConfirm) {
-                val radarPal = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark)
+                val radarPal = orbitPalette
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = onConsumePendingScreenRadar,
                     containerColor = if (radarPal.isDark) radarPal.surface else Color.White,
@@ -3121,12 +3267,16 @@ private fun SolCanvasConfirmationAndAskDialogs(
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (askNow.needManualAction) "需要你配合操作 · 任务已安全暂停" else "Sol 需要你的回复",
+                        text = if (askNow.needManualAction) {
+                            ai.sol.next.i18n.solTr("需要你配合操作 · 任务已安全暂停", "Action needed · Task safely paused")
+                        } else {
+                            ai.sol.next.i18n.solTr("Sol 需要你的回复", "Sol needs your reply")
+                        },
                         style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                         color = m3Pal.ink,
                     )
                     Text(
-                        text = "${askNow.taskTitle} · 未回复时会自动在通知栏提醒",
+                        text = "${askNow.taskTitle} · ${ai.sol.next.i18n.solTr("未回复时会自动在通知栏提醒", "Notification reminder if unanswered")}",
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = m3Pal.ink3,
                     )
@@ -3205,7 +3355,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                             onValueChange = { askReplyDraft = it },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            placeholder = { Text("输入自定义补充回复…", style = SolType.Caption) },
+                            placeholder = { Text(ai.sol.next.i18n.solTr("输入自定义补充回复…", "Type a custom reply…"), style = SolType.Caption) },
                             shape = RoundedCornerShape(12.dp),
                         )
                     }
@@ -3222,7 +3372,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                         )
                     },
                 ) {
-                    Text("暂不继续", color = m3Pal.ink2)
+                    Text(ai.sol.next.i18n.solTr("暂不继续", "Not Now"), color = m3Pal.ink2)
                 }
             },
             confirmButton = {
@@ -3236,7 +3386,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                             )
                         },
                     ) {
-                        Text("发送并继续", color = m3Pal.blue, fontWeight = FontWeight.SemiBold)
+                        Text(ai.sol.next.i18n.solTr("发送并继续", "Send & Continue"), color = m3Pal.blue, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -3254,15 +3404,20 @@ private fun SolPendingDeepLinkConfirmDialog(
     onToast: (String) -> Unit,
 ) {
     val pal = ai.sol.next.canvas.orbit.rememberOrbitPalette(isDark)
+    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
     val titleText = when (payload) {
-        is SolPendingDeepLinkConfirm.ModelProviderImport -> "确认导入外部模型配置？"
-        is SolPendingDeepLinkConfirm.DesktopBridgePair -> "确认配对远程电脑端？"
-        is SolPendingDeepLinkConfirm.SkillRecipeImport -> "确认导入社区技能配方？"
+        is SolPendingDeepLinkConfirm.ModelProviderImport -> ai.sol.next.i18n.solTr("确认导入外部模型配置？", "Import External Model Provider?")
+        is SolPendingDeepLinkConfirm.DesktopBridgePair -> ai.sol.next.i18n.solTr("确认配对远程电脑端？", "Pair Remote Desktop?")
+        is SolPendingDeepLinkConfirm.SkillRecipeImport -> ai.sol.next.i18n.solTr("确认导入社区技能配方？", "Import Community Skill Recipe?")
+        is SolPendingDeepLinkConfirm.PluginImport -> ai.sol.next.i18n.solTr("确认安装外部开源插件？", "Install External Plugin?")
+        is SolPendingDeepLinkConfirm.FriendAdd -> ai.sol.next.i18n.solTr("确认添加碰一碰好友？", "Add Friend from Deep Link?")
     }
     val confirmLabel = when (payload) {
-        is SolPendingDeepLinkConfirm.ModelProviderImport -> "确认导入并切换"
-        is SolPendingDeepLinkConfirm.DesktopBridgePair -> "确认配对电脑"
-        is SolPendingDeepLinkConfirm.SkillRecipeImport -> "确认导入技能"
+        is SolPendingDeepLinkConfirm.ModelProviderImport -> ai.sol.next.i18n.solTr("确认导入并切换", "Import & Activate")
+        is SolPendingDeepLinkConfirm.DesktopBridgePair -> ai.sol.next.i18n.solTr("确认配对电脑", "Pair Desktop")
+        is SolPendingDeepLinkConfirm.SkillRecipeImport -> ai.sol.next.i18n.solTr("确认导入技能", "Import Skill")
+        is SolPendingDeepLinkConfirm.PluginImport -> ai.sol.next.i18n.solTr("确认安装插件", "Install Plugin")
+        is SolPendingDeepLinkConfirm.FriendAdd -> ai.sol.next.i18n.solTr("确认添加好友", "Add Friend")
     }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
@@ -3277,7 +3432,10 @@ private fun SolPendingDeepLinkConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "检测到外部深链请求，请务必核对目标地址与来源后再确认，避免被恶意网页劫持。",
+                    text = ai.sol.next.i18n.solTr(
+                        "检测到外部深链请求，请务必核对目标地址与来源后再确认，避免被恶意网页劫持。",
+                        "External deep link detected. Verify the target and source before confirming.",
+                    ),
                     style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                     color = pal.amber,
                 )
@@ -3285,45 +3443,75 @@ private fun SolPendingDeepLinkConfirmDialog(
                     is SolPendingDeepLinkConfirm.ModelProviderImport -> {
                         val parsedHost = runCatching { java.net.URI(payload.baseUrl).host.orEmpty() }.getOrDefault("")
                         val maskedKey = when {
-                            payload.apiKey.isBlank() -> "（无密钥 / 本地免密）"
+                            payload.apiKey.isBlank() -> ai.sol.next.i18n.solTr("（无密钥 / 本地免密）", "(No key / Local)")
                             payload.apiKey.length <= 8 -> "***"
                             else -> "${payload.apiKey.take(4)}****${payload.apiKey.takeLast(4)}"
                         }
-                        Text("提供方名称：${payload.displayName}", style = SolType.Body.copy(fontSize = 13.5.sp), color = pal.ink)
-                        Text("目标域名：${parsedHost.ifBlank { payload.baseUrl }}", style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = pal.blue)
-                        Text("完整接口：${payload.baseUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
-                        Text("默认模型：${payload.modelId}  ·  协议：${payload.protocol}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
-                        Text("API 密钥：$maskedKey", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink3)
+                        Text("${ai.sol.next.i18n.solTr("提供方名称：", "Provider:")} ${payload.displayName}", style = SolType.Body.copy(fontSize = 13.5.sp), color = pal.ink)
+                        Text("${ai.sol.next.i18n.solTr("目标域名：", "Host:")} ${parsedHost.ifBlank { payload.baseUrl }}", style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = pal.blue)
+                        Text("${ai.sol.next.i18n.solTr("完整接口：", "Endpoint:")} ${payload.baseUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
+                        Text("${ai.sol.next.i18n.solTr("默认模型：", "Model:")} ${payload.modelId}  ·  ${payload.protocol}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
+                        Text("API Key: $maskedKey", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink3)
                         Text(
-                            "确认后，后续对话、记忆上下文与截图将发送至上述接口地址。",
+                            ai.sol.next.i18n.solTr(
+                                "确认后，后续对话、记忆上下文与截图将发送至上述接口地址。",
+                                "After confirming, future chats, memory context, and screenshots will be sent to this endpoint.",
+                            ),
                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                             color = pal.red,
                         )
                     }
                     is SolPendingDeepLinkConfirm.DesktopBridgePair -> {
-                        Text("目标电脑：${payload.machineName}", style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = pal.ink)
+                        Text("${ai.sol.next.i18n.solTr("目标电脑：", "Machine:")} ${payload.machineName}", style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = pal.ink)
                         if (payload.lanUrl.isNotBlank()) {
-                            Text("局域网地址：${payload.lanUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.blue)
+                            Text("LAN: ${payload.lanUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.blue)
                         }
                         if (payload.relayUrl.isNotBlank()) {
-                            Text("云中继地址：${payload.relayUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
+                            Text("Relay: ${payload.relayUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
                         }
-                        Text("房间标识：${payload.roomId}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink3)
+                        Text("Room ID: ${payload.roomId}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink3)
                         Text(
-                            "仅在与本人可控电脑配对时允许此请求。",
+                            ai.sol.next.i18n.solTr(
+                                "仅在与本人可控电脑配对时允许此请求。",
+                                "Only allow pairing with computers you personally own and control.",
+                            ),
                             style = SolType.Micro.copy(fontSize = 11.5.sp),
                             color = pal.red,
                         )
                     }
                     is SolPendingDeepLinkConfirm.SkillRecipeImport -> {
-                        Text("技能名称：${payload.title}", style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = pal.ink)
-                        Text("简介：${payload.subtitle}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
+                        Text("${ai.sol.next.i18n.solTr("技能名称：", "Skill:")} ${payload.title}", style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = pal.ink)
+                        Text("${ai.sol.next.i18n.solTr("简介：", "Summary:")} ${payload.subtitle}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
                         Text(
-                            "指令预览：${payload.promptPreview}",
+                            "${ai.sol.next.i18n.solTr("指令预览：", "Prompt:")} ${payload.promptPreview}",
                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                             color = pal.ink3,
                             maxLines = 5,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    is SolPendingDeepLinkConfirm.PluginImport -> {
+                        Text("${ai.sol.next.i18n.solTr("插件名称：", "Plugin:")} ${payload.name}", style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = pal.ink)
+                        Text("ID: ${payload.pluginId}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
+                        Text("${ai.sol.next.i18n.solTr("说明：", "Description:")} ${payload.tagline}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink2)
+                        if (payload.repoUrl.isNotBlank()) {
+                            Text("Repo: ${payload.repoUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.blue)
+                        }
+                        if (payload.mcpEndpointUrl.isNotBlank()) {
+                            Text("MCP: ${payload.mcpEndpointUrl}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.amber)
+                        }
+                    }
+                    is SolPendingDeepLinkConfirm.FriendAdd -> {
+                        Text("${ai.sol.next.i18n.solTr("好友昵称：", "Display Name:")} ${payload.displayName}", style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), color = pal.ink)
+                        Text("Handle: ${payload.handle}", style = SolType.Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = pal.blue)
+                        Text("UID: ${payload.uid}  ·  ${payload.via.uppercase()}", style = SolType.Micro.copy(fontSize = 12.sp), color = pal.ink3)
+                        Text(
+                            ai.sol.next.i18n.solTr(
+                                "确认后将添加对方为好友并同步碰一碰名片。",
+                                "Confirming will add this user as a friend and sync your friend card.",
+                            ),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp),
+                            color = pal.ink2,
                         )
                     }
                 }
@@ -3331,7 +3519,7 @@ private fun SolPendingDeepLinkConfirmDialog(
         },
         dismissButton = {
             androidx.compose.material3.TextButton(onClick = onDismiss) {
-                Text("拒绝拦截", color = pal.ink2)
+                Text(ai.sol.next.i18n.solTr("拒绝拦截", "Decline"), color = pal.ink2)
             }
         },
         confirmButton = {
@@ -3364,20 +3552,51 @@ private fun SolPendingDeepLinkConfirmDialog(
                                     activateFor = "",
                                 )
                             }
-                            onToast("✓ 已导入并切换至「${payload.displayName}」")
+                            onToast("✓ ${ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "已导入并切换", "Imported & activated")}: ${payload.displayName}")
                         }
                         is SolPendingDeepLinkConfirm.DesktopBridgePair -> {
                             val res = app.desktopBridge.pairFromUri(payload.rawUri)
                             res.fold(
                                 onSuccess = { m ->
                                     onAppliedDesktopPair()
-                                    onToast("✓ 已安全配对电脑「${m.machineName}」")
+                                    onToast("✓ ${ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "已安全配对电脑", "Paired desktop")}: ${m.machineName}")
                                 },
-                                onFailure = { e -> onToast(e.message ?: "电脑配对失败") },
+                                onFailure = { e -> onToast(e.message ?: ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "电脑配对失败", "Desktop pairing failed")) },
                             )
                         }
                         is SolPendingDeepLinkConfirm.SkillRecipeImport -> {
                             val (_, msg) = app.skillRecipes.importFromMarkdownOrDeepLink(payload.rawUri)
+                            onToast(msg)
+                        }
+                        is SolPendingDeepLinkConfirm.PluginImport -> {
+                            val promptRule = if (payload.mcpEndpointUrl.isBlank()) {
+                                payload.tagline.ifBlank { payload.name }
+                            } else {
+                                ""
+                            }
+                            val manifest = ai.sol.next.core.plugins.SolPluginPlazaSpec.SolPluginManifest(
+                                id = payload.pluginId,
+                                name = payload.name.take(36),
+                                tagline = payload.tagline,
+                                repoUrl = payload.repoUrl,
+                                mcpEndpointUrl = payload.mcpEndpointUrl,
+                                systemPromptRule = promptRule,
+                                kind = if (payload.mcpEndpointUrl.isNotBlank()) "mcp" else "skill_pack",
+                            )
+                            app.appScope.launch(Dispatchers.IO) {
+                                val (_, msg) = app.universalPlugins.installPlazaPlugin(manifest)
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    onToast(msg)
+                                }
+                            }
+                        }
+                        is SolPendingDeepLinkConfirm.FriendAdd -> {
+                            val added = app.socialPlaza.handleIncomingFriendUri(payload.rawUri, via = payload.via)
+                            val msg = if (added != null) {
+                                "🎉 ${ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "碰一碰交友成功", "Friend added")}: ${added.displayName} (${added.handle})"
+                            } else {
+                                ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "好友名片链接格式无效", "Invalid friend card link")
+                            }
                             onToast(msg)
                         }
                     }

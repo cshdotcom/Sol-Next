@@ -90,9 +90,25 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
     }
 
     @Volatile private var cachedConfig: JevConfig? = null
+    @Volatile private var loadFailed: Boolean = false
 
     fun currentConfig(): JevConfig = synchronized(lock) {
+        if (loadFailed) {
+            val retried = loadConfigLocked()
+            if (!loadFailed) {
+                cachedConfig = retried
+                return@synchronized retried
+            }
+            return@synchronized cachedConfig ?: retried
+        }
         cachedConfig ?: loadConfigLocked().also { cachedConfig = it }
+    }
+
+    /** Explicitly clears a corrupted encrypted JEV config file after user confirmation. */
+    fun resetCorruptedConfig() = synchronized(lock) {
+        runCatching { if (configFile.exists()) configFile.delete() }
+        loadFailed = false
+        cachedConfig = JevConfig()
     }
 
     fun isConfiguredAndEnabled(): Boolean {
@@ -120,6 +136,9 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
         maxSteps: Int? = null,
     ): Pair<Boolean, String> = synchronized(lock) {
         val cur = currentConfig()
+        if (loadFailed) {
+            return false to "本地加密配置暂无法解密（Android Keystore 异常），已中止写入以保护原有 JEV 密钥，请稍后重试或执行显式重置。"
+        }
         val rawUrl = endpointUrl?.let(::stripTrailingUrlPunctuation)?.takeIf { it.isNotBlank() }
         val nextUrl = rawUrl?.let { normalizeSystemOneUrl(it) } ?: cur.endpointUrl
         val validHttpUrl = runCatching { nextUrl.toHttpUrlOrNull() }.getOrNull()
@@ -444,11 +463,16 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
         pageBlocker: ai.sol.next.core.hyper.BrowserBlocker?,
     ): Boolean {
         val cleanTarget = targetLabel.trim()
-        if (cleanTarget.isNotEmpty() && SAFE_EXIT_REGEX.containsMatchIn(cleanTarget)) {
+        // Strict full-label safe-exit match ONLY (NEVER bypass on substring "取消" inside payment labels!)
+        if (cleanTarget.isNotEmpty() && SAFE_EXIT_REGEX.matches(cleanTarget)) {
             return false
         }
         val sanitizedTarget = cleanTarget.replace(BENIGN_PAYMENT_PHRASES_REGEX, " ").trim()
         if (sanitizedTarget.isNotBlank()) {
+            // Deny-First: explicit Alipay / WeChat Pay / payment buttons NEVER bypass confirmation!
+            if (EXPLICIT_PAYMENT_BUTTON_REGEX.containsMatchIn(sanitizedTarget)) {
+                return true
+            }
             val gate = SolSentinelGate.evaluate(
                 SolSentinelGate.ActionCandidate(op = "click", target = sanitizedTarget, screenTitle = dom.title),
             )
@@ -460,7 +484,7 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
         }
         if (pageBlocker?.kind == "PAYMENT_SENSITIVE") {
             if (cleanTarget.isBlank() ||
-                Regex("""(确认|提交|确定|支付|付款|下单|结算|继续|下一步|pay|submit|confirm|checkout|order)""", RegexOption.IGNORE_CASE)
+                Regex("""(确认|提交|确定|支付|付款|支付宝|微信支付|下单|结算|继续|下一步|pay|submit|confirm|continue|proceed|checkout|order)""", RegexOption.IGNORE_CASE)
                     .containsMatchIn(cleanTarget)
             ) {
                 return true
@@ -730,14 +754,25 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
     }
 
     private fun loadConfigLocked(): JevConfig {
-        if (!configFile.isFile) return JevConfig()
+        if (!configFile.isFile) {
+            loadFailed = false
+            return JevConfig()
+        }
         return runCatching {
             val plain = cipher.decrypt(configFile.readBytes()).toString(Charsets.UTF_8)
-            json.decodeFromString<JevConfig>(plain)
-        }.getOrDefault(JevConfig())
+            val parsed = json.decodeFromString<JevConfig>(plain)
+            loadFailed = false
+            parsed
+        }.getOrElse {
+            // Fail closed when encrypted config file exists but decryption/decoding fails,
+            // preventing any disk overwrite until decryption succeeds or explicit reset is called.
+            loadFailed = true
+            JevConfig()
+        }
     }
 
     private fun saveConfigLocked(cfg: JevConfig) {
+        if (loadFailed) return
         runCatching {
             val enc = cipher.encrypt(json.encodeToString(cfg).toByteArray(Charsets.UTF_8))
             SolLocalCipher.writeBytesAtomically(configFile, enc)
@@ -747,12 +782,18 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
     companion object {
         const val DEFAULT_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
         const val DEFAULT_MODEL = "jev-latest"
+        // NEVER strip 支付宝 or 微信支付 — only genuinely non-transactional settings labels!
         private val BENIGN_PAYMENT_PHRASES_REGEX = Regex(
-            """(支付宝|支付方式|支付设置|支付管理|支付保护|微信支付)""",
+            """(支付方式|支付设置|支付管理|支付保护)""",
             RegexOption.IGNORE_CASE,
         )
+        private val EXPLICIT_PAYMENT_BUTTON_REGEX = Regex(
+            """(支付宝|微信支付|alipay|wechat\s*pay|立即支付|确认付款|确认支付|去结算|立即购买|确认下单|转账|发红包)""",
+            RegexOption.IGNORE_CASE,
+        )
+        // Strict full-string match ONLY so substrings cannot bypass payment confirmation!
         private val SAFE_EXIT_REGEX = Regex(
-            """(取消付款|取消支付|取消订单|放弃付款|放弃支付|暂不支付|返回|关闭|取消|cancel|back|close|dismiss)""",
+            """^(取消付款|取消支付|取消订单|放弃付款|放弃支付|暂不支付|返回|关闭|取消|cancel|back|close|dismiss)$""",
             RegexOption.IGNORE_CASE,
         )
     }

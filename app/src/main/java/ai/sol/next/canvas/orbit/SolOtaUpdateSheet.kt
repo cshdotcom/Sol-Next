@@ -8,6 +8,7 @@ package ai.sol.next.canvas.orbit
 import ai.sol.next.BuildConfig
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.i18n.SolI18n
+import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOtaManager
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
@@ -171,7 +172,11 @@ internal fun SolOtaUpdateSheet(
     }
     val totalBytes = if (otaState.totalBytes > 0L) otaState.totalBytes else info.arm64SizeBytes
     val sizeLabel = remember(totalBytes) { SolI18n.formatSizeMb(totalBytes) }
-    val abiBadge = if (info.selectedAbi.equals("universal", ignoreCase = true)) "通用架构" else "ARM64 · 16KB"
+    val abiBadge = if (info.selectedAbi.equals("universal", ignoreCase = true)) {
+        solTr("通用架构", "Universal ABI")
+    } else {
+        "ARM64 · 16KB"
+    }
     val rawNotes = info.releaseNotes.ifBlank { info.summary }.ifBlank { i18n.otaDefaultNotes }
     val parsedNotes = remember(rawNotes) { parseOtaChangelog(rawNotes) }
     val hasError = !otaState.downloading && !apkReady && !otaState.statusText.isNullOrBlank() &&
@@ -210,6 +215,7 @@ internal fun SolOtaUpdateSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(top = 6.dp, bottom = 22.dp)
@@ -254,7 +260,7 @@ internal fun SolOtaUpdateSheet(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         Text(
-                            text = if (apkReady) "已就绪" else "新版本",
+                            text = if (apkReady) solTr("已就绪", "Ready") else solTr("新版本", "Update"),
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = if (apkReady) palette.green else palette.onBlueContainer,
                             maxLines = 1,
@@ -326,10 +332,12 @@ internal fun SolOtaUpdateSheet(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val dlTitle = solTr("正在下载更新", "Downloading update")
+                            val parallelSuffix = if (otaState.activeStreams > 1) " · ${otaState.activeStreams}×" else ""
                             Text(
                                 text = buildString {
-                                    append("正在下载更新")
-                                    if (otaState.activeStreams > 1) append(" · ${otaState.activeStreams}× 并行")
+                                    append(dlTitle)
+                                    append(parallelSuffix)
                                     if (speedTxt.isNotBlank()) append(" · $speedTxt")
                                 },
                                 style = SolType.Micro.copy(
@@ -362,6 +370,7 @@ internal fun SolOtaUpdateSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val connectingFallback = solTr("正在建立高速镜像连接…", "Connecting to high-speed mirror…")
                             Text(
                                 text = buildString {
                                     if (dlMb.isNotBlank() && sizeLabel.isNotBlank()) append("$dlMb / $sizeLabel")
@@ -369,7 +378,7 @@ internal fun SolOtaUpdateSheet(
                                         if (isNotEmpty()) append(" · ")
                                         append(otaState.activeMirrorHost)
                                     }
-                                }.ifBlank { "正在建立高速镜像连接…" },
+                                }.ifBlank { connectingFallback },
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
                                 color = palette.ink3,
                                 maxLines = 1,
@@ -379,7 +388,7 @@ internal fun SolOtaUpdateSheet(
                             if (etaTxt.isNotBlank()) {
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = etaTxt,
+                                    text = solTr(etaTxt, etaTxt),
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
                                     color = palette.ink2,
                                     maxLines = 1,
@@ -405,7 +414,10 @@ internal fun SolOtaUpdateSheet(
                     ) {
                         OrbitIcon(OrbitIconKind.CHECK, palette.green, 16.dp)
                         Text(
-                            text = "安装包已通过 SHA-256 与官方证书一致性校验，点击下方按钮立即无损覆盖升级",
+                            text = solTr(
+                                "安装包已通过 SHA-256 与官方证书一致性校验，点击下方按钮立即无损覆盖升级",
+                                "Package passed SHA-256 & official signature verification. Tap below to upgrade seamlessly.",
+                            ),
                             style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp),
                             color = palette.green,
                         )
@@ -443,12 +455,12 @@ internal fun SolOtaUpdateSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "本版本更新内容",
+                            text = solTr("本版本更新内容", "What's New"),
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                         )
                         Text(
-                            text = "SHA-256 签名保护",
+                            text = solTr("SHA-256 签名保护", "SHA-256 Verified"),
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             color = palette.green,
                             modifier = Modifier
@@ -561,7 +573,7 @@ internal fun SolOtaUpdateSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "向下滑动查看完整更新日志 ↓",
+                                    text = solTr("向下滑动查看完整更新日志 ↓", "Scroll down for full changelog ↓"),
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                     color = palette.blue,
                                 )
@@ -583,7 +595,7 @@ internal fun SolOtaUpdateSheet(
                     modifier = Modifier.weight(0.38f).height(52.dp),
                 ) {
                     Text(
-                        text = if (otaState.downloading) "后台下载" else i18n.otaLater,
+                        text = if (otaState.downloading) solTr("后台下载", "Background") else i18n.otaLater,
                         style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink2,
                         maxLines = 1,
@@ -595,7 +607,7 @@ internal fun SolOtaUpdateSheet(
                     shape = SolShapes.Pill,
                     color = when {
                         apkReady -> palette.green
-                        otaState.downloading -> palette.blue.copy(alpha = 0.55f)
+                        otaState.downloading -> palette.blueContainer
                         else -> palette.blue
                     },
                     modifier = Modifier
@@ -606,13 +618,17 @@ internal fun SolOtaUpdateSheet(
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = when {
-                                otaState.downloading -> "高速下载中 ${otaState.progressPct}%"
-                                apkReady -> "校验通过 · 立即安装"
-                                hasError -> "切换节点重试更新"
-                                else -> "立即下载并更新"
+                                otaState.downloading -> solTr("高速下载中 ${otaState.progressPct}%", "Downloading ${otaState.progressPct}%")
+                                apkReady -> solTr("校验通过 · 立即安装", "Verified · Install Now")
+                                hasError -> solTr("切换节点重试更新", "Retry Update")
+                                else -> solTr("立即下载并更新", "Download & Update")
                             },
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
+                            color = when {
+                                apkReady -> if (palette.isDark) Color(0xFF0E1310) else Color.White
+                                otaState.downloading -> palette.onBlueContainer
+                                else -> palette.onBlue
+                            },
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             softWrap = false,
@@ -657,17 +673,17 @@ private fun OtaStageStepperRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (completed) {
-                        OrbitIcon(OrbitIconKind.CHECK, Color.White, 11.dp)
+                        OrbitIcon(OrbitIconKind.CHECK, if (palette.isDark) Color(0xFF0E1310) else Color.White, 11.dp)
                     } else {
                         Text(
                             text = "${idx + 1}",
                             style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                            color = if (active) Color.White else palette.ink3,
+                            color = if (active) palette.onBlue else palette.ink3,
                         )
                     }
                 }
                 Text(
-                    text = st.label,
+                    text = solTr(st.label, st.label),
                     style = SolType.Micro.copy(
                         fontSize = 11.sp,
                         fontWeight = if (active || completed) FontWeight.SemiBold else FontWeight.Normal,

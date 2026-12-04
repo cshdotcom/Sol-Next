@@ -75,7 +75,6 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("进入", "open"),
     ("连接", "open"),
     ("连上", "open"),
-    ("连", "open"),
     ("切到", "open"),
     ("关闭", "close"),
     ("关掉", "close"),
@@ -93,7 +92,8 @@ enum Polarity {
     Off,
 }
 
-fn detect_polarity(s: &str) -> Polarity {
+fn detect_polarity(raw: &str) -> Polarity {
+    let s = raw.to_lowercase();
     let has_off = s.contains("关闭")
         || s.contains("关掉")
         || s.contains("禁用")
@@ -295,7 +295,7 @@ pub fn route_system0_intent(query: &str, candidates_lines: &str, min_score: f32)
         }
         // 2. FSD Numeric Parameter-Slot Consistency Gate (zero stale-parameter replay!)
         let d_nums = extract_numeric_slots(trimmed);
-        if !q_nums.is_empty() && !d_nums.is_empty() && q_nums != d_nums {
+        if q_nums != d_nums {
             continue;
         }
         let d_canon = canonicalize(trimmed);
@@ -331,7 +331,8 @@ pub fn route_system0_intent(query: &str, candidates_lines: &str, min_score: f32)
     }
 
     let elapsed_us = started.elapsed().as_micros().max(1) as u64;
-    if best_score >= min_score {
+    let threshold = if min_score.is_finite() { min_score } else { 0.52 };
+    if best_score >= threshold {
         RouteDecision {
             best_index: best_idx,
             confidence: best_score,
@@ -365,12 +366,26 @@ mod tests {
         // Opposite polarity must NOT hit "关闭蓝牙"
         let opposite = route_system0_intent("帮我打开蓝牙", skills, 0.52);
         assert_eq!(opposite.best_index, -1);
+
+        // Capitalized English opposite polarity must also be inhibited
+        let en_skills = "Turn On Wi-Fi\nEnable Bluetooth";
+        let off = route_system0_intent("Turn off Wi-Fi", en_skills, 0.45);
+        assert_eq!(off.best_index, -1, "capitalized Turn off must NOT hit Turn On");
     }
 
     #[test]
-    fn blocks_numeric_parameter_slot_mismatch() {
+    fn blocks_numeric_parameter_slot_mismatch_and_preserves_lian_words() {
         let skills = "新建早上08:15闹钟给李清照\n打开无线网络设置";
         let miss = route_system0_intent("新建早上07:25闹钟给苏东坡", skills, 0.50);
         assert_eq!(miss.best_index, -1, "must NOT replay stale numeric alarm skill");
+
+        // One-sided numeric slot mismatch: unparameterized "打开闹钟" must NOT hit "新建早上08:15闹钟"
+        let one_sided = route_system0_intent("打开闹钟", "新建早上08:15闹钟", 0.30);
+        assert_eq!(one_sided.best_index, -1, "one-sided numeric slot must NOT match");
+
+        // Removing bare "连" synonym keeps "大连"/"连衣裙" intact
+        let c = canonicalize("去大连买连衣裙");
+        assert!(!c.contains("open"), "canonicalize corrupted 连 words: {c}");
+        assert!(canonicalize("连接蓝牙").contains("open"));
     }
 }

@@ -61,7 +61,10 @@ class SolVoiceInteractionSession(private val ctx: Context) : VoiceInteractionSes
         val launch = Intent(ctx, SolCanvasActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             when (action) {
-                SolDefaultAssistAction.LIVE_VOICE -> putExtra(SolCanvasActivity.EXTRA_OPEN_VOICE_LIVE, true)
+                SolDefaultAssistAction.LIVE_VOICE -> {
+                    putExtra(SolCanvasActivity.EXTRA_OPEN_VOICE_LIVE, true)
+                    putExtra(SolCanvasActivity.EXTRA_INTERNAL_NONCE, SolCanvasActivity.INTERNAL_PROCESS_NONCE)
+                }
                 SolDefaultAssistAction.STAR_PET -> putExtra(SolCanvasActivity.EXTRA_OPEN_STAR_PET, true)
                 SolDefaultAssistAction.SCREEN_RADAR -> {
                     putExtra(SolCanvasActivity.EXTRA_SCREEN_RADAR, true)

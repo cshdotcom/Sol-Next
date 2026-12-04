@@ -14,11 +14,14 @@ use core::ptr::write_volatile;
 use core::sync::atomic::{Ordering, compiler_fence};
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+#[cfg(unix)]
+use std::fs::{File, OpenOptions};
+#[cfg(unix)]
+use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -315,15 +318,47 @@ fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], counter: u32, input: &[u8]) ->
 }
 
 // ============================================================================
-// OS CSPRNG (/dev/urandom on Unix)
+// OS CSPRNG (/dev/urandom on Unix, BCryptGenRandom on Windows)
 // ============================================================================
 
+#[cfg(unix)]
 fn os_random_bytes(buf: &mut [u8]) -> Result<(), String> {
     let mut f = File::open("/dev/urandom")
         .map_err(|e| format!("failed to open /dev/urandom for CSPRNG: {e}"))?;
     f.read_exact(buf)
         .map_err(|e| format!("failed to read /dev/urandom: {e}"))
 }
+
+#[cfg(windows)]
+fn os_random_bytes(buf: &mut [u8]) -> Result<(), String> {
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut core::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let len = u32::try_from(buf.len()).map_err(|_| "random buffer too large".to_string())?;
+    let status = unsafe {
+        BCryptGenRandom(
+            core::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            len,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("BCryptGenRandom failed with NTSTATUS 0x{:08x}", status as u32))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+compile_error!("sol-builder requires a Unix or Windows host OS for platform CSPRNG");
 
 fn os_random_u8_below(upper: u8) -> Result<u8, String> {
     debug_assert!(upper > 0);
@@ -347,6 +382,76 @@ fn parse_properties(path: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(parse_properties_str(&text))
 }
 
+fn unescape_java_properties(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(esc) = chars.next() else {
+            break;
+        };
+        match esc {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'f' => out.push('\u{000C}'),
+            '\\' => out.push('\\'),
+            ':' => out.push(':'),
+            '=' => out.push('='),
+            ' ' => out.push(' '),
+            'u' => {
+                let mut hex = String::with_capacity(4);
+                let mut ok = true;
+                for _ in 0..4 {
+                    if let Some(h) = chars.next() {
+                        hex.push(h);
+                        if !h.is_ascii_hexdigit() {
+                            ok = false;
+                        }
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok
+                    && hex.len() == 4
+                    && let Ok(code) = u32::from_str_radix(&hex, 16)
+                    && let Some(decoded) = char::from_u32(code)
+                {
+                    out.push(decoded);
+                    continue;
+                }
+                out.push('\\');
+                out.push('u');
+                out.push_str(&hex);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn find_unescaped_prop_sep(line: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if (ch == '=' || ch == ':') && idx > 0 {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 fn parse_properties_str(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for raw_line in text.lines() {
@@ -354,19 +459,11 @@ fn parse_properties_str(text: &str) -> BTreeMap<String, String> {
         if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
             continue;
         }
-        let mut sep: Option<usize> = None;
-        for ch in ['=', ':'] {
-            if let Some(idx) = line.find(ch) {
-                if idx > 0 && sep.is_none_or(|cur| idx < cur) {
-                    sep = Some(idx);
-                }
-            }
-        }
-        if let Some(s) = sep {
-            let k = line[..s].trim();
-            let v = line[s + 1..].trim();
+        if let Some(s) = find_unescaped_prop_sep(line) {
+            let k = unescape_java_properties(line[..s].trim());
+            let v = unescape_java_properties(line[s + 1..].trim());
             if !k.is_empty() && !v.is_empty() {
-                out.insert(k.to_string(), v.to_string());
+                out.insert(k, v);
             }
         }
     }
@@ -593,8 +690,7 @@ fn generate_vault_blob_rs(
         .trim()
         .to_ascii_lowercase();
 
-    let cert_bytes = decode_hex_32(&clean_hex);
-    if secrets_map.is_empty() || package_name.is_empty() || cert_bytes.is_none() {
+    if secrets_map.is_empty() {
         let empty_src = root.join("rust/sol-kernel/src/vault_blob_empty.rs");
         fs::copy(&empty_src, dst).map_err(|e| {
             format!(
@@ -607,7 +703,18 @@ fn generate_vault_blob_rs(
         return Ok(());
     }
 
-    let cert = cert_bytes.unwrap();
+    if package_name.trim().is_empty() {
+        return Err(
+            "secrets were provided, but --package-name is empty; refusing to ship empty vault stub"
+                .to_string(),
+        );
+    }
+    let cert = decode_hex_32(&clean_hex).ok_or_else(|| {
+        format!(
+            "secrets were provided, but --cert-sha256 is missing or malformed (expected 64 hex chars, got {} chars); refusing to ship empty vault stub",
+            clean_hex.len()
+        )
+    })?;
     let sealed = seal_vault_entries(secrets_map, package_name, &cert)?;
     let src = render_vault_blob_rs(&sealed);
 
@@ -718,10 +825,10 @@ fn parse_cli(raw_args: &[String]) -> Result<CliArgs, String> {
 
 fn find_repo_root() -> Result<PathBuf, String> {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if let Some(root) = manifest_dir.parent().and_then(Path::parent) {
-        if root.join("rust/sol-kernel/Cargo.toml").is_file() {
-            return Ok(root.to_path_buf());
-        }
+    if let Some(root) = manifest_dir.parent().and_then(Path::parent)
+        && root.join("rust/sol-kernel/Cargo.toml").is_file()
+    {
+        return Ok(root.to_path_buf());
     }
     let cwd = env::current_dir().map_err(|e| format!("failed to read cwd: {e}"))?;
     if cwd.join("rust/sol-kernel/Cargo.toml").is_file() {
@@ -731,6 +838,7 @@ fn find_repo_root() -> Result<PathBuf, String> {
 }
 
 fn find_cargo_bin() -> PathBuf {
+    let bin_name = if cfg!(target_os = "windows") { "cargo.exe" } else { "cargo" };
     if let Ok(c) = env::var("CARGO") {
         let p = PathBuf::from(c.trim());
         if p.is_file() {
@@ -739,19 +847,19 @@ fn find_cargo_bin() -> PathBuf {
     }
     if let Ok(path_var) = env::var("PATH") {
         for dir in env::split_paths(&path_var) {
-            let cand = dir.join("cargo");
+            let cand = dir.join(bin_name);
             if cand.is_file() {
                 return cand;
             }
         }
     }
     if let Ok(home) = env::var("HOME") {
-        let cand = PathBuf::from(home).join(".cargo/bin/cargo");
+        let cand = PathBuf::from(home).join(".cargo/bin").join(bin_name);
         if cand.is_file() {
             return cand;
         }
     }
-    PathBuf::from("cargo")
+    PathBuf::from(bin_name)
 }
 
 fn ndk_host_tag() -> &'static str {
@@ -790,9 +898,13 @@ fn collect_secrets(
 ) -> Result<BTreeMap<String, String>, String> {
     let mut secrets_map = BTreeMap::new();
     if let Some(vf) = vault_file {
-        if vf.is_file() {
-            secrets_map.extend(parse_properties(vf)?);
+        if !vf.is_file() {
+            return Err(format!(
+                "explicitly supplied --vault-file does not exist: {}",
+                vf.display()
+            ));
         }
+        secrets_map.extend(parse_properties(vf)?);
     }
     if let Some(ds_key) = env_public_deepseek_key {
         let trimmed = ds_key.trim();
@@ -841,7 +953,12 @@ fn run() -> Result<(), String> {
     let base_rustflags = env::var("RUSTFLAGS").unwrap_or_default();
 
     for &(abi, target, linker_prefix) in TARGETS {
-        let linker = tools.join(format!("{linker_prefix}29-clang"));
+        let linker_name = if cfg!(target_os = "windows") {
+            format!("{linker_prefix}29-clang.cmd")
+        } else {
+            format!("{linker_prefix}29-clang")
+        };
+        let linker = tools.join(linker_name);
         if !linker.is_file() {
             return Err(format!("NDK linker missing: {}", linker.display()));
         }
@@ -1085,6 +1202,45 @@ mod tests {
         // SOL_PUBLIC_DEEPSEEK_KEY supplies `main` only when not already present
         let fallback = collect_secrets(None, Some("  sk-env-public-test  ")).unwrap();
         assert_eq!(fallback.get("main").map(String::as_str), Some("sk-env-public-test"));
+
+        // Java .properties backslash unescaping (written by java.util.Properties.store())
+        let escaped = parse_properties_str(
+            "companionBaseUrl=https\\://api.example.com\\:8443/v1\nbackslash=a\\\\b\\=c\nunicode=\\u4e2d\\u6587\n",
+        );
+        assert_eq!(
+            escaped.get("companionBaseUrl").map(String::as_str),
+            Some("https://api.example.com:8443/v1")
+        );
+        assert_eq!(escaped.get("backslash").map(String::as_str), Some("a\\b=c"));
+        assert_eq!(escaped.get("unicode").map(String::as_str), Some("中文"));
+
+        // Explicitly supplied missing --vault-file MUST fail closed with Err
+        let missing = PathBuf::from("/nonexistent/sol-vault-does-not-exist.properties");
+        assert!(collect_secrets(Some(&missing), None).is_err());
+    }
+
+    #[test]
+    fn fail_closed_when_secrets_present_but_pkg_or_cert_invalid() {
+        let root = find_repo_root().unwrap();
+        let tmp_dir = env::temp_dir().join(format!("sol-builder-failclosed-{}", std::process::id()));
+        let dst = tmp_dir.join("vault_blob.rs");
+        let mut map = BTreeMap::new();
+        map.insert("main".to_string(), "sk-live-secret".to_string());
+
+        // Blank package name with non-empty secrets MUST fail
+        assert!(
+            generate_vault_blob_rs(
+                &root,
+                &dst,
+                &map,
+                "",
+                "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478",
+            )
+            .is_err()
+        );
+        // Malformed cert SHA-256 with non-empty secrets MUST fail
+        assert!(generate_vault_blob_rs(&root, &dst, &map, "ai.sol.next", "not-a-sha256").is_err());
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

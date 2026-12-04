@@ -753,7 +753,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 snap = initialSnap,
                 goal = task,
             )
-            // Unbounded step execution ("不设步数限制"): only a true dead-stall fuse halts runaway loops!
+            // Bounded step & round safety cap to prevent runaway paid VLM/LLM API spend
             val takeoverLedger = ai.sol.next.core.agent.SolLongHorizonLedger(task)
             val history = mutableListOf<String>()
             var lastHash = ""
@@ -765,7 +765,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             var lastPlannedSteerCount = consumeSteering().size
             var round = 0
 
-            while (true) {
+            while (round < MAX_TAKEOVER_ROUNDS && stepIdx < MAX_TAKEOVER_STEPS) {
                 round++
                 app.session.awaitIfPaused()
                 if (!isTakeoverOwned(myRunId)) {
@@ -1136,10 +1136,11 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                         return@withContext true
                     }
 
-                    // Payment-only confirmation lock (NEVER prompt on pure navigation ops or safe exits like 取消付款/返回/关闭)!
+                    // Payment-only confirmation lock (Deny-First: NEVER strip 支付宝/微信支付 or bypass on substring 取消!)
                     val isPureNavigationOp = op in PURE_NAVIGATION_OPS
+                    val screenHasPaymentContext = !isPureNavigationOp && isScreenSensitivePaymentOrDestructive(snap, ocrBoxes)
                     var paymentApprovedThisStep = false
-                    if (!isPureNavigationOp && isSensitivePaymentOrDestructive(safetyLabel, act.reason)) {
+                    if (!isPureNavigationOp && isSensitivePaymentOrDestructive(safetyLabel, act.reason, onPaymentScreen = screenHasPaymentContext)) {
                         val approved = requestSlideConfirmation(
                             controller = controller,
                             approvalRunId = approvalRunId,
@@ -1222,7 +1223,11 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     )
                 }
             }
-            @Suppress("UNREACHABLE_CODE")
+            handbackMsg = "已达单次接管安全步数上限，控制权已自动交还"
+            controller.finish(
+                "need_user",
+                LocalizedText.literal("已达到单次屏幕接管安全上限（$round 轮 / $stepIdx 步），为避免异常循环消耗已自动交还屏幕控制权；如需继续，请再次发送指令。"),
+            )
             true
         } catch (ce: CancellationException) {
             if (handbackRequested.get()) {
@@ -1948,22 +1953,33 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         }
     }
 
-    private fun isSensitivePaymentOrDestructive(label: String, reason: String): Boolean {
+    private fun isSensitivePaymentOrDestructive(
+        label: String,
+        reason: String,
+        onPaymentScreen: Boolean = false,
+    ): Boolean {
         if (app.settings.allowSensitivePayment.value) return false
         val cleanLabel = label.trim()
-        if (cleanLabel.isNotEmpty() && SAFE_EXIT_LABEL_REGEX.containsMatchIn(cleanLabel)) {
+        // ONLY allow exact full-label safe-exit buttons (NEVER bypass on substring "取消" inside payment labels!)
+        if (cleanLabel.isNotEmpty() && EXACT_SAFE_EXIT_LABEL_REGEX.matches(cleanLabel)) {
             return false
         }
-        val combined = "$label $reason"
-            .replace(SAFE_EXIT_LABEL_REGEX, " ")
-            .replace(BENIGN_PAYMENT_PHRASES_REGEX, " ")
-            .trim()
-            .lowercase()
-        if (combined.isEmpty()) return false
-        return Regex(
-            """(支付|付款|立即支付|确认付款|免密|转账|发红包|提交订单|去结算|立即购买|确认下单|充值|内购|pay\s*now|checkout|place\s+order|transfer)""",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(combined)
+        // Deny-First: explicit payment methods/triggers are NEVER stripped or bypassed!
+        val rawCombined = "$label $reason".trim()
+        if (rawCombined.isEmpty()) return false
+        if (PAYMENT_ACTION_REGEX.containsMatchIn(rawCombined)) {
+            val cleaned = rawCombined
+                .replace(BENIGN_PAYMENT_PHRASES_REGEX, " ")
+                .trim()
+            if (PAYMENT_ACTION_REGEX.containsMatchIn(cleaned)) {
+                return true
+            }
+        }
+        // On a payment/checkout screen, even generic "继续"/"确认"/"确定"/"下一步" MUST trigger confirmation!
+        if (onPaymentScreen && (cleanLabel.isEmpty() || PAYMENT_SCREEN_PROCEED_REGEX.containsMatchIn(cleanLabel))) {
+            return true
+        }
+        return false
     }
 
     private suspend fun requestSlideConfirmation(
@@ -2574,16 +2590,28 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         pkg.substringAfterLast('.').ifBlank { "当前屏幕" }
 
     companion object {
+        private const val MAX_TAKEOVER_ROUNDS = 45
+        private const val MAX_TAKEOVER_STEPS = 80
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val PURE_NAVIGATION_OPS = setOf(
             "back", "home", "scroll_down", "scroll_up", "wait", "open_app", "swipe_xy", "pinch_xy",
         )
-        private val SAFE_EXIT_LABEL_REGEX = Regex(
-            """(取消付款|取消支付|取消订单|放弃付款|放弃支付|暂不支付|不买了|返回|关闭|取消|cancel|back|close|dismiss)""",
+        // Strict full-string match ONLY so substrings like "立即支付（超时自动取消）" can NEVER bypass confirmation!
+        private val EXACT_SAFE_EXIT_LABEL_REGEX = Regex(
+            """^(取消付款|取消支付|取消订单|放弃付款|放弃支付|暂不支付|不买了|返回|关闭|取消|cancel|back|close|dismiss)$""",
             RegexOption.IGNORE_CASE,
         )
+        // NEVER strip 支付宝 or 微信支付 — only genuinely read-only settings/history labels!
         private val BENIGN_PAYMENT_PHRASES_REGEX = Regex(
-            """(支付宝|支付方式|支付设置|支付管理|支付保护|微信支付|退款进度|账单明细|交易记录)""",
+            """(支付方式|支付设置|支付管理|支付保护|退款进度|账单明细|交易记录)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val PAYMENT_ACTION_REGEX = Regex(
+            """(支付宝|微信支付|alipay|wechat\s*pay|支付|付款|立即支付|确认付款|免密|转账|发红包|提交订单|去结算|立即购买|确认下单|充值|内购|pay\s*now|checkout|place\s+order|transfer)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val PAYMENT_SCREEN_PROCEED_REGEX = Regex(
+            """(继续|确认|确定|提交|下一步|同意并|pay|submit|confirm|continue|proceed|checkout|order|ok)""",
             RegexOption.IGNORE_CASE,
         )
         private val CAPTCHA_SCREEN_REGEX = Regex(

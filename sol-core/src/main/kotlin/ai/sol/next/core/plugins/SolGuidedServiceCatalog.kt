@@ -5,6 +5,7 @@
 
 package ai.sol.next.core.plugins
 
+import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,11 +17,15 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Dns
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -322,23 +327,36 @@ object SolGuidedServiceCatalog {
     fun findById(id: String): ServiceSpec? = SERVICES.firstOrNull { it.id == id }
 
     /**
-     * Builds the canonical Cloudflare Workers AI OpenAI-compatible base URL from either
-     * a bare 32-hex Account ID OR an already-pasted full Cloudflare endpoint URL.
+     * Builds the canonical Cloudflare Workers AI OpenAI-compatible base URL from:
+     * - a bare 32-hex Account ID, OR
+     * - a Cloudflare dashboard URL (`https://dash.cloudflare.com/<32hex>/...`), OR
+     * - an already-pasted full Cloudflare Workers AI endpoint URL (with query/fragment stripped).
      */
     fun buildCloudflareWorkersAiBaseUrl(accountIdOrUrl: String): String {
         val raw = accountIdOrUrl.trim()
         if (raw.isEmpty()) return ""
-        if (raw.startsWith("https://", ignoreCase = true)) {
-            val clean = raw.trimEnd('/')
+        val withoutFragOrQuery = raw.substringBefore('#').substringBefore('?').trim()
+        if (withoutFragOrQuery.isEmpty()) return ""
+        // Extract 32-hex Account ID from Cloudflare Dashboard URL (`dash.cloudflare.com/<32hex>/...`)
+        Regex("""dash\.cloudflare\.com/([0-9a-fA-F]{32})(?:/|$)""", RegexOption.IGNORE_CASE)
+            .find(withoutFragOrQuery)?.let { m ->
+                val accId = m.groupValues[1].lowercase(Locale.ROOT)
+                return "https://api.cloudflare.com/client/v4/accounts/$accId/ai/v1"
+            }
+        if (withoutFragOrQuery.startsWith("https://", ignoreCase = true) ||
+            withoutFragOrQuery.startsWith("http://", ignoreCase = true)
+        ) {
+            val clean = withoutFragOrQuery.trimEnd('/')
                 .removeSuffix("/chat/completions")
                 .removeSuffix("/models")
+                .trimEnd('/')
             return when {
                 clean.endsWith("/ai/v1", ignoreCase = true) -> clean
                 clean.endsWith("/ai", ignoreCase = true) -> "$clean/v1"
                 else -> clean
             }
         }
-        val cleanId = raw.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        val cleanId = withoutFragOrQuery.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
         if (cleanId.isEmpty()) return ""
         return "https://api.cloudflare.com/client/v4/accounts/$cleanId/ai/v1"
     }
@@ -361,6 +379,8 @@ object SolRemoteMcpOAuthClient {
         SolSharedHttp.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -381,15 +401,22 @@ object SolRemoteMcpOAuthClient {
         val message: String = "",
     )
 
+    private data class RegisteredClient(
+        val clientId: String,
+        val clientSecret: String = "",
+    )
+
     private data class PendingSession(
         val serviceId: String,
         val serviceName: String,
         val endpointUrl: String,
         val tokenEndpoint: String,
         val clientId: String,
+        val clientSecret: String = "",
         val codeVerifier: String,
         val redirectUri: String,
         val issuedAtMs: Long,
+        val allowLoopback: Boolean = false,
     )
 
     private data class AuthServerMetadata(
@@ -400,10 +427,55 @@ object SolRemoteMcpOAuthClient {
 
     private val pendingByState = ConcurrentHashMap<String, PendingSession>()
 
-    private fun isAllowedOAuthUrl(url: String): Boolean =
-        url.startsWith("https://", ignoreCase = true) ||
-            url.startsWith("http://127.0.0.1") ||
-            url.startsWith("http://localhost", ignoreCase = true)
+    private fun isLoopbackHost(host: String): Boolean {
+        val clean = host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+        return clean == "localhost" || clean == "127.0.0.1" || clean == "::1"
+    }
+
+    internal fun isValidOAuthHttpUrl(url: String, allowLoopback: Boolean = true): Boolean {
+        val clean = url.trim()
+        if (clean.isEmpty()) return false
+        val parsed = clean.toHttpUrlOrNull() ?: return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        val isLoopback = isLoopbackHost(parsed.host)
+        return when (parsed.scheme.lowercase(Locale.ROOT)) {
+            "http" -> allowLoopback && isLoopback
+            "https" -> if (isLoopback) {
+                allowLoopback
+            } else {
+                SolBrowserSafetyGuard.validateUrl(clean) == null
+            }
+            else -> false
+        }
+    }
+
+    private fun hardenOAuthClient(client: OkHttpClient, allowLoopback: Boolean): OkHttpClient =
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val isLb = isLoopbackHost(hostname)
+                        if (isLb) {
+                            if (!allowLoopback) {
+                                throw IOException("安全策略禁止 OAuth 访问环回地址：$hostname")
+                            }
+                            return Dns.SYSTEM.lookup(hostname)
+                        }
+                        val bracketed = if (':' in hostname && !hostname.startsWith("[")) "[$hostname]" else hostname
+                        SolBrowserSafetyGuard.validateUrl("https://$bracketed/")?.let { blocked ->
+                            throw IOException(blocked.reason)
+                        }
+                        val resolved = Dns.SYSTEM.lookup(hostname)
+                        if (resolved.isEmpty() || resolved.any { !SolBrowserSafetyGuard.isSafePublicAddress(it) }) {
+                            throw IOException("安全策略拦截 OAuth 内网/保留 IP DNS 解析：$hostname")
+                        }
+                        return resolved
+                    }
+                },
+            )
+            .build()
 
     /**
      * Performs official RFC 9728 Protected Resource Metadata + RFC 8414 Auth Server Metadata +
@@ -415,19 +487,32 @@ object SolRemoteMcpOAuthClient {
         client: OkHttpClient = http,
     ): OAuthStartResult = withContext(Dispatchers.IO) {
         val cleanEndpoint = service.endpointUrl.trim()
-        if (!isAllowedOAuthUrl(cleanEndpoint)) {
+        val parsedEndpoint = cleanEndpoint.toHttpUrlOrNull()
+        val allowLoopbackSession = parsedEndpoint != null && isLoopbackHost(parsedEndpoint.host)
+        if (!isValidOAuthHttpUrl(cleanEndpoint, allowLoopback = allowLoopbackSession)) {
             return@withContext OAuthStartResult(
                 ok = false,
-                message = "仅支持 HTTPS 远程授权端点",
+                message = "仅支持有效的 HTTPS 公网远程授权端点",
                 fallbackPortalUrl = service.officialPortalUrl,
             )
         }
-        val meta = discoverAuthServerMetadata(cleanEndpoint, client)
+        val safeClient = hardenOAuthClient(client, allowLoopback = allowLoopbackSession)
+        val meta = discoverAuthServerMetadata(cleanEndpoint, safeClient, allowLoopback = allowLoopbackSession)
             ?: return@withContext OAuthStartResult(
                 ok = false,
                 message = "${service.name} 远程 OAuth 元数据暂不可达，已为你准备好官方授权页手动 Token 接入",
                 fallbackPortalUrl = service.officialPortalUrl,
             )
+
+        if (!isValidOAuthHttpUrl(meta.authorizationEndpoint, allowLoopback = allowLoopbackSession) ||
+            !isValidOAuthHttpUrl(meta.tokenEndpoint, allowLoopback = allowLoopbackSession)
+        ) {
+            return@withContext OAuthStartResult(
+                ok = false,
+                message = "${service.name} 返回了非 HTTPS 或受限的 OAuth 端点，已拒绝连接",
+                fallbackPortalUrl = service.officialPortalUrl,
+            )
+        }
 
         if (meta.registrationEndpoint.isBlank()) {
             return@withContext OAuthStartResult(
@@ -436,8 +521,15 @@ object SolRemoteMcpOAuthClient {
                 fallbackPortalUrl = service.officialPortalUrl,
             )
         }
+        if (!isValidOAuthHttpUrl(meta.registrationEndpoint, allowLoopback = allowLoopbackSession)) {
+            return@withContext OAuthStartResult(
+                ok = false,
+                message = "${service.name} 动态注册端点非 HTTPS 或受限，已拒绝连接",
+                fallbackPortalUrl = service.officialPortalUrl,
+            )
+        }
 
-        val clientId = registerDynamicClient(meta.registrationEndpoint, redirectUri, client)
+        val registered = registerDynamicClient(meta.registrationEndpoint, redirectUri, safeClient, allowLoopback = allowLoopbackSession)
             ?: return@withContext OAuthStartResult(
                 ok = false,
                 message = "${service.name} 官方授权服务器暂不支持移动端深链注册，请点击官方授权页粘贴 Token 接入",
@@ -453,10 +545,12 @@ object SolRemoteMcpOAuthClient {
             serviceName = service.name,
             endpointUrl = cleanEndpoint,
             tokenEndpoint = meta.tokenEndpoint,
-            clientId = clientId,
+            clientId = registered.clientId,
+            clientSecret = registered.clientSecret,
             codeVerifier = verifier,
             redirectUri = redirectUri,
             issuedAtMs = System.currentTimeMillis(),
+            allowLoopback = allowLoopbackSession,
         )
 
         val sep = if (meta.authorizationEndpoint.contains("?")) "&" else "?"
@@ -464,7 +558,7 @@ object SolRemoteMcpOAuthClient {
             append(meta.authorizationEndpoint)
             append(sep)
             append("response_type=code")
-            append("&client_id=").append(urlEnc(clientId))
+            append("&client_id=").append(urlEnc(registered.clientId))
             append("&redirect_uri=").append(urlEnc(redirectUri))
             append("&code_challenge=").append(urlEnc(challenge))
             append("&code_challenge_method=S256")
@@ -515,22 +609,34 @@ object SolRemoteMcpOAuthClient {
                 message = "${session.serviceName} 授权已超时，请重新发起授权",
             )
         }
+        if (!isValidOAuthHttpUrl(session.tokenEndpoint, allowLoopback = session.allowLoopback)) {
+            return@withContext OAuthCallbackResult(
+                ok = false,
+                serviceId = session.serviceId,
+                serviceName = session.serviceName,
+                message = "${session.serviceName} Token 端点非 HTTPS 或受限，已拒绝交换令牌",
+            )
+        }
 
-        val form = FormBody.Builder()
+        val formBuilder = FormBody.Builder()
             .add("grant_type", "authorization_code")
             .add("code", cleanCode)
             .add("redirect_uri", session.redirectUri)
             .add("client_id", session.clientId)
             .add("code_verifier", session.codeVerifier)
             .add("resource", session.endpointUrl)
-            .build()
-        val req = Request.Builder()
-            .url(session.tokenEndpoint)
-            .post(form)
-            .header("Accept", "application/json")
-            .build()
+        if (session.clientSecret.isNotBlank()) {
+            formBuilder.add("client_secret", session.clientSecret)
+        }
+        val form = formBuilder.build()
+        val safeClient = hardenOAuthClient(client, allowLoopback = session.allowLoopback)
         runCatching {
-            client.newCall(req).execute().use { resp ->
+            val req = Request.Builder()
+                .url(session.tokenEndpoint)
+                .post(form)
+                .header("Accept", "application/json")
+                .build()
+            safeClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return@runCatching OAuthCallbackResult(
@@ -569,7 +675,11 @@ object SolRemoteMcpOAuthClient {
         }
     }
 
-    private fun discoverAuthServerMetadata(endpointUrl: String, client: OkHttpClient): AuthServerMetadata? {
+    private fun discoverAuthServerMetadata(
+        endpointUrl: String,
+        client: OkHttpClient,
+        allowLoopback: Boolean,
+    ): AuthServerMetadata? {
         val uri = runCatching { URI(endpointUrl) }.getOrNull() ?: return null
         val origin = buildOrigin(uri) ?: return null
 
@@ -583,7 +693,7 @@ object SolRemoteMcpOAuthClient {
                 .build()
             client.newCall(probeReq).execute().use { resp ->
                 val www = resp.header("WWW-Authenticate").orEmpty()
-                parseResourceMetadataUrl(www)?.let { resourceMetaUrls += it }
+                parseResourceMetadataUrl(www, allowLoopback = allowLoopback)?.let { resourceMetaUrls += it }
             }
         }
         val cleanPath = uri.path?.trimEnd('/').orEmpty()
@@ -595,10 +705,10 @@ object SolRemoteMcpOAuthClient {
         // Step 2: Fetch Protected Resource Metadata -> extract authorization_servers
         val authServerOrigins = linkedSetOf<String>()
         for (rmUrl in resourceMetaUrls) {
-            val obj = fetchJsonObject(rmUrl, client) ?: continue
+            val obj = fetchJsonObject(rmUrl, client, allowLoopback = allowLoopback) ?: continue
             val servers = obj["authorization_servers"] as? JsonArray
             servers?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.trimEnd('/') }
-                ?.filter { isAllowedOAuthUrl(it) }
+                ?.filter { isValidOAuthHttpUrl(it, allowLoopback = allowLoopback) }
                 ?.forEach { authServerOrigins += it }
             if (authServerOrigins.isNotEmpty()) break
         }
@@ -620,17 +730,25 @@ object SolRemoteMcpOAuthClient {
                 add("$asOrigin/.well-known/openid-configuration")
             }.distinct()
             for (metaUrl in candidates) {
-                val obj = fetchJsonObject(metaUrl, client) ?: continue
+                val obj = fetchJsonObject(metaUrl, client, allowLoopback = allowLoopback) ?: continue
                 val authEp = (obj["authorization_endpoint"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                 val tokEp = (obj["token_endpoint"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                val regEp = (obj["registration_endpoint"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                if (authEp.isNotEmpty() && tokEp.isNotEmpty()) {
-                    return AuthServerMetadata(
-                        authorizationEndpoint = authEp,
-                        tokenEndpoint = tokEp,
-                        registrationEndpoint = regEp,
-                    )
+                val rawRegEp = (obj["registration_endpoint"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (!isValidOAuthHttpUrl(authEp, allowLoopback = allowLoopback) ||
+                    !isValidOAuthHttpUrl(tokEp, allowLoopback = allowLoopback)
+                ) continue
+                val safeRegEp = if (rawRegEp.isEmpty()) {
+                    ""
+                } else if (isValidOAuthHttpUrl(rawRegEp, allowLoopback = allowLoopback)) {
+                    rawRegEp
+                } else {
+                    continue
                 }
+                return AuthServerMetadata(
+                    authorizationEndpoint = authEp,
+                    tokenEndpoint = tokEp,
+                    registrationEndpoint = safeRegEp,
+                )
             }
         }
         return null
@@ -640,7 +758,9 @@ object SolRemoteMcpOAuthClient {
         registrationEndpoint: String,
         redirectUri: String,
         client: OkHttpClient,
-    ): String? {
+        allowLoopback: Boolean,
+    ): RegisteredClient? {
+        if (!isValidOAuthHttpUrl(registrationEndpoint, allowLoopback = allowLoopback)) return null
         val payload = buildJsonObject {
             put("client_name", "Sol Next Android")
             put("client_uri", "https://github.com/chongyangzhang92-hub/Sol-Next")
@@ -652,29 +772,33 @@ object SolRemoteMcpOAuthClient {
             put("response_types", buildJsonArray { add(JsonPrimitive("code")) })
             put("token_endpoint_auth_method", "none")
         }.toString()
-        val req = Request.Builder()
-            .url(registrationEndpoint)
-            .post(payload.toRequestBody(jsonMedia))
-            .header("Accept", "application/json")
-            .build()
         return runCatching {
+            val req = Request.Builder()
+                .url(registrationEndpoint)
+                .post(payload.toRequestBody(jsonMedia))
+                .header("Accept", "application/json")
+                .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject ?: return@use null
-                (obj["client_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val cid = (obj["client_id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (cid.isEmpty()) return@use null
+                val csec = (obj["client_secret"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                RegisteredClient(clientId = cid, clientSecret = csec)
             }
         }.getOrNull()
     }
 
-    internal fun parseResourceMetadataUrl(wwwAuthenticate: String): String? {
+    internal fun parseResourceMetadataUrl(wwwAuthenticate: String, allowLoopback: Boolean = true): String? {
         if (wwwAuthenticate.isBlank()) return null
         val m = Regex("""resource_metadata\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE).find(wwwAuthenticate)
             ?: Regex("""resource_metadata\s*=\s*([^\s,;]+)""", RegexOption.IGNORE_CASE).find(wwwAuthenticate)
             ?: return null
-        return m.groupValues[1].trim().takeIf { isAllowedOAuthUrl(it) }
+        return m.groupValues[1].trim().takeIf { isValidOAuthHttpUrl(it, allowLoopback = allowLoopback) }
     }
 
-    private fun fetchJsonObject(url: String, client: OkHttpClient): JsonObject? = runCatching {
+    private fun fetchJsonObject(url: String, client: OkHttpClient, allowLoopback: Boolean): JsonObject? = runCatching {
+        if (!isValidOAuthHttpUrl(url, allowLoopback = allowLoopback)) return@runCatching null
         val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null

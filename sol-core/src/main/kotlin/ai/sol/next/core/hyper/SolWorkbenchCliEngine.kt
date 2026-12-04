@@ -649,14 +649,24 @@ class SolWorkbenchCliEngine(
                             ai.sol.next.core.frontier.SolCodeSandboxEngine.evalMath(expr).summary
                         }
                         cmd.isNotBlank() && shellPort != null -> {
-                            val cwd = if (relPath.isNotBlank()) resolveSafeDirectory(relPath) ?: sandboxEnv.rootDir else sandboxEnv.rootDir
-                            onStatus("执行终端命令：${cmd.take(28)}")
-                            try {
-                                shellPort.invoke(cmd, cwd, sandboxEnv.envVars)
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                "命令执行失败：${t.message ?: t.javaClass.simpleName}"
+                            val sentinelDecision = ai.sol.next.core.v2.SolSentinelGate.evaluate(
+                                ai.sol.next.core.v2.SolSentinelGate.ActionCandidate(
+                                    op = "shell",
+                                    target = cmd,
+                                ),
+                            )
+                            if (sentinelDecision.verdict == ai.sol.next.core.v2.SolSentinelGate.Verdict.DENY) {
+                                "🛡️ 安全内核已拦截危险终端命令（${sentinelDecision.rule}）：${sentinelDecision.reason}"
+                            } else {
+                                val cwd = if (relPath.isNotBlank()) resolveSafeDirectory(relPath) ?: sandboxEnv.rootDir else sandboxEnv.rootDir
+                                onStatus("执行终端命令：${cmd.take(28)}")
+                                try {
+                                    shellPort.invoke(cmd, cwd, sandboxEnv.envVars)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    "命令执行失败：${t.message ?: t.javaClass.simpleName}"
+                                }
                             }
                         }
                         op.isNotBlank() -> {
@@ -717,13 +727,18 @@ class SolWorkbenchCliEngine(
                     val searchPort = webSearchPort
                     when {
                         (op == "fetch" || url.isNotBlank()) && fetchPort != null -> {
-                            onStatus("正在读取网页：${url.take(30)}")
-                            try {
-                                fetchPort.invoke(url)
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                "网页读取失败：${t.message ?: t.javaClass.simpleName}"
+                            val ssrfBlocked = SolBrowserSafetyGuard.validateUrl(url)
+                            if (ssrfBlocked != null) {
+                                "🛡️ 安全策略拦截不安全网址（${ssrfBlocked.kind}）：${ssrfBlocked.reason}"
+                            } else {
+                                onStatus("正在读取网页：${url.take(30)}")
+                                try {
+                                    fetchPort.invoke(url)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    "网页读取失败：${t.message ?: t.javaClass.simpleName}"
+                                }
                             }
                         }
                         query.isNotBlank() && searchPort != null -> {

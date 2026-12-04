@@ -21,6 +21,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -31,6 +33,10 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.StringReader
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
@@ -104,6 +110,20 @@ class SolGithubProductivitySuite(private val app: SolNextApp) {
         SolSharedHttp.newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(24, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (isBlockedHostLiteral(hostname)) {
+                        throw UnknownHostException("SSRF 安全策略已拦截内网或本机主机：$hostname")
+                    }
+                    val addrs = Dns.SYSTEM.lookup(hostname)
+                    if (addrs.isEmpty() || addrs.any { isBlockedInetAddress(it) }) {
+                        throw UnknownHostException("SSRF 安全策略已拦截解析到内网/环回段的域名：$hostname")
+                    }
+                    return addrs
+                }
+            })
             .build()
     }
 
@@ -693,11 +713,17 @@ class SolGithubProductivitySuite(private val app: SolNextApp) {
         // MarkItDown: Web URL -> Clean Markdown + Auto-RAG Ingestion!
         if (Regex("""(转成\s*markdown|提取\s*markdown|精读.*链接|抓成\s*md|markitdown)""", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
             val url = extractHttpUrl(clean) ?: return false
+            val urlErr = validateExternalHttpUrl(url, requireHttps = false, blockCleartextTokens = true)
+            if (urlErr != null) {
+                controller.updateStep(RunStepView(index = 0, state = "failed", op = "markitdown", target = "🛡️ 安全策略已拦截", durationMs = elapsedMs(t0)))
+                controller.finish("failed", LocalizedText.literal(urlErr))
+                return true
+            }
             controller.updateStep(RunStepView(index = 0, state = "active", op = "markitdown", target = "📑 正在净化提取网页 Markdown…"), totalEstimate = 1)
             val (title, md) = fetchCleanMarkdownFromUrl(url)
             if (md.isBlank()) {
                 controller.updateStep(RunStepView(index = 0, state = "failed", op = "markitdown", target = "提取失败", durationMs = elapsedMs(t0)))
-                controller.finish("failed", LocalizedText.literal("未能读取该网页内容（可能需登录或受站方防爬限制）：`$url`"))
+                controller.finish("failed", LocalizedText.literal("未能读取该网页内容（可能被安全策略拦截、需登录或受站方防爬限制）：`$url`"))
                 return true
             }
             val saved = app.fileAssistant.saveBytes(
@@ -749,10 +775,130 @@ class SolGithubProductivitySuite(private val app: SolNextApp) {
         return String(out.toByteArray(), Charsets.UTF_8)
     }
 
+    /**
+     * Enforces SSRF IP/private-network/DNS protection and HTTPS requirements across Webhook,
+     * MarkItDown, RSS, and Connector HTTP fetches (never transmits tokens over cleartext HTTP!).
+     */
+    private fun validateExternalHttpUrl(
+        rawUrl: String,
+        requireHttps: Boolean,
+        blockCleartextTokens: Boolean = true,
+    ): String? {
+        val cleanUrl = sanitizeUrl(rawUrl)
+        val httpUrl = cleanUrl.toHttpUrlOrNull() ?: return "URL 格式无效：$cleanUrl"
+        val scheme = httpUrl.scheme.lowercase(Locale.ROOT)
+        if (scheme != "https" && scheme != "http") {
+            return "安全策略仅允许公开 HTTPS/HTTP 链接，已拦截：$scheme"
+        }
+        if (requireHttps && scheme != "https") {
+            return "安全策略要求 Webhook/令牌接口必须使用 HTTPS 加密传输，已拦截明文 HTTP：$cleanUrl"
+        }
+        if (blockCleartextTokens && scheme == "http" && hasCredentialOrTokenInUrl(httpUrl)) {
+            return "安全策略禁止通过明文 HTTP 传输令牌或认证参数，请改用 HTTPS：$cleanUrl"
+        }
+        val host = httpUrl.host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+        if (host.isEmpty() || isBlockedHostLiteral(host)) {
+            return "SSRF 安全策略已拦截内网或本机地址：$host"
+        }
+        return null
+    }
+
+    private fun validateResolvedExternalUrl(
+        httpUrl: HttpUrl,
+        requireHttps: Boolean,
+        blockCleartextTokens: Boolean = true,
+    ): String? {
+        val pre = validateExternalHttpUrl(httpUrl.toString(), requireHttps, blockCleartextTokens)
+        if (pre != null) return pre
+        val host = httpUrl.host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+        val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+        if (addrs == null || addrs.isEmpty()) {
+            return "无法解析目标域名：$host"
+        }
+        if (addrs.any { isBlockedInetAddress(it) }) {
+            return "SSRF 安全策略已拦截解析到内网/环回段的域名：$host"
+        }
+        return null
+    }
+
+    private fun hasCredentialOrTokenInUrl(httpUrl: HttpUrl): Boolean {
+        if (httpUrl.username.isNotBlank() || httpUrl.password.isNotBlank()) return true
+        val query = httpUrl.query.orEmpty().lowercase(Locale.ROOT)
+        if (query.isNotBlank() && TOKEN_PARAM_REGEX.containsMatchIn(query)) return true
+        val path = httpUrl.encodedPath.lowercase(Locale.ROOT)
+        if (path.contains("/webhook/") || path.contains("/hook/") || path.contains("/bot")) return true
+        return false
+    }
+
+    private fun executeValidatedGet(
+        rawUrl: String,
+        userAgent: String,
+        maxBytes: Int,
+        requireHttps: Boolean = false,
+    ): Triple<Boolean, String, String> {
+        var currentUrl = sanitizeUrl(rawUrl).toHttpUrlOrNull()
+            ?: return Triple(false, "", "URL 格式无效：$rawUrl")
+        var enforceHttps = requireHttps || currentUrl.scheme.equals("https", ignoreCase = true)
+
+        for (hop in 0..MAX_REDIRECTS) {
+            val err = validateResolvedExternalUrl(
+                httpUrl = currentUrl,
+                requireHttps = enforceHttps,
+                blockCleartextTokens = true,
+            )
+            if (err != null) return Triple(false, "", err)
+
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", userAgent)
+                .get()
+                .build()
+            val outcome = runCatching {
+                http.newCall(req).execute().use { resp ->
+                    if (resp.code in 300..399) {
+                        val loc = resp.header("Location")?.trim().orEmpty()
+                        if (loc.isBlank() || hop >= MAX_REDIRECTS) {
+                            return@use Triple<Boolean, String, HttpUrl?>(false, "重定向异常或次数超限", null)
+                        }
+                        val next = currentUrl.resolve(loc)
+                            ?: return@use Triple<Boolean, String, HttpUrl?>(false, "SSRF 安全策略已拦截无效重定向目标", null)
+                        return@use Triple<Boolean, String, HttpUrl?>(true, "", next)
+                    }
+                    val body = readBoundedResponseText(resp, maxBytes)
+                    if (!resp.isSuccessful) {
+                        return@use Triple<Boolean, String, HttpUrl?>(false, "HTTP ${resp.code}", null)
+                    }
+                    Triple<Boolean, String, HttpUrl?>(true, body, null)
+                }
+            }.getOrElse { ex ->
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
+                return Triple(false, "", ex.message ?: "网络请求失败")
+            }
+            if (outcome.third != null) {
+                currentUrl = outcome.third!!
+                if (currentUrl.scheme.equals("https", ignoreCase = true)) {
+                    enforceHttps = true
+                }
+                continue
+            }
+            return if (outcome.first) {
+                Triple(true, outcome.second, "")
+            } else {
+                Triple(false, "", outcome.second)
+            }
+        }
+        return Triple(false, "", "重定向次数过多，已拦截")
+    }
+
     private suspend fun postWebhookJson(url: String, text: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanUrl = sanitizeUrl(url)
         val httpUrl = cleanUrl.toHttpUrlOrNull()
             ?: return@withContext false to "Webhook URL 格式无效：$cleanUrl"
+        // Webhook URLs frequently embed bearer/signing tokens in path or query: strictly require HTTPS + public IP!
+        val validationErr = validateResolvedExternalUrl(httpUrl, requireHttps = true, blockCleartextTokens = true)
+        if (validationErr != null) {
+            return@withContext false to validationErr
+        }
         val body = buildJsonObject {
             put("msg_type", "text")
             put("text", text.take(2000))
@@ -779,21 +925,13 @@ class SolGithubProductivitySuite(private val app: SolNextApp) {
 
     private suspend fun fetchCleanMarkdownFromUrl(url: String): Pair<String, String> = withContext(Dispatchers.IO) {
         val cleanUrl = sanitizeUrl(url)
-        val httpUrl = cleanUrl.toHttpUrlOrNull() ?: return@withContext "" to ""
-        val html = runCatching {
-            val req = Request.Builder()
-                .url(httpUrl)
-                .header("User-Agent", "Mozilla/5.0 SolNext-MarkItDown/0.3")
-                .get()
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) readBoundedResponseText(resp, MAX_HTML_BYTES) else ""
-            }
-        }.getOrElse { err ->
-            if (err is kotlinx.coroutines.CancellationException) throw err
-            ""
-        }
-        if (html.isBlank()) return@withContext "" to ""
+        val (ok, html, _) = executeValidatedGet(
+            rawUrl = cleanUrl,
+            userAgent = "Mozilla/5.0 SolNext-MarkItDown/0.3",
+            maxBytes = MAX_HTML_BYTES,
+            requireHttps = false,
+        )
+        if (!ok || html.isBlank()) return@withContext "" to ""
 
         val title = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
             ?.replace(Regex("""\s+"""), " ")?.trim().orEmpty().ifBlank { "网页摘录" }
@@ -820,26 +958,12 @@ class SolGithubProductivitySuite(private val app: SolNextApp) {
     )
 
     private suspend fun fetchRssFeedDetailed(url: String): RssFetchResult = withContext(Dispatchers.IO) {
-        val cleanUrl = sanitizeUrl(url)
-        val httpUrl = cleanUrl.toHttpUrlOrNull()
-            ?: return@withContext RssFetchResult(false, "", emptyList(), "URL 格式无效：$cleanUrl")
-        val fetched = runCatching {
-            val req = Request.Builder()
-                .url(httpUrl)
-                .header("User-Agent", "SolNext-RSS/0.3")
-                .get()
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val body = readBoundedResponseText(resp, MAX_RSS_BYTES)
-                if (!resp.isSuccessful) {
-                    return@use Triple(false, "", "HTTP ${resp.code}")
-                }
-                Triple(true, body, "")
-            }
-        }.getOrElse { err ->
-            if (err is kotlinx.coroutines.CancellationException) throw err
-            Triple(false, "", err.message ?: "网络请求失败")
-        }
+        val fetched = executeValidatedGet(
+            rawUrl = url,
+            userAgent = "SolNext-RSS/0.3",
+            maxBytes = MAX_RSS_BYTES,
+            requireHttps = false,
+        )
         if (!fetched.first) {
             return@withContext RssFetchResult(false, "", emptyList(), fetched.third)
         }
@@ -941,5 +1065,86 @@ class SolGithubProductivitySuite(private val app: SolNextApp) {
         private const val MAX_HTML_BYTES = 1_500_000
         private const val MAX_RSS_BYTES = 1_500_000
         private const val MAX_WEBHOOK_RESP_BYTES = 64 * 1024
+        private const val MAX_REDIRECTS = 4
+        private val TOKEN_PARAM_REGEX = Regex("""(?:^|&)(?:access_token|api_?key|token|secret|auth|password|sig|signature|key)=""")
+
+        private fun isBlockedHostLiteral(host: String): Boolean {
+            val h = host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").substringBefore('%')
+            if (h.isEmpty()) return true
+            if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true
+            if (h == "0.0.0.0" || h == "::1" || h == "::" || h == "0:0:0:0:0:0:0:1") return true
+            if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.") || h.startsWith("0.")) {
+                return true
+            }
+            val ipv4 = h.split('.')
+            if (ipv4.size == 4 && ipv4.all { it.toIntOrNull() in 0..255 }) {
+                val a = ipv4[0].toInt()
+                val b = ipv4[1].toInt()
+                if (a == 172 && b in 16..31) return true
+                if (a == 100 && b in 64..127) return true
+            }
+            if (h.contains(':')) {
+                if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80") ||
+                    h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")
+                ) {
+                    return true
+                }
+                if (h.startsWith("::ffff:")) {
+                    val mapped = h.removePrefix("::ffff:")
+                    if (isBlockedHostLiteral(mapped)) return true
+                    val hexParts = mapped.split(':')
+                    if (hexParts.size == 2) {
+                        val hi = hexParts[0].toIntOrNull(16)
+                        val lo = hexParts[1].toIntOrNull(16)
+                        if (hi != null && lo != null) {
+                            val o1 = (hi ushr 8) and 0xFF
+                            val o2 = hi and 0xFF
+                            val o3 = (lo ushr 8) and 0xFF
+                            val o4 = lo and 0xFF
+                            if (isBlockedHostLiteral("$o1.$o2.$o3.$o4")) return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+
+        private fun isBlockedInetAddress(addr: InetAddress): Boolean {
+            if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress || addr.isMulticastAddress
+            ) {
+                return true
+            }
+            when (addr) {
+                is Inet4Address -> {
+                    val b = addr.address
+                    val o1 = b[0].toInt() and 0xFF
+                    val o2 = b[1].toInt() and 0xFF
+                    if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                    if (o1 == 169 && o2 == 254) return true
+                    if (o1 == 192 && o2 == 168) return true
+                    if (o1 == 172 && o2 in 16..31) return true
+                    if (o1 == 100 && o2 in 64..127) return true
+                }
+                is Inet6Address -> {
+                    val b = addr.address
+                    val first = b[0].toInt() and 0xFF
+                    if ((first and 0xFE) == 0xFC) return true
+                    val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                        (b[10].toInt() and 0xFF) == 0xFF &&
+                        (b[11].toInt() and 0xFF) == 0xFF
+                    if (isV4Mapped) {
+                        val o1 = b[12].toInt() and 0xFF
+                        val o2 = b[13].toInt() and 0xFF
+                        if (o1 == 0 || o1 == 10 || o1 == 127) return true
+                        if (o1 == 169 && o2 == 254) return true
+                        if (o1 == 192 && o2 == 168) return true
+                        if (o1 == 172 && o2 in 16..31) return true
+                        if (o1 == 100 && o2 in 64..127) return true
+                    }
+                }
+            }
+            return false
+        }
     }
 }

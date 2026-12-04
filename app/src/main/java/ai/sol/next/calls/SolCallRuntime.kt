@@ -205,9 +205,10 @@ class SolCallRuntime(private val app: SolNextApp) {
 
     private fun isDtmfBusy(): Boolean = dtmfExecutor.busy
 
-    // Multi-call safe map: prevents call-waiting or secondary Telecom callbacks from clobbering active calls!
+    // Multi-call safe map & pending-outgoing state — ALL cross-thread reads/writes guarded by callStateLock!
+    private val callStateLock = Any()
     private val trackedCalls = LinkedHashMap<Call, TrackedCall>()
-    private var activeCall: TrackedCall? = null
+    @Volatile private var activeCall: TrackedCall? = null
     private var pendingOutgoingNumber: String? = null
     private var pendingOutgoingTask: CallTaskBrief? = null
     private var pendingOutgoingToken: String? = null
@@ -215,17 +216,17 @@ class SolCallRuntime(private val app: SolNextApp) {
     private var pendingOutgoingCreatedAtMs: Long = 0L
     private var pendingDialSignal: CompletableDeferred<Boolean>? = null
 
-    private var aiJob: Job? = null
-    private var drainingAiJob: Job? = null
+    @Volatile private var aiJob: Job? = null
+    @Volatile private var drainingAiJob: Job? = null
     private var autoAnswerJob: Job? = null
     private val bridgeRunSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var activeBridgeRunId: Long = 0L
-    private var activeAudioOwner: IBinder? = null
+    @Volatile private var activeAudioOwner: IBinder? = null
     private var activeMuteLease: TelecomMuteLease? = null
     private var activeMuteLeaseRunId: Long = 0L
-    private var activeWakeLock: PowerManager.WakeLock? = null
+    @Volatile private var activeWakeLock: PowerManager.WakeLock? = null
     private val activeVoiceSession = java.util.concurrent.atomic.AtomicReference<CallRealtimeSession?>(null)
-    private val localCallAsr by lazy { ai.sol.next.voice.SolLocalNeuralAsr(app) }
+    private val localCallAsr: ai.sol.next.voice.SolLocalNeuralAsr get() = app.sharedLocalNeuralAsr
     private val localCallTts by lazy { ai.sol.next.voice.SolLocalNeuralTts(app) }
     private val localCallVad by lazy { ai.sol.next.voice.SolLocalNeuralVad(app) }
     private val localCallDenoiser by lazy { ai.sol.next.voice.SolLocalNeuralDenoiser(app) }
@@ -781,7 +782,8 @@ class SolCallRuntime(private val app: SolNextApp) {
             return DialOutcome(false, "需要先授予拨打电话权限（电话 / 读取手机状态），请在系统设置中允许后再试")
         }
         if (liveCalls().isNotEmpty()) {
-            return DialOutcome(false, "当前已有进行中的通话（call_id=${activeCall?.id}），请先处理当前通话")
+            val activeId = synchronized(callStateLock) { activeCall?.id }
+            return DialOutcome(false, "当前已有进行中的通话（call_id=$activeId），请先处理当前通话")
         }
         val validatedTask = try {
             taskBrief?.validatedSnapshot()
@@ -842,13 +844,18 @@ class SolCallRuntime(private val app: SolNextApp) {
             )
         }
 
-        pendingOutgoingNumber = normalized
-        pendingOutgoingTask = validatedTask
-        pendingOutgoingToken = token
-        pendingOutgoingAiRequested = true
-        pendingOutgoingCreatedAtMs = SystemClock.elapsedRealtime()
         val dialSignal = CompletableDeferred<Boolean>()
-        pendingDialSignal = dialSignal
+        val staleDialSignal = synchronized(callStateLock) {
+            val prev = pendingDialSignal
+            pendingOutgoingNumber = normalized
+            pendingOutgoingTask = validatedTask
+            pendingOutgoingToken = token
+            pendingOutgoingAiRequested = true
+            pendingOutgoingCreatedAtMs = SystemClock.elapsedRealtime()
+            pendingDialSignal = dialSignal
+            prev
+        }
+        staleDialSignal?.complete(false)
 
         val tm = telecomManager
         if (tm == null) {
@@ -905,10 +912,12 @@ class SolCallRuntime(private val app: SolNextApp) {
             }
         }
         autoAnswerJob?.cancel()
-        target.humanSuppressed = true
-        target.aiPendingOnActive = false
-        target.aiAutoAttempted = false
-        target.aiResumeAfterSystemHold = false
+        synchronized(callStateLock) {
+            target.humanSuppressed = true
+            target.aiPendingOnActive = false
+            target.aiAutoAttempted = false
+            target.aiResumeAfterSystemHold = false
+        }
         runCatching { target.call.answer(VideoProfile.STATE_AUDIO_ONLY) }
             .onFailure {
                 return if (it is SecurityException) "需要先授予接听电话权限，请在系统设置中允许后再试"
@@ -930,19 +939,24 @@ class SolCallRuntime(private val app: SolNextApp) {
             return if (target.call.state == Call.STATE_ACTIVE) {
                 attachAiToActiveCall()
             } else {
-                "当前通话状态不是振铃中（${target.phase}）"
+                val ph = synchronized(callStateLock) { target.phase }
+                "当前通话状态不是振铃中（$ph）"
             }
         }
         autoAnswerJob?.cancel()
-        target.humanSuppressed = false
-        target.aiPendingOnActive = true
-        target.aiAutoAttempted = false
-        target.aiResumeAfterSystemHold = false
-        target.hadAi = true
+        synchronized(callStateLock) {
+            target.humanSuppressed = false
+            target.aiPendingOnActive = true
+            target.aiAutoAttempted = false
+            target.aiResumeAfterSystemHold = false
+            target.hadAi = true
+        }
         runCatching { target.call.answer(VideoProfile.STATE_AUDIO_ONLY) }
             .onFailure {
-                target.aiPendingOnActive = false
-                target.hadAi = false
+                synchronized(callStateLock) {
+                    target.aiPendingOnActive = false
+                    target.hadAi = false
+                }
                 return if (it is SecurityException) "需要先授予接听电话权限，请在系统设置中允许后再试"
                 else "接听指令失败：${it.message}"
             }
@@ -955,39 +969,47 @@ class SolCallRuntime(private val app: SolNextApp) {
     fun attachAiToActiveCall(): String {
         val target = liveCalls().singleOrNull() ?: return "当前没有进行中的运营商通话"
         @Suppress("DEPRECATION")
-        if (target.call.state != Call.STATE_ACTIVE) return "通话尚未接通（当前状态：${target.phase}）"
+        if (target.call.state != Call.STATE_ACTIVE) {
+            val ph = synchronized(callStateLock) { target.phase }
+            return "通话尚未接通（当前状态：$ph）"
+        }
         if (aiJob?.isActive == true) return "AI 已在接管当前通话"
-        target.humanSuppressed = false
-        target.aiPendingOnActive = false
-        target.aiAutoAttempted = true
-        target.aiResumeAfterSystemHold = false
+        synchronized(callStateLock) {
+            target.humanSuppressed = false
+            target.aiPendingOnActive = false
+            target.aiAutoAttempted = true
+            target.aiResumeAfterSystemHold = false
+        }
         startAiBridgeForCall(target)
         return "AI 语音助手正在接入当前通话"
     }
 
     /** Hands active call back to human user cleanly (releases AI bridge, suppresses re-attach, unmutes handset mic immediately). */
     fun takeover(callId: String? = null): String {
-        val current = activeCall
-        if (callId != null && current != null && current.id != callId) {
-            return "通话编号不匹配（当前 call_id=${current.id}）"
+        val (current, currentPhase, leaseSnapshot) = synchronized(callStateLock) {
+            val cur = activeCall
+            if (callId != null && cur != null && cur.id != callId) {
+                return "通话编号不匹配（当前 call_id=${cur.id}）"
+            }
+            if (cur != null) {
+                cur.humanSuppressed = true
+                cur.aiPendingOnActive = false
+                cur.aiResumeAfterSystemHold = false
+                cur.lastMeaningfulResult = "已交还人工接管"
+            }
+            Triple(cur, cur?.phase, activeMuteLease)
         }
         autoAnswerJob?.cancel()
-        if (current != null) {
-            current.humanSuppressed = true
-            current.aiPendingOnActive = false
-            current.aiResumeAfterSystemHold = false
-            current.lastMeaningfulResult = "已交还人工接管"
-        }
         val wasAi = aiJob?.isActive == true || _state.value.aiActive
         val wasCountdown = _state.value.countdownSeconds != null
         // Immediately restore handset microphone (idempotent via TelecomMuteLease.beginRelease)
         // instead of waiting for async Shell IPC teardown.
         if (current != null) {
-            releaseMuteLease(current.service, current.call, activeMuteLease)
+            releaseMuteLease(current.service, current.call, leaseSnapshot)
         }
         stopAiBridge("已交还人工接管")
         _state.update { it.copy(countdownSeconds = null) }
-        if (wasAi && current != null && current.phase == CallPhase.ACTIVE) {
+        if (wasAi && current != null && currentPhase == CallPhase.ACTIVE) {
             notifications.showHandoff("已停止 AI 语音并恢复手机麦克风，请直接通话")
         } else if (wasCountdown) {
             notifications.clearLive()
@@ -1009,16 +1031,20 @@ class SolCallRuntime(private val app: SolNextApp) {
         }
         autoAnswerJob?.cancel()
         dtmfExecutor.cancelPending()
-        target.humanSuppressed = true
-        target.aiPendingOnActive = false
-        target.aiResumeAfterSystemHold = false
-        if (target.lastMeaningfulResult.isNullOrBlank()) {
-            target.lastMeaningfulResult = if (target.phase == CallPhase.RINGING) "已拒接来电" else "已主动挂断通话"
+        val wasRinging = synchronized(callStateLock) {
+            target.humanSuppressed = true
+            target.aiPendingOnActive = false
+            target.aiResumeAfterSystemHold = false
+            val ringing = target.phase == CallPhase.RINGING
+            if (target.lastMeaningfulResult.isNullOrBlank()) {
+                target.lastMeaningfulResult = if (ringing) "已拒接来电" else "已主动挂断通话"
+            }
+            ringing
         }
         stopAiBridge("已主动挂断通话")
         val ok = target.service.rejectOrDisconnect(target.call)
         if (!ok) return "挂断失败，请在系统电话界面操作"
-        val msg = if (target.phase == CallPhase.RINGING) "已拒接来电" else "已发送挂断指令"
+        val msg = if (wasRinging) "已拒接来电" else "已发送挂断指令"
         _state.update { it.copy(countdownSeconds = null, lastMessage = msg) }
         return msg
     }
@@ -1028,7 +1054,7 @@ class SolCallRuntime(private val app: SolNextApp) {
     suspend fun setSpeakerphone(enabled: Boolean): Boolean {
         val target = liveCalls().singleOrNull() ?: return false
         val callState = target.call.state
-        val callCanRouteAudio = trackedCalls[target.call] === target &&
+        val callCanRouteAudio = isTrackedCall(target.call, target) &&
             target.service.tracks(target.call) &&
             (callState == Call.STATE_ACTIVE ||
                 callState == Call.STATE_DIALING ||
@@ -1149,11 +1175,11 @@ class SolCallRuntime(private val app: SolNextApp) {
     fun injectLiveWhisper(instruction: String): String {
         val clean = instruction.trim().take(200)
         if (clean.isEmpty()) return "请输入要转达的指令"
-        val current = activeCall
+        val current = synchronized(callStateLock) {
+            activeCall?.takeIf { it.phase == CallPhase.ACTIVE && !it.humanSuppressed }
+        }
         val live = activeVoiceSession.get()
-        if (current == null || current.phase != CallPhase.ACTIVE || current.humanSuppressed ||
-            aiJob?.isActive != true || live == null || !_state.value.aiActive
-        ) {
+        if (current == null || aiJob?.isActive != true || live == null || !_state.value.aiActive) {
             return "当前没有进行中的 AI 实时语音通话"
         }
         val sent = runCatching { live.sendGreeting(clean) }.getOrDefault(false)
@@ -1187,7 +1213,7 @@ class SolCallRuntime(private val app: SolNextApp) {
         if (cleanDigits.isEmpty()) return false
         val target = liveCalls().singleOrNull() ?: return false
         @Suppress("DEPRECATION")
-        if (trackedCalls[target.call] !== target ||
+        if (!isTrackedCall(target.call, target) ||
             !target.service.tracks(target.call) ||
             target.call.state != Call.STATE_ACTIVE
         ) {
@@ -1197,7 +1223,7 @@ class SolCallRuntime(private val app: SolNextApp) {
             digits = cleanDigits,
             stillOwned = {
                 @Suppress("DEPRECATION")
-                trackedCalls[target.call] === target &&
+                isTrackedCall(target.call, target) &&
                     target.service.tracks(target.call) &&
                     target.call.state == Call.STATE_ACTIVE
             },
@@ -1216,7 +1242,7 @@ class SolCallRuntime(private val app: SolNextApp) {
         if (cleanDigits.isEmpty()) return false
         val target = liveCalls().singleOrNull() ?: return false
         @Suppress("DEPRECATION")
-        if (trackedCalls[target.call] !== target ||
+        if (!isTrackedCall(target.call, target) ||
             !target.service.tracks(target.call) ||
             target.call.state != Call.STATE_ACTIVE ||
             dtmfExecutor.busy
@@ -1241,35 +1267,47 @@ class SolCallRuntime(private val app: SolNextApp) {
         val number = extractNumber(call)
         val direction = extractDirection(call)
         val callId = "call_${UUID.randomUUID().toString().take(8)}"
+        val initialPhase = mapPhase(call)
 
-        val matchesPending = direction == CallDirection.OUTGOING &&
-            pendingOutgoingAiRequested &&
-            (SystemClock.elapsedRealtime() - pendingOutgoingCreatedAtMs) in 0L..35_000L &&
-            matchesPendingOutgoing(call, number)
+        var signalToComplete: CompletableDeferred<Boolean>? = null
+        val (entry, isMultiCall) = synchronized(callStateLock) {
+            val matchesPending = direction == CallDirection.OUTGOING &&
+                pendingOutgoingAiRequested &&
+                (SystemClock.elapsedRealtime() - pendingOutgoingCreatedAtMs) in 0L..35_000L &&
+                matchesPendingOutgoingLocked(call, number)
 
-        val matchedTask = if (matchesPending) pendingOutgoingTask else null
-        if (matchesPending) {
-            clearPendingOutgoing(confirmed = true)
+            val matchedTask = if (matchesPending) pendingOutgoingTask else null
+            if (matchesPending) {
+                signalToComplete = clearPendingOutgoingLocked()
+            }
+
+            val created = TrackedCall(
+                call = call,
+                service = service,
+                id = callId,
+                direction = direction,
+                number = number,
+                createdAtMs = System.currentTimeMillis(),
+                task = matchedTask,
+                aiPendingOnActive = matchesPending,
+                hadAi = matchesPending,
+                phase = initialPhase,
+            )
+            trackedCalls[call] = created
+
+            val live = liveCallsLocked()
+            if (live.size > 1) {
+                trackedCalls.values.forEach { it.aiResumeAfterSystemHold = false }
+                created to true
+            } else {
+                activeCall = created
+                created to false
+            }
         }
+        signalToComplete?.complete(true)
 
-        val entry = TrackedCall(
-            call = call,
-            service = service,
-            id = callId,
-            direction = direction,
-            number = number,
-            createdAtMs = System.currentTimeMillis(),
-            task = matchedTask,
-            aiPendingOnActive = matchesPending,
-            hadAi = matchesPending,
-            phase = mapPhase(call),
-        )
-        trackedCalls[call] = entry
-
-        val live = liveCalls()
-        if (live.size > 1) {
+        if (isMultiCall) {
             // Multi-call safety: hand back AI immediately so we never clobber Call #1 or cross-route audio!
-            trackedCalls.values.forEach { it.aiResumeAfterSystemHold = false }
             autoAnswerJob?.cancel()
             stopAiBridge("检测到多路通话，AI 已交还系统拨号器")
             notifications.showHandoff("检测到多路通话，已安全交还系统电话")
@@ -1277,7 +1315,6 @@ class SolCallRuntime(private val app: SolNextApp) {
             return
         }
 
-        activeCall = entry
         _state.update { it.copy(scamAlert = null, activeContactName = null) }
         if (!number.isNullOrBlank()) {
             // Offload Contacts ContentResolver IPC off Main thread (onCallAdded runs on Main).
@@ -1296,76 +1333,115 @@ class SolCallRuntime(private val app: SolNextApp) {
     }
 
     internal fun onCallChanged(service: SolInCallService, call: Call) {
-        val entry = trackedCalls[call]?.takeIf { it.service === service } ?: return
-        dtmfExecutor.invalidate()
-        entry.number = extractNumber(call) ?: entry.number
+        val observedNumber = extractNumber(call)
         val newPhase = mapPhase(call)
-        if (newPhase == CallPhase.ACTIVE && entry.activeAtMs == 0L) {
-            entry.activeAtMs = System.currentTimeMillis()
-        }
-        entry.phase = newPhase
+        val (entry, isMultiCall, isPrimaryNow) = synchronized(callStateLock) {
+            val e = trackedCalls[call]?.takeIf { it.service === service } ?: return
+            e.number = observedNumber ?: e.number
+            if (newPhase == CallPhase.ACTIVE && e.activeAtMs == 0L) {
+                e.activeAtMs = System.currentTimeMillis()
+            }
+            e.phase = newPhase
 
-        if (liveCalls().size > 1) {
-            trackedCalls.values.forEach { it.aiResumeAfterSystemHold = false }
+            if (liveCallsLocked().size > 1) {
+                trackedCalls.values.forEach { it.aiResumeAfterSystemHold = false }
+                Triple(e, true, false)
+            } else if (activeCall === e || activeCall == null) {
+                activeCall = e
+                Triple(e, false, true)
+            } else {
+                Triple(e, false, false)
+            }
+        }
+        dtmfExecutor.invalidate()
+
+        if (isMultiCall) {
             autoAnswerJob?.cancel()
             stopAiBridge("检测到多路通话，AI 已交还系统拨号器")
             publishActiveCallState()
             return
         }
 
-        if (activeCall === entry || activeCall == null) {
-            activeCall = entry
+        if (isPrimaryNow) {
             publishActiveCallState()
             evaluateCallLifecycle(entry)
         }
     }
 
     internal fun onCallRemoved(service: SolInCallService, call: Call) {
-        val entry = trackedCalls.remove(call)?.takeIf { it.service === service } ?: return
-        entry.aiResumeAfterSystemHold = false
-        val wasPrimary = activeCall === entry
         val endedAt = System.currentTimeMillis()
-        val startedAt = entry.activeAtMs.takeIf { it > 0L } ?: entry.createdAtMs
+        val removedSnapshot = synchronized(callStateLock) {
+            val e = trackedCalls.remove(call)?.takeIf { it.service === service } ?: return
+            e.aiResumeAfterSystemHold = false
+            val wasPrimary = activeCall === e
+            if (wasPrimary) {
+                activeCall = liveCallsLocked().singleOrNull()
+            }
+            val startedAt = e.activeAtMs.takeIf { it > 0L } ?: e.createdAtMs
+            val shouldCheckPersist = !e.historyPersisted
+            RemovedCallSnapshot(
+                entry = e,
+                wasPrimary = wasPrimary,
+                startedAt = startedAt,
+                number = e.number,
+                direction = e.direction,
+                hadAi = e.hadAi,
+                humanSuppressed = e.humanSuppressed,
+                lastMeaningfulResult = e.lastMeaningfulResult,
+                counters = e.counters,
+                task = e.task,
+                shouldCheckPersist = shouldCheckPersist,
+            )
+        }
+        val entry = removedSnapshot.entry
         val finalTranscript = synchronized(transcriptLock) { entry.transcriptLines.toList() }
-        val report = entry.counters?.recordReport()
-        val liveMsg = if (wasPrimary) {
+        val report = removedSnapshot.counters?.recordReport()
+        val liveMsg = if (removedSnapshot.wasPrimary) {
             _state.value.lastMessage?.takeIf {
                 it.isNotBlank() && it != "通话正在结束" && it != "通话已结束" && it != "AI 正在实时通话中…"
             }
         } else null
-        val resultText = entry.lastMeaningfulResult?.takeIf { it.isNotBlank() }
+        val resultText = removedSnapshot.lastMeaningfulResult?.takeIf { it.isNotBlank() }
             ?: liveMsg
             ?: when {
-                entry.humanSuppressed -> "已交还人工接管后挂断"
-                entry.hadAi -> "AI 已完成通话"
+                removedSnapshot.humanSuppressed -> "已交还人工接管后挂断"
+                removedSnapshot.hadAi -> "AI 已完成通话"
                 else -> "通话已结束"
             }
 
-        if (wasPrimary) {
+        if (removedSnapshot.wasPrimary) {
             autoAnswerJob?.cancel()
             dtmfExecutor.cancelPending()
             stopAiBridge("通话已结束")
             activeVoiceSession.set(null)
             _state.update { it.copy(scamAlert = null, activeContactName = null) }
             notifications.clearLive()
-            activeCall = liveCalls().singleOrNull()
         }
         publishActiveCallState()
 
+        val shouldPersistNow = removedSnapshot.shouldCheckPersist &&
+            (removedSnapshot.hadAi || finalTranscript.isNotEmpty() || removedSnapshot.task != null) &&
+            synchronized(callStateLock) {
+                if (!entry.historyPersisted) {
+                    entry.historyPersisted = true
+                    true
+                } else {
+                    false
+                }
+            }
         // Always persist per-call history once, even if a second call superseded activeCall while Call #1 was disconnecting!
-        if (!entry.historyPersisted && (entry.hadAi || finalTranscript.isNotEmpty() || entry.task != null)) {
-            entry.historyPersisted = true
+        if (shouldPersistNow) {
             val shouldSummarize = settings.state.value.summaryEnabled && finalTranscript.isNotEmpty()
             val record = CallRecord(
                 id = entry.id,
-                number = entry.number,
-                direction = entry.direction,
-                startedAtMs = startedAt,
+                number = removedSnapshot.number,
+                direction = removedSnapshot.direction,
+                startedAtMs = removedSnapshot.startedAt,
                 endedAtMs = endedAt,
                 result = resultText,
                 transcript = finalTranscript,
-                handled = entry.hadAi,
-                task = entry.task,
+                handled = removedSnapshot.hadAi,
+                task = removedSnapshot.task,
                 audioReport = report,
                 summaryStatus = if (shouldSummarize) SummaryStatus.PENDING else SummaryStatus.NOT_REQUESTED,
             )
@@ -1412,15 +1488,36 @@ class SolCallRuntime(private val app: SolNextApp) {
         }
     }
 
+    private data class RemovedCallSnapshot(
+        val entry: TrackedCall,
+        val wasPrimary: Boolean,
+        val startedAt: Long,
+        val number: String?,
+        val direction: CallDirection,
+        val hadAi: Boolean,
+        val humanSuppressed: Boolean,
+        val lastMeaningfulResult: String?,
+        val counters: CallMediaCounters?,
+        val task: CallTaskBrief?,
+        val shouldCheckPersist: Boolean,
+    )
+
     internal fun onTelecomMuteChanged(service: SolInCallService, muted: Boolean) {
-        val current = activeCall ?: return
-        if (current.service !== service) return
-        val lease = activeMuteLease ?: return
-        if (lease.observeTelecomMute(muted)) {
-            current.humanSuppressed = true
-            current.aiPendingOnActive = false
-            current.aiResumeAfterSystemHold = false
-            current.lastMeaningfulResult = "机主手动接管通话"
+        val triggeredManualHandoff = synchronized(callStateLock) {
+            val current = activeCall ?: return
+            if (current.service !== service) return
+            val lease = activeMuteLease ?: return
+            if (lease.observeTelecomMute(muted)) {
+                current.humanSuppressed = true
+                current.aiPendingOnActive = false
+                current.aiResumeAfterSystemHold = false
+                current.lastMeaningfulResult = "机主手动接管通话"
+                true
+            } else {
+                false
+            }
+        }
+        if (triggeredManualHandoff) {
             stopAiBridge("您已手动解除静音，AI 已交还通话")
             notifications.showHandoff("检测到手动解除静音，AI 已将通话交还给您")
         }
@@ -1432,20 +1529,28 @@ class SolCallRuntime(private val app: SolNextApp) {
 
     private fun evaluateCallLifecycle(entry: TrackedCall) {
         val cfg = settings.state.value
-        when (entry.phase) {
+        val (phase, number) = synchronized(callStateLock) { entry.phase to entry.number }
+        when (phase) {
             CallPhase.RINGING -> {
-                if (entry.direction == CallDirection.INCOMING &&
-                    !entry.humanSuppressed &&
-                    !entry.autoAnswerTried &&
-                    autoAnswerJob?.isActive != true &&
-                    SolCallPolicy.callerAllowed(cfg, entry.number, hasVoiceBrain = hasVoiceBrain(cfg))
-                ) {
-                    entry.autoAnswerTried = true
+                val shouldScheduleAuto = synchronized(callStateLock) {
+                    if (entry.direction == CallDirection.INCOMING &&
+                        !entry.humanSuppressed &&
+                        !entry.autoAnswerTried &&
+                        autoAnswerJob?.isActive != true &&
+                        SolCallPolicy.callerAllowed(cfg, entry.number, hasVoiceBrain = hasVoiceBrain(cfg))
+                    ) {
+                        entry.autoAnswerTried = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldScheduleAuto) {
                     scheduleAutoAnswer(entry, cfg)
                 } else if (entry.direction == CallDirection.INCOMING) {
                     notifications.showLive(
                         callId = entry.id,
-                        title = "来电 · ${entry.number ?: "未知号码"}",
+                        title = "来电 · ${number ?: "未知号码"}",
                         message = "点击「AI 接听」可由 Sol 立即代接",
                         ringing = true,
                         aiActive = false,
@@ -1455,28 +1560,37 @@ class SolCallRuntime(private val app: SolNextApp) {
             }
             CallPhase.ACTIVE -> {
                 autoAnswerJob?.cancel()
-                // Never re-attach on subsequent onDetailsChanged once human took over or AI already attempted,
-                // EXCEPT when resuming after a carrier/system HOLDING -> ACTIVE transition!
-                val shouldInitialAttach = !entry.humanSuppressed &&
-                    !entry.aiAutoAttempted &&
-                    entry.aiPendingOnActive
-                val shouldResumeFromHold = !entry.humanSuppressed &&
-                    entry.aiResumeAfterSystemHold
-                if ((shouldInitialAttach || shouldResumeFromHold) && aiJob?.isActive != true) {
-                    entry.aiPendingOnActive = false
-                    entry.aiAutoAttempted = true
-                    entry.aiResumeAfterSystemHold = false
+                val shouldStartBridge = synchronized(callStateLock) {
+                    val shouldInitialAttach = !entry.humanSuppressed &&
+                        !entry.aiAutoAttempted &&
+                        entry.aiPendingOnActive
+                    val shouldResumeFromHold = !entry.humanSuppressed &&
+                        entry.aiResumeAfterSystemHold
+                    if ((shouldInitialAttach || shouldResumeFromHold) && aiJob?.isActive != true) {
+                        entry.aiPendingOnActive = false
+                        entry.aiAutoAttempted = true
+                        entry.aiResumeAfterSystemHold = false
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldStartBridge) {
                     startAiBridgeForCall(entry)
                 }
             }
             CallPhase.HOLDING -> {
                 if (aiJob?.isActive == true || _state.value.aiActive) {
-                    entry.aiResumeAfterSystemHold = !entry.humanSuppressed
+                    synchronized(callStateLock) {
+                        entry.aiResumeAfterSystemHold = !entry.humanSuppressed
+                    }
                     stopAiBridge("通话已保持，AI 音频已暂停")
                 }
             }
             CallPhase.DISCONNECTING -> {
-                entry.aiResumeAfterSystemHold = false
+                synchronized(callStateLock) {
+                    entry.aiResumeAfterSystemHold = false
+                }
                 autoAnswerJob?.cancel()
                 dtmfExecutor.cancelPending()
                 stopAiBridge("通话正在结束")
@@ -1491,15 +1605,19 @@ class SolCallRuntime(private val app: SolNextApp) {
         autoAnswerJob = scope.launch {
             val delaySec = initialCfg.autoAnswerDelaySeconds
             for (rem in delaySec downTo 1) {
-                if (activeCall !== entry ||
-                    entry.humanSuppressed ||
-                    entry.phase != CallPhase.RINGING ||
-                    !SolCallPolicy.callerAllowed(settings.state.value, entry.number, hasVoiceBrain = hasVoiceBrain())
+                val (stillRingingEligible, currentNumber) = synchronized(callStateLock) {
+                    val eligible = activeCall === entry &&
+                        !entry.humanSuppressed &&
+                        entry.phase == CallPhase.RINGING
+                    eligible to entry.number
+                }
+                if (!stillRingingEligible ||
+                    !SolCallPolicy.callerAllowed(settings.state.value, currentNumber, hasVoiceBrain = hasVoiceBrain())
                 ) {
                     _state.update { it.copy(countdownSeconds = null) }
                     return@launch
                 }
-                val msg = "来电 ${entry.number ?: "未知号码"}，${rem} 秒后 AI 自动接听"
+                val msg = "来电 ${currentNumber ?: "未知号码"}，${rem} 秒后 AI 自动接听"
                 _state.update {
                     it.copy(
                         autoAnswerStage = CallAutoAnswerStage.COUNTDOWN,
@@ -1518,18 +1636,27 @@ class SolCallRuntime(private val app: SolNextApp) {
                 delay(1_000L)
             }
             _state.update { it.copy(countdownSeconds = null, autoAnswerStage = CallAutoAnswerStage.ANSWERING) }
-            if (activeCall === entry &&
-                !entry.humanSuppressed &&
-                entry.phase == CallPhase.RINGING &&
-                SolCallPolicy.callerAllowed(settings.state.value, entry.number, hasVoiceBrain = hasVoiceBrain())
-            ) {
-                entry.aiPendingOnActive = true
-                entry.aiAutoAttempted = false
-                entry.hadAi = true
+            val readyToAnswer = synchronized(callStateLock) {
+                if (activeCall === entry &&
+                    !entry.humanSuppressed &&
+                    entry.phase == CallPhase.RINGING &&
+                    SolCallPolicy.callerAllowed(settings.state.value, entry.number, hasVoiceBrain = hasVoiceBrain())
+                ) {
+                    entry.aiPendingOnActive = true
+                    entry.aiAutoAttempted = false
+                    entry.hadAi = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (readyToAnswer) {
                 runCatching { entry.call.answer(VideoProfile.STATE_AUDIO_ONLY) }.onFailure { err ->
                     android.util.Log.w("SolCallRuntime", "scheduleAutoAnswer failed: ${err.message}", err)
-                    entry.aiPendingOnActive = false
-                    entry.hadAi = false
+                    synchronized(callStateLock) {
+                        entry.aiPendingOnActive = false
+                        entry.hadAi = false
+                    }
                     val msg = if (err is SecurityException) {
                         "缺少接听电话权限（ANSWER_PHONE_CALLS），请在系统设置中授权后再试"
                     } else {
@@ -1557,34 +1684,47 @@ class SolCallRuntime(private val app: SolNextApp) {
 
         val service = entry.service
         val call = entry.call
-        entry.hadAi = true
-        val prevJob = aiJob ?: drainingAiJob
         val runId = bridgeRunSeq.incrementAndGet()
-        activeBridgeRunId = runId
-        if (prevJob != null) {
-            drainingAiJob = prevJob
-            prevJob.cancel()
+        val prevJob: Job? = synchronized(callStateLock) {
+            entry.hadAi = true
+            val prev = aiJob ?: drainingAiJob
+            activeBridgeRunId = runId
+            if (prev != null) {
+                drainingAiJob = prev
+            }
+            prev
         }
-        aiJob = scope.launch {
+        prevJob?.cancel()
+        val launchedJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val myJob = currentCoroutineContext()[Job]
             // Serialize stop -> NonCancellable cleanup -> restart by awaiting the previous bridge job!
             if (prevJob != null && prevJob !== myJob) {
                 runCatching { withTimeoutOrNull(3_000L) { prevJob.join() } }
-                if (drainingAiJob === prevJob) drainingAiJob = null
-            }
-            if (activeBridgeRunId != runId ||
-                activeCall !== entry ||
-                entry.humanSuppressed ||
-                !service.tracks(call) ||
-                call.state != Call.STATE_ACTIVE
-            ) {
-                if (aiJob === myJob) aiJob = null
-                return@launch
+                synchronized(callStateLock) {
+                    if (drainingAiJob === prevJob) drainingAiJob = null
+                }
             }
             val owner = Binder()
-            activeAudioOwner = owner
             val counters = CallMediaCounters()
-            entry.counters = counters
+            val stillValid = synchronized(callStateLock) {
+                val ok = activeBridgeRunId == runId && activeCall === entry && !entry.humanSuppressed
+                if (!ok) {
+                    if (aiJob === myJob) aiJob = null
+                } else {
+                    activeAudioOwner = owner
+                    entry.counters = counters
+                }
+                ok
+            }
+            @Suppress("DEPRECATION")
+            if (!stillValid || !service.tracks(call) || call.state != Call.STATE_ACTIVE) {
+                synchronized(callStateLock) {
+                    if (activeAudioOwner === owner) activeAudioOwner = null
+                    if (aiJob === myJob) aiJob = null
+                    if (activeBridgeRunId == runId) activeBridgeRunId = 0L
+                }
+                return@launch
+            }
             var lease: TelecomMuteLease? = null
             var session: CallRealtimeSession? = null
             var downlinkPfd: ParcelFileDescriptor? = null
@@ -1658,10 +1798,10 @@ class SolCallRuntime(private val app: SolNextApp) {
                         lease = awaitTelecomMuteBaseline(
                             isCurrent = {
                                 @Suppress("DEPRECATION")
-                                activeCall === entry &&
-                                    !entry.humanSuppressed &&
-                                    service.tracks(call) &&
-                                    call.state == Call.STATE_ACTIVE
+                                val activeOk = synchronized(callStateLock) {
+                                    activeCall === entry && !entry.humanSuppressed
+                                }
+                                activeOk && service.tracks(call) && call.state == Call.STATE_ACTIVE
                             },
                             nowMs = SystemClock::elapsedRealtime,
                             sample = {
@@ -1673,8 +1813,10 @@ class SolCallRuntime(private val app: SolNextApp) {
                                 )
                             },
                         )
-                        activeMuteLease = lease
-                        activeMuteLeaseRunId = runId
+                        synchronized(callStateLock) {
+                            activeMuteLease = lease
+                            activeMuteLeaseRunId = runId
+                        }
                         if (lease!!.needsMuteRequest) {
                             lease!!.markMuteRequested()
                             check(service.requestMute(call, true)) { "Telecom 拒绝静音手机麦克风，AI 未接入音频" }
@@ -1810,8 +1952,15 @@ class SolCallRuntime(private val app: SolNextApp) {
                                                 aiActive = true,
                                                 countdownActive = false,
                                             )
-                                            if (!entry.scamWhisperSent) {
-                                                entry.scamWhisperSent = true
+                                            val shouldSendWhisper = synchronized(callStateLock) {
+                                                if (!entry.scamWhisperSent) {
+                                                    entry.scamWhisperSent = true
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            if (shouldSendWhisper) {
                                                 runCatching {
                                                     liveSession.sendGreeting("抱歉，我们不会透露任何验证码、密码或开启屏幕共享，也不办理任何转账操作，再见。")
                                                 }
@@ -1843,10 +1992,10 @@ class SolCallRuntime(private val app: SolNextApp) {
                                         digits = digits,
                                         stillOwned = {
                                             @Suppress("DEPRECATION")
-                                            activeCall === entry &&
-                                                !entry.humanSuppressed &&
-                                                service.tracks(call) &&
-                                                call.state == Call.STATE_ACTIVE
+                                            val activeOk = synchronized(callStateLock) {
+                                                activeCall === entry && !entry.humanSuppressed
+                                            }
+                                            activeOk && service.tracks(call) && call.state == Call.STATE_ACTIVE
                                         },
                                         play = { ch -> call.playDtmfTone(ch) },
                                         stop = { call.stopDtmfTone() },
@@ -1863,7 +2012,9 @@ class SolCallRuntime(private val app: SolNextApp) {
                 }
                 if (completedInBudget == null) {
                     val timeoutMsg = "已达最长通话时长（${cfg.maxCallSeconds}秒），已交还系统"
-                    entry.lastMeaningfulResult = timeoutMsg
+                    synchronized(callStateLock) {
+                        entry.lastMeaningfulResult = timeoutMsg
+                    }
                     _state.update { it.copy(lastMessage = timeoutMsg) }
                     notifications.showHandoff("已达最长通话时长（${cfg.maxCallSeconds}秒），通话已交还人工")
                 }
@@ -1879,9 +2030,12 @@ class SolCallRuntime(private val app: SolNextApp) {
                     "待播音频积压" in rawMsg -> "设备音频通道跟不上，已自动交还系统人工通话"
                     else -> shellAudioStopDiagnostic(statsReason) ?: rawMsg.ifBlank { "AI 通话连接中断，已交还系统" }
                 }
-                entry.lastMeaningfulResult = friendly
+                val isStillActive = synchronized(callStateLock) {
+                    entry.lastMeaningfulResult = friendly
+                    entry.phase == CallPhase.ACTIVE
+                }
                 _state.update { it.copy(lastMessage = friendly) }
-                if (entry.phase == CallPhase.ACTIVE) {
+                if (isStillActive) {
                     notifications.showHandoff(friendly)
                 }
             } finally {
@@ -1897,18 +2051,34 @@ class SolCallRuntime(private val app: SolNextApp) {
                         finalStats?.getLong("upBytes", -1L)?.takeIf { it >= 0L }?.let { counters.outputShellAccepted(it) }
                         app.bgHelper.stopCallAudio(owner)
                     }
-                    val stillCurrent = activeBridgeRunId == runId && (activeAudioOwner === owner || aiJob === myJob)
-                    if (activeAudioOwner === owner) activeAudioOwner = null
-                    if (aiJob === myJob) aiJob = null
-                    if (drainingAiJob === myJob) drainingAiJob = null
-                    if (activeBridgeRunId == runId) activeBridgeRunId = 0L
+                    val (stillCurrent, noActiveOwner) = synchronized(callStateLock) {
+                        val cur = activeBridgeRunId == runId && (activeAudioOwner === owner || aiJob === myJob)
+                        if (activeAudioOwner === owner) activeAudioOwner = null
+                        if (aiJob === myJob) aiJob = null
+                        if (drainingAiJob === myJob) drainingAiJob = null
+                        if (activeBridgeRunId == runId) activeBridgeRunId = 0L
+                        cur to (activeAudioOwner == null)
+                    }
                     releaseMuteLease(service, call, lease, leaseRunId = runId)
                     releaseSpecificWakeLock(wakeLock)
-                    if (stillCurrent || activeAudioOwner == null) {
+                    if (stillCurrent || noActiveOwner) {
                         _state.update { it.copy(aiActive = false) }
                     }
                 }
             }
+        }
+        val shouldStart = synchronized(callStateLock) {
+            if (activeBridgeRunId == runId) {
+                aiJob = launchedJob
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldStart) {
+            launchedJob.start()
+        } else {
+            launchedJob.cancel()
         }
     }
 
@@ -1941,17 +2111,19 @@ class SolCallRuntime(private val app: SolNextApp) {
         val supersededByNewerBridge = leaseRunId != null &&
             activeBridgeRunId != 0L &&
             activeBridgeRunId != leaseRunId
-        if (activeMuteLease === lease) {
-            activeMuteLease = null
-            activeMuteLeaseRunId = 0L
-        }
+        val sameCall = synchronized(callStateLock) {
+            if (activeMuteLease === lease) {
+                activeMuteLease = null
+                activeMuteLeaseRunId = 0L
+            }
+            activeCall?.call === call
+        } && service.tracks(call)
         if (lease == null) return
         if (supersededByNewerBridge) {
             // Newer bridge (e.g., hold -> unhold resume) now owns this call's mute lease; never unmute under it!
             lease.beginRelease(sameCall = false)
             return
         }
-        val sameCall = activeCall?.call === call && service.tracks(call)
         val action = lease.beginRelease(sameCall)
         if (action == TelecomMuteLease.Release.REQUEST_UNMUTE) {
             runCatching { service.requestMute(call, false) }
@@ -1959,15 +2131,18 @@ class SolCallRuntime(private val app: SolNextApp) {
     }
 
     private fun stopAiBridge(message: String? = null) {
-        val prevJob = aiJob
-        val owner = activeAudioOwner
-        activeAudioOwner = null
-        activeBridgeRunId = 0L
-        if (prevJob != null) {
-            drainingAiJob = prevJob
-            prevJob.cancel()
+        val (prevJob, owner) = synchronized(callStateLock) {
+            val j = aiJob
+            val o = activeAudioOwner
+            activeAudioOwner = null
+            activeBridgeRunId = 0L
+            if (j != null) {
+                drainingAiJob = j
+            }
+            aiJob = null
+            j to o
         }
-        aiJob = null
+        prevJob?.cancel()
         releaseCallWakeLock()
         if (owner != null) {
             scope.launch(Dispatchers.IO) { app.bgHelper.stopCallAudio(owner) }
@@ -1983,20 +2158,32 @@ class SolCallRuntime(private val app: SolNextApp) {
                 setReferenceCounted(false)
                 acquire(((maxCallSeconds + 30) * 1_000L).coerceIn(60_000L, 15 * 60_000L))
             }
-            activeWakeLock = wl
+            val prev = synchronized(callStateLock) {
+                val old = activeWakeLock
+                activeWakeLock = wl
+                old
+            }
+            if (prev != null && prev !== wl) {
+                runCatching { if (prev.isHeld) prev.release() }
+            }
             wl
         }.getOrNull()
     }
 
     private fun releaseSpecificWakeLock(wl: PowerManager.WakeLock?) {
         if (wl == null) return
-        if (activeWakeLock === wl) activeWakeLock = null
+        synchronized(callStateLock) {
+            if (activeWakeLock === wl) activeWakeLock = null
+        }
         runCatching { if (wl.isHeld) wl.release() }
     }
 
     private fun releaseCallWakeLock() {
-        val wl = activeWakeLock ?: return
-        activeWakeLock = null
+        val wl = synchronized(callStateLock) {
+            val prev = activeWakeLock
+            activeWakeLock = null
+            prev
+        } ?: return
         runCatching { if (wl.isHeld) wl.release() }
     }
 
@@ -2012,27 +2199,53 @@ class SolCallRuntime(private val app: SolNextApp) {
             entry.transcriptLines.add(line)
             entry.transcriptLines.toList()
         }
-        if (activeCall === entry) {
+        val isActive = synchronized(callStateLock) { activeCall === entry }
+        if (isActive) {
             _state.update { it.copy(liveTranscript = snapshot) }
         }
     }
 
+    private data class ActiveCallSnapshot(
+        val entry: TrackedCall,
+        val phase: CallPhase,
+        val id: String,
+        val number: String?,
+        val direction: CallDirection,
+        val startedAtMs: Long,
+        val task: CallTaskBrief?,
+        val service: SolInCallService,
+    )
+
     private fun publishActiveCallState() {
-        val entry = activeCall
-        val snapshot = if (entry == null) emptyList() else synchronized(transcriptLock) { entry.transcriptLines.toList() }
+        val snap = synchronized(callStateLock) {
+            activeCall?.let { e ->
+                ActiveCallSnapshot(
+                    entry = e,
+                    phase = e.phase,
+                    id = e.id,
+                    number = e.number,
+                    direction = e.direction,
+                    startedAtMs = e.activeAtMs.takeIf { it > 0L } ?: e.createdAtMs,
+                    task = e.task,
+                    service = e.service,
+                )
+            }
+        }
+        val transcriptSnapshot = if (snap == null) emptyList() else synchronized(transcriptLock) { snap.entry.transcriptLines.toList() }
+        val speakerNow = snap?.service?.speakerOn ?: false
         _state.update { cur ->
-            val phase = entry?.phase ?: CallPhase.IDLE
+            val phase = snap?.phase ?: CallPhase.IDLE
             cur.copy(
                 phase = phase,
-                activeCallId = entry?.id,
-                activeNumber = entry?.number,
-                activeDirection = entry?.direction,
-                activeStartedAtMs = entry?.activeAtMs?.takeIf { it > 0L } ?: entry?.createdAtMs ?: 0L,
-                activeTask = entry?.task,
-                speakerOn = entry?.service?.speakerOn ?: false,
-                aiActive = if (entry == null) false else cur.aiActive,
-                countdownSeconds = if (entry == null || phase != CallPhase.RINGING) null else cur.countdownSeconds,
-                liveTranscript = snapshot,
+                activeCallId = snap?.id,
+                activeNumber = snap?.number,
+                activeDirection = snap?.direction,
+                activeStartedAtMs = snap?.startedAtMs ?: 0L,
+                activeTask = snap?.task,
+                speakerOn = speakerNow,
+                aiActive = if (snap == null) false else cur.aiActive,
+                countdownSeconds = if (snap == null || phase != CallPhase.RINGING) null else cur.countdownSeconds,
+                liveTranscript = transcriptSnapshot,
                 autoAnswerStage = computeAutoAnswerStage(
                     cur.config,
                     cur.telecomReady,
@@ -2045,10 +2258,18 @@ class SolCallRuntime(private val app: SolNextApp) {
         }
     }
 
-    private fun liveCalls(): List<TrackedCall> =
+    private fun isTrackedCall(call: Call, entry: TrackedCall): Boolean = synchronized(callStateLock) {
+        trackedCalls[call] === entry
+    }
+
+    private fun liveCallsLocked(): List<TrackedCall> =
         trackedCalls.values.filter { it.phase != CallPhase.DISCONNECTING && mapPhase(it.call) != CallPhase.DISCONNECTING }
 
-    private fun matchesPendingOutgoing(call: Call, observedNumber: String?): Boolean {
+    private fun liveCalls(): List<TrackedCall> = synchronized(callStateLock) {
+        liveCallsLocked()
+    }
+
+    private fun matchesPendingOutgoingLocked(call: Call, observedNumber: String?): Boolean {
         val token = pendingOutgoingToken
         val observedToken = runCatching {
             call.details?.intentExtras?.getString(EXTRA_OUTGOING_TOKEN)
@@ -2062,14 +2283,20 @@ class SolCallRuntime(private val app: SolNextApp) {
         return reqKey == obsKey
     }
 
-    private fun clearPendingOutgoing(confirmed: Boolean = false) {
+    private fun clearPendingOutgoingLocked(): CompletableDeferred<Boolean>? {
         pendingOutgoingNumber = null
         pendingOutgoingTask = null
         pendingOutgoingToken = null
         pendingOutgoingAiRequested = false
         pendingOutgoingCreatedAtMs = 0L
-        pendingDialSignal?.complete(confirmed)
+        val sig = pendingDialSignal
         pendingDialSignal = null
+        return sig
+    }
+
+    private fun clearPendingOutgoing(confirmed: Boolean = false) {
+        val sig = synchronized(callStateLock) { clearPendingOutgoingLocked() }
+        sig?.complete(confirmed)
     }
 
     private fun isEmergencyNumber(number: String): Boolean {

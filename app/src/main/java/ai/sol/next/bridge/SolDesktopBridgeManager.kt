@@ -7,8 +7,8 @@ package ai.sol.next.bridge
 import ai.sol.next.SolNextApp
 import ai.sol.next.canvas.SolCanvasActivity
 import ai.sol.next.core.bridge.DesktopCliKind
-import ai.sol.next.core.bridge.SolDesktopE2eeCrypto
 import ai.sol.next.core.net.SolSharedHttp
+import ai.sol.next.personal.SolLocalCipher
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -19,6 +19,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,21 +39,33 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.net.InetAddress
+import java.net.URI
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
+import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -116,6 +129,8 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     private val prefs by lazy { app.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     private val pollClient by lazy {
         SolSharedHttp.baseClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .callTimeout(28, TimeUnit.SECONDS)
@@ -123,6 +138,8 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     }
     private val fastClient by lazy {
         SolSharedHttp.baseClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
@@ -132,23 +149,73 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     private val _state = MutableStateFlow(DesktopBridgeUiState())
     val state: StateFlow<DesktopBridgeUiState> = _state.asStateFlow()
 
+    @Serializable
+    internal data class ReplayWindow64State(
+        val highestSeq: Long = 0L,
+        val seenMask: Long = 0L,
+    )
+
+    @Serializable
+    internal data class PersistedMachineSeqState(
+        val outboundCmdSeq: Long = 0L,
+        val inboundHighestSeq: Long = 0L,
+        val inboundSeenMask: Long = 0L,
+        val lastPcBootId: String = "",
+        val bootWindows: Map<String, ReplayWindow64State> = emptyMap(),
+    )
+
+    private val pollLock = Any()
     private var pollJob: Job? = null
+    private val initLock = Any()
+    @Volatile private var hydrated: Boolean = false
+    private val initialHydrationDone = CompletableDeferred<Unit>()
     private val seqLock = Any()
-    private val acceptedSeqByBootId = LinkedHashMap<String, Long>()
+    private val seqStateFile = File(File(app.filesDir, "personal"), "desktop_bridge_seq_v1.enc")
+    private val seqCipher = SolLocalCipher(SEQ_CIPHER_ALIAS)
+    private val machineSeqStates = LinkedHashMap<String, PersistedMachineSeqState>()
+    @Volatile private var seqStateLoadFailed: Boolean = false
+    private val mobileBootId: String = "mob_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+    @Volatile private var machinesLoadFailed: Boolean = false
     @Volatile private var lastSeqLan: Long = 0L
     @Volatile private var lastSeqRelay: Long = 0L
+    @Volatile private var lastRelayBootId: String = ""
     @Volatile private var lastPcBootId: String = ""
-    @Volatile private var lastAcceptedPcEventSeq: Long = 0L
     @Volatile private var lastHeartbeatMs: Long = 0L
-    private val outboundCmdSeq = AtomicLong(System.currentTimeMillis() * 1000L)
     private val cryptoRng = SecureRandom()
     @Volatile private var lineCounter: Long = 0L
+    private val cmdIdCounter = AtomicLong(0L)
 
     init {
         scope.launch {
+            try {
+                ensureHydratedSync(startPolling = true)
+            } finally {
+                if (!initialHydrationDone.isCompleted) {
+                    initialHydrationDone.complete(Unit)
+                }
+            }
+        }
+    }
+
+    /**
+     * Synchronously hydrates persisted paired desktops and `ReplayWindow64` anti-replay state once.
+     * Prevents cold-start deep-link pairings or mutations from racing async `init` and overwriting
+     * previously paired machines or resetting persisted sequence windows.
+     */
+    private fun ensureHydratedSync(startPolling: Boolean = false) {
+        if (hydrated) return
+        var shouldStartPolling = false
+        synchronized(initLock) {
+            if (hydrated) return
+            loadPersistedSeqStates()
             val saved = loadMachines()
             val active = prefs.getString(K_ACTIVE_ID, "").orEmpty()
             val chosen = saved.firstOrNull { it.machineId == active } ?: saved.firstOrNull()
+            if (chosen != null) {
+                synchronized(seqLock) {
+                    lastPcBootId = machineSeqStates[chosen.machineId]?.lastPcBootId.orEmpty()
+                }
+            }
             _state.update {
                 it.copy(
                     pairedMachines = saved,
@@ -157,16 +224,35 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     selectedCli = DesktopCliKind.fromId(chosen?.preferredCliId),
                 )
             }
-            if (chosen != null) startPollingActive()
+            hydrated = true
+            initialHydrationDone.complete(Unit)
+            shouldStartPolling = startPolling && chosen != null
+        }
+        if (shouldStartPolling) {
+            startPollingActive()
         }
     }
 
     fun oneLineInstallCommand(): String =
-        "curl -fsSL https://webui.67-230-181-51.sslip.io/sol-world/v1/bridge/sol-bridge.mjs -o sol-bridge.mjs && node sol-bridge.mjs"
+        "curl -fsSL https://webui.67-230-181-51.sslip.io/assets/sol-public/sol-bridge-linux-x86_64 -o sol-bridge && chmod +x sol-bridge && SOL_BRIDGE_SECRET_HEX=<64-hex> ./sol-bridge --relay https://webui.67-230-181-51.sslip.io/sol-world/v1/bridge --room <room_id>"
 
     fun pairFromUri(rawUri: String): Result<PairedDesktopRecord> {
-        val parsed = SolDesktopE2eeCrypto.parsePairingUri(rawUri)
-            ?: return Result.failure(IllegalArgumentException("配对链接格式不正确，请粘贴电脑端输出的 solbridge://v1?... 完整链接"))
+        ensureHydratedSync()
+        // Fail closed when prior paired machines failed to load so we never silently wipe saved devices.
+        if (machinesLoadFailed) {
+            val retried = loadMachines()
+            if (machinesLoadFailed) {
+                val msg = "本地已配对电脑存储读取异常，为防止覆盖既有设备已拦截保存；请重试或执行显式重置后再配对"
+                _state.update { it.copy(lastError = msg) }
+                return Result.failure(IllegalStateException(msg))
+            }
+            _state.update { it.copy(pairedMachines = retried) }
+        }
+        val parsed = parsePairingUriV2(rawUri).getOrElse { err ->
+            val msg = err.message ?: "配对链接格式不正确，请使用电脑端输出的 solbridge://v2?... 完整链接"
+            _state.update { it.copy(lastError = msg) }
+            return Result.failure(err)
+        }
         val sealedKey = runCatching { sealKeyStrict(parsed.keyBase64Url) }.getOrElse { err ->
             val msg = "Android Keystore 密钥加密失败：${err.message ?: "请检查系统锁屏安全模块"}"
             _state.update { it.copy(lastError = msg) }
@@ -183,6 +269,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         )
         val updated = (_state.value.pairedMachines.filterNot { it.machineId == rec.machineId } + rec).takeLast(8)
         saveMachines(updated, rec.machineId)
+        resetMachinePersistedSeqState(rec.machineId)
         resetSessionCursors()
         _state.update {
             it.copy(
@@ -192,67 +279,156 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 online = false,
                 transportLabel = "连接中…",
                 lastError = null,
-                lines = it.lines + DesktopConsoleLine(++lineCounter, "system", "✓ 已配对电脑「${rec.machineName}」（AES-256-GCM 端到端加密），正在握手…"),
+                lines = it.lines + DesktopConsoleLine(++lineCounter, "system", "✓ 已配对电脑「${rec.machineName}」（AEAD v2 端到端加密），正在握手…"),
             )
         }
         startPollingActive()
-        scope.launch { sendCommand(buildJsonObject { put("op", "status") }) }
+        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
         return Result.success(rec)
+    }
+
+    /** Explicitly clears corrupted paired-machine storage after user confirmation so pairing can resume cleanly. */
+    fun resetCorruptedMachinesStorage() {
+        ensureHydratedSync()
+        synchronized(pollLock) {
+            pollJob?.cancel()
+            pollJob = null
+        }
+        prefs.edit().remove(K_MACHINES_JSON).remove(K_ACTIVE_ID).apply()
+        machinesLoadFailed = false
+        synchronized(seqLock) {
+            machineSeqStates.clear()
+            seqStateLoadFailed = false
+            runCatching { if (seqStateFile.exists()) seqStateFile.delete() }
+        }
+        resetSessionCursors()
+        _state.update {
+            it.copy(
+                pairedMachines = emptyList(),
+                activeMachineId = "",
+                online = false,
+                busy = false,
+                pendingApproval = null,
+                lastError = null,
+            )
+        }
     }
 
     private fun resetSessionCursors() {
         lastSeqLan = 0L
         lastSeqRelay = 0L
-        synchronized(seqLock) {
-            lastPcBootId = ""
-            lastAcceptedPcEventSeq = 0L
-            acceptedSeqByBootId.clear()
-        }
+        lastRelayBootId = ""
         lastHeartbeatMs = 0L
     }
 
-    /**
-     * Scopes `lastAcceptedPcEventSeq` by the authenticated `bootId` carried inside the AES-256-GCM
-     * decrypted `pc2phone` payload. When a paired PC bridge restarts with a new `bootId`, sequence
-     * tracking resets cleanly for the new boot session while still rejecting replays of older boots.
-     */
-    private fun acceptAuthenticatedPcEvent(bootId: String, aadSeq: Long?): Boolean = synchronized(seqLock) {
-        val cleanBoot = bootId.trim()
-        if (cleanBoot.isNotBlank()) {
-            val bootHighWater = acceptedSeqByBootId[cleanBoot] ?: 0L
-            if (aadSeq != null && aadSeq <= bootHighWater) {
-                return@synchronized false
+    private fun loadPersistedSeqStates() {
+        synchronized(seqLock) {
+            if (!seqStateFile.isFile) {
+                seqStateLoadFailed = false
+                return
             }
-            if (lastPcBootId != cleanBoot) {
-                lastPcBootId = cleanBoot
-                lastAcceptedPcEventSeq = bootHighWater
-            }
-            if (aadSeq != null) {
-                acceptedSeqByBootId[cleanBoot] = aadSeq
-                lastAcceptedPcEventSeq = aadSeq
-                while (acceptedSeqByBootId.size > MAX_TRACKED_BOOT_IDS) {
-                    val oldest = acceptedSeqByBootId.keys.firstOrNull { it != cleanBoot } ?: break
-                    acceptedSeqByBootId.remove(oldest)
+            runCatching {
+                val plain = seqCipher.decrypt(seqStateFile.readBytes()).toString(Charsets.UTF_8)
+                if (plain.isNotBlank()) {
+                    val decoded = json.decodeFromString<Map<String, PersistedMachineSeqState>>(plain)
+                    machineSeqStates.clear()
+                    machineSeqStates.putAll(decoded)
                 }
+                seqStateLoadFailed = false
+            }.onFailure {
+                // Fail closed on transient decrypt error so persisted anti-replay / outbound seq are never wiped.
+                seqStateLoadFailed = true
             }
+        }
+    }
+
+    private fun persistSeqStatesLocked() {
+        if (seqStateLoadFailed) return
+        runCatching {
+            val bytes = json.encodeToString(machineSeqStates.toMap()).toByteArray(Charsets.UTF_8)
+            val encrypted = seqCipher.encrypt(bytes)
+            SolLocalCipher.writeBytesAtomically(seqStateFile, encrypted)
+        }
+    }
+
+    private fun resetMachinePersistedSeqState(machineId: String) {
+        synchronized(seqLock) {
+            machineSeqStates[machineId] = PersistedMachineSeqState()
+            lastPcBootId = ""
+            persistSeqStatesLocked()
+        }
+    }
+
+    private fun removeMachinePersistedSeqState(machineId: String) {
+        synchronized(seqLock) {
+            if (machineSeqStates.remove(machineId) != null) {
+                persistSeqStatesLocked()
+            }
+        }
+    }
+
+    private fun nextOutboundCmdSeq(machineId: String): Long = synchronized(seqLock) {
+        val prev = machineSeqStates[machineId] ?: PersistedMachineSeqState()
+        val next = (prev.outboundCmdSeq + 1L).coerceAtLeast(1L)
+        machineSeqStates[machineId] = prev.copy(outboundCmdSeq = next)
+        persistSeqStatesLocked()
+        next
+    }
+
+    /**
+     * Enforces a persisted 64-slot sliding anti-replay window (`ReplayWindow64State`) per paired machine
+     * and authenticated `bootId`. Accepts concurrent out-of-order events within 64 slots, rejects replays,
+     * and persists the updated `(inboundHighestSeq, inboundSeenMask, bootWindows)` atomically via [SolLocalCipher].
+     */
+    private fun acceptAuthenticatedPcEvent(machineId: String, bootId: String, aadSeq: Long?): Boolean = synchronized(seqLock) {
+        val seq = aadSeq ?: return@synchronized false
+        val cleanBoot = bootId.trim()
+        val cur = machineSeqStates[machineId] ?: PersistedMachineSeqState()
+        if (cleanBoot.isNotBlank()) {
+            val windows = LinkedHashMap(cur.bootWindows)
+            val existingWin = windows[cleanBoot] ?: ReplayWindow64State()
+            val (accepted, updatedWin) = checkAndAcceptReplayWindow64(existingWin, seq)
+            if (!accepted) return@synchronized false
+            windows.remove(cleanBoot)
+            windows[cleanBoot] = updatedWin
+            while (windows.size > MAX_TRACKED_BOOT_IDS) {
+                val oldest = windows.keys.firstOrNull { it != cleanBoot } ?: break
+                windows.remove(oldest)
+            }
+            lastPcBootId = cleanBoot
+            machineSeqStates[machineId] = cur.copy(
+                inboundHighestSeq = updatedWin.highestSeq,
+                inboundSeenMask = updatedWin.seenMask,
+                lastPcBootId = cleanBoot,
+                bootWindows = windows,
+            )
+            persistSeqStatesLocked()
             return@synchronized true
         }
-        if (aadSeq != null && aadSeq <= lastAcceptedPcEventSeq) {
-            return@synchronized false
+        val activeWin = ReplayWindow64State(cur.inboundHighestSeq, cur.inboundSeenMask)
+        val (accepted, updatedWin) = checkAndAcceptReplayWindow64(activeWin, seq)
+        if (!accepted) return@synchronized false
+        val windows = LinkedHashMap(cur.bootWindows)
+        if (cur.lastPcBootId.isNotBlank()) {
+            windows[cur.lastPcBootId] = updatedWin
         }
-        if (aadSeq != null) {
-            lastAcceptedPcEventSeq = aadSeq
-            if (lastPcBootId.isNotBlank()) {
-                acceptedSeqByBootId[lastPcBootId] = aadSeq
-            }
-        }
+        machineSeqStates[machineId] = cur.copy(
+            inboundHighestSeq = updatedWin.highestSeq,
+            inboundSeenMask = updatedWin.seenMask,
+            bootWindows = windows,
+        )
+        persistSeqStatesLocked()
         true
     }
 
     fun selectMachine(machineId: String) {
+        ensureHydratedSync()
         val target = _state.value.pairedMachines.firstOrNull { it.machineId == machineId } ?: return
         prefs.edit().putString(K_ACTIVE_ID, machineId).apply()
         resetSessionCursors()
+        synchronized(seqLock) {
+            lastPcBootId = machineSeqStates[machineId]?.lastPcBootId.orEmpty()
+        }
         _state.update {
             it.copy(
                 activeMachineId = machineId,
@@ -265,13 +441,15 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
             )
         }
         startPollingActive()
-        scope.launch { sendCommand(buildJsonObject { put("op", "status") }) }
+        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
     }
 
     fun removeMachine(machineId: String) {
+        ensureHydratedSync()
         val updated = _state.value.pairedMachines.filterNot { it.machineId == machineId }
         val nextId = if (_state.value.activeMachineId == machineId) updated.firstOrNull()?.machineId.orEmpty() else _state.value.activeMachineId
         saveMachines(updated, nextId)
+        removeMachinePersistedSeqState(machineId)
         _state.update {
             it.copy(
                 pairedMachines = updated,
@@ -281,14 +459,17 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
             )
         }
         if (nextId.isEmpty()) {
-            pollJob?.cancel()
-            pollJob = null
+            synchronized(pollLock) {
+                pollJob?.cancel()
+                pollJob = null
+            }
         } else {
             startPollingActive()
         }
     }
 
     fun selectCli(cli: DesktopCliKind) {
+        ensureHydratedSync()
         _state.update { it.copy(selectedCli = cli) }
         val active = _state.value.activeMachine ?: return
         val updated = _state.value.pairedMachines.map {
@@ -305,35 +486,40 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
         appendLine("user", "[${cli.label}] $clean")
-        val effort = app.settings.deepseekEffort.value.trim().lowercase().takeIf { it in setOf("low", "medium", "high") }
+        val args = buildCliRunCommandArgs(cli, clean)
         scope.launch {
+            _state.update { it.copy(busy = true) }
             val ok = sendCommand(
-                buildJsonObject {
-                    put("op", "run")
-                    put("cli", cli.id)
-                    put("prompt", clean)
-                    if (effort != null) put("effort", effort)
-                    if (workspace.isNotBlank()) put("workspace", workspace)
-                },
+                buildBridgeCmd(
+                    action = "run_command",
+                    args = args,
+                    cwd = workspace.takeIf { it.isNotBlank() },
+                    timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+                    cmdIdPrefix = "run",
+                ),
             )
             if (!ok) {
-                _state.update { it.copy(online = false, transportLabel = "已离线", lastError = "发送失败：电脑未在线或网络不可达") }
-                appendLine("stderr", "发送失败：未连接到电脑，请确认电脑端 sol-bridge.mjs 正在运行。")
+                _state.update { it.copy(online = false, busy = false, transportLabel = "已离线", lastError = "发送失败：电脑未在线或网络不可达") }
+                appendLine("stderr", "发送失败：未连接到电脑，请确认电脑端 sol-bridge 正在运行。")
             }
         }
     }
 
     fun sendInterrupt() {
-        scope.launch { sendCommand(buildJsonObject { put("op", "interrupt") }) }
+        _state.update { it.copy(busy = false) }
+        appendLine("system", "⏹ 已请求刷新电脑端状态（Rust sol-bridge 按单命令超时隔离执行）")
+        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
     }
 
     fun requestGitDiff(workspace: String = "") {
         scope.launch {
             sendCommand(
-                buildJsonObject {
-                    put("op", "git_diff")
-                    if (workspace.isNotBlank()) put("workspace", workspace)
-                },
+                buildBridgeCmd(
+                    action = "git_diff",
+                    cwd = workspace.takeIf { it.isNotBlank() },
+                    timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                    cmdIdPrefix = "git_diff",
+                ),
             )
         }
     }
@@ -342,21 +528,15 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         _state.update { it.copy(pendingApproval = null) }
         appendLine("system", if (allow) "✓ 已远程授权电脑继续执行" else "✕ 已远程拒绝该操作")
         scope.launch {
-            sendCommand(
-                buildJsonObject {
-                    put("op", "approve")
-                    put("approvalId", approvalId)
-                    put("allow", allow)
-                },
-            )
+            sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status"))
         }
     }
 
     fun refreshStatus() {
-        scope.launch { sendCommand(buildJsonObject { put("op", "status") }) }
+        scope.launch { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "status")) }
     }
 
-    /** Executes `desktop_cli` agent tool calls cleanly from Voice or Chat! */
+    /** Executes `desktop_cli` agent tool calls cleanly from Voice or Chat using Rust `sol-bridge` `BridgeCmd` wire format! */
     suspend fun handleAgentToolCall(
         op: String,
         cli: String,
@@ -365,11 +545,20 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         approvalId: String,
         allow: Boolean?,
     ): String = withContext(Dispatchers.IO) {
+        initialHydrationDone.await()
         val machine = _state.value.activeMachine
-            ?: return@withContext "尚未配对任何电脑。请先在电脑运行 1 行命令启动 Sol 电脑中枢，然后在手机「远程编程」粘贴配对链接。"
-        when (op.lowercase()) {
-            "status" -> {
-                sendCommand(buildJsonObject { put("op", "status") })
+            ?: return@withContext "尚未配对任何电脑。请先在电脑运行 1 行命令启动 Sol 电脑中枢（sol-bridge），然后在手机「远程编程」粘贴配对链接。"
+        val cleanWorkspace = workspace.trim().takeIf { it.isNotEmpty() }
+        when (op.lowercase(Locale.US)) {
+            "status", "ping" -> {
+                sendCommand(
+                    buildBridgeCmd(
+                        action = "status",
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                        cmdIdPrefix = if (op.equals("ping", ignoreCase = true)) "ping" else "status",
+                    ),
+                )
                 delay(450L)
                 val s = _state.value
                 "电脑：${machine.machineName}（${if (s.online) "在线 · ${s.transportLabel}" else "待连接"}）\n" +
@@ -377,20 +566,34 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     "可用 CLI：${s.installedClis.joinToString(", ")}\n" +
                     "当前状态：${if (s.busy) "正在执行 ${s.selectedCli.label}" else "空闲就绪"}"
             }
-            "run" -> {
+            "git_status" -> {
+                val ok = sendCommand(
+                    buildBridgeCmd(
+                        action = "git_status",
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                        cmdIdPrefix = "git_status",
+                    ),
+                )
+                if (!ok) return@withContext "读取 Git 状态失败：无法送达电脑「${machine.machineName}」。"
+                delay(900L)
+                _state.value.gitSummary.ifBlank { "已请求电脑读取 Git 状态，请稍候在远程编程台查看。" }
+            }
+            "run", "run_command" -> {
                 if (prompt.isBlank()) return@withContext "ERROR: prompt 不能为空"
                 val kind = if (cli.isNotBlank()) DesktopCliKind.fromId(cli) else _state.value.selectedCli
                 selectCli(kind)
                 appendLine("user", "[${kind.label}] $prompt")
                 val ok = sendCommand(
-                    buildJsonObject {
-                        put("op", "run")
-                        put("cli", kind.id)
-                        put("prompt", prompt)
-                        if (workspace.isNotBlank()) put("workspace", workspace)
-                    },
+                    buildBridgeCmd(
+                        action = "run_command",
+                        args = buildCliRunCommandArgs(kind, prompt.trim()),
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+                        cmdIdPrefix = "run",
+                    ),
                 )
-                if (!ok) return@withContext "执行失败：无法送达电脑「${machine.machineName}」，请检查电脑端 sol-bridge.mjs 是否在线。"
+                if (!ok) return@withContext "执行失败：无法送达电脑「${machine.machineName}」，请检查电脑端 sol-bridge 是否在线。"
                 // Wait briefly for initial streaming output so the user immediately hears/sees live progress
                 delay(1_200L)
                 val tail = _state.value.lines.takeLast(6).joinToString("\n") { it.text }.take(900)
@@ -398,9 +601,86 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     if (tail.isNotBlank()) "最新实时输出：\n$tail" else "正在后台执行中，完成或需审批时将立即通知你。"
             }
             "git_diff" -> {
-                sendCommand(buildJsonObject { put("op", "git_diff"); if (workspace.isNotBlank()) put("workspace", workspace) })
+                sendCommand(
+                    buildBridgeCmd(
+                        action = "git_diff",
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                        cmdIdPrefix = "git_diff",
+                    ),
+                )
                 delay(900L)
-                _state.value.gitSummary.ifBlank { "已请求电脑读取 Git 状态，请稍候在远程编程台查看。" }
+                _state.value.gitSummary.ifBlank { "已请求电脑读取 Git Diff，请稍候在远程编程台查看。" }
+            }
+            "list_files" -> {
+                val args = listOfNotNull(prompt.trim().takeIf { it.isNotEmpty() })
+                val ok = sendCommand(
+                    buildBridgeCmd(
+                        action = "list_files",
+                        args = args,
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                        cmdIdPrefix = "list_files",
+                    ),
+                )
+                if (!ok) return@withContext "列目录失败：无法送达电脑「${machine.machineName}」。"
+                delay(700L)
+                _state.value.lines.takeLast(6).joinToString("\n") { it.text }.take(1200)
+                    .ifBlank { "已发送目录查询指令，请稍候查看输出。" }
+            }
+            "read_file" -> {
+                val pathArg = prompt.trim()
+                if (pathArg.isEmpty()) return@withContext "ERROR: read_file 需要文件路径"
+                val ok = sendCommand(
+                    buildBridgeCmd(
+                        action = "read_file",
+                        args = listOf(pathArg),
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                        cmdIdPrefix = "read_file",
+                    ),
+                )
+                if (!ok) return@withContext "读文件失败：无法送达电脑「${machine.machineName}」。"
+                delay(700L)
+                _state.value.lines.takeLast(4).joinToString("\n") { it.text }.take(1600)
+                    .ifBlank { "已发送文件读取指令，请稍候查看输出。" }
+            }
+            "write_file" -> {
+                val sepIdx = prompt.indexOf('\n')
+                if (sepIdx <= 0) return@withContext "ERROR: write_file 需要第一行为相对路径、其余行为内容"
+                val relPath = prompt.substring(0, sepIdx).trim()
+                val content = prompt.substring(sepIdx + 1)
+                if (relPath.isEmpty()) return@withContext "ERROR: write_file 文件路径不能为空"
+                val ok = sendCommand(
+                    buildBridgeCmd(
+                        action = "write_file",
+                        args = listOf(relPath, content),
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                        cmdIdPrefix = "write_file",
+                    ),
+                )
+                if (!ok) return@withContext "写文件失败：无法送达电脑「${machine.machineName}」。"
+                delay(700L)
+                _state.value.lines.takeLast(3).joinToString("\n") { it.text }.take(800)
+                    .ifBlank { "已加密发送写入指令至电脑。" }
+            }
+            "search_files" -> {
+                val pattern = prompt.trim()
+                if (pattern.isEmpty()) return@withContext "ERROR: search_files 搜索关键词不能为空"
+                val ok = sendCommand(
+                    buildBridgeCmd(
+                        action = "run_command",
+                        args = listOf("rg", "--line-number", "--max-count", "50", pattern),
+                        cwd = cleanWorkspace,
+                        timeoutMs = DEFAULT_QUERY_TIMEOUT_MS,
+                        cmdIdPrefix = "search_files",
+                    ),
+                )
+                if (!ok) return@withContext "搜索文件失败：无法送达电脑「${machine.machineName}」。"
+                delay(900L)
+                _state.value.lines.takeLast(6).joinToString("\n") { it.text }.take(1400)
+                    .ifBlank { "已发送文件搜索指令，请稍候查看结果。" }
             }
             "approve" -> {
                 val id = approvalId.ifBlank { _state.value.pendingApproval?.id.orEmpty() }
@@ -409,7 +689,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
             }
             "interrupt" -> {
                 sendInterrupt()
-                "已向电脑发送 Ctrl+C 中断信号。"
+                "已向电脑发送状态同步/中断请求。"
             }
             "logs" -> {
                 val tail = _state.value.lines.takeLast(14).joinToString("\n") { "[${it.stream}] ${it.text}" }
@@ -420,9 +700,13 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     }
 
     private fun startPollingActive() {
-        pollJob?.cancel()
-        val machine = _state.value.activeMachine ?: return
-        pollJob = scope.launch {
+        synchronized(pollLock) {
+            pollJob?.cancel()
+            val machine = _state.value.activeMachine ?: run {
+                pollJob = null
+                return
+            }
+            pollJob = scope.launch {
             var backoffMs = 500L
             var consecutiveFailures = 0
             var lastStatusPingMs = 0L
@@ -430,33 +714,34 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 val cur = _state.value.activeMachine ?: break
                 if (cur.machineId != machine.machineId) break
                 val rawKey = unsealKey(cur.keyEnc)
-                if (rawKey.isBlank()) {
+                val secret32 = decodeSecret32(rawKey)
+                if (secret32 == null) {
                     _state.update { it.copy(online = false, transportLabel = "密钥异常", lastError = "本地密钥读取失败，请重新配对") }
                     break
                 }
+                val roomAuthMac = deriveRoomAuthMac(secret32, cur.roomId)
                 val polledLan = if (cur.lanUrl.isNotBlank()) {
-                    pollEndpoint(
-                        url = "${cur.lanUrl}/events?room=${enc(cur.roomId)}&since=$lastSeqLan",
+                    pollLanEndpoint(
+                        machineId = cur.machineId,
+                        lanBaseUrl = cur.lanUrl,
                         rawKey = rawKey,
+                        secret32 = secret32,
                         roomId = cur.roomId,
-                        label = "局域网直连",
-                        client = fastClient,
-                        isLan = true,
+                        roomAuthMac = roomAuthMac,
                     )
                 } else false
 
                 val polledRelay = if (!polledLan && cur.relayUrl.isNotBlank()) {
-                    pollEndpoint(
-                        url = "${cur.relayUrl}/poll?room=${enc(cur.roomId)}&dir=pc2phone&since=$lastSeqRelay&wait=18",
+                    pollRelayEndpoint(
+                        machineId = cur.machineId,
+                        relayBaseUrl = cur.relayUrl,
                         rawKey = rawKey,
+                        secret32 = secret32,
                         roomId = cur.roomId,
-                        label = "E2EE 加密中继",
-                        client = pollClient,
-                        isLan = false,
+                        roomAuthMac = roomAuthMac,
                     )
                 } else false
 
-                val anyTransportOk = polledLan || polledRelay
                 val nowMs = System.currentTimeMillis()
                 if (polledLan) {
                     // Direct LAN /events HTTP 200 proves PC bridge process is alive right now!
@@ -469,10 +754,10 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     consecutiveFailures = 0
                     backoffMs = 500L
                     // Cloud relay being reachable does NOT prove PC is still powered on!
-                    // Periodically ping PC status and mark offline if no real PC event arrived within 45s.
+                    // Periodically ping PC via BridgeAction::Status and mark offline if no real PC event arrived within 45s.
                     if (nowMs - lastHeartbeatMs > 25_000L && nowMs - lastStatusPingMs > 20_000L) {
                         lastStatusPingMs = nowMs
-                        runCatching { sendCommand(buildJsonObject { put("op", "ping") }) }
+                        runCatching { sendCommand(buildBridgeCmd(action = "status", cmdIdPrefix = "ping")) }
                     }
                     if (lastHeartbeatMs > 0L && nowMs - lastHeartbeatMs > 45_000L && _state.value.online) {
                         _state.update {
@@ -480,7 +765,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                                 online = false,
                                 busy = false,
                                 transportLabel = "电脑已离线",
-                                lastError = "超过 45 秒未收到电脑心跳，请确认电脑端 sol-bridge.mjs 仍在运行",
+                                lastError = "超过 45 秒未收到电脑心跳，请确认电脑端 sol-bridge 仍在运行",
                             )
                         }
                     }
@@ -502,59 +787,149 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 }
             }
         }
+        }
     }
 
-    private fun pollEndpoint(
-        url: String,
+    private fun buildPinnedClient(base: OkHttpClient, expectedHost: String, addrs: List<InetAddress>): OkHttpClient =
+        base.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        if (hostname.equals(expectedHost, ignoreCase = true)) {
+                            addrs
+                        } else {
+                            throw java.net.UnknownHostException("Unexpected bridge redirect/host: $hostname")
+                        }
+                },
+            )
+            .build()
+
+    private fun pollLanEndpoint(
+        machineId: String,
+        lanBaseUrl: String,
         rawKey: String,
+        secret32: ByteArray,
         roomId: String,
-        label: String,
-        client: okhttp3.OkHttpClient,
-        isLan: Boolean,
+        roomAuthMac: String,
     ): Boolean {
+        val validated = SolExternalApiBridge.validatePrivateLanUrl(lanBaseUrl) ?: return false
+        val (baseHttpUrl, addrs) = validated
+        val cleanBase = baseHttpUrl.toString().trimEnd('/')
+        val url = "$cleanBase/events?room=${enc(roomId)}&since=$lastSeqLan"
+        val client = buildPinnedClient(fastClient, baseHttpUrl.host, addrs)
         return runCatching {
-            val req = Request.Builder().url(url).get().build()
+            val req = Request.Builder()
+                .url(url)
+                .header("X-Room-Auth", roomAuthMac)
+                .get()
+                .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    _state.update { it.copy(lastError = "$label 返回 HTTP ${resp.code}") }
+                    _state.update { it.copy(lastError = "局域网直连 返回 HTTP ${resp.code}") }
                     return false
                 }
                 val body = resp.body?.string().orEmpty()
                 val obj = json.parseToJsonElement(body) as? JsonObject ?: return false
-                // Detect PC restart on LAN transport: reset HTTP polling cursor if server restarted.
-                val serverSeq = (obj["currentSeq"] as? JsonPrimitive)?.longOrNull
-                val bootId = (obj["bootId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                if (isLan) {
-                    if (bootId.isNotBlank() && lastPcBootId.isNotBlank() && bootId != lastPcBootId) {
-                        lastSeqLan = 0L
-                    }
-                    if (serverSeq != null && serverSeq < lastSeqLan) {
-                        lastSeqLan = 0L
-                    }
-                } else if (serverSeq != null && serverSeq < lastSeqRelay) {
-                    lastSeqRelay = 0L
+                val serverSeq = ((obj["current_seq"] ?: obj["currentSeq"]) as? JsonPrimitive)?.longOrNull
+                val bootId = ((obj["boot_id"] ?: obj["bootId"]) as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (bootId.isNotBlank() && lastPcBootId.isNotBlank() && bootId != lastPcBootId) {
+                    lastSeqLan = 0L
+                }
+                if (serverSeq != null && serverSeq < lastSeqLan) {
+                    lastSeqLan = 0L
                 }
                 val items = (obj["items"] as? JsonArray).orEmpty()
                 for (el in items) {
                     val item = el as? JsonObject ?: continue
-                    val seq = (item["seq"] as? JsonPrimitive)?.longOrNull ?: 0L
-                    if (isLan) {
-                        if (seq > lastSeqLan) lastSeqLan = seq
-                    } else {
-                        if (seq > lastSeqRelay) lastSeqRelay = seq
+                    val itemSeq = (item["seq"] as? JsonPrimitive)?.longOrNull ?: 0L
+                    if (itemSeq > lastSeqLan) lastSeqLan = itemSeq
+                    processIncomingEnvelopeItem(
+                        machineId = machineId,
+                        item = item,
+                        secret32 = secret32,
+                        rawKey = rawKey,
+                        roomId = roomId,
+                        transportLabel = "局域网直连",
+                    )
+                }
+                true
+            }
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+        }.getOrDefault(false)
+    }
+
+    private fun pollRelayEndpoint(
+        machineId: String,
+        relayBaseUrl: String,
+        rawKey: String,
+        secret32: ByteArray,
+        roomId: String,
+        roomAuthMac: String,
+    ): Boolean {
+        val validated = SolExternalApiBridge.validateSafeOutboundUrl(relayBaseUrl, allowLoopback = false)
+        if (validated == null) {
+            _state.update { it.copy(lastError = "中继地址未通过 SSRF 安全策略校验（仅允许公网 HTTPS）") }
+            return false
+        }
+        val (baseHttpUrl, addrs) = validated
+        val cleanBase = baseHttpUrl.toString().trimEnd('/')
+        val url = "$cleanBase/poll?room_id=${enc(roomId)}&after_seq=$lastSeqRelay&dir=$DIR_DESKTOP_TO_MOBILE&wait=18"
+        val client = buildPinnedClient(pollClient, baseHttpUrl.host, addrs)
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("X-Room-Auth", roomAuthMac)
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val hint = if (resp.code == 401) "中继鉴权失败（room_auth_mac 不匹配，请重新配对）" else "E2EE 加密中继 返回 HTTP ${resp.code}"
+                    _state.update { it.copy(lastError = hint) }
+                    return false
+                }
+                val body = resp.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(body) as? JsonObject ?: return false
+                if ((obj["ok"] as? JsonPrimitive)?.booleanOrNull == false) return false
+
+                // Detect relay restart via boot_id change or current_seq regression and resync cursor cleanly!
+                val relayBootId = ((obj["boot_id"] ?: obj["bootId"]) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                val serverSeq = ((obj["current_seq"] ?: obj["currentSeq"]) as? JsonPrimitive)?.longOrNull
+                var bootIdChanged = false
+                if (relayBootId.isNotBlank()) {
+                    if (lastRelayBootId.isNotBlank() && relayBootId != lastRelayBootId) {
+                        bootIdChanged = true
+                        lastRelayBootId = relayBootId
+                        lastSeqRelay = 0L
+                    } else if (lastRelayBootId.isBlank()) {
+                        lastRelayBootId = relayBootId
                     }
-                    val env = (item["envelope"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (env.isNotBlank()) {
-                        runCatching {
-                            val (aadSeq, plain) = decryptEnvelopeWithAad(env, rawKey, roomId, expectedDir = "pc2phone")
-                            val evObj = json.parseToJsonElement(plain) as? JsonObject ?: return@runCatching
-                            val evBootId = (evObj["bootId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                            if (!acceptAuthenticatedPcEvent(evBootId, aadSeq)) {
-                                return@runCatching // Drop duplicate/replayed pc2phone event for this bootId
-                            }
-                            lastHeartbeatMs = System.currentTimeMillis()
-                            ingestEvent(evObj, label)
-                        }
+                }
+                var seqRegressed = false
+                if (serverSeq != null && serverSeq < lastSeqRelay) {
+                    seqRegressed = true
+                    lastSeqRelay = 0L
+                }
+
+                val items = (obj["items"] as? JsonArray).orEmpty()
+                for (el in items) {
+                    val item = el as? JsonObject ?: continue
+                    processIncomingEnvelopeItem(
+                        machineId = machineId,
+                        item = item,
+                        secret32 = secret32,
+                        rawKey = rawKey,
+                        roomId = roomId,
+                        transportLabel = "E2EE 加密中继",
+                    )
+                }
+
+                // Advance relay cursor using server's monotonic `current_seq` (unless we just reset for resync!).
+                if (!bootIdChanged && !seqRegressed) {
+                    if (serverSeq != null && serverSeq > lastSeqRelay) {
+                        lastSeqRelay = serverSeq
                     }
                 }
                 true
@@ -564,46 +939,136 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         }.getOrDefault(false)
     }
 
+    /**
+     * Strictly opens AEAD v2 envelopes ONLY. Unconditionally rejects v1 downgrade envelopes
+     * and wrong-direction reflection envelopes (`mobile_to_desktop` / `phone2pc`).
+     */
+    private fun processIncomingEnvelopeItem(
+        machineId: String,
+        item: JsonObject,
+        secret32: ByteArray,
+        rawKey: String,
+        roomId: String,
+        transportLabel: String,
+    ) {
+        val opened: Triple<String, Long, String> = runCatching {
+            when {
+                // Standard Rust `sol-proto` RelayEnvelopeV2 JSON object directly in `items[]`
+                item.containsKey("nonce_b64") && item.containsKey("ct_b64") -> {
+                    openRelayEnvelopeV2(
+                        secret32 = secret32,
+                        expectedRoomId = roomId,
+                        expectedDir = DIR_DESKTOP_TO_MOBILE,
+                        envObj = item,
+                    )
+                }
+                // Wrapped RelayEnvelopeV2 JSON object under `"envelope": { ... }`
+                item["envelope"] is JsonObject -> {
+                    openRelayEnvelopeV2(
+                        secret32 = secret32,
+                        expectedRoomId = roomId,
+                        expectedDir = DIR_DESKTOP_TO_MOBILE,
+                        envObj = item["envelope"] as JsonObject,
+                    )
+                }
+                // 5-part AEAD v2 string `"v2.pc2phone.<seq>.<iv>.<ct>"` (strictly NO v1 2-part fallback!)
+                item["envelope"] is JsonPrimitive -> {
+                    val envStr = (item["envelope"] as JsonPrimitive).contentOrNull.orEmpty()
+                    val (seq, plain) = decryptEnvelopeV2StringStrict(
+                        envelope = envStr,
+                        keyBase64Url = rawKey,
+                        roomId = roomId,
+                        expectedDir = "pc2phone",
+                    )
+                    Triple("", seq, plain)
+                }
+                else -> return
+            }
+        }.getOrNull() ?: return
+
+        val (envBootId, aadSeq, plain) = opened
+        val evObj = runCatching { json.parseToJsonElement(plain) as? JsonObject }.getOrNull() ?: return
+        val payloadBootId = ((evObj["boot_id"] ?: evObj["bootId"]) as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val effectiveBootId = envBootId.ifBlank { payloadBootId }
+        if (!acceptAuthenticatedPcEvent(machineId, effectiveBootId, aadSeq)) {
+            return // Reject duplicate/replayed desktop_to_mobile event outside/seen in 64-slot window
+        }
+        lastHeartbeatMs = System.currentTimeMillis()
+        ingestEvent(evObj, transportLabel)
+    }
+
     private suspend fun sendCommand(payload: JsonObject): Boolean = withContext(Dispatchers.IO) {
+        initialHydrationDone.await()
         val cur = _state.value.activeMachine ?: return@withContext false
         val rawKey = unsealKey(cur.keyEnc)
-        if (rawKey.isBlank()) {
+        val secret32 = decodeSecret32(rawKey)
+        if (secret32 == null) {
             _state.update { it.copy(lastError = "本地配对密钥不可用，请重新配对") }
             return@withContext false
         }
-        val cmdSeq = outboundCmdSeq.incrementAndGet()
-        val env = encryptEnvelopeWithAad(
-            plaintextUtf8 = payload.toString(),
-            keyBase64Url = rawKey,
+        val cmdSeq = nextOutboundCmdSeq(cur.machineId)
+        val roomAuthMac = deriveRoomAuthMac(secret32, cur.roomId)
+        val plaintext = payload.toString()
+        val envV2Obj = sealRelayEnvelopeV2(
+            secret32 = secret32,
             roomId = cur.roomId,
-            dir = "phone2pc",
+            dir = DIR_MOBILE_TO_DESKTOP,
             seq = cmdSeq,
+            bootId = mobileBootId,
+            tsMs = System.currentTimeMillis(),
+            plaintextUtf8 = plaintext,
+            rng = cryptoRng,
         )
-        val lanBody = buildJsonObject {
-            put("room", cur.roomId)
-            put("envelope", env)
-        }.toString().toRequestBody(JSON_MEDIA)
 
-        // Try zero-latency LAN direct first
+        // Try zero-latency LAN direct first (validated strictly as private RFC1918/loopback)
         if (cur.lanUrl.isNotBlank()) {
-            val lanOk = runCatching {
-                fastClient.newCall(Request.Builder().url("${cur.lanUrl}/cmd").post(lanBody).build()).execute().use { it.isSuccessful }
-            }.getOrDefault(false)
-            if (lanOk) {
-                lastHeartbeatMs = System.currentTimeMillis()
-                _state.update { it.copy(online = true, transportLabel = "局域网直连", lastError = null) }
-                return@withContext true
+            val validatedLan = SolExternalApiBridge.validatePrivateLanUrl(cur.lanUrl)
+            if (validatedLan != null) {
+                val (lanHttpUrl, lanAddrs) = validatedLan
+                val lanClient = buildPinnedClient(fastClient, lanHttpUrl.host, lanAddrs)
+                val lanBody = buildJsonObject {
+                    put("room_id", cur.roomId)
+                    put("room", cur.roomId)
+                    put("room_auth_mac", roomAuthMac)
+                    put("envelope", envV2Obj)
+                }.toString().toRequestBody(JSON_MEDIA)
+                val lanOk = runCatching {
+                    val req = Request.Builder()
+                        .url("${lanHttpUrl.toString().trimEnd('/')}/cmd")
+                        .header("X-Room-Auth", roomAuthMac)
+                        .post(lanBody)
+                        .build()
+                    lanClient.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (lanOk) {
+                    lastHeartbeatMs = System.currentTimeMillis()
+                    _state.update { it.copy(online = true, transportLabel = "局域网直连", lastError = null) }
+                    return@withContext true
+                }
             }
         }
-        // Fallback seamlessly to zero-knowledge E2EE cloud relay
+
+        // Fallback seamlessly to SSRF-validated, room_auth_mac-authenticated AEAD v2 cloud relay
         if (cur.relayUrl.isNotBlank()) {
+            val validatedRelay = SolExternalApiBridge.validateSafeOutboundUrl(cur.relayUrl, allowLoopback = false)
+            if (validatedRelay == null) {
+                _state.update { it.copy(online = false, lastError = "中继地址未通过 SSRF 安全策略校验（仅允许公网 HTTPS）") }
+                return@withContext false
+            }
+            val (relayHttpUrl, relayAddrs) = validatedRelay
+            val relayClient = buildPinnedClient(fastClient, relayHttpUrl.host, relayAddrs)
             val relayBody = buildJsonObject {
-                put("room", cur.roomId)
-                put("dir", "phone2pc")
-                put("envelope", env)
+                put("room_id", cur.roomId)
+                put("room_auth_mac", roomAuthMac)
+                put("envelope", envV2Obj)
             }.toString().toRequestBody(JSON_MEDIA)
             val relayOk = runCatching {
-                fastClient.newCall(Request.Builder().url("${cur.relayUrl}/push").post(relayBody).build()).execute().use { it.isSuccessful }
+                val req = Request.Builder()
+                    .url("${relayHttpUrl.toString().trimEnd('/')}/push")
+                    .header("X-Room-Auth", roomAuthMac)
+                    .post(relayBody)
+                    .build()
+                relayClient.newCall(req).execute().use { it.isSuccessful }
             }.getOrDefault(false)
             if (relayOk) {
                 _state.update { it.copy(transportLabel = "E2EE 加密中继", lastError = null) }
@@ -614,48 +1079,27 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         false
     }
 
-    private fun encryptEnvelopeWithAad(
-        plaintextUtf8: String,
-        keyBase64Url: String,
-        roomId: String,
-        dir: String,
-        seq: Long,
-    ): String {
-        val keyBytes = Base64.decode(keyBase64Url.trim(), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-        require(keyBytes.size == 32) { "AES-256 key must be 32 bytes" }
-        val iv = ByteArray(12).also { cryptoRng.nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
-        cipher.updateAAD("$roomId|$dir|$seq".toByteArray(Charsets.UTF_8))
-        val ctWithTag = cipher.doFinal(plaintextUtf8.toByteArray(Charsets.UTF_8))
-        val flags = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
-        return "v2.$dir.$seq.${Base64.encodeToString(iv, flags)}.${Base64.encodeToString(ctWithTag, flags)}"
-    }
-
-    private fun decryptEnvelopeWithAad(
+    private fun decryptEnvelopeV2StringStrict(
         envelope: String,
         keyBase64Url: String,
         roomId: String,
         expectedDir: String,
-    ): Pair<Long?, String> {
+    ): Pair<Long, String> {
         val parts = envelope.trim().split('.')
-        if (parts.size == 5 && parts[0] == "v2") {
-            val dir = parts[1]
-            require(dir == expectedDir) { "Envelope direction mismatch: $dir != $expectedDir" }
-            val seq = parts[2].toLongOrNull() ?: error("Invalid envelope sequence")
-            val flags = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
-            val keyBytes = Base64.decode(keyBase64Url.trim(), flags)
-            require(keyBytes.size == 32) { "AES-256 key must be 32 bytes" }
-            val iv = Base64.decode(parts[3], flags)
-            val ctWithTag = Base64.decode(parts[4], flags)
-            require(iv.size == 12) { "Invalid GCM IV length" }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
-            cipher.updateAAD("$roomId|$dir|$seq".toByteArray(Charsets.UTF_8))
-            return seq to String(cipher.doFinal(ctWithTag), Charsets.UTF_8)
-        }
-        // Backward-compatible legacy 2-part envelope fallback
-        return null to SolDesktopE2eeCrypto.decrypt(envelope, keyBase64Url)
+        require(parts.size == 5 && parts[0] == "v2") { "Legacy v1 or malformed envelope rejected (AEAD v2 required)" }
+        val dir = parts[1]
+        require(dir == expectedDir) { "Envelope direction reflection rejected: $dir != $expectedDir" }
+        val seq = parts[2].toLongOrNull()?.takeIf { it > 0L } ?: error("Invalid envelope sequence")
+        val flags = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
+        val keyBytes = Base64.decode(keyBase64Url.trim(), flags)
+        require(keyBytes.size == 32) { "AES-256 key must be 32 bytes" }
+        val iv = Base64.decode(parts[3], flags)
+        val ctWithTag = Base64.decode(parts[4], flags)
+        require(iv.size == 12) { "Invalid GCM IV length" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+        cipher.updateAAD("$roomId|$dir|$seq".toByteArray(Charsets.UTF_8))
+        return seq to String(cipher.doFinal(ctWithTag), Charsets.UTF_8)
     }
 
     private fun ingestEvent(ev: JsonObject, transportLabel: String) {
@@ -743,6 +1187,50 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 _state.update { it.copy(gitSummary = text) }
                 if (text.isNotBlank()) appendLine("git", text)
             }
+            else -> {
+                // Native Rust `sol-bridge` typed BridgeEvent (`cmd_id`, `ok`, `exit_code`, `stdout`, `stderr`, `truncated`)
+                if (ev.containsKey("cmd_id") && ev.containsKey("ok")) {
+                    val cmdId = (ev["cmd_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val ok = (ev["ok"] as? JsonPrimitive)?.booleanOrNull == true
+                    val stdout = (ev["stdout"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val stderr = (ev["stderr"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val isStatusReply = cmdId.startsWith("status_") || cmdId.startsWith("ping_")
+                    val isGitReply = cmdId.startsWith("git_")
+                    if (isStatusReply && ok && stdout.trimStart().startsWith("{")) {
+                        val stObj = runCatching { json.parseToJsonElement(stdout) as? JsonObject }.getOrNull()
+                        val cwdVal = (stObj?.get("cwd") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val osVal = (stObj?.get("os") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val archVal = (stObj?.get("arch") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        val plat = listOf(osVal, archVal).filter { it.isNotBlank() }.joinToString("/")
+                        _state.update { cur ->
+                            cur.copy(
+                                online = true,
+                                transportLabel = transportLabel,
+                                cwd = cwdVal.ifBlank { cur.cwd },
+                                platform = plat.ifBlank { cur.platform },
+                                lastError = null,
+                            )
+                        }
+                        if (cmdId.startsWith("ping_")) return
+                    } else {
+                        _state.update { it.copy(online = true, busy = false, transportLabel = transportLabel, lastError = null) }
+                    }
+                    if (isGitReply && ok) {
+                        val summary = stdout.trim().ifBlank { "(工作区干净，无变更)" }
+                        _state.update { it.copy(gitSummary = summary) }
+                        appendLine("git", summary)
+                        return
+                    }
+                    if (!isStatusReply) {
+                        if (stdout.isNotBlank()) appendLine("stdout", stdout)
+                        if (stderr.isNotBlank()) appendLine("stderr", stderr)
+                        if (stdout.isBlank() && stderr.isBlank()) {
+                            val exitCode = (ev["exit_code"] as? JsonPrimitive)?.intOrNull ?: if (ok) 0 else 1
+                            appendLine("system", if (ok) "✓ 电脑端命令已完成（exit=$exitCode）" else "✕ 电脑端命令失败（exit=$exitCode）")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -779,20 +1267,32 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
     // ---- Android KeyStore AES-256-GCM Secret Storage ----
     private fun loadMachines(): List<PairedDesktopRecord> {
         val raw = prefs.getString(K_MACHINES_JSON, "").orEmpty()
-        if (raw.isBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<PairedDesktopRecord>>(raw) }.getOrDefault(emptyList())
+        if (raw.isBlank()) {
+            machinesLoadFailed = false
+            return emptyList()
+        }
+        return runCatching {
+            val parsed = json.decodeFromString<List<PairedDesktopRecord>>(raw)
+            machinesLoadFailed = false
+            parsed
+        }.getOrElse {
+            // Preserve persisted JSON intact on transient decode failure instead of overwriting with empty list.
+            machinesLoadFailed = true
+            emptyList()
+        }
     }
 
     private fun saveMachines(list: List<PairedDesktopRecord>, activeId: String) {
+        if (machinesLoadFailed) return
         prefs.edit()
             .putString(K_MACHINES_JSON, json.encodeToString(list))
             .putString(K_ACTIVE_ID, activeId)
             .apply()
     }
 
-    private fun getOrCreateKeystoreKey(): SecretKey {
+    private fun getOrCreateKeystoreKey(): SecretKey = synchronized(keystoreLock) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -801,7 +1301,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 .setKeySize(256)
                 .build(),
         )
-        return gen.generateKey()
+        gen.generateKey()
     }
 
     private fun sealKeyStrict(plain: String): String {
@@ -823,17 +1323,359 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         String(c.doFinal(ct), Charsets.UTF_8)
     }.getOrDefault("")
 
+    private fun buildBridgeCmd(
+        action: String,
+        args: List<String> = emptyList(),
+        cwd: String? = null,
+        timeoutMs: Long? = null,
+        cmdIdPrefix: String = action,
+    ): JsonObject = buildBridgeCmdJson(
+        cmdId = "${cmdIdPrefix}_${System.currentTimeMillis()}_${cmdIdCounter.incrementAndGet()}",
+        action = action,
+        args = args,
+        cwd = cwd,
+        timeoutMs = timeoutMs,
+    )
+
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    private companion object {
-        const val PREFS = "sol_desktop_bridge_v1"
-        const val K_MACHINES_JSON = "machines_json"
-        const val K_ACTIVE_ID = "active_id"
-        const val KEY_ALIAS = "sol_next_desktop_bridge_aes_v1"
-        const val CHANNEL_ID = "sol_desktop_cli_alerts"
-        const val NOTIF_APPROVAL = 9521
-        const val NOTIF_DONE = 9522
-        const val MAX_TRACKED_BOOT_IDS = 32
-        val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    data class ParsedPairingV2(
+        val machineId: String,
+        val machineName: String,
+        val relayUrl: String,
+        val lanUrl: String,
+        val roomId: String,
+        val keyBase64Url: String,
+        val defaultWorkspace: String = "",
+    )
+
+    companion object {
+        private val keystoreLock = Any()
+        private const val PREFS = "sol_desktop_bridge_v1"
+        private const val K_MACHINES_JSON = "machines_json"
+        private const val K_ACTIVE_ID = "active_id"
+        private const val KEY_ALIAS = "sol_next_desktop_bridge_aes_v1"
+        private const val SEQ_CIPHER_ALIAS = "sol_next_desktop_bridge_seq_v1"
+        private const val CHANNEL_ID = "sol_desktop_cli_alerts"
+        private const val NOTIF_APPROVAL = 9521
+        private const val NOTIF_DONE = 9522
+        private const val MAX_TRACKED_BOOT_IDS = 32
+        private const val DEFAULT_QUERY_TIMEOUT_MS = 15_000L
+        private const val DEFAULT_RUN_TIMEOUT_MS = 180_000L
+        private const val PROTOCOL_VERSION_V2 = 2
+        const val DIR_MOBILE_TO_DESKTOP = "mobile_to_desktop"
+        const val DIR_DESKTOP_TO_MOBILE = "desktop_to_mobile"
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val ROOM_ID_REGEX = Regex("^[A-Za-z0-9._-]{3,80}$")
+
+        /**
+         * Builds a typed Rust `sol-bridge` [`BridgeCmd`] JSON object (`cmd_id`, `action`, `args`, `cwd`, `timeout_ms`)
+         * matching `rust/sol-bridge/src/protocol.rs` `BridgeAction` (`#[serde(rename_all = "snake_case")]`).
+         */
+        fun buildBridgeCmdJson(
+            cmdId: String,
+            action: String,
+            args: List<String> = emptyList(),
+            cwd: String? = null,
+            timeoutMs: Long? = null,
+        ): JsonObject {
+            val normalizedAction = when (action.trim().lowercase(Locale.US)) {
+                "status", "ping" -> "status"
+                "git_status" -> "git_status"
+                "git_diff" -> "git_diff"
+                "list_files" -> "list_files"
+                "read_file" -> "read_file"
+                "write_file" -> "write_file"
+                "run", "run_command", "search_files" -> "run_command"
+                else -> "status"
+            }
+            return buildJsonObject {
+                put("cmd_id", cmdId.trim().take(128).ifEmpty { "cmd_${System.currentTimeMillis()}" })
+                put("action", normalizedAction)
+                put("args", buildJsonArray { args.forEach { add(JsonPrimitive(it)) } })
+                cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", it) }
+                timeoutMs?.takeIf { it > 0L }?.let { put("timeout_ms", it) }
+            }
+        }
+
+        /** Maps a [DesktopCliKind] + prompt into `BridgeAction::RunCommand` argv (`args[0]` = executable). */
+        internal fun buildCliRunCommandArgs(cli: DesktopCliKind, prompt: String): List<String> = when (cli) {
+            DesktopCliKind.CLAUDE_CODE -> listOf("claude", "-p", prompt)
+            DesktopCliKind.CODEX -> listOf("codex", "exec", prompt)
+            DesktopCliKind.GEMINI_CLI -> listOf("gemini", "-p", prompt)
+            DesktopCliKind.OPENCODE -> listOf("opencode", "run", prompt)
+            DesktopCliKind.AIDER -> listOf("aider", "--yes-always", "--message", prompt)
+            DesktopCliKind.CURSOR_CLI -> listOf("cursor-agent", "-p", prompt)
+            DesktopCliKind.QWEN_CODE -> listOf("qwen", "-p", prompt)
+            DesktopCliKind.SHELL -> listOf("sh", "-c", prompt)
+        }
+
+        /** Pure 64-slot sliding anti-replay window matching Rust `sol_proto::ReplayWindow64`. */
+        internal fun checkAndAcceptReplayWindow64(
+            current: ReplayWindow64State,
+            seq: Long,
+        ): Pair<Boolean, ReplayWindow64State> {
+            if (seq <= 0L) return false to current
+            if (current.highestSeq <= 0L) {
+                return true to ReplayWindow64State(highestSeq = seq, seenMask = 1L)
+            }
+            if (seq > current.highestSeq) {
+                val shift = seq - current.highestSeq
+                val nextMask = if (shift >= 64L) 1L else (current.seenMask shl shift.toInt()) or 1L
+                return true to ReplayWindow64State(highestSeq = seq, seenMask = nextMask)
+            }
+            val diff = current.highestSeq - seq
+            if (diff >= 64L) return false to current
+            val bit = 1L shl diff.toInt()
+            if ((current.seenMask and bit) != 0L) return false to current
+            return true to current.copy(seenMask = current.seenMask or bit)
+        }
+
+        /**
+         * Parses and validates a v2 pairing URI (`solbridge://v2?relay=...&room=...&secret_hex=...` or `key=...`).
+         * Rejects v1 downgrade links, invalid room IDs, invalid secrets, and SSRF relay/LAN URLs
+         * without performing blocking DNS on the caller thread (full DNS SSRF validation + pinning runs on IO).
+         */
+        fun parsePairingUriV2(rawUri: String): Result<ParsedPairingV2> {
+            val clean = rawUri.trim()
+            if (clean.isEmpty()) {
+                return Result.failure(IllegalArgumentException("配对链接不能为空"))
+            }
+            val uri = runCatching { URI(clean) }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("配对链接格式不正确"))
+            val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+            if (scheme != "solbridge") {
+                return Result.failure(IllegalArgumentException("不支持的配对协议「$scheme」，仅支持 solbridge://v2?..."))
+            }
+            val versionHost = uri.host?.lowercase(Locale.US).orEmpty()
+            if (versionHost != "v2") {
+                return Result.failure(
+                    IllegalArgumentException("已拒绝不安全的 $versionHost 配对链接（禁止降级到 v1），请使用 solbridge://v2?... 链接"),
+                )
+            }
+            val params = parseQueryParams(uri.rawQuery.orEmpty())
+            val roomId = (params["room"] ?: params["room_id"]).orEmpty().trim()
+            if (!ROOM_ID_REGEX.matches(roomId) || roomId.contains("..")) {
+                return Result.failure(IllegalArgumentException("房间号 room 无效（需 3-80 位字母/数字/._-）"))
+            }
+            val relayRaw = params["relay"].orEmpty().trim().trimEnd('/')
+            val lanRaw = params["lan"].orEmpty().trim().trimEnd('/')
+            if (relayRaw.isBlank() && lanRaw.isBlank()) {
+                return Result.failure(IllegalArgumentException("配对链接缺少 relay 或 lan 地址"))
+            }
+            if (relayRaw.isNotBlank() && !isRelayUrlSyntaxSafe(relayRaw)) {
+                return Result.failure(IllegalArgumentException("中继地址被安全策略拒绝：必须为公网 HTTPS 地址且不得指向内网或元数据服务"))
+            }
+            if (lanRaw.isNotBlank() && !isLanUrlSyntaxSafe(lanRaw)) {
+                return Result.failure(IllegalArgumentException("局域网地址格式不安全或指向受限地址"))
+            }
+            val secretHex = (params["secret_hex"] ?: params["secret"]).orEmpty().trim()
+            val secretB64 = params["key"].orEmpty().trim()
+            val secretBytes = when {
+                secretHex.isNotEmpty() -> decodeHex32(secretHex)
+                    ?: return Result.failure(IllegalArgumentException("secret_hex 必须为 64 位十六进制（32 字节密钥）"))
+                secretB64.isNotEmpty() -> decodeSecret32(secretB64)
+                    ?: return Result.failure(IllegalArgumentException("key 必须为 32 字节 Base64URL 密钥"))
+                else -> return Result.failure(IllegalArgumentException("配对链接缺少 secret_hex 或 key 参数"))
+            }
+            val canonicalB64Url = Base64.encodeToString(secretBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+            val machineName = params["name"].orEmpty().trim().ifBlank { "我的电脑" }
+            val defaultWorkspace = params["cwd"].orEmpty().trim()
+            val machineId = params["id"].orEmpty().trim().ifBlank { "pc_${roomId.take(8)}" }
+            return Result.success(
+                ParsedPairingV2(
+                    machineId = machineId,
+                    machineName = machineName,
+                    relayUrl = relayRaw,
+                    lanUrl = lanRaw,
+                    roomId = roomId,
+                    keyBase64Url = canonicalB64Url,
+                    defaultWorkspace = defaultWorkspace,
+                ),
+            )
+        }
+
+        /** Pure syntax + literal-IP SSRF pre-check (Main-thread safe; full DNS check + pinning runs on IO). */
+        fun isRelayUrlSyntaxSafe(rawUrl: String): Boolean {
+            val parsed = runCatching { rawUrl.trim().toHttpUrlOrNull() }.getOrNull() ?: return false
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+            val host = parsed.host.trim().lowercase(Locale.US).trimEnd('.')
+            if (host.isEmpty()) return false
+            if (SolExternalApiBridge.isLoopbackAddress(host) ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host.endsWith(".internal") ||
+                host.endsWith(".home.arpa") ||
+                host == "metadata.google.internal" ||
+                host == "metadata.goog" ||
+                host == "instance-data"
+            ) {
+                return false
+            }
+            // Reject literal private/link-local/metadata/IPv6-mapped IPv4 addresses immediately
+            if (looksLikeIpLiteral(host)) {
+                return SolExternalApiBridge.isSafeOutboundUrl(rawUrl, allowLoopback = false)
+            }
+            return true
+        }
+
+        private fun isLanUrlSyntaxSafe(rawUrl: String): Boolean {
+            val parsed = runCatching { rawUrl.trim().toHttpUrlOrNull() }.getOrNull() ?: return false
+            if (parsed.scheme != "http" && parsed.scheme != "https") return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+            val host = parsed.host.trim().lowercase(Locale.US).trimEnd('.')
+            if (host.isEmpty() || host.contains("metadata") || host == "169.254.169.254") return false
+            if (looksLikeIpLiteral(host)) {
+                return SolExternalApiBridge.validatePrivateLanUrl(rawUrl) != null
+            }
+            return true
+        }
+
+        private fun looksLikeIpLiteral(host: String): Boolean {
+            val h = host.removeSurrounding("[", "]")
+            return h.contains(':') || h.all { it in '0'..'9' || it == '.' }
+        }
+
+        /** Domain-separated HMAC-SHA256 room authentication MAC (matches `sol_proto::derive_room_auth_token`). */
+        fun deriveRoomAuthMac(secret32: ByteArray, roomId: String): String {
+            require(secret32.size == 32) { "Shared secret must be 32 bytes" }
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(secret32, "HmacSHA256"))
+            mac.update("sol-relay-room-auth-v2:".toByteArray(Charsets.UTF_8))
+            mac.update(roomId.toByteArray(Charsets.UTF_8))
+            return mac.doFinal().joinToString("") { "%02x".format(it) }
+        }
+
+        /** Domain-separated 256-bit AEAD key (matches `sol_proto::derive_e2ee_key`). */
+        fun deriveE2eeKey(secret32: ByteArray, roomId: String): ByteArray {
+            require(secret32.size == 32) { "Shared secret must be 32 bytes" }
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update("sol-e2ee-aead-v2:".toByteArray(Charsets.UTF_8))
+            md.update(secret32)
+            md.update(":".toByteArray(Charsets.UTF_8))
+            md.update(roomId.toByteArray(Charsets.UTF_8))
+            return md.digest()
+        }
+
+        /** Canonical AEAD v2 AAD (matches `sol_proto::build_envelope_aad`). */
+        fun buildEnvelopeAadV2(roomId: String, dir: String, seq: Long, bootId: String): ByteArray {
+            val dirTag = when (dir) {
+                DIR_MOBILE_TO_DESKTOP -> "m2d"
+                DIR_DESKTOP_TO_MOBILE -> "d2m"
+                else -> throw IllegalArgumentException("Invalid relay direction: $dir")
+            }
+            return "sol-v$PROTOCOL_VERSION_V2|$roomId|$dirTag|$seq|$bootId".toByteArray(Charsets.UTF_8)
+        }
+
+        /** Seals a plaintext payload into a Rust `sol-proto` `RelayEnvelopeV2` JSON object. */
+        fun sealRelayEnvelopeV2(
+            secret32: ByteArray,
+            roomId: String,
+            dir: String,
+            seq: Long,
+            bootId: String,
+            tsMs: Long,
+            plaintextUtf8: String,
+            rng: SecureRandom = SecureRandom(),
+        ): JsonObject {
+            require(seq > 0L) { "Envelope seq must be positive" }
+            val key = deriveE2eeKey(secret32, roomId)
+            val nonce = ByteArray(12).also { rng.nextBytes(it) }
+            val aad = buildEnvelopeAadV2(roomId, dir, seq, bootId)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(aad)
+            val ctWithTag = cipher.doFinal(plaintextUtf8.toByteArray(Charsets.UTF_8))
+            key.fill(0)
+            return buildJsonObject {
+                put("v", PROTOCOL_VERSION_V2)
+                put("room_id", roomId)
+                put("dir", dir)
+                put("seq", seq)
+                put("boot_id", bootId)
+                put("nonce_b64", Base64.encodeToString(nonce, Base64.NO_WRAP))
+                put("ct_b64", Base64.encodeToString(ctWithTag, Base64.NO_WRAP))
+                put("ts_ms", tsMs)
+            }
+        }
+
+        /**
+         * Opens and authenticates a Rust `sol-proto` `RelayEnvelopeV2` JSON object.
+         * Unconditionally rejects v1 downgrade (`v != 2`), room mismatch, direction reflection,
+         * and tampered seq/boot_id/ciphertext.
+         */
+        fun openRelayEnvelopeV2(
+            secret32: ByteArray,
+            expectedRoomId: String,
+            expectedDir: String,
+            envObj: JsonObject,
+        ): Triple<String, Long, String> {
+            val version = (envObj["v"] as? JsonPrimitive)?.intOrNull ?: -1
+            require(version == PROTOCOL_VERSION_V2) { "Protocol downgrade rejected: expected v2, got v$version" }
+            val roomId = (envObj["room_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            require(roomId == expectedRoomId) { "Envelope room_id mismatch" }
+            val dir = (envObj["dir"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            require(dir == expectedDir) { "Envelope reflection rejected: expected $expectedDir, got $dir" }
+            val seq = (envObj["seq"] as? JsonPrimitive)?.longOrNull ?: 0L
+            require(seq > 0L) { "Envelope seq must be positive" }
+            val bootId = (envObj["boot_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val nonceB64 = (envObj["nonce_b64"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val ctB64 = (envObj["ct_b64"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val nonce = Base64.decode(nonceB64, Base64.DEFAULT)
+            require(nonce.size == 12) { "Invalid AEAD v2 nonce length: ${nonce.size}" }
+            val ctWithTag = Base64.decode(ctB64, Base64.DEFAULT)
+            require(ctWithTag.size >= 16) { "Invalid AEAD v2 ciphertext length" }
+
+            val key = deriveE2eeKey(secret32, expectedRoomId)
+            val aad = buildEnvelopeAadV2(roomId, dir, seq, bootId)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(aad)
+            val plain = try {
+                String(cipher.doFinal(ctWithTag), Charsets.UTF_8)
+            } finally {
+                key.fill(0)
+            }
+            return Triple(bootId, seq, plain)
+        }
+
+        private fun decodeSecret32(rawKeyBase64Url: String): ByteArray? {
+            val clean = rawKeyBase64Url.trim()
+            if (clean.isEmpty()) return null
+            if (clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                return decodeHex32(clean)
+            }
+            return runCatching {
+                val decoded = Base64.decode(clean, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+                if (decoded.size == 32) decoded else null
+            }.getOrNull()
+        }
+
+        private fun decodeHex32(hex: String): ByteArray? {
+            val clean = hex.trim()
+            if (clean.length != 64) return null
+            val out = ByteArray(32)
+            for (i in 0 until 32) {
+                val hi = Character.digit(clean[i * 2], 16)
+                val lo = Character.digit(clean[i * 2 + 1], 16)
+                if (hi < 0 || lo < 0) return null
+                out[i] = ((hi shl 4) or lo).toByte()
+            }
+            return out
+        }
+
+        private fun parseQueryParams(rawQuery: String): Map<String, String> {
+            if (rawQuery.isBlank()) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            for (pair in rawQuery.split('&')) {
+                val idx = pair.indexOf('=')
+                if (idx <= 0) continue
+                val k = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrDefault(pair.substring(0, idx))
+                val v = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrDefault(pair.substring(idx + 1))
+                out[k] = v
+            }
+            return out
+        }
     }
 }

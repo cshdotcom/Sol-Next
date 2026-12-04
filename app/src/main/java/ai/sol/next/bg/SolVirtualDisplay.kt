@@ -65,7 +65,9 @@ class SolVirtualDisplay(
     val bufferHeight: Int = DEFAULT_HEIGHT,
     val dpi: Int = DEFAULT_DPI,
     private val displayManager: DisplayManager? = null,
+    private val maxImages: Int = 4,
 ) {
+    private val effectiveMaxImages: Int = maxImages.coerceIn(2, 4)
     private val thread = HandlerThread("sol-next-vdisplay", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply {
         start()
         runCatching { ai.sol.next.os.SolAdpfEngine.registerHotThread(threadId) }
@@ -82,11 +84,7 @@ class SolVirtualDisplay(
     private val surfaceSwitchLock = Any()
     @Volatile
     private var reader: ImageReader = createImageReader(useGpuCapture)
-    private val gpuTee: SolGpuVirtualDisplayTee? = SolGpuVirtualDisplayTee.create(
-        bufferWidth = bufferWidth,
-        bufferHeight = bufferHeight,
-        targetRefreshHz = 120f,
-    )
+    private val gpuTee: SolGpuVirtualDisplayTee?
     private val planeReader = SolRgbaPlaneReader()
     private val srgb: ColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
     private val previewPaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -284,6 +282,18 @@ class SolVirtualDisplay(
 
     @Volatile
     private var directSurfaceRef: Surface? = null
+    @Volatile
+    private var directSurfaceWidth: Int = 0
+    @Volatile
+    private var directSurfaceHeight: Int = 0
+
+    /** Snapshot of any currently attached valid direct GPU preview Surface + viewport geometry (for transparent respawn re-attachment). */
+    internal fun attachedDirectSurfaceSnapshot(): Triple<Surface, Int, Int>? = synchronized(surfaceSwitchLock) {
+        val s = directSurfaceRef?.takeIf { it.isValid } ?: return@synchronized null
+        val w = directSurfaceWidth.takeIf { it > 0 } ?: bufferWidth
+        val h = directSurfaceHeight.takeIf { it > 0 } ?: bufferHeight
+        Triple(s, w, h)
+    }
 
     @Volatile
     private var latestSignatureHex: String = ""
@@ -592,7 +602,13 @@ class SolVirtualDisplay(
 
         val lastNonBlackMs = _lastNonBlackFrameMs.get()
         val gpuTeeLastMs = gpuTee?.lastFrameTimestampMs ?: 0L
-        val effectiveFreshMs = maxOf(lastNonBlackMs, gpuTeeLastMs)
+        val nonBlackFreshForTee = hasNonBlackFrame &&
+            consecutiveBlackFrames == 0 &&
+            lastNonBlackMs > 0L &&
+            (now - lastNonBlackMs) <= STAGE1_STALL_MS &&
+            state != DisplayContentState.FRAME_UNAVAILABLE &&
+            state != DisplayContentState.AWAITING_FIRST_FRAME
+        val effectiveFreshMs = if (nonBlackFreshForTee) maxOf(lastNonBlackMs, gpuTeeLastMs) else lastNonBlackMs
         val firstInteractMs = _firstInteractionSinceFreshFrameMs.get()
         if (firstInteractMs > 0L && effectiveFreshMs > firstInteractMs) {
             if (_firstInteractionSinceFreshFrameMs.compareAndSet(firstInteractMs, 0L)) {
@@ -614,7 +630,8 @@ class SolVirtualDisplay(
             state == DisplayContentState.FRAME_UNAVAILABLE ||
             state == DisplayContentState.AWAITING_FIRST_FRAME ||
             awaitingFirstFrame ||
-            (!hasNonBlackFrame && gpuTeeLastMs == 0L)
+            !hasNonBlackFrame ||
+            consecutiveBlackFrames > 0
 
         if (!hasRecentInput && !isWatchedGameOrBlack && idleGapMs < PERIODIC_HEALTH_CHECK_MS) {
             return
@@ -628,7 +645,7 @@ class SolVirtualDisplay(
         val coldLaunchRefMs = maxOf(lastAppLaunchAtMs, pendingLaunchSinceMs)
         val inColdLaunchShaderWindow = coldLaunchRefMs > 0L &&
             (now - coldLaunchRefMs) <= COLD_LAUNCH_STAGE3_STALL_MS &&
-            (!hasNonBlackFrame && gpuTeeLastMs == 0L || awaitingFirstFrame) &&
+            (!hasNonBlackFrame || awaitingFirstFrame) &&
             health?.surfaceValid == true
 
         if (health != null && health.isPowerOffSharedGroup) {
@@ -783,6 +800,26 @@ class SolVirtualDisplay(
     }
 
     init {
+        gpuTee = SolGpuVirtualDisplayTee.create(
+            bufferWidth = bufferWidth,
+            bufferHeight = bufferHeight,
+            targetRefreshHz = 144f,
+            onPreviewStateChanged = { active ->
+                val effective = active && !destroyed
+                _directGpuActive.value = effective
+                updateAdaptiveFrameInterval()
+                if (!effective && !destroyed) {
+                    handler.post {
+                        if (!destroyed) {
+                            consecutiveBlackFrames = 0
+                            blackStreakStartMs = 0L
+                            _firstInteractionSinceFreshFrameMs.set(0L)
+                            scheduleFrameReadOnHandler()
+                        }
+                    }
+                }
+            },
+        )
         val initialSurface = gpuTee?.producerSurface ?: reader.surface
         val createdId = try {
             shell.createDisplay(initialSurface, bufferWidth, bufferHeight, dpi)
@@ -869,20 +906,20 @@ class SolVirtualDisplay(
     }
 
     private fun createImageReader(gpu: Boolean): ImageReader {
+        val imgCount = effectiveMaxImages
         if (gpu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val gpuReader = runCatching {
                 ImageReader.newInstance(
                     bufferWidth,
                     bufferHeight,
                     PixelFormat.RGBA_8888,
-                    4,
+                    imgCount,
                     HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE,
                 )
             }.getOrNull()
             if (gpuReader != null) return gpuReader
         }
-        // 4 buffers prevents SurfaceFlinger triple-buffer starvation & preview freezes on 1:1 physical displays!
-        return ImageReader.newInstance(bufferWidth, bufferHeight, PixelFormat.RGBA_8888, 4)
+        return ImageReader.newInstance(bufferWidth, bufferHeight, PixelFormat.RGBA_8888, imgCount)
     }
 
     /** Parses both detailed `OK:alive=1;state=2;group=1;paused=0;surf=1;pkg=...` and compact `ALIVE:w:h:rot:state:pkg` / `DEAD`. */
@@ -953,6 +990,10 @@ class SolVirtualDisplay(
         }
         return parsed
     }
+
+    /** Zero-IPC non-blocking cached liveness check (safe on Main thread and inside synchronized blocks). */
+    val aliveCached: Boolean
+        get() = !destroyed && !removedBySystem.get() && lastAliveResult
 
     fun isAlive(bypassCache: Boolean = false): Boolean {
         if (destroyed || removedBySystem.get()) return false
@@ -1317,6 +1358,7 @@ class SolVirtualDisplay(
             // Perform Binder rotation IPC strictly BEFORE entering synchronized(frameLock)!
             val rot = resolveRotation(forceShellPoll = true)
             val nowMs = SystemClock.uptimeMillis()
+            val skipCpuPreview = _directGpuActive.value && !reflexMode
             var publishedViewport: SolDisplayGeometry.RenderAndInputViewport? = null
             val preview = synchronized(frameLock) {
                 val f = fullFrame
@@ -1326,6 +1368,7 @@ class SolVirtualDisplay(
                 fullFrameGeometry = geom
                 fullFrameViewport = vp
                 publishedViewport = vp
+                if (skipCpuPreview) return@synchronized null
                 val shortSide = if (interactiveMode) INTERACTIVE_PREVIEW_SHORT_SIDE else PREVIEW_SHORT_SIDE
                 val previewMaxW = SolDisplayGeometry(vp.logicalWidth, vp.logicalHeight, rotation = 0).previewWidth(shortSide)
                 val (dstW, dstH) = computeUprightTargetSize(
@@ -1526,11 +1569,27 @@ class SolVirtualDisplay(
                     _displayState.value = DisplayContentState.ACTIVE
                 }
 
-                // ZERO-ALLOCATION FAST PATH when PiP is hidden & not in 60Hz reflex mode!
-                if (!previewVisible && !reflexMode && !useGpuCapture) {
+                // ZERO-ALLOCATION FAST PATH when PiP is hidden OR direct GPU preview is active (& not in 60Hz reflex mode)!
+                if ((!previewVisible || _directGpuActive.value) && !reflexMode && !useGpuCapture) {
                     val sig = synchronized(frameLock) {
                         val f = fullFrame
-                        if (destroyed || f == null || f.isRecycled) "" else computeFastFrameSignature(f)
+                        if (destroyed || f == null || f.isRecycled) {
+                            ""
+                        } else {
+                            val vp = capturedGeometry.resolveRenderAndInputViewport(
+                                actualBufferWidth = f.width,
+                                actualBufferHeight = f.height,
+                                alreadyRotatedByContent = rotatesWithContent,
+                            )
+                            fullFrameGeometry = capturedGeometry
+                            fullFrameViewport = vp
+                            if (_viewport.value != vp) _viewport.value = vp
+                            if (_rotation.value != capturedGeometry.normalizedRotation) {
+                                _rotation.value = capturedGeometry.normalizedRotation
+                                gpuTee?.setPreviewRotation(previewRotationFor(capturedGeometry.normalizedRotation))
+                            }
+                            computeFastFrameSignature(f)
+                        }
                     }
                     if (sig.isNotEmpty()) {
                         latestSignatureHex = sig
@@ -1906,9 +1965,16 @@ class SolVirtualDisplay(
         val ok = tee.attachPreviewSurface(surface, safeW, safeH)
         if (ok) {
             directSurfaceRef = surface
-            _directGpuActive.value = true
-            updateAdaptiveFrameInterval()
-            Log.i(TAG, "VirtualDisplay #$displayId attached 120Hz zero-copy EGL GPU Tee preview (${safeW}x${safeH})")
+            directSurfaceWidth = safeW
+            directSurfaceHeight = safeH
+            // _directGpuActive is toggled authoritatively via gpuTee.onPreviewStateChanged upon actual
+            // eglCreateWindowSurface success on glThread (prevents permanent black screen if EGL fails!).
+            Log.i(TAG, "VirtualDisplay #$displayId queued 120Hz zero-copy EGL GPU Tee preview (${safeW}x${safeH})")
+        } else {
+            directSurfaceRef = null
+            directSurfaceWidth = 0
+            directSurfaceHeight = 0
+            _directGpuActive.value = false
         }
         ok
     }
@@ -1916,29 +1982,50 @@ class SolVirtualDisplay(
     /** Updates the attached direct GPU preview viewport size without recreating the EGL window surface. */
     fun resizeDirectSurface(width: Int, height: Int) {
         if (destroyed || width <= 0 || height <= 0) return
+        synchronized(surfaceSwitchLock) {
+            directSurfaceWidth = width
+            directSurfaceHeight = height
+        }
         gpuTee?.resizePreviewSurface(width, height)
     }
 
-    /** Detaches the direct GPU preview Surface without ever swapping or interrupting the VirtualDisplay surface. */
-    fun detachDirectSurface(surface: Surface? = null, releaseSurfaceAfterDetach: Boolean = false) {
+    /**
+     * Detaches the direct GPU preview Surface without ever swapping or interrupting the VirtualDisplay surface.
+     * When [gpuTee] is active, NEVER calls `surface.release()` on Main thread — always delegates EGL teardown,
+     * `surface.release()`, and optional [onReleased] callback onto `glThread` so callers can safely return
+     * `false` from `TextureView.onSurfaceTextureDestroyed` and release `SurfaceTexture` without UAF!
+     */
+    fun detachDirectSurface(
+        surface: Surface? = null,
+        releaseSurfaceAfterDetach: Boolean = false,
+        onReleased: (() -> Unit)? = null,
+    ) {
         val tee: SolGpuVirtualDisplayTee?
         val shouldSchedule: Boolean
+        val matchedCurrent: Boolean
         synchronized(surfaceSwitchLock) {
-            if (surface != null && directSurfaceRef !== surface) {
-                if (releaseSurfaceAfterDetach) runCatching { surface.release() }
-                return
-            }
             tee = gpuTee
-            directSurfaceRef = null
-            _directGpuActive.value = false
-            shouldSchedule = !destroyed
-            if (tee != null) {
-                updateAdaptiveFrameInterval()
+            matchedCurrent = surface == null || directSurfaceRef === surface
+            if (matchedCurrent) {
+                directSurfaceRef = null
+                directSurfaceWidth = 0
+                directSurfaceHeight = 0
+                _directGpuActive.value = false
+                shouldSchedule = !destroyed
+                if (tee != null) {
+                    updateAdaptiveFrameInterval()
+                }
+            } else {
+                shouldSchedule = false
             }
         }
         if (tee != null) {
-            tee.detachPreviewSurface(surface, releaseSurfaceAfterDetach = releaseSurfaceAfterDetach)
-            if (shouldSchedule && !destroyed) {
+            tee.detachPreviewSurface(
+                expected = surface,
+                releaseSurfaceAfterDetach = releaseSurfaceAfterDetach,
+                onReleased = onReleased,
+            )
+            if (matchedCurrent && shouldSchedule && !destroyed) {
                 tee.requestImmediateAiBlit()
                 handler.post {
                     if (!destroyed) {
@@ -1949,8 +2036,11 @@ class SolVirtualDisplay(
                     }
                 }
             }
-        } else if (releaseSurfaceAfterDetach && surface != null) {
-            runCatching { surface.release() }
+        } else {
+            if (releaseSurfaceAfterDetach && surface != null) {
+                runCatching { surface.release() }
+            }
+            runCatching { onReleased?.invoke() }
         }
     }
 
@@ -1998,8 +2088,42 @@ class SolVirtualDisplay(
     fun latestFullBitmapCopy(): Bitmap? {
         if (destroyed) return null
         val tee = gpuTee
-        if (tee != null && (tee.hasAttachedPreview && !reflexMode || !hasFrame)) {
-            tee.requestImmediateAiBlit()
+        if (tee != null) {
+            val teeLastMs = tee.lastFrameTimestampMs
+            val frameMissingOrStale = !hasFrame ||
+                synchronized(frameLock) { fullFrame == null || fullFrame?.isRecycled == true } ||
+                (teeLastMs > 0L && _lastFreshFrameMs.get() < teeLastMs)
+            if (frameMissingOrStale || (tee.hasAttachedPreview && !reflexMode)) {
+                val curLooper = Looper.myLooper()
+                val canBlockWait = curLooper != thread.looper && curLooper != Looper.getMainLooper()
+                if (frameMissingOrStale && canBlockWait) {
+                    val latch = CountDownLatch(1)
+                    tee.requestImmediateAiBlit {
+                        if (destroyed || removedBySystem.get()) {
+                            latch.countDown()
+                        } else {
+                            val posted = handler.post {
+                                try {
+                                    if (!destroyed) {
+                                        handler.removeCallbacks(processRunnable)
+                                        scheduled = false
+                                        val now = SystemClock.uptimeMillis()
+                                        lastProcessedAtMs = now
+                                        nextDueUptimeMs = now
+                                        acquireAndPublishLatest()
+                                    }
+                                } finally {
+                                    latch.countDown()
+                                }
+                            }
+                            if (!posted) latch.countDown()
+                        }
+                    }
+                    runCatching { latch.await(80L, TimeUnit.MILLISECONDS) }
+                } else {
+                    tee.requestImmediateAiBlit()
+                }
+            }
         }
         val direct = directSurfaceRef
         if (tee == null &&
@@ -2452,16 +2576,23 @@ class SolVirtualDisplay(
     }
 
     /**
-     * True single-stroke multi-waypoint polyline drag (`DOWN -> smoothly interpolated MOVE -> UP`
+     * True single-stroke multi-waypoint polyline drag (`DOWN -> optional hold -> smoothly interpolated MOVE -> optional settle -> UP`
      * with ZERO finger lifts between waypoints!) for pattern locks, drawing, match-3 combos, and skill paths.
      */
-    fun injectPathDragNorm(points: List<Pair<Int, Int>>, durationMs: Long = 600L): Boolean {
+    fun injectPathDragNorm(
+        points: List<Pair<Int, Int>>,
+        durationMs: Long = 600L,
+        holdMs: Long = 0L,
+        settleMs: Long = 0L,
+    ): Boolean {
         if (destroyed || points.size < 2) return false
         notifyActivityInteraction()
         val vp = currentViewport()
         val inputW = vp.inputWidth.coerceAtLeast(2)
         val inputH = vp.inputHeight.coerceAtLeast(2)
         val dur = durationMs.coerceIn(120L, 6_000L)
+        val hold = holdMs.coerceIn(0L, 4_000L)
+        val settle = settleMs.coerceIn(0L, 2_000L)
         val pxPts = points.map { (nx, ny) ->
             normToPx(nx, inputW).toFloat() to normToPx(ny, inputH).toFloat()
         }
@@ -2473,27 +2604,43 @@ class SolVirtualDisplay(
             segLens[i] = len
             totalLen += len
         }
-        val targetSteps = (dur / 16L).toInt().coerceIn(maxOf(pxPts.size, 8), 256)
-        val xs = IntArray(targetSteps)
-        val ys = IntArray(targetSteps)
-        val times = LongArray(targetSteps)
         val maxX = inputW - 1
         val maxY = inputH - 1
-        for (k in 0 until targetSteps) {
-            val u = k.toDouble() / (targetSteps - 1).coerceAtLeast(1)
-            times[k] = (dur * u).roundToInt().toLong()
+        val startX = pxPts.first().first.roundToInt().coerceIn(0, maxX)
+        val startY = pxPts.first().second.roundToInt().coerceIn(0, maxY)
+        val endX = pxPts.last().first.roundToInt().coerceIn(0, maxX)
+        val endY = pxPts.last().second.roundToInt().coerceIn(0, maxY)
+        val holdSteps = if (hold > 0L) (hold / 40L).toInt().coerceIn(1, 60) else 0
+        // 144Hz (6.94ms) smooth trajectory sampling for real-time continuous path drags
+        val moveSteps = (dur / 7L).toInt().coerceIn(maxOf(pxPts.size, 8), 384)
+        val settleSteps = if (settle > 0L) (settle / 40L).toInt().coerceIn(1, 40) else 0
+        val totalPts = holdSteps + moveSteps + settleSteps
+        val xs = IntArray(totalPts)
+        val ys = IntArray(totalPts)
+        val times = LongArray(totalPts)
+        var outIdx = 0
+        for (h in 0 until holdSteps) {
+            xs[outIdx] = startX
+            ys[outIdx] = startY
+            times[outIdx] = if (h == 0) 0L else ((hold * h) / holdSteps).coerceAtLeast(times[outIdx - 1] + 1L)
+            outIdx++
+        }
+        for (k in 0 until moveSteps) {
+            val u = k.toDouble() / (moveSteps - 1).coerceAtLeast(1)
+            val tVal = hold + (dur * u).roundToInt().toLong()
+            times[outIdx] = if (outIdx > 0) tVal.coerceAtLeast(times[outIdx - 1] + 1L) else tVal
             if (k == 0) {
-                xs[k] = pxPts.first().first.roundToInt().coerceIn(0, maxX)
-                ys[k] = pxPts.first().second.roundToInt().coerceIn(0, maxY)
-            } else if (k == targetSteps - 1) {
-                xs[k] = pxPts.last().first.roundToInt().coerceIn(0, maxX)
-                ys[k] = pxPts.last().second.roundToInt().coerceIn(0, maxY)
+                xs[outIdx] = startX
+                ys[outIdx] = startY
+            } else if (k == moveSteps - 1) {
+                xs[outIdx] = endX
+                ys[outIdx] = endY
             } else if (totalLen < 1.0) {
                 val segF = u * segCount
                 val segIdx = floor(segF).toInt().coerceIn(0, segCount - 1)
                 val localU = segF - segIdx
-                xs[k] = (pxPts[segIdx].first + (pxPts[segIdx + 1].first - pxPts[segIdx].first) * localU).roundToInt().coerceIn(0, maxX)
-                ys[k] = (pxPts[segIdx].second + (pxPts[segIdx + 1].second - pxPts[segIdx].second) * localU).roundToInt().coerceIn(0, maxY)
+                xs[outIdx] = (pxPts[segIdx].first + (pxPts[segIdx + 1].first - pxPts[segIdx].first) * localU).roundToInt().coerceIn(0, maxX)
+                ys[outIdx] = (pxPts[segIdx].second + (pxPts[segIdx + 1].second - pxPts[segIdx].second) * localU).roundToInt().coerceIn(0, maxY)
             } else {
                 val targetDist = u * totalLen
                 var acc = 0.0
@@ -2508,9 +2655,17 @@ class SolVirtualDisplay(
                     }
                     acc += segL
                 }
-                xs[k] = (pxPts[segIdx].first + (pxPts[segIdx + 1].first - pxPts[segIdx].first) * localU).roundToInt().coerceIn(0, maxX)
-                ys[k] = (pxPts[segIdx].second + (pxPts[segIdx + 1].second - pxPts[segIdx].second) * localU).roundToInt().coerceIn(0, maxY)
+                xs[outIdx] = (pxPts[segIdx].first + (pxPts[segIdx + 1].first - pxPts[segIdx].first) * localU).roundToInt().coerceIn(0, maxX)
+                ys[outIdx] = (pxPts[segIdx].second + (pxPts[segIdx + 1].second - pxPts[segIdx].second) * localU).roundToInt().coerceIn(0, maxY)
             }
+            outIdx++
+        }
+        val moveEndTime = if (outIdx > 0) times[outIdx - 1] else hold + dur
+        for (s in 1..settleSteps) {
+            xs[outIdx] = endX
+            ys[outIdx] = endY
+            times[outIdx] = (moveEndTime + (settle * s) / settleSteps).coerceAtLeast(times[outIdx - 1] + 1L)
+            outIdx++
         }
         return runCatching { shell.injectStroke(displayId, xs, ys, times) }
             .onFailure(::handleShellError)
@@ -2841,6 +2996,7 @@ class SolVirtualDisplay(
         runCatching { gpuTee?.release() }
         runCatching { ai.sol.next.os.SolOsAccessibilityService.clearDisplayState(displayId) }
         runCatching { ai.sol.next.vision.SolUniversalVisualBridge.clearDisplayDelta(displayId) }
+        runCatching { ai.sol.next.vision.SolUniversalVisualBridge.clearDisplayOcrCache(displayId) }
         closeReaderAndThread()
         _liveFrames.value = null
     }
@@ -3240,16 +3396,16 @@ class SolVirtualDisplay(
         const val DEFAULT_WIDTH = 1080
         const val DEFAULT_HEIGHT = 2400
         const val DEFAULT_DPI = 420
-        private const val PREVIEW_SHORT_SIDE = 360             // Crisp mini PiP (1.15 MB × 6 ring = 6.9 MB fixed RAM!)
+        private const val PREVIEW_SHORT_SIDE = 360             // Crisp mini PiP (fixed low RAM budget)
         private const val REFLEX_PREVIEW_SHORT_SIDE = 480      // Crisp reflex + fast zero-copy Rust lock
-        private const val INTERACTIVE_PREVIEW_SHORT_SIDE = 640 // 2x supersampled on expanded PiP (0 MB/s steady-state GC!)
+        private const val INTERACTIVE_PREVIEW_SHORT_SIDE = 480 // Memory-safe 4-screen budget (< 250 MB total across 4 VDs)
         private const val ACTIVE_FRAME_INTERVAL_MS = 16L       // Locked 60 FPS smooth collapsed PiP
-        private const val INTERACTIVE_FRAME_INTERVAL_MS = 16L  // Locked 60 FPS interactive PiP (0 MB/s GC churn!)
-        private const val REFLEX_FRAME_INTERVAL_MS = 16L       // Locked 60Hz reflex capture (0 alloc via reflexScratchBitmap!)
+        private const val INTERACTIVE_FRAME_INTERVAL_MS = 16L  // Locked 60 FPS CPU fallback (144 FPS direct GPU via EGL Tee!)
+        private const val REFLEX_FRAME_INTERVAL_MS = 7L        // 144Hz (6.94ms) real-time reflex capture (0 alloc via reflexScratchBitmap!)
         private const val REFLEX_PREVIEW_PUBLISH_INTERVAL_MS = 16L
         private const val HIDDEN_GAME_FRAME_INTERVAL_MS = 33L  // 30 FPS drain for hidden Vulkan/GLES FIFO swapchains
-        internal const val MAX_RING_SLOTS = 12
-        internal const val RING_REUSE_COOLDOWN_MS = 64L
+        internal const val MAX_RING_SLOTS = 4
+        internal const val RING_REUSE_COOLDOWN_MS = 32L
         private const val WATCHDOG_TICK_MS = 600L
         internal const val STAGE1_STALL_MS = 1_800L
         internal const val STAGE2_STALL_MS = 3_500L

@@ -48,27 +48,29 @@ class SolV954RsiAntiRiskTest {
         val rng = Random(42)
         val strictDelays = (1..25).map { SolHumanAntiRiskEngine.sampleInterActionDelayMs("com.taobao.taobao", rng = rng) }
         val lowDelays = (1..25).map { SolHumanAntiRiskEngine.sampleInterActionDelayMs("com.android.settings", rng = rng) }
-        // Non-metronomic entropy check: must NOT produce constant intervals!
-        assertTrue("Expected varied human delays, got distinct=${strictDelays.toSet().size}", strictDelays.toSet().size >= 8)
-        // Faster where safe: low-risk utility apps average significantly faster than strict anti-bot apps
+        // Deterministic ergonomic pacing (zero anti-bot evasion/randomization):
+        assertEquals(1, strictDelays.toSet().size)
+        assertEquals(1, lowDelays.toSet().size)
+        // Faster where safe: lightweight utility apps settle faster than complex dynamic apps
         assertTrue(lowDelays.average() < strictDelays.average())
-        // Fast overall: even strict anti-bot apps stay well below legacy 500ms fixed sleeps
+        // Fast overall: stays well below legacy 500ms fixed sleeps
         assertTrue(strictDelays.average() < 240.0)
 
-        // 2D Gaussian dispersion stays 100% strictly inside widget rect bounds
-        for (i in 1..40) {
+        // Exact widget center targeting (zero randomized coordinate jitter)
+        for (i in 1..10) {
             val (px, py) = SolHumanAntiRiskEngine.sampleBoundedPointPx(100, 200, 300, 280, rng)
-            assertTrue("x=$px out of safe inner rect", px in 105f..295f)
-            assertTrue("y=$py out of safe inner rect", py in 205f..275f)
+            assertEquals(200f, px, 0.01f)
+            assertEquals(240f, py, 0.01f)
         }
+        assertEquals(500 to 600, SolHumanAntiRiskEngine.sampleJitteredNormPoint(500, 600, radius = 4, rng = rng))
 
-        // Human tap duration & Fitts's Law curved swipe
-        val tapDurs = (1..20).map { SolHumanAntiRiskEngine.sampleTapDurationMs("com.xingin.xhs", rng) }
+        // Deterministic ergonomic tap duration & straight Fitts-scaled swipe
+        val tapDurs = (1..10).map { SolHumanAntiRiskEngine.sampleTapDurationMs("com.xingin.xhs", rng) }
         assertTrue(tapDurs.all { it in 34L..92L })
-        assertTrue(tapDurs.toSet().size >= 6)
+        assertEquals(1, tapDurs.toSet().size)
 
         val (swipeDur, swipeArc) = SolHumanAntiRiskEngine.sampleSwipeDynamics(720f, 260L, "com.ss.android.ugc.aweme", rng)
         assertTrue(swipeDur in 165L..950L)
-        assertTrue(kotlin.math.abs(swipeArc) in 0.025f..0.07f)
+        assertEquals(0f, swipeArc, 0.0001f)
     }
 }

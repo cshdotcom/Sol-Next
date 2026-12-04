@@ -980,12 +980,61 @@ object SolCarWebCockpitServer {
         )
     }
 
-    private fun isTokenValid(supplied: String): Boolean {
+    private fun isPinValid(supplied: String): Boolean {
         val clean = supplied.trim()
         if (clean.isEmpty()) return false
-        val pinMatch = constantTimeEquals(clean.uppercase(Locale.US), currentPin)
-        val tokenMatch = constantTimeEquals(clean, currentSessionToken)
-        return pinMatch || tokenMatch
+        return constantTimeEquals(clean.uppercase(Locale.US), currentPin)
+    }
+
+    private fun isSessionTokenValid(supplied: String): Boolean {
+        val clean = supplied.trim()
+        if (clean.isEmpty()) return false
+        return constantTimeEquals(clean, currentSessionToken)
+    }
+
+    private fun isAllowedLoopbackHostPort(rawHostPort: String, port: Int): Boolean {
+        val clean = rawHostPort.trim().lowercase(Locale.US)
+        return clean == "127.0.0.1:$port" ||
+            clean == "localhost:$port" ||
+            clean == "[::1]:$port"
+    }
+
+    /**
+     * Blocks cross-origin CSRF & DNS-rebinding attacks against the local loopback cockpit server:
+     * enforces loopback `Host`, rejects `Sec-Fetch-Site: cross-site` / `same-site`, and validates
+     * `Origin` / `Referer` strictly match `http://127.0.0.1:<port>` or `http://localhost:<port>`.
+     */
+    private fun isCrossOriginOrCsrfBlocked(headers: Map<String, String>, port: Int): Boolean {
+        val hostHeader = headers["host"].orEmpty().trim()
+        if (hostHeader.isNotEmpty() && !isAllowedLoopbackHostPort(hostHeader, port)) {
+            return true
+        }
+        val secFetchSite = headers["sec-fetch-site"].orEmpty().trim().lowercase(Locale.US)
+        if (secFetchSite.isNotEmpty() && secFetchSite != "same-origin" && secFetchSite != "none") {
+            return true
+        }
+        val origin = headers["origin"].orEmpty().trim()
+        if (origin.isNotEmpty()) {
+            if (origin.equals("null", ignoreCase = true)) return true
+            val uri = runCatching { java.net.URI(origin) }.getOrNull() ?: return true
+            val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+            val h = uri.host?.lowercase(Locale.US).orEmpty()
+            val p = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
+            if (scheme != "http" || (h != "127.0.0.1" && h != "localhost" && h != "::1") || p != port) {
+                return true
+            }
+        }
+        val referer = headers["referer"].orEmpty().trim()
+        if (referer.isNotEmpty()) {
+            val uri = runCatching { java.net.URI(referer) }.getOrNull() ?: return true
+            val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+            val h = uri.host?.lowercase(Locale.US).orEmpty()
+            val p = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
+            if (scheme != "http" || (h != "127.0.0.1" && h != "localhost" && h != "::1") || p != port) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun checkIpLockoutRemainingSec(ip: String): Long {
@@ -1096,7 +1145,9 @@ object SolCarWebCockpitServer {
                 val ss = runCatching {
                     ServerSocket().apply {
                         reuseAddress = true
-                        bind(InetSocketAddress("0.0.0.0", candidatePort), 16)
+                        // Security policy: bind strictly to loopback 127.0.0.1 (NEVER 0.0.0.0!)
+                        // so untrusted devices on shared Wi-Fi/hotspots cannot reach the cockpit server.
+                        bind(InetSocketAddress("127.0.0.1", candidatePort), 16)
                     }
                 }.getOrNull()
                 if (ss != null) {
@@ -1206,20 +1257,18 @@ object SolCarWebCockpitServer {
         val isRunning = runningFlag.get() && serverSocket?.isClosed == false
         val pin = currentPin
         val port = boundPort
+        val loopbackUrl = "http://127.0.0.1:$port/"
         val urls = if (isRunning) {
-            endpoints.map { ep -> ep.kindLabel to "http://${ep.ipAddress}:$port/?pin=$pin" }
+            listOf("🔒 本机安全环回地址 (127.0.0.1)" to loopbackUrl)
         } else {
             emptyList()
         }
-        // Never emit a dead loopback URL (127.0.0.1) when no LAN / hotspot / USB-tethering IPv4 exists.
-        val primary = urls.firstOrNull()?.second.orEmpty()
+        val primary = if (isRunning) loopbackUrl else ""
         val msg = when {
-            isRunning && endpoints.isNotEmpty() ->
-                "车机浏览器扫码或输入下方网址即可零装包投屏（6位安全配对码 $pin）"
             isRunning ->
-                "服务已就绪（端口 $port），未检测到局域网或热点 IP，请开启手机个人热点或有线 Type-C USB 网络共享后点「重新探测」"
+                "本地安全驾驶舱已就绪（仅监听 127.0.0.1:$port · 6位安全配对码 $pin · 每会话独立令牌防跨站攻击）"
             else ->
-                "零车机装包：特斯拉/比亚迪/理想/蔚来/小鹏/鸿蒙/任意车机浏览器打开即投屏"
+                "零车机装包：仅在本机安全环回监听并采用 6 位配对码与每会话令牌鉴权"
         }
         val next = _state.value.copy(
             running = isRunning,
@@ -1255,7 +1304,12 @@ object SolCarWebCockpitServer {
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             runCatching { s.soTimeout = CLIENT_SOCKET_TIMEOUT_MS }
-            val clientIp = runCatching { s.inetAddress?.hostAddress }.getOrNull().orEmpty().ifBlank { "unknown" }
+            val remoteAddr = s.inetAddress
+            if (remoteAddr == null || !remoteAddr.isLoopbackAddress) {
+                writeHttp(s, 403, "application/json; charset=utf-8", """{"ok":false,"error":"loopback_only"}""")
+                return
+            }
+            val clientIp = runCatching { remoteAddr.hostAddress }.getOrNull().orEmpty().ifBlank { "127.0.0.1" }
             val rawReq = readHttpRequest(s) ?: return
             val headerEndIdx = rawReq.indexOf("\r\n\r\n").let { idx ->
                 if (idx >= 0) idx else rawReq.indexOf("\n\n")
@@ -1278,26 +1332,33 @@ object SolCarWebCockpitServer {
             val method = parts[0].uppercase(Locale.US)
             val rawTarget = parts[1]
             val path = rawTarget.substringBefore('?')
-            val queryStr = rawTarget.substringAfter('?', "")
-            val params = parseQueryParams(queryStr)
 
-            // Parse `X-Sol-Pin` / `X-Sol-Token` / `Authorization: Bearer ...` headers
-            var headerAuth = ""
+            // Collect normalized HTTP headers and separate PIN vs per-session token headers
+            val headers = LinkedHashMap<String, String>()
+            var headerSessionToken = ""
+            var headerPin = ""
             headerSection.lineSequence().drop(1).forEach { line ->
-                when {
-                    line.startsWith("x-sol-token:", ignoreCase = true) -> {
-                        headerAuth = line.substringAfter(':').trim()
-                    }
-                    line.startsWith("x-sol-pin:", ignoreCase = true) && headerAuth.isBlank() -> {
-                        headerAuth = line.substringAfter(':').trim()
-                    }
-                    line.startsWith("authorization:", ignoreCase = true) && headerAuth.isBlank() -> {
-                        val v = line.substringAfter(':').trim()
-                        if (v.startsWith("Bearer ", ignoreCase = true)) {
-                            headerAuth = v.substring(7).trim()
+                val colon = line.indexOf(':')
+                if (colon <= 0) return@forEach
+                val k = line.substring(0, colon).trim().lowercase(Locale.US)
+                val v = line.substring(colon + 1).trim()
+                if (k.isNotEmpty() && k !in headers) {
+                    headers[k] = v
+                }
+                when (k) {
+                    "x-sol-token" -> headerSessionToken = v
+                    "x-sol-pin" -> headerPin = v
+                    "authorization" -> {
+                        if (headerSessionToken.isBlank() && v.startsWith("Bearer ", ignoreCase = true)) {
+                            headerSessionToken = v.substring(7).trim()
                         }
                     }
                 }
+            }
+
+            if (isCrossOriginOrCsrfBlocked(headers, boundPort)) {
+                writeHttp(s, 403, "application/json; charset=utf-8", """{"ok":false,"error":"csrf_blocked"}""")
+                return
             }
 
             val lockedSec = checkIpLockoutRemainingSec(clientIp)
@@ -1313,26 +1374,13 @@ object SolCarWebCockpitServer {
 
             when (path) {
                 "/", "/index.html" -> {
-                    val queryPin = params["pin"].orEmpty().trim()
-                    var initialSession = ""
-                    if (queryPin.isNotEmpty()) {
-                        if (isTokenValid(queryPin)) {
-                            clearAuthFailures(clientIp)
-                            initialSession = currentSessionToken
-                        } else {
-                            val retryAfter = recordAuthFailure(clientIp)
-                            if (retryAfter > 0L) {
-                                writeHttp(
-                                    s,
-                                    429,
-                                    "text/plain; charset=utf-8",
-                                    "Too many failed pairing attempts. Try again in ${retryAfter}s.",
-                                )
-                                return
-                            }
-                        }
+                    if (method != "GET") {
+                        writeHttp(s, 405, "text/plain; charset=utf-8", "Method Not Allowed")
+                        return
                     }
-                    writeHttp(s, 200, "text/html; charset=utf-8", buildCarCockpitHtml(initialSession))
+                    // Never accept `?pin=` in URL query string or embed session tokens in HTML;
+                    // the same-origin UI pairs via POST /api/pair to exchange PIN for the per-session token.
+                    writeHttp(s, 200, "text/html; charset=utf-8", buildCarCockpitHtml(""))
                 }
 
                 "/api/pair" -> {
@@ -1341,8 +1389,8 @@ object SolCarWebCockpitServer {
                         return
                     }
                     val bodyParams = parseQueryParams(bodySection)
-                    val supplied = headerAuth.ifBlank { bodyParams["pin"].orEmpty() }
-                    if (!isTokenValid(supplied)) {
+                    val suppliedPin = headerPin.ifBlank { bodyParams["pin"].orEmpty() }
+                    if (!isPinValid(suppliedPin)) {
                         val retryAfter = recordAuthFailure(clientIp)
                         if (retryAfter > 0L) {
                             writeHttp(s, 429, "application/json; charset=utf-8", """{"ok":false,"error":"rate_limited","retryAfterSec":$retryAfter}""")
@@ -1364,7 +1412,7 @@ object SolCarWebCockpitServer {
                         writeHttp(s, 405, "application/json; charset=utf-8", """{"ok":false,"error":"method_not_allowed"}""")
                         return
                     }
-                    if (!isTokenValid(headerAuth)) {
+                    if (!isSessionTokenValid(headerSessionToken)) {
                         val retryAfter = recordAuthFailure(clientIp)
                         if (retryAfter > 0L) {
                             writeHttp(s, 429, "application/json; charset=utf-8", """{"ok":false,"error":"rate_limited","retryAfterSec":$retryAfter}""")
@@ -1382,7 +1430,9 @@ object SolCarWebCockpitServer {
                         writeHttp(s, 405, "application/json; charset=utf-8", """{"ok":false,"error":"method_not_allowed"}""")
                         return
                     }
-                    if (!isTokenValid(headerAuth)) {
+                    // Strictly require per-session auth token (never accept PIN or query-string params)
+                    // and require explicit same-origin X-Sol-Token header to prevent form-based CSRF.
+                    if (!isSessionTokenValid(headerSessionToken)) {
                         val retryAfter = recordAuthFailure(clientIp)
                         if (retryAfter > 0L) {
                             writeHttp(s, 429, "application/json; charset=utf-8", """{"ok":false,"error":"rate_limited","retryAfterSec":$retryAfter}""")
@@ -1393,8 +1443,8 @@ object SolCarWebCockpitServer {
                     }
                     clearAuthFailures(clientIp)
                     val bodyParams = parseQueryParams(bodySection)
-                    val cmd = bodyParams["cmd"].orEmpty().ifBlank { params["cmd"].orEmpty() }.trim()
-                    val text = bodyParams["text"].orEmpty().ifBlank { params["text"].orEmpty() }.trim()
+                    val cmd = bodyParams["cmd"].orEmpty().trim()
+                    val text = bodyParams["text"].orEmpty().trim()
                     val msg = executeRemoteAction(cmd, text)
                     val json = buildJsonObject {
                         put("ok", true)
@@ -1494,6 +1544,10 @@ object SolCarWebCockpitServer {
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bodyBytes.size}\r\n")
             append("Cache-Control: no-store, no-cache\r\n")
+            append("X-Frame-Options: DENY\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
+            append("Cross-Origin-Resource-Policy: same-origin\r\n")
             append("Connection: close\r\n\r\n")
         }.toByteArray(StandardCharsets.UTF_8)
         runCatching {

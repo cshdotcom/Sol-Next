@@ -5,6 +5,7 @@
 
 package ai.sol.next.core.social
 
+import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -107,7 +109,7 @@ object SolSocialSquareClient {
         val data: T? = null,
     )
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val http: OkHttpClient by lazy {
         SolSharedHttp.newBuilder()
@@ -116,17 +118,15 @@ object SolSocialSquareClient {
             .build()
     }
 
-    /** Encodes a compact, phone-to-phone NFC / BLE / QR friend card URI (`solnext://friend?...`). */
+    /** Encodes a compact, dense-free scannable NFC / BLE / QR friend card URI (`solnext://friend?...`). */
     fun buildBumpFriendUri(card: BumpFriendCard): String {
         fun enc(v: String) = URLEncoder.encode(v.trim(), "UTF-8")
         return buildString {
             append("solnext://friend?uid=").append(enc(card.uid.take(40)))
             append("&name=").append(enc(card.displayName.take(28)))
             append("&handle=").append(enc(normalizeHandle(card.handle)))
-            if (card.bio.isNotBlank()) append("&bio=").append(enc(card.bio.take(80)))
             if (card.featuredPluginId.isNotBlank()) append("&pid=").append(enc(card.featuredPluginId.take(48)))
             if (card.featuredPluginName.isNotBlank()) append("&pname=").append(enc(card.featuredPluginName.take(28)))
-            append("&ts=").append(System.currentTimeMillis())
         }
     }
 
@@ -169,6 +169,7 @@ object SolSocialSquareClient {
             .toList()
 
     fun formatRelativeTime(createdAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (createdAtMs <= 0L) return "刚刚"
         val diffSec = ((nowMs - createdAtMs) / 1000L).coerceAtLeast(0L)
         return when {
             diffSec < 45L -> "刚刚"
@@ -254,12 +255,33 @@ object SolSocialSquareClient {
         )
     }
 
+    private val ALLOWED_POST_ACTIONS = setOf("like", "repost")
+
+    private fun isAllowedSocialBaseUrl(apiBaseUrl: String): Boolean {
+        val clean = apiBaseUrl.trim()
+        val parsed = clean.toHttpUrlOrNull() ?: return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        val host = parsed.host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+        val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        return when (parsed.scheme.lowercase(Locale.ROOT)) {
+            "https" -> isLoopback || SolBrowserSafetyGuard.validateUrl(clean) == null
+            "http" -> isLoopback
+            else -> false
+        }
+    }
+
+    private fun sanitizeBearerToken(raw: String): String =
+        raw.replace("\r", "").replace("\n", "").trim()
+
     suspend fun fetchFeed(
         tab: String = "for_you",
         viewerUid: String,
         apiBaseUrl: String = DEFAULT_SOCIAL_API_BASE,
         client: OkHttpClient = http,
     ): ActionResult<List<SocialPost>> = withContext(Dispatchers.IO) {
+        if (!isAllowedSocialBaseUrl(apiBaseUrl)) {
+            return@withContext ActionResult(false, "社区接口必须使用 HTTPS 协议", emptyList())
+        }
         val url = "${apiBaseUrl.trimEnd('/')}/feed?tab=${URLEncoder.encode(tab, "UTF-8")}&uid=${URLEncoder.encode(viewerUid, "UTF-8")}"
         runCatching {
             val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
@@ -284,7 +306,11 @@ object SolSocialSquareClient {
         pluginCard: AttachedPluginSummary? = null,
         apiBaseUrl: String = DEFAULT_SOCIAL_API_BASE,
         client: OkHttpClient = http,
+        bearerToken: String = "",
     ): ActionResult<SocialPost> = withContext(Dispatchers.IO) {
+        if (!isAllowedSocialBaseUrl(apiBaseUrl)) {
+            return@withContext ActionResult(false, "社区接口必须使用 HTTPS 协议")
+        }
         val clean = content.trim()
         if (clean.isEmpty()) return@withContext ActionResult(false, "内容不能为空")
         val tags = extractHashtags(clean)
@@ -301,11 +327,12 @@ object SolSocialSquareClient {
             createdAtMs = System.currentTimeMillis(),
         )
         val payload = json.encodeToString(draft).toRequestBody(jsonMedia)
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("${apiBaseUrl.trimEnd('/')}/posts")
             .post(payload)
             .header("Accept", "application/json")
-            .build()
+        sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
+        val req = reqBuilder.build()
         runCatching {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use ActionResult(false, "发布失败（HTTP ${resp.code}）", draft)
@@ -323,6 +350,7 @@ object SolSocialSquareClient {
         apiBaseUrl: String = DEFAULT_SOCIAL_API_BASE,
         client: OkHttpClient = http,
     ): List<SocialPost> = withContext(Dispatchers.IO) {
+        if (!isAllowedSocialBaseUrl(apiBaseUrl)) return@withContext emptyList()
         val url = "${apiBaseUrl.trimEnd('/')}/posts/${URLEncoder.encode(postId, "UTF-8")}/replies?uid=${URLEncoder.encode(viewerUid, "UTF-8")}"
         runCatching {
             val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
@@ -342,13 +370,17 @@ object SolSocialSquareClient {
         viewerUid: String,
         apiBaseUrl: String = DEFAULT_SOCIAL_API_BASE,
         client: OkHttpClient = http,
+        bearerToken: String = "",
     ): Boolean = withContext(Dispatchers.IO) {
+        val cleanAction = action.trim().lowercase(Locale.ROOT)
+        if (cleanAction !in ALLOWED_POST_ACTIONS) return@withContext false
+        if (!isAllowedSocialBaseUrl(apiBaseUrl)) return@withContext false
         val body = buildJsonObject { put("uid", viewerUid) }.toString().toRequestBody(jsonMedia)
-        val req = Request.Builder()
-            .url("${apiBaseUrl.trimEnd('/')}/posts/${URLEncoder.encode(postId, "UTF-8")}/$action")
+        val reqBuilder = Request.Builder()
+            .url("${apiBaseUrl.trimEnd('/')}/posts/${URLEncoder.encode(postId, "UTF-8")}/$cleanAction")
             .post(body)
-            .build()
-        runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
+        runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
 
     suspend fun toggleFollow(
@@ -356,13 +388,18 @@ object SolSocialSquareClient {
         targetUid: String,
         apiBaseUrl: String = DEFAULT_SOCIAL_API_BASE,
         client: OkHttpClient = http,
+        bearerToken: String = "",
+        follow: Boolean = true,
     ): Boolean = withContext(Dispatchers.IO) {
+        if (!isAllowedSocialBaseUrl(apiBaseUrl)) return@withContext false
         val body = buildJsonObject {
             put("uid", viewerUid)
             put("targetUid", targetUid)
+            put("follow", follow)
         }.toString().toRequestBody(jsonMedia)
-        val req = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/follow").post(body).build()
-        runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/follow").post(body)
+        sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
+        runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
 
     suspend fun syncBumpFriend(
@@ -370,7 +407,9 @@ object SolSocialSquareClient {
         peer: BumpFriendCard,
         apiBaseUrl: String = DEFAULT_SOCIAL_API_BASE,
         client: OkHttpClient = http,
+        bearerToken: String = "",
     ): Boolean = withContext(Dispatchers.IO) {
+        if (!isAllowedSocialBaseUrl(apiBaseUrl)) return@withContext false
         val body = buildJsonObject {
             put("uid", me.uid)
             put("myName", me.displayName)
@@ -380,8 +419,9 @@ object SolSocialSquareClient {
             put("peerHandle", normalizeHandle(peer.handle))
             put("via", peer.via)
         }.toString().toRequestBody(jsonMedia)
-        val req = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/bump-friend").post(body).build()
-        runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/bump-friend").post(body)
+        sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
+        runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
 
     suspend fun reportPost(
@@ -390,14 +430,17 @@ object SolSocialSquareClient {
         reason: String,
         apiBaseUrl: String = DEFAULT_SOCIAL_API_BASE,
         client: OkHttpClient = http,
+        bearerToken: String = "",
     ): Boolean = withContext(Dispatchers.IO) {
+        if (!isAllowedSocialBaseUrl(apiBaseUrl)) return@withContext false
         val body = buildJsonObject {
             put("postId", postId)
             put("uid", reporterUid)
             put("reason", reason.take(120))
         }.toString().toRequestBody(jsonMedia)
-        val req = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/report").post(body).build()
-        runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/report").post(body)
+        sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
+        runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
 
     private fun parseQueryParams(rawQuery: String): Map<String, String> {

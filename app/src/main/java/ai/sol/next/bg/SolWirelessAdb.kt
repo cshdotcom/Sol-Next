@@ -1047,31 +1047,30 @@ class SolWirelessAdb(
             //
             // Root Cause #1 (AOSP AdbService.stopAdbd):
             //   When Wi-Fi turns OFF, AdbDebuggingManager flips `adb_wifi_enabled` -> 0.
+            // Root Cause #1 (Wi-Fi OFF kills helper):
+            //   When the user toggles Wi-Fi OFF, Android disables Wireless Debugging (`adb_wifi_enabled=0`).
             //   AdbService.stopAdbd() then runs `if (!mIsAdbUsbEnabled && !mIsAdbWifiEnabled) ctl.stop=adbd`,
             //   and `init` executes `KillProcessGroup(adbd)` on `/sys/fs/cgroup/system/uid_0/pid_<adbd>`,
-            //   instantly SIGKILL-ing BOTH `SolBgHelperMain` AND TCP `:5555`!
+            //   instantly SIGKILL-ing `SolBgHelperMain`!
             //   Locking `adb_enabled=1` via `uid=2000` (which holds WRITE_SECURE_SETTINGS) BEFORE starting the
             //   helper sets `mIsAdbUsbEnabled=true` so Wi-Fi OFF NEVER stops `adbd` or kills the helper cgroup!
             //
-            // Root Cause #2 (SELinux `adbd_config_prop`):
-            //   `untrusted_app` CANNOT read `service.adb.tcp.port` via SystemProperties. Query it via `uid=2000`
-            //   shell so we arm `tcpip:5555` ONLY ONCE (never cycling `adbd` unnecessarily on reconnects!).
+            // Security Hardening:
+            //   - NEVER disable Android's ADB authorization expiry (`adb_allowed_connection_time 0`).
+            //   - NEVER open unauthenticated network-wide `tcpip:5555` (`0.0.0.0:5555`). Keep all
+            //     wireless debugging strictly over mutually authenticated TLS 1.3!
             var adbEnabledNow = if (isUsbDebuggingEnabled()) "1" else "0"
-            var tcpPortNow: Int? = readSysPropLegacyTcpPort()
             val preflightOut = runCatching {
                 conn.exec(
-                    "printf 'ADB=%s\\nTCP=%s\\n' " +
-                        "\"\$(settings get global adb_enabled 2>/dev/null)\" " +
-                        "\"\$(getprop service.adb.tcp.port 2>/dev/null)\"; " +
-                        "settings put global adb_allowed_connection_time 0 >/dev/null 2>&1; " +
+                    "printf 'ADB=%s\\n' " +
+                        "\"\$(settings get global adb_enabled 2>/dev/null)\"; " +
                         "settings put global settings_enable_monitor_phantom_procs false >/dev/null 2>&1; " +
                         "device_config put activity_manager max_phantom_processes 2147483647 >/dev/null 2>&1",
                 ).use { it.readText() }
             }.getOrDefault("")
             preflightOut.lineSequence().forEach { line ->
-                when {
-                    line.startsWith("ADB=") -> adbEnabledNow = line.removePrefix("ADB=").trim()
-                    line.startsWith("TCP=") -> line.removePrefix("TCP=").trim().toIntOrNull()?.takeIf { it in 1..65535 }?.let { tcpPortNow = it }
+                if (line.startsWith("ADB=")) {
+                    adbEnabledNow = line.removePrefix("ADB=").trim()
                 }
             }
 
@@ -1106,45 +1105,6 @@ class SolWirelessAdb(
                 }
             }
 
-            val alreadyTcpArmed = tcpPortNow != null || probeLocalTcpPort(5555)
-            var tcpArmed = alreadyTcpArmed
-            val tcpCooldownUntil = prefs.getLong(KEY_TCPIP_COOLDOWN_UNTIL, 0L)
-            val tcpAllowedNow = System.currentTimeMillis() >= tcpCooldownUntil
-            if (!alreadyTcpArmed && tcpAllowedNow) {
-                val armed = runCatching {
-                    val reply = conn.open("tcpip:5555").use { it.readText() }
-                    reply.contains("5555") || reply.contains("restarting", ignoreCase = true)
-                }.getOrDefault(false)
-                if (armed) {
-                    runCatching { conn.close() }
-                    // Restarting adbd assigns a fresh ephemeral TLS port; clear stale cache before reconnecting!
-                    prefs.edit().remove(KEY_LAST_PORT).apply()
-                    if (!silent) updateState(busy = true, msg = "正在开启本机回环 5555 通道（关 Wi-Fi 也能秒连）…", error = false)
-                    delay(900L)
-                    val reconnected: AdbConnection? =
-                        // 1. Fast path (~20ms): direct loopback 127.0.0.1:5555 if paired RSA key is already trusted
-                        runCatching {
-                            AdbConnection.openLegacyTcp("127.0.0.1", 5555, id, timeoutMs = 1_800, userPromptTimeoutMs = 1_800)
-                        }.getOrNull()
-                            // 2. TLS mDNS / port-scan path (zero popup, already TLS paired!)
-                            ?: runCatching {
-                                openTlsConnection(mdnsMs = 2_400L, allowScan = false)
-                            }.getOrNull()
-                            ?: runCatching {
-                                delay(600L)
-                                openTlsConnection(mdnsMs = 2_800L, allowScan = true)
-                            }.getOrNull()
-                    if (reconnected != null) {
-                        conn = reconnected
-                        tcpArmed = true
-                        prefs.edit().remove(KEY_TCPIP_COOLDOWN_UNTIL).apply()
-                    } else {
-                        prefs.edit().putLong(KEY_TCPIP_COOLDOWN_UNTIL, System.currentTimeMillis() + TCPIP_COOLDOWN_MS).apply()
-                        conn = openTlsConnection(mdnsMs = 2_800L, allowScan = true)
-                    }
-                }
-            }
-
             conn.use { adb ->
                 val cmd = "sh '${script.scriptPath().replace("'", "'\\''")}'"
                 if (!silent) updateState(busy = true, msg = "无线调试已连通，正在拉起后台虚拟手机助手…", error = false)
@@ -1163,14 +1123,10 @@ class SolWirelessAdb(
             if (ok) {
                 prefs.edit().putBoolean(KEY_PAIRED, true).apply()
                 _state.value = _state.value.copy(paired = true, autoWatching = false)
-                val finalTcpArmed = tcpArmed || probeLocalTcpPort(5555)
-                val readyMsg = when {
-                    usbOnAfter && finalTcpArmed ->
-                        "无线调试已直连 · 已开启 Wi-Fi 关闭不断连保护（关闭 Wi-Fi / 切 5G 均持续在线）"
-                    usbOnAfter ->
-                        "无线调试已直连 · 关闭 Wi-Fi 不会断连（已锁定底层防断连）"
-                    else ->
-                        "无线调试已直连 · 提示：请在开发者选项顺手打开「USB 调试」，可彻底防止关 Wi-Fi 时系统停用 adbd"
+                val readyMsg = if (usbOnAfter) {
+                    "无线调试已直连 (TLS 1.3) · 关闭 Wi-Fi 不会断连（已锁定底层防断连）"
+                } else {
+                    "无线调试已直连 (TLS 1.3) · 提示：请在开发者选项顺手打开「USB 调试」，可彻底防止关 Wi-Fi 时系统停用 adbd"
                 }
                 updateState(busy = false, msg = readyMsg, error = false)
             } else if (!silent) {

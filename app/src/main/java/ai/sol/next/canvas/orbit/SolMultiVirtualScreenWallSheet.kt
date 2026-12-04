@@ -7,10 +7,14 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolMultiVirtualScreenPool
+import ai.sol.next.bg.SolVirtualDisplay
 import ai.sol.next.canvas.SolCyanTouchFeedbackCanvas
 import ai.sol.next.canvas.SolMultiTouchFeedbackState
 import ai.sol.next.canvas.runUniversalLiveMultiTouch
 import ai.sol.next.core.graph.SolMultiTaskSplitter
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolZeroBlindspotLocalizer
+import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.theme.SolType
 import ai.sol.next.ui.theme.keepsKeyboard
 import android.graphics.SurfaceTexture
@@ -94,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -111,6 +116,9 @@ internal fun SolMultiVirtualScreenWallSheet(
     onOpenConnectionSetup: (() -> Unit)? = null,
 ) {
     val ed = rememberOrbitEditorialPalette(palette.isDark)
+    val currentLang = LocalSolLanguage.current
+    val latestLang by rememberUpdatedState(currentLang)
+    fun trRuntime(zh: String, en: String): String = SolZeroBlindspotLocalizer.tr(latestLang, zh, en)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val poolState by app.vscreenPool.snapshot.collectAsState()
@@ -128,10 +136,14 @@ internal fun SolMultiVirtualScreenWallSheet(
     var immersiveGameMode by remember { mutableStateOf(false) }
     var showLandscapeCommandBar by remember { mutableStateOf(false) }
 
-    // Sync per-slot independent draft input buffer when switching between the 4 virtual screens!
+    // Sync per-slot independent draft input buffer when switching between the 4 virtual screens,
+    // and sync "主副画廊" (stage) pill back to Grid whenever returning to the wall matrix!
     LaunchedEffect(focusedSlotId) {
         val fid = focusedSlotId
         focusInput = if (fid != null) app.vscreenPool.slotDraftText(fid) else ""
+        if (fid == null && wallLayoutMode == "stage") {
+            wallLayoutMode = "grid"
+        }
     }
 
     val openConnectionSetup: () -> Unit = remember(onOpenConnectionSetup, context) {
@@ -139,7 +151,7 @@ internal fun SolMultiVirtualScreenWallSheet(
             if (onOpenConnectionSetup != null) {
                 onOpenConnectionSetup()
             } else if (app.wirelessAdb.state.value.paired) {
-                onToast("正在连接已配对的无线调试虚拟屏助手…")
+                onToast(trRuntime("正在连接已配对的无线调试虚拟屏助手…", "Connecting to paired Wireless ADB virtual display helper…"))
                 scope.launch {
                     val ok = app.wirelessAdb.connectAndLaunchHelper(silent = false)
                     if (!ok) {
@@ -147,7 +159,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     }
                 }
             } else {
-                onToast("正在打开无线调试配对设置，开启后自动连接独立虚拟屏")
+                onToast(trRuntime("正在打开无线调试配对设置，开启后自动连接独立虚拟屏", "Opening Wireless Debugging pairing settings…"))
                 app.wirelessAdb.startAutoPairingAndOpenSettings(context)
             }
         }
@@ -302,9 +314,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                             border = BorderStroke(0.5.dp, hairline),
                         ) {
                             Text(
-                                text = "⊞ 矩阵",
+                                text = solTr("⊞ 矩阵", "⊞ Grid"),
                                 style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
@@ -335,7 +349,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 scope.launch(Dispatchers.IO) {
                                     val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                     withContext(Dispatchers.Main) {
-                                        onToast(if (ok) "已将该虚拟屏应用移至主屏" else "当前虚拟屏暂无可移出的应用")
+                                        onToast(if (ok) trRuntime("已将该虚拟屏应用移至主屏", "Moved app to main display") else trRuntime("当前虚拟屏暂无可移出的应用", "No active app to move"))
                                     }
                                 }
                             },
@@ -358,14 +372,17 @@ internal fun SolMultiVirtualScreenWallSheet(
                             val submitLandscapeInput: () -> Unit = {
                                 val txt = focusInput.trim()
                                 if (txt.isNotEmpty()) {
+                                    val fid = focusedSlot.id
                                     if (focusedSlot.humanTakeover) {
-                                        app.vscreenPool.typeInSlot(focusedSlot.id, txt)
+                                        app.vscreenPool.typeInSlot(fid, txt)
                                         focusInput = ""
-                                        onToast("已输入到 ${focusedSlot.title}")
+                                        app.vscreenPool.setSlotDraftText(fid, "")
+                                        onToast(trRuntime("已输入到 ${focusedSlot.title}", "Sent text to ${focusedSlot.title}"))
                                     } else {
-                                        app.vscreenPool.dispatchToSlot(focusedSlot.id, txt)
+                                        app.vscreenPool.dispatchToSlot(fid, txt)
                                         focusInput = ""
-                                        onToast("已派发给 ${focusedSlot.title}")
+                                        app.vscreenPool.setSlotDraftText(fid, "")
+                                        onToast(trRuntime("已派发给 ${focusedSlot.title}", "Dispatched to ${focusedSlot.title}"))
                                     }
                                     showLandscapeCommandBar = false
                                 }
@@ -384,33 +401,74 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                SolNativeImeEditText(
-                                    app = app,
-                                    value = focusInput,
-                                    onValueChange = {
-                                        focusInput = it
-                                        app.vscreenPool.setSlotDraftText(focusedSlot.id, it)
-                                    },
-                                    placeholder = if (focusedSlot.humanTakeover) "⌨️ 输入文字到 ${focusedSlot.title}（独立输入，互不干扰）…" else "给 ${focusedSlot.title} 派发指令…",
-                                    textColor = palette.ink,
-                                    hintColor = palette.ink3,
-                                    textSizeSp = 13f,
-                                    singleLine = true,
-                                    imeAction = EditorInfo.IME_ACTION_SEND,
-                                    focusRequestToken = focusInputFocusToken,
-                                    onSubmit = submitLandscapeInput,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                key(focusedSlot.id) {
+                                    SolNativeImeEditText(
+                                        app = app,
+                                        value = focusInput,
+                                        onValueChange = {
+                                            focusInput = it
+                                            app.vscreenPool.setSlotDraftText(focusedSlot.id, it)
+                                        },
+                                        placeholder = if (focusedSlot.humanTakeover) {
+                                            solTr("⌨️ 输入文字到 ${focusedSlot.title}（独立输入，互不干扰）…", "⌨️ Type into ${focusedSlot.title}…")
+                                        } else {
+                                            solTr("给 ${focusedSlot.title} 派发指令…", "Send command to ${focusedSlot.title}…")
+                                        },
+                                        textColor = palette.ink,
+                                        hintColor = palette.ink3,
+                                        textSizeSp = 13f,
+                                        singleLine = true,
+                                        imeAction = EditorInfo.IME_ACTION_SEND,
+                                        focusRequestToken = focusInputFocusToken,
+                                        onSubmit = submitLandscapeInput,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (focusedSlot.humanTakeover && focusInput.isNotBlank()) {
+                                    Surface(
+                                        onClick = {
+                                            val txt = focusInput.trim()
+                                            if (txt.isNotEmpty()) {
+                                                val fid = focusedSlot.id
+                                                app.vscreenPool.typeInSlot(fid, txt)
+                                                focusInput = ""
+                                                app.vscreenPool.setSlotDraftText(fid, "")
+                                                onToast(trRuntime("已输入到 ${focusedSlot.title}", "Sent text to ${focusedSlot.title}"))
+                                                showLandscapeCommandBar = false
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = ed.segmentTrack,
+                                    ) {
+                                        Text(
+                                            text = solTr("输入", "Type"),
+                                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                            color = palette.ink,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                                val canExecuteLandscape = focusInput.isNotBlank()
                                 Surface(
-                                    onClick = submitLandscapeInput,
-                                    enabled = focusInput.isNotBlank(),
+                                    onClick = {
+                                        val txt = focusInput.trim()
+                                        if (txt.isNotEmpty()) {
+                                            val fid = focusedSlot.id
+                                            app.vscreenPool.dispatchToSlot(fid, txt)
+                                            focusInput = ""
+                                            app.vscreenPool.setSlotDraftText(fid, "")
+                                            onToast(trRuntime("已派发给 ${focusedSlot.title}", "Dispatched to ${focusedSlot.title}"))
+                                            showLandscapeCommandBar = false
+                                        }
+                                    },
+                                    enabled = canExecuteLandscape,
                                     shape = CircleShape,
-                                    color = if (focusInput.isNotBlank()) ed.obsidianBg else ed.segmentTrack,
+                                    color = if (canExecuteLandscape) ed.obsidianBg else ed.segmentTrack,
                                 ) {
                                     Text(
-                                        text = if (focusedSlot.humanTakeover) "输入" else "执行",
+                                        text = solTr("执行", "Run"),
                                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                                        color = if (focusInput.isNotBlank()) ed.obsidianFg else palette.ink3,
+                                        color = if (canExecuteLandscape) ed.obsidianFg else palette.ink3,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     )
                                 }
@@ -430,7 +488,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     EditorialRailAction(
-                        label = if (focusedSlot.humanTakeover) "交回" else "接管",
+                        label = if (focusedSlot.humanTakeover) solTr("交回", "Hand Back") else solTr("接管", "Take Over"),
                         bg = if (focusedSlot.humanTakeover) ed.obsidianBg else if (palette.isDark) Color(0x2EF59E0B) else Color(0x1FF59E0B),
                         fg = if (focusedSlot.humanTakeover) ed.obsidianFg else if (palette.isDark) Color(0xFFFCD34D) else Color(0xFFB45309),
                         onClick = {
@@ -440,7 +498,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     )
                     if (focusedSlot.backendMode == "shell_vd") {
                         EditorialRailAction(
-                            label = if (focusedSlot.muted) "有声" else "静音",
+                            label = if (focusedSlot.muted) solTr("有声", "Unmute") else solTr("静音", "Mute"),
                             bg = if (focusedSlot.muted) palette.blueContainer else ed.segmentTrack,
                             fg = if (focusedSlot.muted) palette.onBlueContainer else palette.ink,
                             onClick = {
@@ -453,20 +511,20 @@ internal fun SolMultiVirtualScreenWallSheet(
                         )
                     }
                     EditorialRailAction(
-                        label = "返回",
+                        label = solTr("返回", "Back"),
                         bg = ed.segmentTrack,
                         fg = palette.ink,
                         onClick = { app.vscreenPool.controlSlot(focusedSlot.id, "back") },
                     )
                     EditorialRailAction(
-                        label = "桌面",
+                        label = solTr("桌面", "Home"),
                         bg = ed.segmentTrack,
                         fg = palette.ink,
                         onClick = { app.vscreenPool.controlSlot(focusedSlot.id, "home") },
                     )
                     if (focusedSlot.backendMode == "shell_vd") {
                         EditorialRailAction(
-                            label = "主屏",
+                            label = solTr("主屏", "Main"),
                             bg = ed.segmentTrack,
                             fg = palette.ink,
                             onClick = {
@@ -474,20 +532,20 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 scope.launch(Dispatchers.IO) {
                                     val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                     withContext(Dispatchers.Main) {
-                                        onToast(if (ok) "已将该虚拟屏应用移至主屏" else "当前虚拟屏暂无可移出的应用")
+                                        onToast(if (ok) trRuntime("已将该虚拟屏应用移至主屏", "Moved app to main display") else trRuntime("当前虚拟屏暂无可移出的应用", "No active app to move"))
                                     }
                                 }
                             },
                         )
                     }
                     EditorialRailAction(
-                        label = if (showLandscapeCommandBar) "收起" else "指令",
+                        label = if (showLandscapeCommandBar) solTr("收起", "Hide") else solTr("指令", "Command"),
                         bg = if (showLandscapeCommandBar) palette.blueContainer else ed.segmentTrack,
                         fg = if (showLandscapeCommandBar) palette.onBlueContainer else palette.ink,
                         onClick = { showLandscapeCommandBar = !showLandscapeCommandBar },
                     )
                     EditorialRailAction(
-                        label = "关闭",
+                        label = solTr("关闭", "Close"),
                         bg = if (palette.isDark) Color(0x2EEF4444) else Color(0x16EF4444),
                         fg = if (palette.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C),
                         onClick = {
@@ -505,9 +563,9 @@ internal fun SolMultiVirtualScreenWallSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Surface(
                     onClick = {
@@ -522,23 +580,26 @@ internal fun SolMultiVirtualScreenWallSheet(
                     },
                     shape = CircleShape,
                     color = ed.segmentTrack,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(34.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        OrbitIcon(OrbitIconKind.CHAT_BACK, palette.ink, 18.dp)
+                        OrbitIcon(OrbitIconKind.CHAT_BACK, palette.ink, 17.dp)
                     }
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (focusedSlotId != null) "虚拟屏精控" else "多虚拟屏矩阵",
-                            style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                            text = if (focusedSlotId != null) solTr("虚拟屏精控", "Focus") else solTr("多虚拟屏", "Multi-Screen"),
+                            style = SolType.Title.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         Surface(
                             shape = CircleShape,
@@ -549,41 +610,46 @@ internal fun SolMultiVirtualScreenWallSheet(
                             },
                         ) {
                             Text(
-                                text = "${poolState.slots.size} / ${SolMultiVirtualScreenPool.MAX_SLOTS} 屏",
-                                style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                                text = "${poolState.slots.size}/${SolMultiVirtualScreenPool.MAX_SLOTS}",
+                                style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = if (poolState.activeCount > 0) {
                                     if (palette.isDark) Color(0xFF34D399) else Color(0xFF047857)
                                 } else {
                                     palette.ink3
                                 },
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                     }
                     Text(
                         text = if (helperConnected) {
-                            "真实 Android 独立虚拟屏已连接 · 最多 4 屏同步并行"
+                            solTr("真实独立虚拟屏已连接 · 最多 4 屏同步并行", "Virtual displays live · Up to 4 parallel screens")
                         } else {
-                            "并行虚拟工作屏就绪 · 连接无线调试可启用真机独立屏"
+                            solTr("虚拟屏已就绪 · 连接无线调试启用独立屏", "Virtual screen wall ready · Connect Wireless ADB")
                         },
-                        style = SolType.Micro.copy(fontSize = 11.5.sp),
+                        style = SolType.Micro.copy(fontSize = 11.sp),
                         color = palette.ink3,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                if (!helperConnected) {
+                if (!helperConnected && focusedSlotId == null) {
                     Surface(
                         onClick = openConnectionSetup,
                         shape = CircleShape,
                         color = palette.blueContainer,
                     ) {
                         Text(
-                            text = "连接虚拟屏",
+                            text = solTr("连接虚拟屏", "Connect"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlueContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -596,10 +662,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                         border = BorderStroke(0.6.dp, if (immersiveGameMode) Color.Transparent else hairline),
                     ) {
                         Text(
-                            text = if (immersiveGameMode) "退出沉浸" else "沉浸",
-                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            text = if (immersiveGameMode) solTr("退出沉浸", "Exit") else solTr("沉浸", "Immersive"),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = if (immersiveGameMode) palette.onBlueContainer else palette.ink,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         )
                     }
                     Surface(
@@ -613,10 +681,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                         border = BorderStroke(0.6.dp, hairline),
                     ) {
                         Text(
-                            text = "⊞ 矩阵",
-                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            text = solTr("⊞ 矩阵", "⊞ Grid"),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -633,9 +703,9 @@ internal fun SolMultiVirtualScreenWallSheet(
                                             focusedSlotId = slot.id
                                             app.vscreenPool.focusSlot(slot.id)
                                         }
-                                        onToast("✓ 已新建 ${slot.title}")
+                                        onToast("✓ ${slot.title}")
                                     } else {
-                                        onToast("最多同时运行 ${SolMultiVirtualScreenPool.MAX_SLOTS} 个虚拟屏")
+                                        onToast(trRuntime("最多同时运行 ${SolMultiVirtualScreenPool.MAX_SLOTS} 个虚拟屏", "Max ${SolMultiVirtualScreenPool.MAX_SLOTS} virtual screens active"))
                                     }
                                 }
                             }
@@ -644,10 +714,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                         color = ed.obsidianBg,
                     ) {
                         Text(
-                            text = "+ 新建屏",
-                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            text = solTr("+ 新建屏", "+ New"),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = ed.obsidianFg,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -660,7 +732,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             scope.launch(Dispatchers.IO) {
                                 app.vscreenPool.closeAll()
                                 withContext(Dispatchers.Main) {
-                                    onToast("已关闭全部虚拟屏")
+                                    onToast(trRuntime("已关闭全部虚拟屏", "Closed all virtual screens"))
                                 }
                             }
                         },
@@ -668,10 +740,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                         color = if (palette.isDark) Color(0x2EEF4444) else Color(0x16EF4444),
                     ) {
                         Text(
-                            text = "全关",
-                            style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            text = solTr("全关", "Close All"),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = if (palette.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -732,7 +806,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                     }
                                     Column {
                                         Text(
-                                            text = if (sl.displayId > 0) "${sl.title} · ${sl.displayId}号屏" else sl.title,
+                                            text = if (sl.displayId > 0) "${sl.title} · #${sl.displayId}" else sl.title,
                                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                             color = if (selected) ed.obsidianFg else palette.ink,
                                             maxLines = 1,
@@ -780,7 +854,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             scope.launch(Dispatchers.IO) {
                                 val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                 withContext(Dispatchers.Main) {
-                                    onToast(if (ok) "已将该虚拟屏应用移至主屏" else "当前虚拟屏暂无可移出的应用")
+                                    onToast(if (ok) trRuntime("已将该虚拟屏应用移至主屏", "Moved app to main display") else trRuntime("当前虚拟屏暂无可移出的应用", "No active app to move"))
                                 }
                             }
                         },
@@ -818,7 +892,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 .background(slotStatusColor(focusedSlot, palette.isDark)),
                         )
                         Text(
-                            text = "${slotStatusLabel(focusedSlot)} · ${focusedSlot.lastStep}",
+                            text = "${solTr(slotStatusLabel(focusedSlot))} · ${focusedSlot.lastStep}",
                             style = SolType.Micro.copy(fontSize = 12.sp),
                             color = palette.ink2,
                             maxLines = 2,
@@ -832,9 +906,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 color = ed.segmentTrack,
                             ) {
                                 Text(
-                                    text = if (showSlotDetails) "收起日志" else "结果/日志",
+                                    text = if (showSlotDetails) solTr("收起日志", "Hide Logs") else solTr("结果/日志", "Logs"),
                                     style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                                     color = palette.ink,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 )
                             }
@@ -887,7 +963,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     EditorialChipAction(
-                        label = if (focusedSlot.humanTakeover) "交回 Sol" else "人工接管",
+                        label = if (focusedSlot.humanTakeover) solTr("交回 Sol", "Hand Back to Sol") else solTr("人工接管", "Take Over"),
                         bg = if (focusedSlot.humanTakeover) ed.obsidianBg else if (palette.isDark) Color(0x2EF59E0B) else Color(0x1FF59E0B),
                         fg = if (focusedSlot.humanTakeover) ed.obsidianFg else if (palette.isDark) Color(0xFFFCD34D) else Color(0xFFB45309),
                         onClick = {
@@ -897,7 +973,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     )
                     if (focusedSlot.backendMode == "shell_vd") {
                         EditorialChipAction(
-                            label = if (focusedSlot.muted) "已静音" else "静音",
+                            label = if (focusedSlot.muted) solTr("已静音", "Muted") else solTr("静音", "Mute"),
                             bg = if (focusedSlot.muted) palette.blueContainer else ed.segmentTrack,
                             fg = if (focusedSlot.muted) palette.onBlueContainer else palette.ink,
                             onClick = {
@@ -911,7 +987,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     }
                     if (focusedSlot.status == "running") {
                         EditorialChipAction(
-                            label = "停止任务",
+                            label = solTr("停止任务", "Stop Task"),
                             bg = if (palette.isDark) Color(0x2EEF4444) else Color(0x1AEF4444),
                             fg = if (palette.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C),
                             onClick = {
@@ -921,20 +997,20 @@ internal fun SolMultiVirtualScreenWallSheet(
                         )
                     }
                     EditorialChipAction(
-                        label = "返回",
+                        label = solTr("返回", "Back"),
                         bg = ed.segmentTrack,
                         fg = palette.ink,
                         onClick = { app.vscreenPool.controlSlot(focusedSlot.id, "back") },
                     )
                     EditorialChipAction(
-                        label = "桌面",
+                        label = solTr("桌面", "Home"),
                         bg = ed.segmentTrack,
                         fg = palette.ink,
                         onClick = { app.vscreenPool.controlSlot(focusedSlot.id, "home") },
                     )
                     if (focusedSlot.backendMode == "shell_vd") {
                         EditorialChipAction(
-                            label = "移至主屏",
+                            label = solTr("移至主屏", "To Main"),
                             bg = ed.segmentTrack,
                             fg = palette.ink,
                             onClick = {
@@ -942,14 +1018,14 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 scope.launch(Dispatchers.IO) {
                                     val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                     withContext(Dispatchers.Main) {
-                                        onToast(if (ok) "已将该虚拟屏应用移至主屏" else "当前虚拟屏暂无可移出的应用")
+                                        onToast(if (ok) "Moved app to main display" else "No active app to move")
                                     }
                                 }
                             },
                         )
                     }
                     EditorialChipAction(
-                        label = "关闭此屏",
+                        label = solTr("关闭此屏", "Close Screen"),
                         bg = if (palette.isDark) Color(0x2EEF4444) else Color(0x16EF4444),
                         fg = if (palette.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C),
                         onClick = {
@@ -974,7 +1050,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "打开App",
+                            text = solTr("打开App", "Launch App"),
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink3,
                             modifier = Modifier.padding(end = 2.dp),
@@ -993,9 +1069,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 border = BorderStroke(0.5.dp, hairline),
                             ) {
                                 Text(
-                                    text = appName,
+                                    text = if (appName == "设置") solTr("设置", "Settings") else appName,
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                     color = ed.pastelSkyInk,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
                             }
@@ -1010,12 +1088,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 app.vscreenPool.typeInSlot(focusedSlot.id, txt)
                                 focusInput = ""
                                 app.vscreenPool.setSlotDraftText(focusedSlot.id, "")
-                                onToast("⌨️ 已独立输入到 ${focusedSlot.title}")
+                                onToast(trRuntime("⌨️ 已独立输入到 ${focusedSlot.title}", "⌨️ Sent text to ${focusedSlot.title}"))
                             } else {
                                 app.vscreenPool.dispatchToSlot(focusedSlot.id, txt)
                                 focusInput = ""
                                 app.vscreenPool.setSlotDraftText(focusedSlot.id, "")
-                                onToast("⚡ 已派发给 ${focusedSlot.title}")
+                                onToast(trRuntime("⚡ 已派发给 ${focusedSlot.title}", "⚡ Dispatched to ${focusedSlot.title}"))
                             }
                         }
                     }
@@ -1036,23 +1114,29 @@ internal fun SolMultiVirtualScreenWallSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        SolNativeImeEditText(
-                            app = app,
-                            value = focusInput,
-                            onValueChange = {
-                                focusInput = it
-                                app.vscreenPool.setSlotDraftText(focusedSlot.id, it)
-                            },
-                            placeholder = if (focusedSlot.humanTakeover) "⌨️ 独立输入到 ${focusedSlot.title}（豆包/讯飞语音直输，互不干扰）…" else "给 ${focusedSlot.title} 派发新指令…",
-                            textColor = palette.ink,
-                            hintColor = palette.ink3,
-                            textSizeSp = 14f,
-                            singleLine = true,
-                            imeAction = EditorInfo.IME_ACTION_SEND,
-                            focusRequestToken = focusInputFocusToken,
-                            onSubmit = submitFocusInput,
-                            modifier = Modifier.weight(1f),
-                        )
+                        key(focusedSlot.id) {
+                            SolNativeImeEditText(
+                                app = app,
+                                value = focusInput,
+                                onValueChange = {
+                                    focusInput = it
+                                    app.vscreenPool.setSlotDraftText(focusedSlot.id, it)
+                                },
+                                placeholder = if (focusedSlot.humanTakeover) {
+                                    solTr("⌨️ 独立输入到 ${focusedSlot.title}（豆包/讯飞语音直输，互不干扰）…", "⌨️ Type directly into ${focusedSlot.title}…")
+                                } else {
+                                    solTr("给 ${focusedSlot.title} 派发新指令…", "Send a command to ${focusedSlot.title}…")
+                                },
+                                textColor = palette.ink,
+                                hintColor = palette.ink3,
+                                textSizeSp = 14f,
+                                singleLine = true,
+                                imeAction = EditorInfo.IME_ACTION_SEND,
+                                focusRequestToken = focusInputFocusToken,
+                                onSubmit = submitFocusInput,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         if (focusedSlot.humanTakeover && focusInput.isNotBlank()) {
                             Surface(
                                 onClick = {
@@ -1061,16 +1145,18 @@ internal fun SolMultiVirtualScreenWallSheet(
                                         app.vscreenPool.typeInSlot(focusedSlot.id, txt)
                                         focusInput = ""
                                         app.vscreenPool.setSlotDraftText(focusedSlot.id, "")
-                                        onToast("⌨️ 已独立输入到 ${focusedSlot.title}")
+                                        onToast(trRuntime("⌨️ 已独立输入到 ${focusedSlot.title}", "⌨️ Sent text to ${focusedSlot.title}"))
                                     }
                                 },
                                 shape = CircleShape,
                                 color = ed.segmentTrack,
                             ) {
                                 Text(
-                                    text = "输入",
+                                    text = solTr("输入", "Type"),
                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                     color = palette.ink,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                             }
@@ -1083,7 +1169,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                     app.vscreenPool.dispatchToSlot(focusedSlot.id, txt)
                                     focusInput = ""
                                     app.vscreenPool.setSlotDraftText(focusedSlot.id, "")
-                                    onToast("⚡ 已派发给 ${focusedSlot.title}")
+                                    onToast(trRuntime("⚡ 已派发给 ${focusedSlot.title}", "⚡ Dispatched to ${focusedSlot.title}"))
                                 }
                             },
                             enabled = canExecuteFocus,
@@ -1091,9 +1177,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                             color = if (canExecuteFocus) ed.obsidianBg else ed.segmentTrack,
                         ) {
                             Text(
-                                text = "执行",
+                                text = solTr("执行", "Run"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = if (canExecuteFocus) ed.obsidianFg else palette.ink3,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
@@ -1121,13 +1209,17 @@ internal fun SolMultiVirtualScreenWallSheet(
                         }
                         Spacer(Modifier.height(16.dp))
                         Text(
-                            text = "同时运行最多 4 个独立虚拟屏",
+                            text = solTr("同时运行最多 4 个独立虚拟屏", "Run up to 4 Independent Virtual Screens"),
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
+                            textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "并行比价、多 App 同开、实时同屏预览与 1 键单屏接管，互不干扰主屏。",
+                            text = solTr(
+                                "并行比价、多 App 同开、实时同屏预览与 1 键单屏接管，互不干扰主屏。",
+                                "Compare prices, multitask across apps, live preview & 1-tap takeover without interrupting your main screen.",
+                            ),
                             style = SolType.Body.copy(fontSize = 13.5.sp),
                             color = palette.ink3,
                             textAlign = TextAlign.Center,
@@ -1142,7 +1234,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                         val tasks = app.vscreenPool.recommendedDualParallelTasks()
                                         app.vscreenPool.launchParallelTasks(tasks)
                                         withContext(Dispatchers.Main) {
-                                            onToast("已启动双屏并行：${tasks.joinToString(" / ")}")
+                                            onToast(trRuntime("已启动双屏并行：${tasks.joinToString(" / ")}", "Dual-screen launch started"))
                                         }
                                     }
                                 },
@@ -1150,23 +1242,25 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 color = ed.obsidianBg,
                             ) {
                                 Text(
-                                    text = "⚡ 一键双屏并行",
+                                    text = solTr("⚡ 一键双屏并行", "⚡ Dual-Screen Launch"),
                                     style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                                     color = ed.obsidianFg,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                 )
                             }
                             Surface(
                                 onClick = {
                                     scope.launch(Dispatchers.IO) {
-                                        val created = app.vscreenPool.createStandbySlot("独立虚拟屏 #1")
+                                        val created = app.vscreenPool.createStandbySlot(trRuntime("独立虚拟屏 #1", "Virtual Screen #1"))
                                         withContext(Dispatchers.Main) {
                                             if (created != null) {
                                                 focusedSlotId = created.id
                                                 app.vscreenPool.focusSlot(created.id)
-                                                onToast("✓ 已新建并进入 ${created.title}")
+                                                onToast("✓ ${created.title}")
                                             } else {
-                                                onToast("最多同时运行 ${SolMultiVirtualScreenPool.MAX_SLOTS} 个虚拟屏")
+                                                onToast(trRuntime("最多同时运行 ${SolMultiVirtualScreenPool.MAX_SLOTS} 个虚拟屏", "Max ${SolMultiVirtualScreenPool.MAX_SLOTS} virtual screens active"))
                                             }
                                         }
                                     }
@@ -1176,10 +1270,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 border = BorderStroke(0.6.dp, hairline),
                             ) {
                                 Text(
-                                    text = "+ 新建空白屏",
+                                    text = solTr("+ 新建空白屏", "+ Blank Screen"),
                                     style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                                     color = palette.ink,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                 )
                             }
                         }
@@ -1191,10 +1287,10 @@ internal fun SolMultiVirtualScreenWallSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         ) {
                             listOf(
-                                "compare_4" to "🛒 四屏比价",
-                                "game_daily_4" to "🎮 游戏+日常多开",
-                                "travel_4" to "✈️ 出行全套",
-                                "blank_4" to "📱 4屏空白台",
+                                "compare_4" to "🛒 ${solTr("四屏比价", "4-Screen Compare")}",
+                                "game_daily_4" to "🎮 ${solTr("游戏+日常多开", "Game + Daily")}",
+                                "travel_4" to "✈️ ${solTr("出行全套", "Travel Pack")}",
+                                "blank_4" to "📱 ${solTr("4屏空白台", "4-Screen")}",
                             ).forEach { (presetId, presetLabel) ->
                                 Surface(
                                     onClick = {
@@ -1203,9 +1299,9 @@ internal fun SolMultiVirtualScreenWallSheet(
                                             val launched = app.vscreenPool.launchParallelTasks(presetTasks)
                                             withContext(Dispatchers.Main) {
                                                 if (launched.isNotEmpty()) {
-                                                    onToast("✓ 已启动 $label（${launched.size} 屏满血并行）")
+                                                    onToast(trRuntime("✓ 已启动 $label（${launched.size} 屏满血并行）", "✓ Launched ${launched.size} parallel screens"))
                                                 } else {
-                                                    onToast("当前 ${SolMultiVirtualScreenPool.MAX_SLOTS} 屏已满，请先关闭已完成虚拟屏")
+                                                    onToast(trRuntime("当前 ${SolMultiVirtualScreenPool.MAX_SLOTS} 屏已满，请先关闭已完成虚拟屏", "All ${SolMultiVirtualScreenPool.MAX_SLOTS} screens are in use"))
                                                 }
                                             }
                                         }
@@ -1218,6 +1314,8 @@ internal fun SolMultiVirtualScreenWallSheet(
                                         text = presetLabel,
                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                         color = palette.onBlueContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                     )
                                 }
@@ -1235,9 +1333,9 @@ internal fun SolMultiVirtualScreenWallSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         listOf(
-                            "grid" to "⊞ 矩阵",
-                            "dual" to "⚖️ 双屏对照",
-                            "stage" to "🖥 主副画廊",
+                            "grid" to solTr("⊞ 矩阵", "⊞ Grid"),
+                            "dual" to solTr("⚖️ 双屏对照", "⚖️ Split Compare"),
+                            "stage" to solTr("🖥 主副画廊", "🖥 Stage View"),
                         ).forEach { (modeId, modeLabel) ->
                             val active = wallLayoutMode == modeId
                             Surface(
@@ -1257,13 +1355,15 @@ internal fun SolMultiVirtualScreenWallSheet(
                                     text = modeLabel,
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                     color = if (active) ed.obsidianFg else palette.ink,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
                             }
                         }
                         val allTakenOver = poolState.slots.isNotEmpty() && poolState.slots.all { it.humanTakeover }
                         EditorialChipAction(
-                            label = if (allTakenOver) "🤖 全部交回" else "✋ 全部接管",
+                            label = if (allTakenOver) solTr("🤖 全部交回", "🤖 Hand Back All") else solTr("✋ 全部接管", "✋ Take Over All"),
                             bg = ed.segmentTrack,
                             fg = palette.ink,
                             onClick = {
@@ -1274,7 +1374,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         val anyUnmuted = poolState.slots.any { it.backendMode == "shell_vd" && !it.muted }
                         if (poolState.slots.any { it.backendMode == "shell_vd" }) {
                             EditorialChipAction(
-                                label = if (anyUnmuted) "🔇 全静音" else "🔊 全有声",
+                                label = if (anyUnmuted) solTr("🔇 全静音", "🔇 Mute All") else solTr("🔊 全有声", "🔊 Unmute All"),
                                 bg = ed.segmentTrack,
                                 fg = palette.ink,
                                 onClick = {
@@ -1286,12 +1386,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                             )
                         }
                         EditorialChipAction(
-                            label = "📋 汇总对比",
+                            label = solTr("📋 汇总对比", "📋 Summary"),
                             bg = palette.blueContainer.copy(alpha = 0.78f),
                             fg = palette.onBlueContainer,
                             onClick = {
                                 val summary = app.vscreenPool.synthesizeAllSlotsSummary()
-                                if (summary.isBlank()) onToast("暂无可汇总的虚拟屏结果")
+                                if (summary.isBlank()) onToast(trRuntime("暂无可汇总的虚拟屏结果", "No screen results to summarize yet"))
                             },
                         )
                     }
@@ -1316,13 +1416,13 @@ internal fun SolMultiVirtualScreenWallSheet(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "跨屏汇总结论",
+                                        text = solTr("跨屏汇总结论", "Cross-Screen Summary"),
                                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                         color = palette.blue,
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        text = "收起",
+                                        text = solTr("收起", "Hide"),
                                         style = SolType.Micro.copy(fontSize = 11.sp),
                                         color = palette.ink3,
                                         modifier = Modifier.clickable { app.vscreenPool.clearCrossScreenSummary() },
@@ -1382,7 +1482,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 },
                                 onPinFirst = {
                                     app.vscreenPool.promoteSlotToFirst(slot.id)
-                                    onToast("✓ 已置顶 ${slot.title}")
+                                    onToast(trRuntime("✓ 已置顶 ${slot.title}", "✓ Pinned ${slot.title} first"))
                                 },
                                 onBack = { app.vscreenPool.controlSlot(slot.id, "back") },
                                 onClose = {
@@ -1405,6 +1505,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                 ) {
                     SolMultiVirtualScreenPool.ScheduleMode.entries.forEach { mode ->
                         val active = selectedTargetSlotId == null && scheduleMode == mode
+                        val modeLabel = when (mode) {
+                            SolMultiVirtualScreenPool.ScheduleMode.PARALLEL -> "⚡ ${solTr("并行", "Parallel")}"
+                            SolMultiVirtualScreenPool.ScheduleMode.BROADCAST -> "📢 ${solTr("同播", "Broadcast")}"
+                            SolMultiVirtualScreenPool.ScheduleMode.PIPELINE -> "🔗 ${solTr("接力", "Relay")}"
+                            SolMultiVirtualScreenPool.ScheduleMode.COMPARE_RACE -> "🏆 ${solTr("赛马", "Race")}"
+                        }
                         Surface(
                             onClick = {
                                 selectedTargetSlotId = null
@@ -1415,9 +1521,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                             border = BorderStroke(0.5.dp, if (active) Color.Transparent else hairline),
                         ) {
                             Text(
-                                text = mode.badgeZh,
+                                text = modeLabel,
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                 color = if (active) ed.obsidianFg else palette.ink2,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
@@ -1442,9 +1550,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                                         .background(if (picked) palette.onBlue else slotStatusColor(sl, palette.isDark)),
                                 )
                                 Text(
-                                    text = "${idx + 1}号屏",
+                                    text = solTr("${idx + 1}号屏", "Screen #${idx + 1}"),
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                     color = if (picked) palette.onBlue else palette.ink,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -1456,11 +1566,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                 val submitBatchInput: () -> Unit = {
                     val raw = batchInput.trim()
                     if (raw.isEmpty()) {
-                        onToast("请输入指令：支持自然语言多任务并行、同播、接力或赛马比价")
+                        onToast(trRuntime("请输入指令：支持自然语言多任务并行、同播、接力或赛马比价", "Enter a command for parallel, broadcast, relay, or race mode"))
                     } else if (selectedTargetSlot != null) {
                         app.vscreenPool.dispatchToSlot(selectedTargetSlot.id, raw)
                         batchInput = ""
-                        onToast("✓ 已派发到 ${selectedTargetSlot.title}")
+                        onToast(trRuntime("✓ 已派发到 ${selectedTargetSlot.title}", "✓ Dispatched to ${selectedTargetSlot.title}"))
                     } else {
                         val directed = app.vscreenPool.parseDirectedSlotRequest(raw)
                         if (directed != null) {
@@ -1491,9 +1601,9 @@ internal fun SolMultiVirtualScreenWallSheet(
                                         withContext(Dispatchers.Main) {
                                             if (launched.isEmpty()) {
                                                 batchInput = raw
-                                                onToast("当前 4 屏已满，请先关闭闲置屏后再启动接力流水线")
+                                                onToast(trRuntime("当前 4 屏已满，请先关闭闲置屏后再启动接力流水线", "All 4 screens in use — close one before starting relay"))
                                             } else {
-                                                onToast("🔗 已启动 ${launched.size} 屏接力流水线")
+                                                onToast(trRuntime("🔗 已启动 ${launched.size} 屏接力流水线", "🔗 Started ${launched.size}-screen relay"))
                                             }
                                         }
                                     }
@@ -1512,9 +1622,9 @@ internal fun SolMultiVirtualScreenWallSheet(
                                         withContext(Dispatchers.Main) {
                                             if (launched.isEmpty()) {
                                                 batchInput = raw
-                                                onToast("当前 4 屏已满，请先选中指定屏派发或关闭已完成虚拟屏")
+                                                onToast(trRuntime("当前 4 屏已满，请先选中指定屏派发或关闭已完成虚拟屏", "All 4 screens in use — select a screen or close one"))
                                             } else {
-                                                onToast("⚡ 已启动 ${launched.size} 块满血并行虚拟屏")
+                                                onToast(trRuntime("⚡ 已启动 ${launched.size} 块满血并行虚拟屏", "⚡ Launched ${launched.size} parallel virtual screens"))
                                             }
                                         }
                                     }
@@ -1541,11 +1651,11 @@ internal fun SolMultiVirtualScreenWallSheet(
                         value = batchInput,
                         onValueChange = { batchInput = it },
                         placeholder = when {
-                            selectedTargetSlot != null -> "直接给「${selectedTargetSlot.title}」下达指令…"
-                            scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.BROADCAST -> "📢 输入指令，同步广播给全部已开启虚拟屏…"
-                            scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.PIPELINE -> "🔗 输入接力步骤（用 → 或 然后 分隔，结果自动传给下一屏）…"
-                            scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.COMPARE_RACE -> "🏆 输入关键词（如 RTX 5090），多屏赛马比价并自动汇总…"
-                            else -> "⚡ 说一句话自动拆屏并行（如：同时在淘宝和京东搜耳机）…"
+                            selectedTargetSlot != null -> solTr("直接给「${selectedTargetSlot.title}」下达指令…", "Send command to ${selectedTargetSlot.title}…")
+                            scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.BROADCAST -> solTr("📢 输入指令，同步广播给全部已开启虚拟屏…", "📢 Broadcast command to all open screens…")
+                            scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.PIPELINE -> solTr("🔗 输入接力步骤（用 → 或 然后 分隔，结果自动传给下一屏）…", "🔗 Enter relay steps (separate with → to chain screens)…")
+                            scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.COMPARE_RACE -> solTr("🏆 输入关键词（如 RTX 5090），多屏赛马比价并自动汇总…", "🏆 Enter a product to compare across screens…")
+                            else -> solTr("说一句话自动拆屏并行（如：同时在淘宝和京东搜耳机）…", "Describe a multi-app task to auto-split across screens...")
                         },
                         textColor = palette.ink,
                         hintColor = palette.ink3,
@@ -1563,14 +1673,16 @@ internal fun SolMultiVirtualScreenWallSheet(
                     ) {
                         Text(
                             text = when {
-                                selectedTargetSlot != null -> "派发"
-                                scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.BROADCAST -> "同播"
-                                scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.PIPELINE -> "接力"
-                                scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.COMPARE_RACE -> "赛马"
-                                else -> "并发"
+                                selectedTargetSlot != null -> solTr("派发", "Send")
+                                scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.BROADCAST -> solTr("同播", "Broadcast")
+                                scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.PIPELINE -> solTr("接力", "Relay")
+                                scheduleMode == SolMultiVirtualScreenPool.ScheduleMode.COMPARE_RACE -> solTr("赛马", "Race")
+                                else -> solTr("并发", "Run")
                             },
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             color = ed.obsidianFg,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
@@ -1615,7 +1727,7 @@ private fun SlotLiveBitmapLeaf(
         )
     } else {
         Text(
-            text = slotStatusLabel(slot),
+            text = solTr(slotStatusLabel(slot)),
             style = SolType.Micro.copy(fontSize = 11.5.sp),
             color = Color(0xFFCBD5E1),
         )
@@ -1639,19 +1751,14 @@ private fun VirtualScreenGridCard(
     onBack: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var gpuDirectReady by remember(slot.id) { mutableStateOf(false) }
-    var directSurfaceHolder by remember(slot.id) { mutableStateOf<Surface?>(null) }
     val useGpuDirect = !slot.isSecureProtected && slot.backendMode == "shell_vd"
+    val (hasDirectGpuFlow, directGpuActive) = rememberSlotDirectGpuActive(app, slot.id, slot.displayId, slot.backendMode)
+    var gpuDirectFramePainted by remember(slot.id, slot.displayId) { mutableStateOf(false) }
+    val isGpuDirectLive = useGpuDirect && if (hasDirectGpuFlow) directGpuActive else gpuDirectFramePainted
 
-    // Non-blocking GPU Tee detach on card exit/switch (ZERO Main-thread latch stall!)
-    DisposableEffect(slot.id, useGpuDirect) {
-        onDispose {
-            val surf = directSurfaceHolder
-            directSurfaceHolder = null
-            gpuDirectReady = false
-            if (surf != null) {
-                app.vscreenPool.detachSlotDirectSurface(slot.id, surf, releaseSurfaceAfterDetach = true)
-            }
+    LaunchedEffect(slot.id, slot.displayId, useGpuDirect) {
+        if (!useGpuDirect) {
+            gpuDirectFramePainted = false
         }
     }
 
@@ -1743,7 +1850,7 @@ private fun VirtualScreenGridCard(
                     .background(Color(0xFF0A0C10)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!useGpuDirect || !gpuDirectReady) {
+                if (!isGpuDirectLive) {
                     SlotLiveBitmapLeaf(
                         app = app,
                         slot = slot,
@@ -1751,45 +1858,59 @@ private fun VirtualScreenGridCard(
                     )
                 }
                 if (useGpuDirect) {
-                    key(slot.id) {
+                    key(slot.id, slot.displayId) {
                         AndroidView(
                             factory = { ctx ->
                                 TextureView(ctx).apply {
                                     isOpaque = false
                                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        private var ownedSurface: Surface? = null
+
                                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                            val old = directSurfaceHolder
+                                            val old = ownedSurface
                                             if (old != null) {
-                                                directSurfaceHolder = null
-                                                app.vscreenPool.detachSlotDirectSurface(slot.id, old, releaseSurfaceAfterDetach = true)
+                                                ownedSurface = null
+                                                app.vscreenPool.detachSlotDirectSurface(slot.id, surface = old, releaseSurfaceAfterDetach = true)
                                             }
+                                            gpuDirectFramePainted = false
                                             val surf = Surface(st)
                                             val attached = app.vscreenPool.attachSlotDirectSurface(slot.id, surf, width, height)
                                             if (attached) {
-                                                directSurfaceHolder = surf
-                                                gpuDirectReady = true
+                                                ownedSurface = surf
                                             } else {
                                                 runCatching { surf.release() }
-                                                directSurfaceHolder = null
-                                                gpuDirectReady = false
+                                                ownedSurface = null
                                             }
                                         }
 
                                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                            app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
+                                            if (ownedSurface != null) {
+                                                app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
+                                            }
                                         }
 
                                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                            val prev = directSurfaceHolder
-                                            directSurfaceHolder = null
-                                            gpuDirectReady = false
-                                            if (prev != null) {
-                                                app.vscreenPool.detachSlotDirectSurface(slot.id, prev, releaseSurfaceAfterDetach = true)
+                                            val surf = ownedSurface
+                                            ownedSurface = null
+                                            gpuDirectFramePainted = false
+                                            if (surf == null) {
+                                                // Never created/attached: let Android release st cleanly without
+                                                // passing surface=null (which would cross-clobber Focus Mode's live surface).
+                                                return true
                                             }
-                                            return true
+                                            // Return false so Android does not abandon the BufferQueue before glThread detaches EGLSurface!
+                                            app.vscreenPool.detachSlotDirectSurface(
+                                                slotId = slot.id,
+                                                surface = surf,
+                                                releaseSurfaceAfterDetach = true,
+                                                onReleased = { runCatching { st.release() } },
+                                            )
+                                            return false
                                         }
 
-                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                            if (!gpuDirectFramePainted) gpuDirectFramePainted = true
+                                        }
                                     }
                                 }
                             },
@@ -1807,9 +1928,9 @@ private fun VirtualScreenGridCard(
                 ) {
                     Text(
                         text = when {
-                            slot.isSecureProtected -> "🔒 安全保护"
-                            slot.muted -> "${slotStatusLabel(slot)} · 静音"
-                            else -> slotStatusLabel(slot)
+                            slot.isSecureProtected -> solTr("🔒 安全保护", "🔒 Protected")
+                            slot.muted -> "${solTr(slotStatusLabel(slot))} · ${solTr("静音", "Muted")}"
+                            else -> solTr(slotStatusLabel(slot))
                         },
                         style = SolType.Micro.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
                         color = if (slot.isSecureProtected) Color(0xFFFDE68A) else Color.White,
@@ -1869,12 +1990,14 @@ private fun VirtualScreenGridCard(
                     ) {
                         Text(
                             text = when {
-                                slot.backendMode != "shell_vd" && !helperConnected -> "连接"
-                                slot.humanTakeover -> "交回"
-                                else -> "接管"
+                                slot.backendMode != "shell_vd" && !helperConnected -> solTr("连接", "Connect")
+                                slot.humanTakeover -> solTr("交回", "Hand Back")
+                                else -> solTr("接管", "Take Over")
                             },
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = if (slot.humanTakeover) Color(0xFF111827) else palette.ink,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1890,9 +2013,11 @@ private fun VirtualScreenGridCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "返回",
+                                text = solTr("返回", "Back"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink2,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -1908,9 +2033,11 @@ private fun VirtualScreenGridCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "操控",
+                            text = solTr("操控", "Control"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = ed.obsidianFg,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1935,10 +2062,10 @@ private fun LiveSlotTouchCanvas(
 ) {
     val scope = rememberCoroutineScope()
     val multiTouchFeedback = remember(slot.id) { SolMultiTouchFeedbackState() }
-    var gpuDirectReady by remember(slot.id) { mutableStateOf(false) }
-    var directSurfaceHolder by remember(slot.id) { mutableStateOf<Surface?>(null) }
-
     val useGpuDirect = !slot.isSecureProtected && slot.backendMode == "shell_vd"
+    val (hasDirectGpuFlow, directGpuActive) = rememberSlotDirectGpuActive(app, slot.id, slot.displayId, slot.backendMode)
+    var gpuDirectFramePainted by remember(slot.id, slot.displayId) { mutableStateOf(false) }
+    val isGpuDirectLive = useGpuDirect && if (hasDirectGpuFlow) directGpuActive else gpuDirectFramePainted
 
     // Always release any held live touches cleanly on slot switch, secure transition, or Focus Mode exit.
     DisposableEffect(slot.id) {
@@ -1948,15 +2075,9 @@ private fun LiveSlotTouchCanvas(
         }
     }
 
-    // Non-blocking GPU direct Surface detach on slot switch, secure transition, or Focus Mode exit!
-    DisposableEffect(slot.id, useGpuDirect) {
-        onDispose {
-            val surf = directSurfaceHolder
-            directSurfaceHolder = null
-            gpuDirectReady = false
-            if (surf != null) {
-                app.vscreenPool.detachSlotDirectSurface(slot.id, surf, releaseSurfaceAfterDetach = true)
-            }
+    LaunchedEffect(slot.id, slot.displayId, useGpuDirect) {
+        if (!useGpuDirect) {
+            gpuDirectFramePainted = false
         }
     }
 
@@ -1971,8 +2092,8 @@ private fun LiveSlotTouchCanvas(
         val fitW = (contentW * fitScale).coerceAtLeast(1f).dp
         val fitH = (contentH * fitScale).coerceAtLeast(1f).dp
 
-        // 1. Crisp 60 FPS native-1080p ImageReader bitmap leaf (ONLY collected when GPU Tee is not attached!)
-        if (!useGpuDirect || !gpuDirectReady) {
+        // 1. Crisp 60 FPS native-1080p ImageReader bitmap leaf (automatically restored whenever GPU Tee is inactive!)
+        if (!isGpuDirectLive) {
             SlotLiveBitmapLeaf(
                 app = app,
                 slot = slot,
@@ -1982,7 +2103,7 @@ private fun LiveSlotTouchCanvas(
 
         // 2. Native 60–120 FPS Zero-Copy EGL GPU Tee TextureView slot
         if (useGpuDirect) {
-            key(slot.id) {
+            key(slot.id, slot.displayId) {
                 Box(
                     modifier = Modifier
                         .width(fitW)
@@ -1994,39 +2115,53 @@ private fun LiveSlotTouchCanvas(
                             TextureView(ctx).apply {
                                 isOpaque = false
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    private var ownedSurface: Surface? = null
+
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                        val old = directSurfaceHolder
+                                        val old = ownedSurface
                                         if (old != null) {
-                                            directSurfaceHolder = null
-                                            app.vscreenPool.detachSlotDirectSurface(slot.id, old, releaseSurfaceAfterDetach = true)
+                                            ownedSurface = null
+                                            app.vscreenPool.detachSlotDirectSurface(slot.id, surface = old, releaseSurfaceAfterDetach = true)
                                         }
+                                        gpuDirectFramePainted = false
                                         val surf = Surface(st)
                                         val attached = app.vscreenPool.attachSlotDirectSurface(slot.id, surf, width, height)
                                         if (attached) {
-                                            directSurfaceHolder = surf
-                                            gpuDirectReady = true
+                                            ownedSurface = surf
                                         } else {
                                             runCatching { surf.release() }
-                                            directSurfaceHolder = null
-                                            gpuDirectReady = false
+                                            ownedSurface = null
                                         }
                                     }
 
                                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                        app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
+                                        if (ownedSurface != null) {
+                                            app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
+                                        }
                                     }
 
                                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                        val prev = directSurfaceHolder
-                                        directSurfaceHolder = null
-                                        gpuDirectReady = false
-                                        if (prev != null) {
-                                            app.vscreenPool.detachSlotDirectSurface(slot.id, prev, releaseSurfaceAfterDetach = true)
+                                        val surf = ownedSurface
+                                        ownedSurface = null
+                                        gpuDirectFramePainted = false
+                                        if (surf == null) {
+                                            // Never created/attached: let Android release st cleanly without
+                                            // passing surface=null (which would cross-clobber Grid/Focus live surface).
+                                            return true
                                         }
-                                        return true
+                                        // Return false so Android defers SurfaceTexture release until glThread detaches EGLSurface!
+                                        app.vscreenPool.detachSlotDirectSurface(
+                                            slotId = slot.id,
+                                            surface = surf,
+                                            releaseSurfaceAfterDetach = true,
+                                            onReleased = { runCatching { st.release() } },
+                                        )
+                                        return false
                                     }
 
-                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                        if (!gpuDirectFramePainted) gpuDirectFramePainted = true
+                                    }
                                 }
                             }
                         },
@@ -2042,7 +2177,6 @@ private fun LiveSlotTouchCanvas(
         val latestContentW by rememberUpdatedState(contentW)
         val latestContentH by rememberUpdatedState(contentH)
         val latestOpenSetup by rememberUpdatedState(onOpenConnectionSetup)
-        val latestInputFieldFocused by rememberUpdatedState(onVirtualInputFieldFocused)
         val isInteractiveShellVd = !slot.isSecureProtected && slot.backendMode == "shell_vd"
         Box(
             modifier = Modifier
@@ -2067,19 +2201,8 @@ private fun LiveSlotTouchCanvas(
                                         )
                                     },
                                     onReleaseAll = {
-                                        val releasedSlotId = latestSlot.id
-                                        app.vscreenPool.releaseSlotLiveTouch(releasedSlotId)
-                                        // Independent Per-Virtual-Screen IME bridge: if the tap just focused an
-                                        // editable input box INSIDE this virtual screen, smoothly focus this screen's
-                                        // dedicated Display-0 Doubao/iFlytek input bar without touching sibling screens!
-                                        scope.launch(Dispatchers.IO) {
-                                            kotlinx.coroutines.delay(140L)
-                                            if (app.vscreenPool.hasFocusedEditableInputInSlot(releasedSlotId)) {
-                                                withContext(Dispatchers.Main) {
-                                                    latestInputFieldFocused()
-                                                }
-                                            }
-                                        }
+                                        // Release live virtual-display touch without auto-popping Display-0 IME on every tap/scroll!
+                                        app.vscreenPool.releaseSlotLiveTouch(latestSlot.id)
                                     },
                                 )
                             }
@@ -2123,7 +2246,7 @@ private fun LiveSlotTouchCanvas(
                             .background(Color(0xFFF59E0B)),
                     )
                     Text(
-                        text = "人工接管中 · 点此交回 Sol",
+                        text = solTr("人工接管中 · 点此交回 Sol", "Takeover active · Tap to hand back to Sol"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                         color = Color(0xFFFDE68A),
                     )
@@ -2147,12 +2270,12 @@ private fun LiveSlotTouchCanvas(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "🔒 受安全保护（如验证码/支付页）",
+                        text = solTr("🔒 受安全保护（如验证码/支付页）", "🔒 Protected Screen (OTP / Payment)"),
                         style = SolType.BodyStrong.copy(fontSize = 14.sp),
                         color = Color(0xFFFDE68A),
                     )
                     Text(
-                        text = "系统禁止虚拟屏录制敏感窗口，请移至主屏继续操作。",
+                        text = solTr("系统禁止虚拟屏录制敏感窗口，请移至主屏继续操作。", "Android blocks capturing secure screens. Move to main display to continue."),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = Color(0xFFE2E8F0),
                     )
@@ -2162,7 +2285,7 @@ private fun LiveSlotTouchCanvas(
                         color = Color(0xFFF59E0B),
                     ) {
                         Text(
-                            text = "立即移至主屏操作",
+                            text = solTr("立即移至主屏操作", "Move to Main Display"),
                             style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                             color = Color(0xFF111827),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -2180,7 +2303,7 @@ private fun LiveSlotTouchCanvas(
                     .padding(bottom = 16.dp),
             ) {
                 Text(
-                    text = "轻触连接无线调试虚拟屏助手",
+                    text = solTr("轻触连接无线调试虚拟屏助手", "Tap to Connect Wireless ADB Helper"),
                     style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
@@ -2224,9 +2347,11 @@ internal fun MultiVirtualScreenMiniPill(
                         .background(if (activeCount > 0) Color(0xFF34D399) else Color(0xFF94A3B8)),
                 )
                 Text(
-                    text = "多虚拟屏 · $slotCount 屏",
+                    text = solTr("多虚拟屏 · $slotCount 屏", "Multi-Screen · $slotCount"),
                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                     color = ed.obsidianFg,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -2302,4 +2427,23 @@ private fun slotStatusLabel(slot: SolMultiVirtualScreenPool.SlotView): String = 
     slot.status == "cancelled" -> "已停止"
     slot.status == "error" -> "异常"
     else -> "待命"
+}
+
+/**
+ * Collects a slot's live direct GPU Tee [StateFlow] directly from [SolMultiVirtualScreenPool.slotDirectGpuActiveFlow]
+ * (100% R8-safe, zero reflection) so `SlotLiveBitmapLeaf` stays visible whenever EGL GPU Tee fails, detaches,
+ * or hasn't started rendering yet.
+ */
+@Composable
+private fun rememberSlotDirectGpuActive(
+    app: SolNextApp,
+    slotId: String,
+    displayId: Int,
+    backendMode: String,
+): Pair<Boolean, Boolean> {
+    val flow = remember(slotId, displayId, backendMode) {
+        if (backendMode == "shell_vd") app.vscreenPool.slotDirectGpuActiveFlow(slotId) else null
+    }
+    val active by (flow?.collectAsState() ?: remember { mutableStateOf(false) })
+    return (flow != null) to active
 }

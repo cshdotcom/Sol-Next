@@ -38,13 +38,17 @@ fun rememberSolMarkdown(
     accentColor: Color = Color(0xFF3E78E0),
     inkColor: Color = Color(0xFF1C222D),
     codeBgColor: Color = Color(0xFFEFF2F7),
-): AnnotatedString = remember(raw, accentColor, inkColor, codeBgColor) {
-    renderSolMarkdown(
-        raw = raw,
-        accentColor = accentColor,
-        inkColor = inkColor,
-        codeBgColor = codeBgColor,
-    )
+): AnnotatedString {
+    val lang = ai.sol.next.i18n.LocalSolLanguage.current
+    return remember(raw, accentColor, inkColor, codeBgColor, lang) {
+        renderSolMarkdown(
+            raw = raw,
+            accentColor = accentColor,
+            inkColor = inkColor,
+            codeBgColor = codeBgColor,
+            lang = lang,
+        )
+    }
 }
 
 internal fun renderSolMarkdown(
@@ -52,7 +56,9 @@ internal fun renderSolMarkdown(
     accentColor: Color = Color(0xFF3E78E0),
     inkColor: Color = Color(0xFF1C222D),
     codeBgColor: Color = Color(0xFFEFF2F7),
+    lang: ai.sol.next.i18n.SolLanguage = ai.sol.next.i18n.SolLanguage.ZH_CN,
 ): AnnotatedString = buildAnnotatedString {
+    fun mdTr(zh: String, en: String): String = ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(lang, zh, en)
     val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
     var idx = 0
     val total = lines.size
@@ -82,10 +88,10 @@ internal fun renderSolMarkdown(
                         fontSize = 12.sp,
                     ),
                 ) {
-                    append(" ◈ Mermaid 图表 ")
+                    append(" ◈ ${mdTr("Mermaid 图表", "Mermaid Diagram")} ")
                 }
                 append('\n')
-                val preview = formatMermaidPreview(fenceLines)
+                val preview = formatMermaidPreview(fenceLines, emptyLabel = " (${mdTr("空图表", "Empty diagram")})")
                 withStyle(
                     SpanStyle(
                         color = inkColor.copy(alpha = 0.90f),
@@ -106,7 +112,7 @@ internal fun renderSolMarkdown(
                         fontSize = 12.sp,
                     ),
                 ) {
-                    append(" ∑ 数学公式 ")
+                    append(" ∑ ${mdTr("数学公式", "Math Formula")} ")
                 }
                 append('\n')
                 val pretty = prettifyLatexMath(fenceLines.joinToString("\n"))
@@ -123,7 +129,7 @@ internal fun renderSolMarkdown(
                 }
             }
             else -> {
-                val badge = if (fenceLang.isNotBlank()) " ⟨ $fenceLang ⟩ " else " ⟨ 代码 ⟩ "
+                val badge = if (fenceLang.isNotBlank()) " ⟨ $fenceLang ⟩ " else " ⟨ ${mdTr("代码", "Code")} ⟩ "
                 withStyle(
                     SpanStyle(
                         color = accentColor,
@@ -473,14 +479,35 @@ private fun AnnotatedString.Builder.appendMarkdownTable(
     }
 }
 
-private fun formatMermaidPreview(lines: List<String>): String {
-    if (lines.isEmpty()) return " (空图表)"
+private val MERMAID_REPLACEMENTS: List<Pair<String, String>> = listOf(
+    "-.->" to " ╌╌▶ ",
+    "-->" to " ──▶ ",
+    "==>" to " ══▶ ",
+    "---" to " ─── ",
+).sortedByDescending { it.first.length }
+
+private val LATEX_REPLACEMENTS: List<Pair<String, String>> = listOf(
+    "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
+    "\\epsilon" to "ε", "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ",
+    "\\pi" to "π", "\\sigma" to "σ", "\\phi" to "φ", "\\omega" to "ω",
+    "\\Delta" to "Δ", "\\Sigma" to "Σ", "\\Omega" to "Ω",
+    "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫", "\\infty" to "∞",
+    "\\times" to "×", "\\cdot" to "·", "\\div" to "÷", "\\pm" to "±",
+    "\\leq" to "≤", "\\le" to "≤", "\\geq" to "≥", "\\ge" to "≥",
+    "\\neq" to "≠", "\\ne" to "≠", "\\approx" to "≈", "\\equiv" to "≡",
+    "\\rightarrow" to "→", "\\to" to "→", "\\leftarrow" to "←", "\\Rightarrow" to "⇒",
+    "\\in" to "∈", "\\notin" to "∉", "\\subset" to "⊂", "\\forall" to "∀", "\\exists" to "∃",
+    "\\partial" to "∂", "\\nabla" to "∇",
+    "\\left" to "", "\\right" to "", "\\," to " ", "\\;" to " ", "\\quad" to "  ",
+).sortedByDescending { it.first.length }
+
+private fun formatMermaidPreview(lines: List<String>, emptyLabel: String = " (Empty diagram)"): String {
+    if (lines.isEmpty()) return emptyLabel
     return lines.joinToString("\n") { line ->
-        val clean = line.trimEnd()
-            .replace("-->", " ──▶ ")
-            .replace("-.->", " ╌╌▶ ")
-            .replace("==>", " ══▶ ")
-            .replace("---", " ─── ")
+        var clean = line.trimEnd()
+        for ((k, v) in MERMAID_REPLACEMENTS) {
+            if (clean.contains(k)) clean = clean.replace(k, v)
+        }
         " $clean"
     }
 }
@@ -494,22 +521,8 @@ private fun prettifyLatexMath(raw: String): String {
     }
     val sqrtRegex = Regex("""\\sqrt\{([^{}]+)}""")
     s = sqrtRegex.replace(s) { m -> "√(${m.groupValues[1]})" }
-    val replacements = listOf(
-        "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
-        "\\epsilon" to "ε", "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ",
-        "\\pi" to "π", "\\sigma" to "σ", "\\phi" to "φ", "\\omega" to "ω",
-        "\\Delta" to "Δ", "\\Sigma" to "Σ", "\\Omega" to "Ω",
-        "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫", "\\infty" to "∞",
-        "\\times" to "×", "\\cdot" to "·", "\\div" to "÷", "\\pm" to "±",
-        "\\leq" to "≤", "\\le" to "≤", "\\geq" to "≥", "\\ge" to "≥",
-        "\\neq" to "≠", "\\ne" to "≠", "\\approx" to "≈", "\\equiv" to "≡",
-        "\\rightarrow" to "→", "\\to" to "→", "\\leftarrow" to "←", "\\Rightarrow" to "⇒",
-        "\\in" to "∈", "\\notin" to "∉", "\\subset" to "⊂", "\\forall" to "∀", "\\exists" to "∃",
-        "\\partial" to "∂", "\\nabla" to "∇",
-        "\\left" to "", "\\right" to "", "\\," to " ", "\\;" to " ", "\\quad" to "  ",
-    )
-    for ((k, v) in replacements) {
-        s = s.replace(k, v)
+    for ((k, v) in LATEX_REPLACEMENTS) {
+        if (s.contains(k)) s = s.replace(k, v)
     }
     return s.replace("{", "").replace("}", "")
 }
@@ -557,7 +570,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             if (closeBracket > i + 1 && closeBracket + 1 < n && text[closeBracket + 1] == '(') {
                 val closeParen = text.indexOf(')', startIndex = closeBracket + 2)
                 if (closeParen > closeBracket + 2) {
-                    val alt = text.substring(i + 2, closeBracket).trim().ifBlank { "图片" }
+                    val alt = text.substring(i + 2, closeBracket).trim().ifBlank { "Image" }
                     withStyle(
                         SpanStyle(
                             color = accentColor,
@@ -671,12 +684,19 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
         }
 
-        // 9. Inline LaTeX math `$...$` (skip prices like `$100` where closing `$` doesn't look like math)
+        // 9. Inline LaTeX math `$...$` (strictly reject currency prose like `$100 and $200` or `$50 to $80`)
         if (text[i] == '$' && (i + 1 < n && text[i + 1] != '$' && text[i + 1] != ' ')) {
             val end = text.indexOf('$', startIndex = i + 1)
             if (end > i + 1 && text[end - 1] != ' ') {
                 val inner = text.substring(i + 1, end)
-                val looksLikeMath = inner.any { it in "\\^_+=<>*/()[]{}" } || inner.length in 1..24 && inner.any { it.isLetter() }
+                val followedByDigit = end + 1 < n && text[end + 1].isDigit()
+                val hasLatexOrMathOps = inner.any { it in "\\^_=<>±×÷∑∫√∞≈≠≤≥" } ||
+                    (inner.any { it in "+*/" } && !inner.startsWithDigitCurrencyProse())
+                val looksLikeCurrencyProse = followedByDigit ||
+                    inner.startsWithDigitCurrencyProse() ||
+                    (!hasLatexOrMathOps && hasPlainEnglishProseWords(inner))
+                val looksLikeMath = !looksLikeCurrencyProse &&
+                    (hasLatexOrMathOps || (inner.length in 1..24 && inner.any { it.isLetter() } && !inner.first().isDigit()))
                 if (looksLikeMath) {
                     withStyle(
                         SpanStyle(
@@ -698,3 +718,20 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         i++
     }
 }
+
+private val CURRENCY_PROSE_REGEX = Regex(
+    """^\d[\d,.\s]*(?:\b(?:and|or|to|per|for|from|in|of|at|by|vs|plus|minus|usd|eur|gbp|cad|aud|cny|rmb|jpy)\b|[,;])""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val PLAIN_PROSE_WORDS_REGEX = Regex("""\b[A-Za-z]{2,}\s+[A-Za-z]{2,}\b""")
+
+private fun String.startsWithDigitCurrencyProse(): Boolean {
+    if (isEmpty() || !this[0].isDigit()) return false
+    if (CURRENCY_PROSE_REGEX.containsMatchIn(this)) return true
+    // Leading number followed by space and letters without LaTeX commands/relations (e.g. "100 bucks and ")
+    return Regex("""^\d[\d,.]*\s+[A-Za-z]""").containsMatchIn(this)
+}
+
+private fun hasPlainEnglishProseWords(inner: String): Boolean =
+    PLAIN_PROSE_WORDS_REGEX.containsMatchIn(inner)

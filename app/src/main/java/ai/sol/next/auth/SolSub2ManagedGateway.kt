@@ -168,7 +168,15 @@ class SolSub2ManagedGateway(
         quotaLabel: String = "",
     ): Result<Sub2ManagedState> = withContext(Dispatchers.IO) {
         val normUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
-        val cleanKey = apiKey.trim()
+        // Match ONLY the managed Sub2API profile ID (never hijack an unrelated user-created Sub2API profile!).
+        val existingSub2 = settings.customModelProfiles.value.firstOrNull {
+            it.id == MANAGED_SUB2_PROFILE_ID
+        }
+        // Preserve existing stored key when apiKey is blank during an update.
+        val cleanKey = apiKey.trim().ifBlank {
+            existingSub2?.apiKey?.trim()?.takeIf { it.isNotBlank() }
+                ?: unseal(prefs.getString(K_KEY_ENC, "").orEmpty()).trim()
+        }
         if (normUrl.isBlank() || cleanKey.length < 6) {
             return@withContext Result.failure(IllegalArgumentException("请输入有效的聚合网关服务器地址与 API Key"))
         }
@@ -187,15 +195,13 @@ class SolSub2ManagedGateway(
         val chosenModel = modelId.trim().ifBlank {
             discovered.firstOrNull { it.contains("claude", true) || it.contains("gpt", true) || it.contains("deepseek", true) }
                 ?: discovered.firstOrNull()
+                ?: existingSub2?.modelId?.takeIf { it.isNotBlank() }
                 ?: "claude-sonnet-4-5"
         }
         val cleanName = displayName.trim().ifBlank { "Sol Sub2 聚合网关" }
-        val existingSub2 = settings.customModelProfiles.value.firstOrNull {
-            it.id == MANAGED_SUB2_PROFILE_ID || it.protocol == SolProviderGateway.PROTO_SUB2API
-        }
         if (existingSub2 != null) {
             settings.updateCustomModelProfile(
-                profileId = existingSub2.id,
+                profileId = MANAGED_SUB2_PROFILE_ID,
                 displayName = cleanName,
                 baseUrl = normUrl,
                 modelId = chosenModel,
@@ -213,14 +219,35 @@ class SolSub2ManagedGateway(
                 activateNow = activateImmediately,
                 protocol = SolProviderGateway.PROTO_SUB2API,
                 cachedModels = discovered.take(30),
+                explicitId = MANAGED_SUB2_PROFILE_ID,
             )
         }
-        prefs.edit()
+        // Mirror managed Sub2API gateway cleanly into CC-Switch without overriding Settings active custom profile.
+        runCatching {
+            val solApp = appContext as? ai.sol.next.SolNextApp
+            solApp?.ccSwitch?.upsertProfile(
+                id = "relay_sub2api",
+                name = cleanName,
+                kind = "sub2api",
+                category = "all",
+                baseUrl = normUrl,
+                protocol = SolProviderGateway.PROTO_SUB2API,
+                apiKey = cleanKey,
+                chatModel = chosenModel,
+                imageModel = "",
+                videoModel = "",
+                activateFor = "",
+            )
+        }
+        val sealedKey = seal(cleanKey)
+        val editor = prefs.edit()
             .putString(K_BASE_URL, normUrl)
-            .putString(K_KEY_ENC, seal(cleanKey))
             .putString(K_MODEL, chosenModel)
             .putString(K_QUOTA, billing)
-            .apply()
+        if (sealedKey.isNotBlank()) {
+            editor.putString(K_KEY_ENC, sealedKey)
+        }
+        editor.apply()
         val next = Sub2ManagedState(
             serverReady = true,
             provisioned = true,
@@ -236,9 +263,9 @@ class SolSub2ManagedGateway(
         Result.success(next)
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    private fun getOrCreateKey(): SecretKey = synchronized(keystoreLock) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -247,7 +274,7 @@ class SolSub2ManagedGateway(
                 .setKeySize(256)
                 .build(),
         )
-        return gen.generateKey()
+        gen.generateKey()
     }
 
     private fun seal(plain: String): String = runCatching {
@@ -257,7 +284,18 @@ class SolSub2ManagedGateway(
         "${Base64.encodeToString(c.iv, Base64.NO_WRAP)}.${Base64.encodeToString(ct, Base64.NO_WRAP)}"
     }.getOrDefault("")
 
+    private fun unseal(sealed: String): String = runCatching {
+        val parts = sealed.trim().split('.')
+        if (parts.size != 2) return ""
+        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+        val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        String(c.doFinal(ct), Charsets.UTF_8)
+    }.getOrDefault("")
+
     companion object {
+        private val keystoreLock = Any()
         private const val AUTO_CLOUD_SYNC_ENABLED = false
         const val MANAGED_SUB2_PROFILE_ID = "sol_managed_sub2api"
         private const val PREFS = "sol_sub2_managed_v1"

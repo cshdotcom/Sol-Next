@@ -1204,10 +1204,14 @@ mod vk_runtime {
                 return (None, info);
             }
 
+            let destroy_device_fn = unsafe {
+                load_dev_fn::<PfnDestroyDevice>(get_dev_proc, device, b"vkDestroyDevice\0")
+            };
             let Some(fns) = (|| -> Option<DeviceFns> {
+                let destroy_device = destroy_device_fn?;
                 unsafe {
                     Some(DeviceFns {
-                        destroy_device: load_dev_fn(get_dev_proc, device, b"vkDestroyDevice\0")?,
+                        destroy_device,
                         device_wait_idle: load_dev_fn(get_dev_proc, device, b"vkDeviceWaitIdle\0")?,
                         queue_wait_idle: load_dev_fn(get_dev_proc, device, b"vkQueueWaitIdle\0")?,
                         get_device_queue: load_dev_fn(get_dev_proc, device, b"vkGetDeviceQueue\0")?,
@@ -1253,6 +1257,10 @@ mod vk_runtime {
                     })
                 }
             })() else {
+                // Always destroy VkDevice before vkDestroyInstance (VUID-vkDestroyInstance-instance-00629).
+                if let Some(destroy_device) = destroy_device_fn {
+                    unsafe { destroy_device(device, ptr::null()) };
+                }
                 cleanup_inst(instance, Some(destroy_instance), lib);
                 return (None, info);
             };
@@ -1688,16 +1696,13 @@ mod vk_runtime {
             stride_bytes: usize,
             diff_thresh: u16,
         ) -> Option<(RgbaFrameStats, Option<RgbaFrameDiff>)> {
-            if width == 0 || height == 0 || stride_bytes % 4 != 0 {
-                return None;
-            }
-            let used_bytes = stride_bytes.checked_mul(height)?;
-            if cur.len() < used_bytes {
-                return None;
-            }
+            let (used_bytes, gx, gy) = super::validate_vk_frame_stats_args(
+                cur.len(),
+                width,
+                height,
+                stride_bytes,
+            )?;
             let prev_slice = prev.filter(|p| p.len() >= used_bytes);
-            let gx = ((width + 15) / 16) as u32;
-            let gy = ((height + 15) / 16) as u32;
             let num_wg = (gx as usize).checked_mul(gy as usize)?;
             let out_bytes = num_wg.checked_mul(20)?;
 
@@ -1823,16 +1828,17 @@ mod vk_runtime {
             dst_h: usize,
             dst_stride: usize,
         ) -> bool {
-            if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 || src_stride % 4 != 0 || dst_stride % 4 != 0 {
+            let Some((src_bytes, dst_bytes, gx, gy)) = super::validate_vk_resize_crop_args(
+                src.len(),
+                src_w,
+                src_h,
+                src_stride,
+                dst.len(),
+                dst_w,
+                dst_h,
+                dst_stride,
+            ) else {
                 return false;
-            }
-            let src_bytes = match src_stride.checked_mul(src_h) {
-                Some(v) if src.len() >= v => v,
-                _ => return false,
-            };
-            let dst_bytes = match dst_stride.checked_mul(dst_h) {
-                Some(v) if dst.len() >= v => v,
-                _ => return false,
             };
             let cl = crop_l.min(src_w - 1);
             let ct = crop_t.min(src_h - 1);
@@ -1858,8 +1864,6 @@ mod vk_runtime {
                 (cb - ct) as u32,
             ];
             let pc_bytes: &[u8] = unsafe { core::slice::from_raw_parts(pc.as_ptr() as *const u8, 40) };
-            let gx = ((dst_w + 15) / 16) as u32;
-            let gy = ((dst_h + 15) / 16) as u32;
 
             if !self.run_compute(&self.pipe_resize, &[&buf_src, &buf_dst], pc_bytes, gx, gy, 1) {
                 return false;
@@ -1877,28 +1881,31 @@ mod vk_runtime {
             cols: usize,
             out: &mut [f32],
         ) -> bool {
-            if rows == 0 || batch == 0 || cols == 0 {
+            let Some(v) = super::validate_vk_q8_matmul_args(
+                weights.len(),
+                inputs_t.len(),
+                scales.len(),
+                out.len(),
+                rows,
+                batch,
+                cols,
+            ) else {
                 return false;
-            }
-            if weights.len() < rows * cols || inputs_t.len() < batch * cols || scales.len() < rows || out.len() < rows * batch {
-                return false;
-            }
-            let k_words = (cols + 3) / 4;
-            let k_pad = k_words * 4;
+            };
 
             // Pack rows into 4-byte-aligned buffers (zero-padded tails)
-            let mut w_pad = vec![0u8; rows * k_pad];
+            let mut w_pad = vec![0u8; v.w_pad_bytes];
             for r in 0..rows {
                 let src_row = &weights[r * cols..(r + 1) * cols];
-                let dst_row = &mut w_pad[r * k_pad..r * k_pad + cols];
+                let dst_row = &mut w_pad[r * v.k_pad..r * v.k_pad + cols];
                 for i in 0..cols {
                     dst_row[i] = src_row[i] as u8;
                 }
             }
-            let mut x_pad = vec![0u8; batch * k_pad];
+            let mut x_pad = vec![0u8; v.x_pad_bytes];
             for c in 0..batch {
                 let src_col = &inputs_t[c * cols..(c + 1) * cols];
-                let dst_col = &mut x_pad[c * k_pad..c * k_pad + cols];
+                let dst_col = &mut x_pad[c * v.k_pad..c * v.k_pad + cols];
                 for i in 0..cols {
                     dst_col[i] = src_col[i] as u8;
                 }
@@ -1906,10 +1913,11 @@ mod vk_runtime {
 
             let Some(buf_w) = self.create_host_buffer(w_pad.len()) else { return false };
             let Some(buf_x) = self.create_host_buffer(x_pad.len()) else { return false };
-            let Some(buf_s) = self.create_host_buffer(rows * 4) else { return false };
-            let Some(buf_o) = self.create_host_buffer(rows * batch * 4) else { return false };
+            let Some(buf_s) = self.create_host_buffer(v.scales_bytes) else { return false };
+            let Some(buf_o) = self.create_host_buffer(v.out_bytes) else { return false };
 
-            let scales_bytes: &[u8] = unsafe { core::slice::from_raw_parts(scales.as_ptr() as *const u8, rows * 4) };
+            let scales_bytes: &[u8] =
+                unsafe { core::slice::from_raw_parts(scales.as_ptr() as *const u8, v.scales_bytes) };
             if !self.upload_buffer(&buf_w, &w_pad)
                 || !self.upload_buffer(&buf_x, &x_pad)
                 || !self.upload_buffer(&buf_s, scales_bytes)
@@ -1917,17 +1925,15 @@ mod vk_runtime {
                 return false;
             }
 
-            let pc: [u32; 4] = [rows as u32, batch as u32, k_words as u32, 0];
+            let pc: [u32; 4] = [rows as u32, batch as u32, v.k_words as u32, 0];
             let pc_bytes: &[u8] = unsafe { core::slice::from_raw_parts(pc.as_ptr() as *const u8, 16) };
-            let gx = ((batch + 15) / 16) as u32;
-            let gy = ((rows + 15) / 16) as u32;
 
-            if !self.run_compute(&self.pipe_q8, &[&buf_w, &buf_x, &buf_s, &buf_o], pc_bytes, gx, gy, 1) {
+            if !self.run_compute(&self.pipe_q8, &[&buf_w, &buf_x, &buf_s, &buf_o], pc_bytes, v.gx, v.gy, 1) {
                 return false;
             }
 
             let out_bytes: &mut [u8] = unsafe {
-                core::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, rows * batch * 4)
+                core::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, v.out_bytes)
             };
             self.download_buffer(&buf_o, out_bytes)
         }
@@ -1946,6 +1952,145 @@ mod vk_runtime {
             (eng.map(Mutex::new), info)
         })
     }
+}
+
+/// Validated Vulkan `dispatch_q8_matmul` buffer sizes and grid dimensions (overflow-safe).
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValidatedQ8MatmulArgs {
+    pub k_words: usize,
+    pub k_pad: usize,
+    pub w_pad_bytes: usize,
+    pub x_pad_bytes: usize,
+    pub scales_bytes: usize,
+    pub out_bytes: usize,
+    pub gx: u32,
+    pub gy: u32,
+}
+
+/// Validates RGBA frame stats/diff GPU buffer geometry (enforces `stride_bytes >= width * 4`
+/// and overflow-safe byte counts so shaders NEVER perform out-of-bounds GPU storage access).
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn validate_vk_frame_stats_args(
+    cur_len: usize,
+    width: usize,
+    height: usize,
+    stride_bytes: usize,
+) -> Option<(usize, u32, u32)> {
+    let row_bytes = width.checked_mul(4)?;
+    if width == 0
+        || height == 0
+        || stride_bytes % 4 != 0
+        || stride_bytes < row_bytes
+        || width > u32::MAX as usize
+        || height > u32::MAX as usize
+        || (stride_bytes / 4) > u32::MAX as usize
+    {
+        return None;
+    }
+    let used_bytes = stride_bytes.checked_mul(height)?;
+    if cur_len < used_bytes {
+        return None;
+    }
+    let gx = width.checked_add(15)? / 16;
+    let gy = height.checked_add(15)? / 16;
+    if gx > u32::MAX as usize || gy > u32::MAX as usize {
+        return None;
+    }
+    Some((used_bytes, gx as u32, gy as u32))
+}
+
+/// Validates RGBA resize/crop GPU buffer geometry (enforces `stride >= width * 4` on BOTH
+/// source and destination buffers to prevent GPU OOB reads/writes).
+#[cfg(any(target_os = "android", test))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_vk_resize_crop_args(
+    src_len: usize,
+    src_w: usize,
+    src_h: usize,
+    src_stride: usize,
+    dst_len: usize,
+    dst_w: usize,
+    dst_h: usize,
+    dst_stride: usize,
+) -> Option<(usize, usize, u32, u32)> {
+    let src_row_bytes = src_w.checked_mul(4)?;
+    let dst_row_bytes = dst_w.checked_mul(4)?;
+    if src_w == 0
+        || src_h == 0
+        || dst_w == 0
+        || dst_h == 0
+        || src_stride % 4 != 0
+        || dst_stride % 4 != 0
+        || src_stride < src_row_bytes
+        || dst_stride < dst_row_bytes
+        || src_w > u32::MAX as usize
+        || src_h > u32::MAX as usize
+        || dst_w > u32::MAX as usize
+        || dst_h > u32::MAX as usize
+        || (src_stride / 4) > u32::MAX as usize
+        || (dst_stride / 4) > u32::MAX as usize
+    {
+        return None;
+    }
+    let src_bytes = src_stride.checked_mul(src_h)?;
+    let dst_bytes = dst_stride.checked_mul(dst_h)?;
+    if src_len < src_bytes || dst_len < dst_bytes {
+        return None;
+    }
+    let gx = dst_w.checked_add(15)? / 16;
+    let gy = dst_h.checked_add(15)? / 16;
+    if gx > u32::MAX as usize || gy > u32::MAX as usize {
+        return None;
+    }
+    Some((src_bytes, dst_bytes, gx as u32, gy as u32))
+}
+
+/// Validates Q8 matmul dimensions and buffer lengths using `usize::checked_mul` throughout
+/// so integer overflow can NEVER bypass bounds checks or trigger `from_raw_parts_mut` UB.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn validate_vk_q8_matmul_args(
+    weights_len: usize,
+    inputs_t_len: usize,
+    scales_len: usize,
+    out_len: usize,
+    rows: usize,
+    batch: usize,
+    cols: usize,
+) -> Option<ValidatedQ8MatmulArgs> {
+    if rows == 0 || batch == 0 || cols == 0 {
+        return None;
+    }
+    let w_elems = rows.checked_mul(cols)?;
+    let x_elems = batch.checked_mul(cols)?;
+    let out_elems = rows.checked_mul(batch)?;
+    if weights_len < w_elems || inputs_t_len < x_elems || scales_len < rows || out_len < out_elems {
+        return None;
+    }
+    let k_words = cols.checked_add(3)? / 4;
+    let k_pad = k_words.checked_mul(4)?;
+    let w_pad_bytes = rows.checked_mul(k_pad)?;
+    let x_pad_bytes = batch.checked_mul(k_pad)?;
+    let scales_bytes = rows.checked_mul(4)?;
+    let out_bytes = out_elems.checked_mul(4)?;
+    if rows > u32::MAX as usize || batch > u32::MAX as usize || k_words > u32::MAX as usize {
+        return None;
+    }
+    let gx = batch.checked_add(15)? / 16;
+    let gy = rows.checked_add(15)? / 16;
+    if gx > u32::MAX as usize || gy > u32::MAX as usize {
+        return None;
+    }
+    Some(ValidatedQ8MatmulArgs {
+        k_words,
+        k_pad,
+        w_pad_bytes,
+        x_pad_bytes,
+        scales_bytes,
+        out_bytes,
+        gx: gx as u32,
+        gy: gy as u32,
+    })
 }
 
 /// Probes the live Vulkan 1.1 Compute GPU & pipeline readiness (cached singleton).
@@ -2240,5 +2385,45 @@ mod tests {
             }
         );
         assert_eq!(*events.borrow(), vec!["queue_idle", "dev_idle"]);
+    }
+
+    #[test]
+    fn vulkan_validators_block_understrided_buffers_and_integer_overflow_ub() {
+        // stride < width * 4 MUST be rejected to prevent GPU OOB read/write
+        assert!(validate_vk_frame_stats_args(1024 * 1024, 1280, 720, 1280 * 4 - 4).is_none());
+        assert!(validate_vk_frame_stats_args(1280 * 4 * 720, 1280, 720, 1280 * 4).is_some());
+
+        // resize_crop rejects understrided src OR dst
+        assert!(
+            validate_vk_resize_crop_args(
+                1024 * 1024, 256, 256, 256 * 4 - 4,
+                1024 * 1024, 128, 128, 128 * 4,
+            )
+            .is_none()
+        );
+        assert!(
+            validate_vk_resize_crop_args(
+                1024 * 1024, 256, 256, 256 * 4,
+                1024 * 1024, 128, 128, 128 * 4 - 4,
+            )
+            .is_none()
+        );
+        assert!(
+            validate_vk_resize_crop_args(
+                256 * 256 * 4, 256, 256, 256 * 4,
+                128 * 128 * 4, 128, 128, 128 * 4,
+            )
+            .is_some()
+        );
+
+        // q8_matmul rejects usize multiplication overflow before from_raw_parts_mut
+        let huge = (usize::MAX / 2) + 1;
+        assert!(validate_vk_q8_matmul_args(1024, 1024, 1024, 1024, huge, 4, 4).is_none());
+        assert!(validate_vk_q8_matmul_args(1024, 1024, 1024, 1024, 4, huge, 4).is_none());
+        assert!(validate_vk_q8_matmul_args(1024, 1024, 1024, 1024, 4, 4, usize::MAX).is_none());
+        // Valid dimensions pass
+        let ok = validate_vk_q8_matmul_args(64 * 16, 8 * 16, 64, 64 * 8, 64, 8, 16)
+            .expect("valid q8 matmul args");
+        assert_eq!(ok.out_bytes, 64 * 8 * 4);
     }
 }

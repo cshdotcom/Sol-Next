@@ -7,6 +7,7 @@ package ai.sol.next.os
 
 import ai.sol.next.bg.SolBgHelperHub
 import android.content.Context
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -20,14 +21,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * HyperOS 3 & HarmonyOS Anti-Kill Permission Guardian (Event-Driven + 5-min Backoff):
+ * Permission Health Observer & Status Guardian (Event-Driven + 5-min Backoff):
  *
- * Replaces aggressive polling with zero-drain event-driven recovery:
- *  - Reacts immediately when `helperHub.connected` becomes true
- *  - Coalesces concurrent callers (`onCreate`, `onResume`, `watchJob`) via [healLock] so OEM self-healing
- *    never triggers duplicate shell writes or retry storms
- *  - Only runs a gentle 5-minute periodic health verification while the helper is actually connected
- *  - Zero CPU/battery wakeups while helper is offline
+ * Strictly respects user choices and OS security boundaries:
+ *  - NEVER silently re-enables a user-disabled AccessibilityService via shell or ADB!
+ *  - Observes and reports Accessibility, battery-exemption, and helper status honestly in [state].
+ *  - Never blocks the Main thread with shell IPC (offloads any inspection onto [Dispatchers.IO]).
  */
 class SolPermissionGuardian(
     context: Context,
@@ -52,9 +51,6 @@ class SolPermissionGuardian(
     @Volatile
     private var lastCheckUptimeMs: Long = 0L
 
-    @Volatile
-    private var lastFailedA11yHealUptimeMs: Long = 0L
-
     fun start() {
         if (watchJob?.isActive == true) return
         val rom = SolRomAdapter.detect()
@@ -62,11 +58,11 @@ class SolPermissionGuardian(
             romLabel = rom.displayName,
             active = true,
             lastStatus = if (rom.isHyperOs) {
-                "HyperOS 3 权限守护待命"
+                "HyperOS 3 权限状态监测已就绪"
             } else if (rom.isHarmonyOs) {
-                "鸿蒙后台守护待命"
+                "鸿蒙权限状态监测已就绪"
             } else {
-                "权限自愈守护待命"
+                "权限状态监测已就绪"
             },
         )
         watchJob = scope.launch(Dispatchers.IO) {
@@ -74,12 +70,12 @@ class SolPermissionGuardian(
             helperHub.connected.collect { connected ->
                 periodicJob?.cancel()
                 periodicJob = null
+                runCatching { inspectStatusLocked(force = true) }
                 if (connected) {
-                    // Fast silent auto-heal right after reconnect (200ms), then calm 5-minute backoff.
                     periodicJob = launch(Dispatchers.IO) {
                         delay(200L)
                         while (isActive && helperHub.connected.value) {
-                            runCatching { checkAndHealOnce() }
+                            runCatching { inspectStatusLocked(force = false) }
                             delay(GUARD_BACKOFF_INTERVAL_MS)
                         }
                     }
@@ -88,55 +84,48 @@ class SolPermissionGuardian(
         }
     }
 
-    fun checkAndHealOnce(force: Boolean = false): Boolean = synchronized(healLock) {
-        if (!helperHub.connected.value) return false
+    /**
+     * Observes current Accessibility / battery / helper permission health honestly without ever
+     * silently re-enabling user-disabled AccessibilityService via shell.
+     * Safe to invoke from the Main thread (never blocks Main with shell IPC).
+     */
+    fun checkAndHealOnce(force: Boolean = false): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { inspectStatusLocked(force = force) }
+            }
+            return false
+        }
+        return inspectStatusLocked(force = force)
+    }
+
+    private fun inspectStatusLocked(force: Boolean): Boolean = synchronized(healLock) {
         val now = SystemClock.uptimeMillis()
         if (!force && lastCheckUptimeMs > 0L && (now - lastCheckUptimeMs) in 0L until MIN_CHECK_INTERVAL_MS) {
             return false
         }
         lastCheckUptimeMs = now
 
-        var healed = false
-        if (!SolPermissionBootstrap.hasAccessibilityEnabled(app)) {
-            val inFailureCooldown = !force &&
-                lastFailedA11yHealUptimeMs > 0L &&
-                (now - lastFailedA11yHealUptimeMs) in 0L until FAILED_HEAL_COOLDOWN_MS
-            if (!inFailureCooldown) {
-                val ok = SolRomAdapter.ensureAccessibilityEnabledViaShell(app) { cmd ->
-                    helperHub.runShellCommand(cmd)
-                }
-                if (ok) {
-                    healed = true
-                    lastFailedA11yHealUptimeMs = 0L
-                    val nextCount = _state.value.restoreCount + 1
-                    _state.value = _state.value.copy(
-                        restoreCount = nextCount,
-                        lastStatus = "已自动自愈被系统关闭的无障碍服务（累计 $nextCount 次）",
-                    )
-                    Log.i(TAG, "Auto-restored AccessibilityService after OEM kill (count=$nextCount)")
-                } else {
-                    lastFailedA11yHealUptimeMs = now
-                }
+        val hasA11y = SolPermissionBootstrap.hasAccessibilityEnabled(app)
+        val hasBattery = SolPermissionBootstrap.hasBatteryOptimizationIgnored(app)
+        val helperConnected = helperHub.connected.value
+
+        val statusMsg = when {
+            !hasA11y -> {
+                Log.i(TAG, "Observed AccessibilityService disabled by user or system; respecting user choice (no silent shell re-enable)")
+                "无障碍服务未开启（请按需在系统设置中手动启用）"
             }
-        } else {
-            lastFailedA11yHealUptimeMs = 0L
+            !hasBattery -> "无障碍已就绪 · 建议在系统设置中允许后台无限制运行"
+            helperConnected -> "无障碍与后台引擎状态正常"
+            else -> "无障碍权限状态正常"
         }
-        if (!SolPermissionBootstrap.hasBatteryOptimizationIgnored(app)) {
-            runCatching {
-                helperHub.runShellCommand("dumpsys deviceidle whitelist +${app.packageName}")
-            }
-        }
-        // Keep system Wireless Debugging toggle enabled when Wi-Fi is connected so Wi-Fi toggles never leave it off
-        runCatching {
-            (app as? ai.sol.next.SolNextApp)?.wirelessAdb?.restoreWirelessDebuggingToggleViaHelper()
-        }
-        healed
+        _state.value = _state.value.copy(lastStatus = statusMsg)
+        false
     }
 
     companion object {
         private const val TAG = "SolPermGuardian"
         private const val GUARD_BACKOFF_INTERVAL_MS = 5L * 60L * 1_000L
         private const val MIN_CHECK_INTERVAL_MS = 2_500L
-        private const val FAILED_HEAL_COOLDOWN_MS = 30_000L
     }
 }
