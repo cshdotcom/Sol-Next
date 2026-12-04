@@ -1,4 +1,4 @@
-name: Sync upstream
+name: Daily sync & release
 
 on:
   schedule:
@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   sync:
+    name: Sync upstream main & tags
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -40,3 +41,38 @@ jobs:
           git merge --no-edit upstream/main
           git push origin main
           echo "Merged upstream/main into main and pushed."
+
+  # 每日更新包检查 + 自动发行（数据源全部只发 GET，详见 scripts/ota-release.sh 头部说明）：
+  #   1) OTA 主清单   https://webui.67-230-181-51.sslip.io/sol-world/v1/ota/latest
+  #   2) GitHub 缓存  https://webui.67-230-181-51.sslip.io/assets/sol-updates/https://api.github.com/repos/chongyangzhang92-hub/sol-android-releases/releases/latest
+  # 两源取 versionCode 较大者；fork 已有对应 tag 的 Release 则视为已归档直接跳过；
+  # SHA-256 校验通过后创建 tag + Release（APK、ota.json、release-cache.json、manifest.txt）。
+  # 边界：对 webui.67-230-181-51.sslip.io 只发 GET，不访问 /api/v1、/__admin、/__dsh，不登录不 POST；
+  #       只归档私密线 /sol-world/v1/ota/download/；公开线 /assets/sol-public/ 改从上游 GitHub 资产下载；
+  #       下载/上传最多重试 3 次，失败保留本地文件（上传为 workflow artifact）并写明失败环节。
+  ota-release:
+    name: OTA check & auto release
+    needs: sync
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check OTA update and release latest APK + tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKDIR: ${{ runner.temp }}/ota-archive
+        run: |
+          mkdir -p "$WORKDIR"
+          bash scripts/ota-release.sh
+
+      - name: Keep partial files on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ota-release-partial-${{ github.run_id }}
+          path: ${{ runner.temp }}/ota-archive/
+          if-no-files-found: ignore
+          retention-days: 7
