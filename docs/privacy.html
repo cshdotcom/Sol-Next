@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy Policy · Sol Next (ai.sol.next)</title>
+<meta name="description" content="Official Privacy Policy for Sol Next (ai.sol.next): local-first architecture, hardware-encrypted BYOK keys, zero IP logging, opt-in Accessibility disclosure, GDPR/APPI compliance, and instant account deletion via DELETE /v1/auth/account.">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf7f5">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0a0f">
+<link rel="canonical" href="https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html">
+<link rel="icon" sizes="32x32" href="media/v030/sol-next-pink-favicon-32.png">
+<link rel="icon" sizes="16x16" href="media/v030/sol-next-pink-favicon-16.png">
+<script>
+(() => {
+  const q = new URLSearchParams(location.search);
+  let theme = q.get('theme');
+  try { theme = theme || localStorage.getItem('sol-theme'); } catch {}
+  document.documentElement.dataset.theme = ['dark','light'].includes(theme)
+    ? theme : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+})();
+</script>
+<style>
+:root{
+  color-scheme:light;
+  --paper:#faf7f5;
+  --paper-2:#f3ebe7;
+  --card:rgba(255,253,251,.72);
+  --glass:rgba(250,247,245,.8);
+  --ink:#1b1216;
+  --muted:#6d5b60;
+  --faint:#948287;
+  --line:rgba(27,18,22,.11);
+  --line-strong:rgba(27,18,22,.2);
+  --accent:#c83766;
+  --wash:rgba(200,55,102,.06);
+  --glow:rgba(200,55,102,.12);
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Songti SC",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --paper:#0d0a0f;
+  --paper-2:#151018;
+  --card:rgba(30,23,33,.66);
+  --glass:rgba(13,10,15,.78);
+  --ink:#f8eef1;
+  --muted:#b7a1a9;
+  --faint:#8d7880;
+  --line:rgba(255,255,255,.1);
+  --line-strong:rgba(255,255,255,.2);
+  --accent:#ff7ca8;
+  --wash:rgba(255,124,168,.07);
+  --glow:rgba(255,124,168,.14);
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:86px}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:-10% -10% auto -10%;height:70vh;z-index:-1;pointer-events:none;background:radial-gradient(900px 460px at 80% -10%,var(--glow),transparent 65%),radial-gradient(700px 420px at 0% 10%,var(--wash),transparent 60%)}
+a{color:var(--accent);text-underline-offset:.2em}
+code{font-family:var(--mono);font-size:.86em;padding:.15em .42em;border-radius:6px;background:var(--paper-2);border:1px solid var(--line)}
+.wrap{width:min(900px,calc(100% - 44px));margin-inline:auto}
+.top{position:sticky;top:0;z-index:30;background:var(--glass);border-bottom:1px solid var(--line);backdrop-filter:saturate(1.5) blur(16px);-webkit-backdrop-filter:saturate(1.5) blur(16px)}
+.nav{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:64px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:750;font-size:1.06rem;letter-spacing:-.03em}
+.brand img{width:30px;height:30px;border-radius:8px}
+.nav-right{display:flex;align-items:center;gap:8px}
+.pill-btn{padding:.44rem .86rem;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:.8rem;font-weight:650;cursor:pointer;text-decoration:none}
+.pill-btn:hover{border-color:var(--accent);color:var(--accent)}
+.hero{padding:clamp(36px,6vw,64px) 0 28px;border-bottom:1px solid var(--line)}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:.72rem;font-weight:700;letter-spacing:.15em;text-transform:uppercase;color:var(--accent)}
+h1{font-size:clamp(2.1rem,4.5vw,3.3rem);line-height:1.08;letter-spacing:-.04em;margin:14px 0 12px}
+h1 em{font-family:var(--serif);font-style:italic;font-weight:500;color:var(--accent)}
+.meta-row{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:.82rem;color:var(--muted);margin-top:14px}
+.summary-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:26px 0 6px}
+.s-card{padding:16px 18px;border-radius:18px;border:1px solid var(--line);background:var(--card)}
+.s-card b{display:block;font-size:.9rem;margin-bottom:4px;color:var(--ink)}
+.s-card p{margin:0;font-size:.82rem;color:var(--muted);line-height:1.55}
+.toc{display:flex;flex-wrap:wrap;gap:8px;margin:22px 0 0}
+.toc a{font-size:.78rem;padding:.3rem .72rem;border-radius:999px;border:1px solid var(--line);background:var(--card);text-decoration:none;color:var(--muted);font-weight:600}
+.toc a:hover{border-color:var(--accent);color:var(--accent)}
+section.doc-sec{padding:28px 0;border-bottom:1px solid var(--line)}
+section.doc-sec h2{font-size:1.35rem;letter-spacing:-.025em;margin:0 0 12px}
+section.doc-sec h3{font-size:1.02rem;margin:18px 0 6px}
+section.doc-sec p{margin:0 0 12px;color:var(--muted)}
+section.doc-sec ul,section.doc-sec ol{margin:8px 0 14px;padding-inline-start:20px;color:var(--muted)}
+section.doc-sec li{margin-bottom:6px}
+section.doc-sec strong{color:var(--ink)}
+.callout{padding:16px 18px;border-radius:16px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));background:var(--wash);margin:14px 0}
+.callout p{margin:0;color:var(--ink);font-size:.9rem}
+table{width:100%;border-collapse:collapse;margin:12px 0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card)}
+th,td{padding:11px 14px;text-align:left;border-bottom:1px solid var(--line);font-size:.86rem;vertical-align:top}
+th{background:var(--paper-2);font-weight:700;color:var(--ink)}
+td{color:var(--muted)}
+tr:last-child td{border-bottom:0}
+footer{padding:34px 0 48px;font-size:.82rem;color:var(--faint);display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
+.zh-only{display:none}
+html[lang="zh-CN"] .en-only{display:none}
+html[lang="zh-CN"] .zh-only{display:block}
+html[lang="zh-CN"] span.zh-only{display:inline}
+@media (max-width:680px){
+  .summary-grid{grid-template-columns:1fr}
+  .wrap{width:calc(100% - 30px)}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <nav class="nav wrap" aria-label="Privacy policy navigation">
+    <a class="brand" href="index.html"><img src="media/v030/sol-next-pink-logo-512.png" width="30" height="30" alt="">Sol Next</a>
+    <div class="nav-right">
+      <a class="pill-btn" href="index.html" id="backHome">← Back to Sol Next</a>
+      <button class="pill-btn" type="button" id="langToggle">中文 / EN</button>
+      <button class="pill-btn" type="button" id="themeToggle">Theme</button>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+  <header class="hero">
+    <div class="en-only">
+      <span class="eyebrow">Privacy &amp; Compliance · Google Play / Galaxy Store / GDPR / APPI</span>
+      <h1>Sol Next <em>Privacy Policy</em></h1>
+      <div class="meta-row">
+        <span><strong>Package ID:</strong> <code>ai.sol.next</code></span>
+        <span><strong>Version:</strong> v0.3.2 (Build 1013)</span>
+        <span><strong>Effective:</strong> December 4, 2026</span>
+        <span><strong>Controller:</strong> 重阳 (Chongyang)</span>
+      </div>
+      <div class="summary-grid">
+        <div class="s-card"><b>Hardware-Encrypted BYOK Keys</b><p>API keys stay encrypted inside Android Keystore on your handset and are never uploaded to Sol Next servers.</p></div>
+        <div class="s-card"><b>Zero IP Logging &amp; Zero Ads</b><p>No ads, no behavioral trackers, no IP address logs — only anonymized 2-letter region counters for mirror health.</p></div>
+        <div class="s-card"><b>Opt-In Accessibility Service</b><p>Strictly user-initiated cross-app assistance with zero silent capture and 36-language payment-only confirmation.</p></div>
+        <div class="s-card"><b>Instant Account Deletion</b><p>No account required. Optional accounts can be permanently deleted anytime via <code>DELETE /v1/auth/account</code>.</p></div>
+      </div>
+    </div>
+
+    <div class="zh-only">
+      <span class="eyebrow">隐私与合规 · Google Play / Galaxy Store / GDPR / APPI</span>
+      <h1>Sol Next <em>隐私政策</em></h1>
+      <div class="meta-row">
+        <span><strong>应用包名：</strong> <code>ai.sol.next</code></span>
+        <span><strong>版本：</strong> v0.3.2 (Build 1013)</span>
+        <span><strong>生效日期：</strong> 2026 年 12 月 4 日</span>
+        <span><strong>开发者：</strong> 重阳 (Chongyang)</span>
+      </div>
+      <div class="summary-grid">
+        <div class="s-card"><b>BYOK 密钥本机硬件加密</b><p>个人模型 API Key 仅通过 Android Keystore 加密存储于你的手机本机，绝不上传至 Sol Next 服务器。</p></div>
+        <div class="s-card"><b>零广告 · 零 IP 日志</b><p>无任何广告与行为追踪 SDK，不记录用户 IP 地址，仅统计匿名两位国家/地区代码用于镜像健康监测。</p></div>
+        <div class="s-card"><b>可选无障碍服务透明披露</b><p>严格仅在用户主动发起跨应用任务时触发，绝无静默后台采集；内置 36 国语言“仅付款确认”门控。</p></div>
+        <div class="s-card"><b>随时永久注销账号</b><p>免账号直接安装使用；可选云端账号可随时在应用内或通过 <code>DELETE /v1/auth/account</code> 永久删除。</p></div>
+      </div>
+    </div>
+
+    <nav class="toc" aria-label="Table of contents">
+      <a href="#on-device"><span class="en-only">1. On-Device Processing</span><span class="zh-only">1. 本机优先与密钥加密</span></a>
+      <a href="#network"><span class="en-only">2. Zero IP Logging</span><span class="zh-only">2. 零 IP 日志</span></a>
+      <a href="#accessibility-disclosure"><span class="en-only">3. Accessibility Disclosure</span><span class="zh-only">3. 无障碍服务披露</span></a>
+      <a href="#permissions"><span class="en-only">4. Optional Permissions</span><span class="zh-only">4. 可选系统权限</span></a>
+      <a href="#account-deletion"><span class="en-only">5. Account Deletion</span><span class="zh-only">5. 账号永久删除</span></a>
+      <a href="#global-rights"><span class="en-only">6. GDPR / APPI / CCPA</span><span class="zh-only">6. 全球合规权利</span></a>
+      <a href="#contact"><span class="en-only">7. Contact</span><span class="zh-only">7. 联系我们</span></a>
+    </nav>
+  </header>
+
+  <section class="doc-sec" id="on-device">
+    <div class="en-only">
+      <h2>1. Local-First Processing &amp; BYOK API Key Security</h2>
+      <p>Sol Next runs virtual phone displays, personal memory, local document editing (DOCX/XLSX/PPTX/PDF), lossless audio playback, offline maps, Mini-App Studio projects, and 54+ offline utilities directly on your Android handset.</p>
+      <ul>
+        <li><strong>BYOK API Keys (Never Uploaded):</strong> Any API key you provide is stored strictly on your device using hardware-backed Android Keystore encryption. Sol Next servers never receive, copy, or store your BYOK API keys.</li>
+        <li><strong>Direct Provider Requests:</strong> When you initiate an AI task using a remote API you configured, your device communicates directly over HTTPS/TLS with that model provider. Only the task context necessary to fulfill your request is sent to the provider you chose.</li>
+        <li><strong>Encrypted Desktop Bridge (<code>sol-bridge</code>):</strong> Pairing with macOS or Linux computers uses end-to-end encrypted <code>solbridge://v2</code> sessions directly controlled by your paired devices.</li>
+      </ul>
+    </div>
+    <div class="zh-only">
+      <h2>1. 本机优先架构与 BYOK 密钥安全</h2>
+      <p>Sol Next 的独立虚拟屏、个人记忆、本地 Office 文档编辑（DOCX/XLSX/PPTX/PDF）、高解析音频、离线地图、闪应用工坊以及 54+ 离线工具全部在你的安卓手机本机运行。</p>
+      <ul>
+        <li><strong>BYOK API 密钥绝不上传：</strong> 你配置的模型密钥仅使用本机 Android Keystore 硬件加密保存，绝不会上传至 Sol Next 服务器。发起推理请求时，设备通过 HTTPS/TLS 直连你自己指定的模型服务端点。</li>
+        <li><strong>端到端加密桌面桥接（<code>sol-bridge</code>）：</strong> 手机与 macOS / Linux 电脑通过 <code>solbridge://v2</code> 端到端加密配对通信，完全由你配对的设备自主控制。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="doc-sec" id="network">
+    <div class="en-only">
+      <h2>2. Zero Ads, Zero IP Logging &amp; Anonymized Region Counters</h2>
+      <p>Sol Next embeds <strong>zero advertising SDKs</strong> and <strong>zero third-party behavioral tracking SDKs</strong>.</p>
+      <ul>
+        <li><strong>Zero IP Logging:</strong> Our update check and release mirror services do not record or retain user IP addresses in logs or analytics databases.</li>
+        <li><strong>Anonymized 2-Letter Region Counters:</strong> To keep global download mirrors reliable, edge delivery may increment a strictly anonymized aggregate 2-letter ISO region counter (e.g., <code>US</code>, <code>JP</code>, <code>DE</code>, <code>KR</code>, <code>CN</code>). These aggregate totals contain no IP address, no device fingerprint, no user ID, and cannot identify any individual.</li>
+      </ul>
+    </div>
+    <div class="zh-only">
+      <h2>2. 零广告、零 IP 日志与匿名两位地区计数</h2>
+      <p>Sol Next 零广告 SDK、零第三方行为分析 SDK、<strong>绝不记录客户端 IP 地址</strong>。</p>
+      <ul>
+        <li><strong>零 IP 地址留存：</strong> 版本检查与官方下载镜像服务不在日志或分析数据库中保存任何用户 IP 地址。</li>
+        <li><strong>匿名两位地区计数：</strong> 为保障全球镜像节点稳定，边缘分发仅汇总完全匿名的两位 ISO 国家/地区计数（如 <code>CN</code>、<code>US</code>、<code>JP</code>、<code>DE</code>），不含任何 IP、设备指纹或个人身份标识，无法关联到任何个人。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="doc-sec" id="accessibility-disclosure">
+    <div class="en-only">
+      <h2>3. Prominent Disclosure: Optional Android Accessibility Service</h2>
+      <div class="callout">
+        <p><strong>AccessibilityService API Usage:</strong> Sol Next uses the optional Android Accessibility Service strictly for user-initiated cross-app UI assistance (reading on-screen interface layout and performing taps, swipes, or text entry that you explicitly instruct). It is <strong>off by default</strong>, performs <strong>zero silent background collection</strong>, and never harvests passwords, financial credentials, or private messages.</p>
+      </div>
+      <ul>
+        <li><strong>36-Language Payment-Only Guard:</strong> Everyday errands complete smoothly without unnecessary interruptions, while any real payment, money transfer, or final checkout pauses automatically for your explicit manual confirmation.</li>
+        <li><strong>Automatic CAPTCHA Handoff:</strong> Whenever a human-verification challenge or CAPTCHA appears, Sol Next pauses and returns direct control to you.</li>
+        <li><strong>In-Game Recharge Lock:</strong> During mobile game co-driving, in-game top-up and recharge flows stay locked to prevent accidental spending.</li>
+        <li><strong>Full User Control:</strong> You can disable Accessibility access at any moment in Android Settings → Accessibility → Sol Next.</li>
+      </ul>
+    </div>
+    <div class="zh-only">
+      <h2>3. 可选 Android 无障碍服务（Accessibility Service）显著披露</h2>
+      <div class="callout">
+        <p><strong>无障碍服务用途说明：</strong> Sol Next 的无障碍服务默认关闭，仅在用户阅读显著提示、主动在系统设置开启并下达具体任务指令时运行，用于跨应用完成用户请求的点击、滑动与输入操作。绝不静默后台采集数据，绝不窃取密码、银行凭证或私密聊天记录。</p>
+      </div>
+      <ul>
+        <li><strong>36 国语言“仅付款确认”门控：</strong> 日常操作自动顺畅完成，遇到真实付款、转账或结账前强制停步等待用户手动滑动确认。</li>
+        <li><strong>验证码自动交回人工：</strong> 遇到人机验证或图形验证码时自动暂停并交由用户本人操作。</li>
+        <li><strong>游戏防充值锁：</strong> 游戏托管期间自动锁定游戏充值与内购入口，防止误触扣款。</li>
+        <li><strong>随时关闭：</strong> 你可随时在系统“设置 → 无障碍 → Sol Next”中一键关闭。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="doc-sec" id="permissions">
+    <div class="en-only">
+      <h2>4. Optional Device Permissions</h2>
+      <table>
+        <thead><tr><th>Permission</th><th>User-Facing Purpose</th><th>Required?</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Overlay / PiP</strong></td><td>Floating picture-in-picture virtual screen preview and optional 3D roaming pet</td><td>Optional</td></tr>
+          <tr><td><strong>Microphone</strong></td><td>Live Voice co-driving and offline voice recognition</td><td>Optional</td></tr>
+          <tr><td><strong>Phone / Call Screening</strong></td><td>Optional AI call screening and summaries where local law permits</td><td>Optional</td></tr>
+          <tr><td><strong>Notifications</strong></td><td>Live task status updates and payment confirmation prompts</td><td>Optional</td></tr>
+          <tr><td><strong>Bluetooth / Nearby / NFC</strong></td><td>USB/BT Hi-Res audio routing, automatic car-link detection, and Bump-to-Friend</td><td>Optional</td></tr>
+          <tr><td><strong>Local Storage / Media</strong></td><td>Local Office document editing (DOCX/XLSX/PPTX/PDF), audio, and video playback</td><td>Optional</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="zh-only">
+      <h2>4. 可选设备权限说明</h2>
+      <table>
+        <thead><tr><th>权限项</th><th>面向用户的具体用途</th><th>是否必需</th></tr></thead>
+        <tbody>
+          <tr><td><strong>悬浮窗 / 画中画</strong></td><td>后台虚拟屏悬浮预览、多屏快速切换与可选 3D 宠物</td><td>可选</td></tr>
+          <tr><td><strong>麦克风</strong></td><td>实时语音副驾与离线语音识别指令</td><td>可选</td></tr>
+          <tr><td><strong>电话 / 来电筛选</strong></td><td>在当地法规允许范围内提供可选 AI 代接与摘要</td><td>可选</td></tr>
+          <tr><td><strong>通知</strong></td><td>展示任务进度提醒与付款确认提示</td><td>可选</td></tr>
+          <tr><td><strong>蓝牙 / 附近设备 / NFC</strong></td><td>USB/蓝牙高解析音频路由、车机自动连接与碰一碰加好友</td><td>可选</td></tr>
+          <tr><td><strong>本地文件 / 媒体</strong></td><td>本地 Office 文档编辑（DOCX/XLSX/PPTX/PDF）与影音播放</td><td>可选</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="doc-sec" id="account-deletion">
+    <div class="en-only">
+      <h2>5. Data Retention &amp; Permanent Account Deletion</h2>
+      <p>No account is required to install or use Sol Next. All on-device data can be cleared anytime inside the app or by uninstalling Sol Next.</p>
+      <div class="callout">
+        <p><strong>How to Delete an Optional Cloud Account:</strong> Open Sol Next → <strong>Settings → Account → Delete Account</strong>, send an authenticated <code>DELETE /v1/auth/account</code> request, or email <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a> with subject <code>Account Deletion Request — Sol Next</code>.</p>
+      </div>
+      <p>Authenticated <code>DELETE /v1/auth/account</code> requests permanently purge your server-side account profile, active tokens, and usage records immediately. Manual email requests are fulfilled within 30 days maximum.</p>
+    </div>
+    <div class="zh-only">
+      <h2>5. 数据留存与账号永久删除</h2>
+      <p>Sol Next 无需账号即可安装使用。全部本机数据均可随时在应用内清理或通过卸载应用彻底移除。</p>
+      <div class="callout">
+        <p><strong>如何永久删除可选云端账号：</strong> 打开 Sol Next → <strong>设置 → 账号 → 注销并删除账号</strong>，或使用已鉴权令牌发送 <code>DELETE /v1/auth/account</code> 请求，或发邮件至 <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>（主题注明 <code>Account Deletion Request — Sol Next</code>）。</p>
+      </div>
+      <p>经鉴权的 <code>DELETE /v1/auth/account</code> 请求会立即永久清除服务端账号信息、会话令牌与记录；邮件人工申请最迟在 30 日内完成清除。</p>
+    </div>
+  </section>
+
+  <section class="doc-sec" id="global-rights">
+    <div class="en-only">
+      <h2>6. Global Compliance (GDPR, UK GDPR, APPI, CCPA/CPRA, PIPL) &amp; Children's Privacy</h2>
+      <ul>
+        <li><strong>EEA &amp; UK (GDPR / UK GDPR):</strong> You have the right to access, rectify, port, restrict, object, withdraw consent at any time, and request erasure of personal data. Optional service processing relies on consent (Art. 6(1)(a)) or service fulfillment (Art. 6(1)(b)).</li>
+        <li><strong>Japan (APPI) &amp; South Korea (PIPA):</strong> We disclose all processing purposes clearly before activation, never transfer personal data to unauthorized third parties, and honor disclosure, correction, and suspension/deletion requests promptly.</li>
+        <li><strong>California (CCPA/CPRA):</strong> Sol Next does not sell or share personal information for cross-context behavioral advertising.</li>
+        <li><strong>Children's Privacy:</strong> Sol Next does not knowingly collect personal data from children under 13 (or the digital consent age in your region) without verifiable parent/guardian consent. Public-welfare compute grant emails for underprivileged children under 16, teachers, and students are used strictly to process the grant request.</li>
+      </ul>
+    </div>
+    <div class="zh-only">
+      <h2>6. 全球隐私合规权利（GDPR / APPI / PIPL / CCPA）与儿童隐私</h2>
+      <ul>
+        <li><strong>全球数据主体权利：</strong> 我们充分尊重中国《个人信息保护法》(PIPL)、欧盟及英国 GDPR、日本 APPI、韩国 PIPA 以及加州 CCPA/CPRA 赋予用户的查阅、更正、导出、撤回同意与永久删除权。</li>
+        <li><strong>绝不出售或共享数据用于广告：</strong> Sol Next 绝不出售用户个人信息，也不向任何第三方共享用于跨应用广告追踪。</li>
+        <li><strong>儿童隐私与公益资助：</strong> 我们不会在未经监护人核实同意的情况下主动收集未成年人个人信息；16 岁以下困境儿童、教师与学生的公益算力资助邮件仅用于资助评审与发放。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="doc-sec" id="contact">
+    <div class="en-only">
+      <h2>7. Security &amp; Contact Information</h2>
+      <p>Official builds are signed with rotated Android APK Signature Scheme v3/v3.1 certificate <code>solnova</code> (SHA-256: <code>0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4</code>) and published with verifiable SHA-256 checksums.</p>
+      <p><strong>Developer / Privacy Contact:</strong> 重阳 (Chongyang) · <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a> · <a href="https://github.com/chongyangzhang92-hub/Sol-Next">GitHub Repository</a> · <a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/PRIVACY_POLICY.md">Markdown Version (PRIVACY_POLICY.md)</a></p>
+    </div>
+    <div class="zh-only">
+      <h2>7. 安全校验与联系方式</h2>
+      <p>官方安装包均使用 Android APK 签名方案 v3/v3.1 轮换签名证书 <code>solnova</code>（SHA-256：<code>0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4</code>）签署并公开完整 SHA-256 校验值。</p>
+      <p><strong>开发者与隐私联系邮箱：</strong> 重阳 (Chongyang) · <a href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a> · <a href="https://github.com/chongyangzhang92-hub/Sol-Next">GitHub 仓库</a> · <a href="https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/PRIVACY_POLICY.md">Markdown 原文 (PRIVACY_POLICY.md)</a></p>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <span>© 2026 重阳 (Chongyang) · Sol Next (<code>ai.sol.next</code>)</span>
+  <span><a href="index.html">Home</a> · <a href="ai-facts.json">ai-facts.json</a> · <a href="https://github.com/chongyangzhang92-hub/Sol-Next">GitHub</a></span>
+</footer>
+
+<script>
+(() => {
+  const root = document.documentElement;
+  const q = new URLSearchParams(location.search);
+  const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const read = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const setLang = l => {
+    const isZh = String(l || '').toLowerCase().startsWith('zh');
+    root.lang = isZh ? 'zh-CN' : 'en';
+    document.getElementById('backHome').textContent = isZh ? '← 返回 Sol Next 首页' : '← Back to Sol Next';
+    document.getElementById('themeToggle').textContent = isZh ? '深浅主题' : 'Theme';
+  };
+  const initLang = q.get('lang') || read('sol-lang') || navigator.language || 'en';
+  setLang(initLang);
+  if (location.hash) {
+    const target = document.getElementById(location.hash.slice(1));
+    if (target) requestAnimationFrame(() => target.scrollIntoView());
+  }
+  document.getElementById('langToggle').addEventListener('click', () => {
+    const next = root.lang === 'zh-CN' ? 'en' : 'zh';
+    setLang(next);
+    save('sol-lang', next);
+  });
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    root.dataset.theme = next;
+    save('sol-theme', next);
+  });
+})();
+</script>
+</body>
+</html>

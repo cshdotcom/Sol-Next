@@ -1,0 +1,71 @@
+# IzzyOnDroid / Source-Available Reproducible Build Metadata Recipe for Sol Next (ai.sol.next)
+# Ready for reproducible build verification against official signed GitHub Release APKs.
+#
+# License note:
+#   The repository is currently published under "Sol Next Source-Available License v1.0"
+#   (see LICENSE in the repository root), which is not an OSI-approved FOSS license.
+#   Therefore `License: Proprietary` is declared accurately below for IzzyOnDroid /
+#   source-available verification. Switch `License:` to an OSI-approved license (e.g.,
+#   Apache-2.0) ONLY if the author explicitly dual-licenses a tagged release for main F-Droid.
+#
+# Release APKs are signed with rotated v3/v3.1 certificate `solnova`:
+#   SHA-256: 0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4
+
+Categories:
+  - System
+  - Productivity
+License: Proprietary
+AuthorName: Chongyang
+AuthorEmail: chongyangzhang92@gmail.com
+WebSite: https://chongyangzhang92-hub.github.io/Sol-Next/
+SourceCode: https://github.com/chongyangzhang92-hub/Sol-Next
+IssueTracker: https://github.com/chongyangzhang92-hub/Sol-Next/issues
+Changelog: https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/CHANGELOG.md
+Translation: https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/fastlane/metadata/android
+
+AutoName: Sol Next
+Summary: Four isolated background virtual phones & pocket productivity agent
+Description: |-
+    Sol Next turns your Android handset (Android 10–16+, minSdk 29) into up to
+    four isolated 1080p background virtual phones while your main display and
+    keyboard stay completely free.
+
+    Key capabilities in v0.3.2:
+    * Up to 144Hz responsive control and direct virtual-screen live previews
+    * 200-step long-horizon cross-app planning with instant local re-planning
+    * Continuous on-device skill refinement that speeds up everyday apps
+    * Universal mobile game co-pilot with 5-finger PiP controls and recharge lock
+    * 36-language payment-only guard (only pauses for real payments/transfers;
+      CAPTCHAs automatically return control to you)
+    * Single-binary encrypted desktop bridge (sol-bridge for macOS and Linux)
+    * Live voice co-driving, local Office (DOCX/XLSX/PPTX/PDF), built-in browser,
+      Hi-Res audio, offline maps, car projection, Flash Mini-App Studio, and 54+
+      zero-token offline tools
+    * Hardware-encrypted BYOK API keys, zero ads, zero IP logging, and opt-in
+      Accessibility assistance
+
+RepoType: git
+Repo: https://github.com/chongyangzhang92-hub/Sol-Next.git
+Binaries: https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v%v/Sol-Next-v%v-arm64.apk
+
+Builds:
+  - versionName: 0.3.2
+    versionCode: 1013
+    commit: v0.3.2
+    subdir: app
+    ndk: 29.0.13846066
+    gradle:
+      - yes
+    output: build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+    gradleprops:
+      - solPublicEdition=true
+    prebuild:
+      - perl -0777 -i -pe 's/[ \t]*require\(!\(solPublicEdition && solKeystorePath == null\)\)\s*\{[^}]*\}\n?//g; s/[ \t]*require\(!\(isReleaseArtifactTask && solKeystorePath == null\)\)\s*\{[^}]*\}\n?//g' build.gradle.kts
+
+AllowedAPKSigningKeys: 0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+UpdateCheckData: app/build.gradle.kts|versionCode\s*=\s*(\d+)|.|versionName\s*=\s*"([^"]+)"
+CurrentVersion: 0.3.2
+CurrentVersionCode: 1013

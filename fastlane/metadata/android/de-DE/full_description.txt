@@ -1,0 +1,20 @@
+Sol Next verwandelt dein Android-Smartphone in bis zu vier isolierte 1080p-Hintergrund-Smartphones, während dein Hauptbildschirm und deine Tastatur zu 100% frei bleiben.
+
+Sag Sol Next einfach in Alltagssprache, was erledigt werden soll — Preise über Apps vergleichen, tägliche Quests in Mobile-Games spielen, Dokumente bearbeiten, Anrufe vorsortieren oder deinen Rechner fernsteuern — alles direkt auf deinem eigenen Gerät und ohne monatliche Cloud-Phone-Miete.
+
+WAS DU MIT SOL NEXT TUN KANNST:
+
+• Vier isolierte 1080p-Virtuell-Phones (bis 144Hz): Führe bis zu vier echte Apps oder Spiele gleichzeitig im Hintergrund aus — mit flüssiger Live-Vorschau, vergrößerbarem PiP, Multi-Screen-Wand, sofortiger manueller Übernahme und stromsparendem Standby.
+• 200-Schritte-Langzeitplanung: Delegiere komplexe Abläufe über 460+ Alltags-Apps hinweg. Sol schließt Pop-ups, plant bei Bildschirmänderungen sofort lokal neu und prüft den Live-Bildschirm vor dem Abschluss.
+• Kontinuierliche lokale Selbstverbesserung: Wertet abgeschlossene Aufgaben offline direkt auf dem Gerät aus, damit häufig genutzte Apps mit jedem Durchlauf schneller und verlässlicher gelingen.
+• Universeller Mobile-Game-Copilot: Unterstützt Querformat, Hochformat, Drehung im Spiel und brandneue Titel ohne Allow-List. Spiele mit bis zu 5 Fingern im PiP mit oder übergib mit einem Tipp. Die automatische Aufladesperre schützt vor Fehlkäufen.
+• Zahlungsschutz in 36 Sprachen: Alltagsaufgaben laufen ohne ständige Unterbrechung durch. Vor echten Zahlungen, Überweisungen oder Bestellungen stoppt Sol für deine manuelle Bestätigung; CAPTCHAs gehen automatisch an dich zurück.
+• Verschlüsselte Desktop-Bridge (sol-bridge): Kopple Mac (Apple Silicon) oder Linux über das Einzelbinary sol-bridge mit Ende-zu-Ende-verschlüsseltem solbridge://v2 und steuere Code, Terminal und Dateien vom Smartphone aus.
+• Live-Sprachsteuerung & KI-Telefonate: Steuere einen virtuellen Bildschirm live per Stimme oder lass unbekannte Anrufe annehmen und knapp zusammenfassen, wo lokal zulässig.
+• Lokales Office, Browser & Media-Center: Bearbeite DOCX, XLSX und PPTX lokal, exportiere PDFs, schalte Desktop-Webansichten mit einem Tipp um, genieße verlustfreies Hi-Res-Audio (USB-C-DAC, Raumklang) und adaptive Bildmodi.
+• Offline-Karten & automatische Auto-Projektion: Online- und Offline-Karten plus automatische Verbindung zu kompatiblen Fahrzeugdisplays mit Sprachsteuerung.
+• Mini-App-Studio, 3D-Begleiter & 54+ Offline-Tools: Erstelle Offline-Tools per Satz, nutze das interaktive 3D-Haustier, automatische Werbeskip-Regeln, Fernsteuerung per WhatsApp/Telegram/WeChat/Feishu sowie ARM64/Vulkan-Live-Check.
+
+DATENSCHUTZ & MODELLFREIHEIT:
+• Eigener API-Schlüssel (BYOK) oder lokaler Server — Schlüssel bleiben hardwareverschlüsselt im Android Keystore und verlassen niemals dein Gerät Richtung Sol-Next-Server.
+• Keine Werbung, kein Tracking, keine IP-Logs. Bedienungshilfen sind optional und rein nutzerinitiiert. 36 Sprachen inkl. RTL für Android 10–16+.

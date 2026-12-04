@@ -251,6 +251,23 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), rusqlite::Error> {
             created_at_ms INTEGER NOT NULL,
             PRIMARY KEY (room_id, seq)
         );
+
+        CREATE TABLE IF NOT EXISTS country_daily_metrics (
+            day_utc TEXT NOT NULL,
+            country_code TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(day_utc, country_code, event_type)
+        );
+
+        CREATE TABLE IF NOT EXISTS email_otp_codes (
+            email TEXT PRIMARY KEY,
+            code_hash TEXT NOT NULL,
+            salt TEXT NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            sent_at_ms INTEGER NOT NULL
+        );
         "#,
     )?;
 
@@ -310,6 +327,8 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), rusqlite::Error> {
         CREATE INDEX IF NOT EXISTS idx_bridge_rooms_updated ON bridge_rooms(updated_at_ms);
         CREATE INDEX IF NOT EXISTS idx_bridge_messages_room_dir_seq ON bridge_messages(room_id, dir, seq);
         CREATE INDEX IF NOT EXISTS idx_bridge_messages_created ON bridge_messages(created_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_country_daily_metrics_day ON country_daily_metrics(day_utc);
+        CREATE INDEX IF NOT EXISTS idx_email_otp_codes_expires ON email_otp_codes(expires_at_ms);
         "#,
     )?;
 
@@ -323,4 +342,36 @@ pub fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Converts a Unix epoch timestamp in milliseconds to a UTC `YYYY-MM-DD` day string.
+pub fn utc_day_string(epoch_ms: i64) -> String {
+    let secs = epoch_ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    // Howard Hinnant's civil_from_days algorithm (days since 1970-01-01)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_day_string_handles_epoch_and_leap_day() {
+        assert_eq!(utc_day_string(0), "1970-01-01");
+        // 2024-02-29T12:00:00Z = 1709208000000 ms
+        assert_eq!(utc_day_string(1_709_208_000_000), "2024-02-29");
+        // 2026-12-04T00:00:00Z = 1796342400000 ms
+        assert_eq!(utc_day_string(1_796_342_400_000), "2026-12-04");
+    }
 }

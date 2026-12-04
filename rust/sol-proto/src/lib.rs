@@ -112,6 +112,8 @@ pub struct UserPayload {
     pub email: String,
     pub plan: String,
     pub entitlements: Vec<String>,
+    #[serde(default)]
+    pub has_password: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

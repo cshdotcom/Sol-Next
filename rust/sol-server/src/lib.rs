@@ -18,7 +18,7 @@ pub mod relay;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
@@ -49,6 +49,11 @@ pub struct ServerConfig {
     pub google_token_url: String,
     pub google_userinfo_url: String,
     pub github_user_api_url: String,
+    pub resend_api_key: String,
+    pub resend_api_url: String,
+    pub email_from: String,
+    pub admin_stats_token: String,
+    pub allow_loopback_outbound_urls: bool,
     pub session_ttl_ms: i64,
     pub cors_allowed_origins: Vec<String>,
     pub trust_proxy_headers: bool,
@@ -116,6 +121,37 @@ impl ServerConfig {
             .map(|v| !matches!(v.trim().to_lowercase().as_str(), "0" | "false" | "no"))
             .unwrap_or(true);
 
+        let resend_api_key = std::env::var("SOL_RESEND_API_KEY")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let resend_api_url_raw = std::env::var("SOL_RESEND_API_URL")
+            .unwrap_or_else(|_| "https://api.resend.com/emails".to_string())
+            .trim()
+            .to_string();
+        let resend_api_url = match sol_safety::validate_outbound_url(&resend_api_url_raw, false) {
+            Ok(valid) => valid.to_string(),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "SOL_RESEND_API_URL rejected by outbound URL validator; email OTP disabled until fixed"
+                );
+                String::new()
+            }
+        };
+
+        let email_from = std::env::var("SOL_EMAIL_FROM")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'))
+            .unwrap_or_else(|| "Sol Next <no-reply@solnext.ai>".to_string());
+
+        let admin_stats_token = std::env::var("SOL_ADMIN_STATS_TOKEN")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
         Self {
             db_path: PathBuf::from(db_path),
             ota_root: PathBuf::from(ota_root),
@@ -127,6 +163,11 @@ impl ServerConfig {
             google_token_url: "https://oauth2.googleapis.com/token".to_string(),
             google_userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".to_string(),
             github_user_api_url: "https://api.github.com/user".to_string(),
+            resend_api_key,
+            resend_api_url,
+            email_from,
+            admin_stats_token,
+            allow_loopback_outbound_urls: false,
             session_ttl_ms: ttl_days * 24 * 3600 * 1000,
             cors_allowed_origins,
             trust_proxy_headers,
@@ -154,6 +195,11 @@ impl ServerConfig {
             google_token_url: "https://oauth2.googleapis.com/token".to_string(),
             google_userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".to_string(),
             github_user_api_url: "https://api.github.com/user".to_string(),
+            resend_api_key: String::new(),
+            resend_api_url: "https://api.resend.com/emails".to_string(),
+            email_from: "Sol Next <no-reply@solnext.ai>".to_string(),
+            admin_stats_token: String::new(),
+            allow_loopback_outbound_urls: true,
             session_ttl_ms: auth::DEFAULT_SESSION_TTL_MS,
             cors_allowed_origins: vec!["https://example.test".to_string()],
             trust_proxy_headers: true,
@@ -264,6 +310,113 @@ async fn security_and_safe_log_middleware(req: Request, next: Next) -> Response 
     resp
 }
 
+/// Validates a strict 2-letter uppercase ISO 3166-1 alpha-2 country code (`^[A-Z]{2}$`),
+/// explicitly excluding Cloudflare placeholder codes `"XX"` (unknown) and `"T1"` (Tor).
+pub fn is_valid_iso_country_code(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.len() != 2 || !b[0].is_ascii_uppercase() || !b[1].is_ascii_uppercase() {
+        return false;
+    }
+    raw != "XX" && raw != "T1"
+}
+
+/// Extracts a privacy-safe 2-letter uppercase ISO country code ONLY from
+/// `CF-IPCountry` -> `X-Country-Code` -> `X-Sol-Region` headers.
+/// NEVER reads or stores client IP addresses or user identifiers.
+pub fn extract_country_code(headers: &HeaderMap) -> Option<String> {
+    for name in ["cf-ipcountry", "x-country-code", "x-sol-region"] {
+        if let Some(val) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if is_valid_iso_country_code(trimmed) {
+                return Some(trimmed.to_string());
+            }
+            // Do not allow client-supplied fallback headers to override an explicit
+            // Cloudflare privacy/unknown sentinel (`XX`, `T1`, etc.).
+            if name == "cf-ipcountry" {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+fn spawn_country_metric_upsert(pool: DbPool, country_code: String, event_type: &'static str) {
+    let day_utc = db::utc_day_string(db::now_ms());
+    drop(tokio::task::spawn_blocking(move || {
+        // Non-blocking `try_get()` so telemetry NEVER contends with real user DB traffic.
+        let Some(conn) = pool.try_get() else {
+            return;
+        };
+        let _ = conn.execute(
+            "INSERT INTO country_daily_metrics (day_utc, country_code, event_type, count)
+             VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(day_utc, country_code, event_type)
+             DO UPDATE SET count = count + 1",
+            rusqlite::params![day_utc, country_code, event_type],
+        );
+    }));
+}
+
+/// Non-blocking privacy-safe country metric helper (ZERO IP/UID storage, 0ms response latency).
+/// Errors are silently swallowed so live traffic is NEVER impacted.
+pub fn record_country_metric(pool: DbPool, headers: &HeaderMap, event_type: &'static str) {
+    if let Some(country_code) = extract_country_code(headers) {
+        spawn_country_metric_upsert(pool, country_code, event_type);
+    }
+}
+
+fn classify_country_metric_event(method: &Method, path: &str) -> Option<&'static str> {
+    match (method, path) {
+        (&Method::GET | &Method::HEAD, "/v1/ota/latest") => Some("ota_check"),
+        (&Method::GET | &Method::HEAD, p)
+            if (p.starts_with("/v1/ota/")
+                || p.starts_with("/assets/sol-public/")
+                || p.starts_with("/assets/sol-updates/"))
+                && p.ends_with("/latest.json") =>
+        {
+            Some("ota_check")
+        }
+        (&Method::POST, "/v1/auth/login")
+        | (&Method::POST, "/v1/auth/oauth")
+        | (&Method::POST, "/v1/auth/oauth/google/idtoken")
+        | (&Method::GET, "/v1/auth/oauth/google/callback")
+        | (&Method::POST, "/v1/auth/oauth/github")
+        | (&Method::POST, "/v1/auth/email/verify-code") => Some("auth_login"),
+        (&Method::POST, "/v1/auth/register") => Some("auth_register"),
+        (&Method::GET, "/v1/plugins/catalog") => Some("plaza_view"),
+        (&Method::GET, "/v1/social/feed") => Some("social_view"),
+        (&Method::GET, p)
+            if p.starts_with("/v1/social/posts/") && p.ends_with("/replies") =>
+        {
+            Some("social_view")
+        }
+        (&Method::POST, "/v1/bridge/bind") => Some("bridge_bind"),
+        _ => None,
+    }
+}
+
+async fn country_metrics_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let metric = classify_country_metric_event(req.method(), req.uri().path())
+        .and_then(|ev| extract_country_code(req.headers()).map(|cc| (cc, ev)));
+
+    let resp = next.run(req).await;
+
+    if let Some((country_code, event_type)) = metric
+        && resp.status().is_success()
+    {
+        spawn_country_metric_upsert(state.db.clone(), country_code, event_type);
+    }
+
+    resp
+}
+
 fn build_cors_layer(origins: &[String]) -> CorsLayer {
     let mut cors = CorsLayer::new()
         .allow_methods([
@@ -280,6 +433,8 @@ fn build_cors_layer(origins: &[String]) -> CorsLayer {
             header::RANGE,
             header::ACCEPT,
             HeaderName::from_static("x-room-auth"),
+            HeaderName::from_static("x-sol-region"),
+            HeaderName::from_static("x-country-code"),
         ])
         .expose_headers([
             header::CONTENT_RANGE,
@@ -334,6 +489,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/auth/otp/send", post(auth::otp_unconfigured))
         .route("/v1/auth/otp/verify", post(auth::otp_unconfigured))
         .route("/v1/auth/password/reset", post(auth::otp_unconfigured))
+        // International Email OTP login (fail-closed when Resend is unconfigured)
+        .route("/v1/auth/email/send-code", post(auth::email_send_code))
+        .route("/v1/auth/email/verify-code", post(auth::email_verify_code))
+        // Privacy-safe operator global stats (constant-time Bearer token, zero PII)
+        .route("/v1/admin/global-stats", get(auth::admin_global_stats))
         // Community: Open Plugin Plaza
         .route("/v1/plugins/catalog", get(community::plugins_catalog))
         .route("/v1/plugins/submit", post(community::plugins_submit))
@@ -398,8 +558,12 @@ pub fn build_router(state: AppState) -> Router {
             get(ota::ota_updates_compat),
         )
         .route("/v1/ota/download/{*path}", get(ota::ota_download))
-        // Global Security Layers
+        // Global Security & Privacy-Safe Telemetry Layers
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            country_metrics_middleware,
+        ))
         .layer(middleware::from_fn(security_and_safe_log_middleware))
         .layer(cors)
         .with_state(state)

@@ -1,0 +1,20 @@
+Sol Next transforme votre smartphone Android en jusqu’à quatre téléphones virtuels 1080p isolés en arrière-plan tout en laissant votre écran principal et votre clavier 100% libres.
+
+Exprimez votre besoin en langage naturel — comparer des prix entre applications, accomplir des quêtes quotidiennes dans vos jeux mobiles, éditer des documents, filtrer des appels ou piloter votre ordinateur à distance — le tout exécuté directement sur votre appareil, sans loyer mensuel de téléphone cloud.
+
+CE QUE VOUS POUVEZ FAIRE AVEC SOL NEXT :
+
+• Quatre téléphones virtuels 1080p jusqu’à 144Hz : Exécutez jusqu’à quatre vraies apps ou jeux en parallèle en arrière-plan avec aperçus fluides, fenêtre PiP agrandissable, mur multi-écrans, reprise manuelle instantanée et veille basse consommation.
+• Planification longue portée sur 200 étapes : Confiez des démarches complexes sur plus de 460 apps courantes. Sol gère les pop-ups, replanifie localement dès qu’un écran change et vérifie l’affichage réel avant de conclure.
+• Amélioration continue locale : Analyse hors ligne vos tâches terminées sur l’appareil afin d’affiner vos trajets fréquents et d’éviter les erreurs répétitives — vos apps quotidiennes deviennent plus rapides et plus fiables.
+• Copilote universel pour jeux mobiles : Compatible paysage, portrait, rotation en partie et nouveautés sans liste blanche. Jouez à 5 doigts en PiP ou passez le relais d’un geste. Le verrouillage automatique des recharges protège contre tout achat involontaire.
+• Garde exclusif de paiement en 36 langues : Vos tâches ordinaires se terminent sans interruption inutile. Avant tout vrai paiement, virement ou commande finale, Sol marque une pause pour votre validation manuelle et vous rend la main sur tout CAPTCHA.
+• Pont bureau chiffré (sol-bridge) : Associez votre Mac (Apple Silicon) ou PC Linux avec le binaire autonome sol-bridge chiffré de bout en bout (solbridge://v2) pour piloter dépôts, terminal et fichiers depuis votre téléphone.
+• Voix en direct et appels IA : Guidez un écran virtuel à la voix ou laissez Sol filtrer les numéros inconnus avec un résumé clair lorsque la réglementation locale l’autorise.
+• Bureautique locale, navigateur intégré et multimédia : Éditez DOCX, XLSX et PPTX en local, exportez en PDF, passez en vue ordinateur en un geste, profitez d’un audio Hi-Res sans perte (DAC USB-C, son spatial) et d’une vidéo adaptative.
+• Cartes hors ligne et projection auto : Cartes avec ou sans réseau et projection automatique sur tableau de bord compatible avec commande vocale.
+• Studio mini-apps, compagnon 3D et 54+ outils hors ligne : Créez des mini-apps hors ligne en une phrase, profitez d’un compagnon 3D, de règles anti-pub auto-actualisées, du pilotage via WhatsApp/Telegram/WeChat/Feishu et du diagnostic ARM64/Vulkan.
+
+CONFIDENTIALITÉ ET LIBERTÉ DE MODÈLES :
+• Apportez votre propre clé API (BYOK) ou un serveur local — vos clés restent chiffrées matériellement dans Android Keystore et ne sont jamais envoyées aux serveurs Sol Next.
+• Zéro pub, zéro pistage comportemental et zéro journal IP. L’accessibilité est optionnelle et uniquement déclenchée par vous. 36 langues dont RTL pour Android 10–16+.

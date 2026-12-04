@@ -9,6 +9,9 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.canvas.orbit.OrbitIcon
 import ai.sol.next.canvas.orbit.OrbitIconKind
 import ai.sol.next.canvas.orbit.OrbitPalette
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLanguage
+import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.graphics.Sol3DSpatialCard
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
@@ -524,6 +527,9 @@ internal fun SolFlashMiniAppSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val activeLang = LocalSolLanguage.current
+    val isZh = activeLang == SolLanguage.ZH_CN || activeLang == SolLanguage.ZH_TW
     val savedApps by app.miniAppStore.apps.collectAsState()
     val pendingOpenId by app.miniAppStore.pendingOpenMiniAppId.collectAsState()
     var ideaDraft by remember { mutableStateOf("") }
@@ -729,86 +735,122 @@ internal fun SolFlashMiniAppSheet(
                         border = BorderStroke(0.7.dp, palette.border),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.blueContainer),
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(item.icon, fontSize = 20.sp)
-                            }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = item.title,
-                                    style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
-                                    color = palette.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = item.description,
-                                    style = SolType.Micro.copy(fontSize = 12.sp),
-                                    color = palette.ink2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Surface(
-                                onClick = {
-                                    scope.launch {
-                                        val (_, msg) = runCatching {
-                                            app.workbenchRuntime.buildAndInstallViaAndroidCli(item)
-                                        }.getOrElse { e ->
-                                            false to "导出或安装失败：${e.message?.take(80) ?: e.javaClass.simpleName}"
-                                        }
-                                        statusText = msg
-                                        onToast(msg)
-                                    }
-                                },
-                                shape = SolShapes.Pill,
-                                color = palette.blueContainer,
-                            ) {
-                                Text(
-                                    text = "安装APK",
-                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                                    color = palette.onBlueContainer,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                )
-                            }
-                            Surface(
-                                shape = SolShapes.Pill,
-                                color = palette.blue,
-                            ) {
-                                Text(
-                                    text = "打开",
-                                    style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                                    color = palette.onBlue,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                )
-                            }
-                            if (!item.id.startsWith("starter_")) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(SolShapes.Pill)
-                                        .clickable {
-                                            scope.launch {
-                                                runCatching { app.miniAppStore.deleteMiniApp(item.id) }
-                                                    .onFailure { e ->
-                                                        val msg = "删除闪应用失败：${e.message?.take(60) ?: "存储写入异常"}"
-                                                        statusText = msg
-                                                        onToast(msg)
-                                                    }
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.blueContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(item.icon, fontSize = 20.sp)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = item.title,
+                                        style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = item.description,
+                                        style = SolType.Micro.copy(fontSize = 12.sp),
+                                        color = palette.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Surface(
+                                    shape = SolShapes.Pill,
+                                    color = palette.blue,
+                                ) {
+                                    Text(
+                                        text = solTr("打开", "Open"),
+                                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                        color = palette.onBlue,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    )
+                                }
+                                if (!item.id.startsWith("starter_")) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(SolShapes.Pill)
+                                            .clickable {
+                                                scope.launch {
+                                                    runCatching { app.miniAppStore.deleteMiniApp(item.id) }
+                                                        .onFailure { e ->
+                                                            val msg = "删除闪应用失败：${e.message?.take(60) ?: "存储写入异常"}"
+                                                            statusText = msg
+                                                            onToast(msg)
+                                                        }
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    ) {
+                                        OrbitIcon(OrbitIconKind.CLOSE, palette.ink3, 14.dp)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        scope.launch {
+                                            val shared = SolSharePosterEngine.shareMiniAppPosterAsync(ctx, item, isZh)
+                                            if (!shared) {
+                                                onToast(if (isZh) "未找到可用的系统分享应用" else "No share target available")
                                             }
                                         }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    },
+                                    shape = SolShapes.Pill,
+                                    color = palette.sheetBg,
+                                    border = BorderStroke(0.75.dp, palette.blue.copy(alpha = 0.4f)),
                                 ) {
-                                    OrbitIcon(OrbitIconKind.CLOSE, palette.ink3, 14.dp)
+                                    Text(
+                                        text = solTr("分享海报", "Share"),
+                                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = palette.blue,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    )
+                                }
+                                Surface(
+                                    onClick = {
+                                        scope.launch {
+                                            val (_, msg) = runCatching {
+                                                app.workbenchRuntime.buildAndInstallViaAndroidCli(item)
+                                            }.getOrElse { e ->
+                                                false to "导出或安装失败：${e.message?.take(80) ?: e.javaClass.simpleName}"
+                                            }
+                                            statusText = msg
+                                            onToast(msg)
+                                        }
+                                    },
+                                    shape = SolShapes.Pill,
+                                    color = palette.blueContainer,
+                                ) {
+                                    Text(
+                                        text = solTr("安装APK", "Install APK"),
+                                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = palette.onBlueContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
                                 }
                             }
                         }
@@ -846,6 +888,8 @@ private fun SolFlashMiniAppRunnerDialog(
 ) {
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val activeLang = LocalSolLanguage.current
+    val isZh = activeLang == SolLanguage.ZH_CN || activeLang == SolLanguage.ZH_TW
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -857,66 +901,105 @@ private fun SolFlashMiniAppRunnerDialog(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.sheetBg)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(appItem.icon, fontSize = 18.sp)
-                Text(
-                    text = appItem.title,
-                    style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
-                    color = palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Surface(
-                    onClick = {
-                        val pinned = pinMiniAppToHomeScreen(ctx, appItem)
-                        onToast(if (pinned) "✓ 已请求添加到手机桌面，点确认即可一键启动！" else "当前桌面不支持固定快捷方式，可点「装APK」导出原生工程")
-                    },
-                    shape = SolShapes.Pill,
-                    color = palette.blueContainer,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Text(appItem.icon, fontSize = 18.sp)
                     Text(
-                        text = "装到桌面",
-                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.onBlueContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        text = appItem.title,
+                        style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
+                        color = palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-                Surface(
-                    onClick = {
-                        scope.launch {
-                            val (_, msg) = runCatching {
-                                app.workbenchRuntime.buildAndInstallViaAndroidCli(appItem)
-                            }.getOrElse { e ->
-                                false to "导出或安装失败：${e.message?.take(80) ?: e.javaClass.simpleName}"
+                    Surface(
+                        onClick = {
+                            scope.launch {
+                                val shared = SolSharePosterEngine.shareMiniAppPosterAsync(ctx, appItem, isZh)
+                                if (!shared) {
+                                    onToast(if (isZh) "未找到可用的系统分享应用" else "No share target available")
+                                }
                             }
-                            onToast(msg)
-                        }
-                    },
-                    shape = SolShapes.Pill,
-                    color = palette.blue,
-                ) {
-                    Text(
-                        text = "装APK",
-                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.onBlue,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                        },
+                        shape = SolShapes.Pill,
+                        color = palette.surface,
+                        border = BorderStroke(0.8.dp, palette.blue.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            text = solTr("分享海报", "Share"),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = palette.blue,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = SolShapes.Pill,
+                        border = BorderStroke(0.8.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(solTr("关闭", "Close"), fontSize = 12.sp, color = palette.ink, maxLines = 1, softWrap = false)
+                    }
                 }
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = SolShapes.Pill,
-                    border = BorderStroke(0.8.dp, palette.border),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("关闭", fontSize = 12.sp, color = palette.ink)
+                    Surface(
+                        onClick = {
+                            val pinned = pinMiniAppToHomeScreen(ctx, appItem)
+                            onToast(if (pinned) "✓ 已请求添加到手机桌面，点确认即可一键启动！" else "当前桌面不支持固定快捷方式，可点「装APK」导出原生工程")
+                        },
+                        shape = SolShapes.Pill,
+                        color = palette.blueContainer,
+                    ) {
+                        Text(
+                            text = solTr("装到桌面", "Pin to Home"),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = palette.onBlueContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            scope.launch {
+                                val (_, msg) = runCatching {
+                                    app.workbenchRuntime.buildAndInstallViaAndroidCli(appItem)
+                                }.getOrElse { e ->
+                                    false to "导出或安装失败：${e.message?.take(80) ?: e.javaClass.simpleName}"
+                                }
+                                onToast(msg)
+                            }
+                        },
+                        shape = SolShapes.Pill,
+                        color = palette.blue,
+                    ) {
+                        Text(
+                            text = solTr("装APK", "Install APK"),
+                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = palette.onBlue,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
             val originHost = remember(appItem.id) { "app-${sanitizeOriginSlug(appItem.id)}.sol-miniapp.local" }

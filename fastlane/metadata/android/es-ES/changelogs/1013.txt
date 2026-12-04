@@ -1,0 +1,6 @@
+• Control táctil hasta 144Hz y renderizado directo en pantallas virtuales con bajo consumo
+• Planificación anticipada de 200 pasos con replanificación local instantánea
+• Mejora continua local que acelera y estabiliza tus apps cotidianas
+• Guardia exclusivo de pagos en 36 idiomas y devolución automática de CAPTCHAs
+• Puente de escritorio cifrado para macOS y Linux (sol-bridge vía solbridge://v2)
+• Interfaz completa en 36 idiomas con RTL y autodiagnóstico ARM64/Vulkan

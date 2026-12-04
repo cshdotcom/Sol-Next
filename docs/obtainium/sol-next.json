@@ -1,0 +1,27 @@
+{
+  "apps": [
+    {
+      "id": "ai.sol.next",
+      "url": "https://github.com/chongyangzhang92-hub/Sol-Next",
+      "author": "chongyangzhang92-hub",
+      "name": "Sol Next",
+      "preferredApkIndex": 0,
+      "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":true,\"filterReleaseTitlesByRegEx\":\"\",\"filterReleaseNotesByRegEx\":\"\",\"verifyLatestTag\":false,\"dontSortReleasesList\":false,\"useLatestAssetDateAsReleaseDate\":false,\"trackOnly\":false,\"versionExtractionRegEx\":\"\",\"matchGroupToUse\":\"\",\"versionDetection\":true,\"releaseDateAsVersion\":false,\"useVersionCodeAsOSVersion\":false,\"apkFilterRegEx\":\"Sol-Next-v.*-arm64\\\\.apk\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":true,\"appName\":\"Sol Next\",\"shizukuPretendOrGenerate\":false,\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false,\"about\":\"Pocket productivity agent for Android 10–16+ with up to four isolated 1080p background virtual phones, 144Hz control, 200-step planning, universal game co-pilot, and encrypted desktop bridge.\",\"supportFixedAPKURL\":false,\"categories\":[\"Productivity\",\"AI\"]}",
+      "overrideSource": "GitHub",
+      "categories": [
+        "Productivity",
+        "AI"
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "name": "Productivity",
+      "color": 4291311462
+    },
+    {
+      "name": "AI",
+      "color": 4294933672
+    }
+  ]
+}

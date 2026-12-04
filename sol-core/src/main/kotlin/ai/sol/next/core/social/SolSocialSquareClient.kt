@@ -7,6 +7,7 @@ package ai.sol.next.core.social
 
 import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolSharedHttp
+import ai.sol.next.core.net.withAnonymousRegionHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -284,7 +285,12 @@ object SolSocialSquareClient {
         }
         val url = "${apiBaseUrl.trimEnd('/')}/feed?tab=${URLEncoder.encode(tab, "UTF-8")}&uid=${URLEncoder.encode(viewerUid, "UTF-8")}"
         runCatching {
-            val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
+            val req = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+                .withAnonymousRegionHeader()
+                .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use ActionResult(false, "HTTP ${resp.code}", emptyList())
                 val raw = resp.body?.string().orEmpty()
@@ -331,6 +337,7 @@ object SolSocialSquareClient {
             .url("${apiBaseUrl.trimEnd('/')}/posts")
             .post(payload)
             .header("Accept", "application/json")
+            .withAnonymousRegionHeader()
         sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
         val req = reqBuilder.build()
         runCatching {
@@ -353,7 +360,12 @@ object SolSocialSquareClient {
         if (!isAllowedSocialBaseUrl(apiBaseUrl)) return@withContext emptyList()
         val url = "${apiBaseUrl.trimEnd('/')}/posts/${URLEncoder.encode(postId, "UTF-8")}/replies?uid=${URLEncoder.encode(viewerUid, "UTF-8")}"
         runCatching {
-            val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
+            val req = Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+                .withAnonymousRegionHeader()
+                .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
                 val root = json.parseToJsonElement(resp.body?.string().orEmpty()) as? JsonObject
@@ -379,6 +391,7 @@ object SolSocialSquareClient {
         val reqBuilder = Request.Builder()
             .url("${apiBaseUrl.trimEnd('/')}/posts/${URLEncoder.encode(postId, "UTF-8")}/$cleanAction")
             .post(body)
+            .withAnonymousRegionHeader()
         sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
         runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
@@ -397,7 +410,7 @@ object SolSocialSquareClient {
             put("targetUid", targetUid)
             put("follow", follow)
         }.toString().toRequestBody(jsonMedia)
-        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/follow").post(body)
+        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/follow").post(body).withAnonymousRegionHeader()
         sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
         runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
@@ -419,7 +432,7 @@ object SolSocialSquareClient {
             put("peerHandle", normalizeHandle(peer.handle))
             put("via", peer.via)
         }.toString().toRequestBody(jsonMedia)
-        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/bump-friend").post(body)
+        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/bump-friend").post(body).withAnonymousRegionHeader()
         sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
         runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
@@ -438,7 +451,7 @@ object SolSocialSquareClient {
             put("uid", reporterUid)
             put("reason", reason.take(120))
         }.toString().toRequestBody(jsonMedia)
-        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/report").post(body)
+        val reqBuilder = Request.Builder().url("${apiBaseUrl.trimEnd('/')}/report").post(body).withAnonymousRegionHeader()
         sanitizeBearerToken(bearerToken).takeIf { it.isNotEmpty() }?.let { reqBuilder.header("Authorization", "Bearer $it") }
         runCatching { client.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     }

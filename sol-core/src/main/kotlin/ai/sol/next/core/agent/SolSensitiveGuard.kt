@@ -78,8 +78,16 @@ object SolSensitiveGuard {
             "文件传输助手|文件传输|传输文件|蓝牙传输|数据迁移|隔空投送|" +
             "\\b(?:file|data|photo|video|media|bluetooth)\\s+transfer(?:s|ring)?\\b|" +
             "\\btransfer\\s+(?:files?|photos?|videos?|data|documents?)\\b|" +
-            "\\b(?:view|check|show|list)\\s+(?:transfer\\s+history|payment\\s+history|billing|transactions|receipts)\\b|" +
-            "\\b(?:cancel|disable|turn\\s+off|stop\\s+before|do\\s+not|don't|never|avoid|without)\\s+(?:auto[- ]?renew(?:al)?|payment|paying|pay|checkout|order|ordering|transfer|purchas(?:e|ing))\\b)",
+            "\\b(?:paypay|paypal|apple\\s*pay|google\\s*pay|samsung\\s*pay|cash\\s*app|venmo|zelle|klarna|afterpay|grabpay|shopeepay|gopay|ovo|dana|gcash|momo|vnpay|promptpay|upi|phonepe|paytm|stc\\s*pay|mada|tabby|tamara|fawry)\\s+(?:history|transactions?|receipts?|settings?|support|help|faq|account|profile|home|deals?|offers?|vouchers?|news|reviews?)\\b|" +
+            "\\b(?:view|check|show|list|browse|search|open|read|manage)\\s+(?:(?:paypay|paypal|apple\\s*pay|google\\s*pay|samsung\\s*pay|cash\\s*app|venmo|zelle|klarna|afterpay|grabpay|shopeepay|gopay|ovo|dana|gcash|momo|vnpay|promptpay|upi|phonepe|paytm|stc\\s*pay|mada|tabby|tamara|fawry)\\s+)?(?:transfer\\s+history|payment\\s+history|payment\\s+methods?|payment\\s+settings?|billing(?:\\s+history|\\s+settings|\\s+details)?|transactions?|transaction\\s+history|order\\s+history|receipts?|balance|points|rewards|wallet\\s+settings?|activity|support|help)\\b|" +
+            "\\b(?:payment\\s+history|transaction\\s+history|order\\s+history|billing\\s+history|payment\\s+settings|billing\\s+settings|wallet\\s+settings|past\\s+orders|my\\s+orders|order\\s+details|track\\s+order|shipping\\s+status|saved\\s+cards|manage\\s+payment\\s+methods?)\\b|" +
+            "\\b(?:cancel|disable|turn\\s+off|stop\\s+before|do\\s+not|don't|never|avoid|without)\\s+(?:auto[- ]?renew(?:al)?|payment|paying|pay|checkout|order|ordering|transfer|purchas(?:e|ing))\\b|" +
+            "(?:(?:paypay|楽天ペイ|d払い|au\\s*pay|メルペイ|suica)\\s*)?(?:お支払い|支払い|決済|取引|利用|注文|チャージ|ポイント)(?:履歴|明細|設定|管理)|" +
+            "(?:(?:paypay|楽天ペイ|d払い|au\\s*pay|メルペイ|suica)\\s*)?(?:(?:残高|ポイント|履歴|明細)(?:確認|照会)|購入履歴|注文詳細|配送状況)|" +
+            "\\b(?:riwayat\\s+(?:transaksi|pembayaran|pesanan)|pengaturan\\s+pembayaran|cek\\s+saldo|detail\\s+pesanan)(?:\\s+(?:gopay|ovo|dana|shopeepay|grabpay))?\\b|" +
+            "\\b(?:lịch\\s+sử\\s+(?:giao\\s+dịch|thanh\\s+toán|đơn\\s+hàng)|cài\\s+đặt\\s+thanh\\s+toán|kiểm\\s+tra\\s+số\\s+dư)(?:\\s+(?:momo|vnpay|shopeepay|grabpay))?\\b|" +
+            "(?:ประวัติการชำระเงิน|ประวัติธุรกรรม|ประวัติการสั่งซื้อ|ตั้งค่าการชำระเงิน|ตรวจสอบยอดเงิน)(?:\\s*(?:promptpay|grabpay|shopeepay))?|" +
+            "(?:سجل\\s+(?:المدفوعات|المعاملات|الطلبات)|إعدادات\\s+الدفع|تفاصيل\\s+الطلب|كشف\\s+الحساب|رصيد\\s+(?:المحفظة|الحساب))(?:\\s+(?:stc\\s*pay|mada|tabby|tamara|fawry))?)",
         RegexOption.IGNORE_CASE,
     )
 
@@ -90,7 +98,8 @@ object SolSensitiveGuard {
     /**
      * Deny-First 36-language payment / transfer / checkout action matcher:
      * Catches explicit financial commits, currency-bearing payment buttons (`支付 ¥...`, `Pay $...`,
-     * `立即领取 ¥68`, `微信支付`, `支付宝支付`), and global checkout/transfer verbs across all 36 languages.
+     * `立即领取 ¥68`, `微信支付`, `支付宝支付`), and global national payment wallets/checkout verbs
+     * across China, Japan, US/EU, SE Asia, India, and the Middle East.
      */
     private val PAYMENT_ACTION_REGEX = Regex(
         "(确认支付|立即支付|去支付|确认付款|立即付款|去付款|确认并支付|支付密码|交易密码|指纹支付|刷脸支付|人脸支付|" +
@@ -102,11 +111,18 @@ object SolSensitiveGuard {
             "(?:付款|支付|购买|下单|充值|买单|结账|转账|立即领取|领取|继续|确认|确定)\\s*[:：]?\\s*[¥￥$€£₹₩₽฿₫]\\s*\\d+(?:[.,]\\d+)?|" +
             "(?:付款|支付|充值|转账|购买|立即领取)\\s*\\d+(?:\\.\\d+)?\\s*(?:元|块|人民币|美元|USD|CNY|RMB)|" +
             "[¥￥$€£₹₩₽฿₫]\\s*\\d+(?:[.,]\\d+)?\\s*(?:支付|付款|购买|下单|充值|结账|立即领取|继续|pay|checkout|buy|now)|" +
-            "\\b(?:confirm\\s+payment|pay\\s+now|checkout|check\\s+out|place\\s+order|complete\\s+(?:order|purchase|payment)|authorize\\s+payment|buy\\s+now|purchase\\s+now|wire\\s+money|send\\s+money|apple\\s+pay|google\\s+pay|samsung\\s+pay|paypal)\\b|" +
-            "\\bpay\\s*[:：]?\\s*(?:[¥￥$€£₹₩₽฿₫]\\s*\\d+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?\\s*(?:usd|eur|gbp|cny|jpy|krw|inr|rub|thb|vnd|aud|cad|sgd|hkd|twd)\\b)|" +
-            "\\btransfer\\s+(?:money|funds|[¥￥$€£₹₩₽฿₫]?\\d+)|" +
-            // Japanese / Korean
-            "支払う|お支払い|支払い確定|決済する|決済|今すぐ購入|注文を確定|注文確定|送金|振込|" +
+            "\\b(?:confirm\\s+(?:your\\s+)?(?:payment|order|purchase)|pay\\s+now|checkout|check\\s+out|proceed\\s+to\\s+checkout|go\\s+to\\s+checkout|place\\s+(?:your\\s+)?order|complete\\s+(?:your\\s+)?(?:order|purchase|payment)|authorize\\s+payment|buy\\s+now|purchase\\s+now|wire\\s+money|send\\s+money|apple\\s+pay|google\\s+pay|samsung\\s+pay)\\b|" +
+            "\\b(?:pay|checkout|check\\s+out|purchase|buy)\\s+(?:with|using|via|by|from)\\s+(?:(?:my|your|account|wallet|paypal|paypay|cash\\s*app|venmo|zelle|klarna|afterpay|grabpay|shopeepay|gopay|ovo|dana|gcash|momo|vnpay|promptpay|upi|phonepe|paytm|stc\\s*pay|mada|tabby|tamara|fawry)\\s+){0,2}(?:balance|wallet|rewards?|credits?)\\b|" +
+            "使用.{0,12}(?:余额|零钱|钱包).{0,6}(?:支付|付款|购买|结算|下单)|" +
+            "\\bpay\\s*[:：]?\\s*(?:[¥￥$€£₹₩₽฿₫₱]\\s*\\d+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?\\s*(?:usd|eur|gbp|cny|jpy|krw|inr|rub|thb|vnd|aud|cad|sgd|hkd|twd|idr|php|myr|sar|aed|egp)\\b)|" +
+            "\\btransfer\\s+(?:money|funds|[¥￥$€£₹₩₽฿₫₱]?\\d+)|" +
+            // Global overseas payment wallets with explicit payment-verb or currency-amount context
+            // (bare brand names live in OVERSEAS_WALLET_METHOD_BUTTON_REGEX / CONTEXT_WALLET_METHOD_BUTTON_REGEX
+            //  so launcher opens and browsing/chat queries never false-positive!)
+            "\\b(?:(?:pay|paying|checkout|check\\s+out|purchase|buy|charge|bayar|transfer|top[- ]?up|recharge|send|thanh\\s+toán)\\s+(?:with|via|by|using|from|through|on|dengan|qua|bằng)?\\s*(?:paypal|paypay|cash\\s*app|venmo|zelle|klarna|afterpay|grabpay|shopeepay|gopay|ovo|dana|gcash|momo|vnpay|promptpay|upi|phonepe|paytm|stc\\s*pay|mada|tabby|tamara|fawry)|(?:paypal|paypay|cash\\s*app|venmo|zelle|klarna|afterpay|grabpay|shopeepay|gopay|ovo|dana|gcash|momo|vnpay|promptpay|upi|phonepe|paytm|stc\\s*pay|mada|tabby|tamara|fawry)\\s+(?:pay|payment|checkout|check\\s+out|transfer|send|top[- ]?up|recharge|pin|id|autopay|card|bayar|thanh\\s+toán))\\b|" +
+            "\\b(?:paypal|paypay|cash\\s*app|venmo|zelle|klarna|afterpay|grabpay|shopeepay|gopay|ovo|dana|gcash|momo|vnpay|promptpay|upi|phonepe|paytm|stc\\s*pay|mada|tabby|tamara|fawry)\\s*[:：]?\\s*(?:[¥￥$€£₹₩₽฿₫₱]\\s*\\d+|\\b(?:rp|idr|rm|myr|sgd|php|inr|sar|aed|egp|thb|vnd|usd|eur|gbp|aud|cad)\\.?\\s*\\d+|\\d+(?:[.,]\\d+)?\\s*(?:rp|idr|vnd|inr|sar|aed|egp|thb|php|myr|sgd|usd|eur|gbp|aud|cad)\\b)|" +
+            // Japanese / Korean (including PayPay / Rakuten Pay / d払い / au PAY / Merpay / Suicaチャージ / 確認 commits)
+            "paypay(?:決済(?:確認)?|で支払う|払い|支払い)|楽天ペイ|d払い|au\\s*pay|メルペイ|suicaチャージ(?:確認)?|残高で支払う|お支払いへ|お支払い確認|支払い確認|決済確認|注文確認|チャージ確認|支払う|お支払い|支払い確定|決済する|決済|今すぐ購入|注文を確定|注文確定|送金|振込|" +
             "결제하기|지금\\s*결제|결제\\s*확인|송금|계좌이체|주문\\s*확정|바로\\s*구매|" +
             // Spanish / Portuguese / French / German / Italian / Dutch
             "\\b(?:pagar\\s+ahora|confirmar\\s+pago|realizar\\s+pago|finalizar\\s+compra|hacer\\s+pedido|pagar\\s+agora|confirmar\\s+pagamento|fazer\\s+pedido|payer\\s+maintenant|confirmer\\s+le\\s+paiement|valider\\s+le\\s+paiement|passer\\s+commande|jetzt\\s+bezahlen|zahlung\\s+bestätigen|kostenpflichtig\\s+bestellen|jetzt\\s+kaufen|paga\\s+ora|conferma\\s+pagamento|effettua\\s+ordine|nu\\s+betalen|betaling\\s+bevestigen|afrekenen)\\b|" +
@@ -117,7 +133,7 @@ object SolSensitiveGuard {
             "\\b(?:zapłać(?:\\s+teraz)?|potwierdź\\s+płatność|złóż\\s+zamówienie|zaplatit|potvrdit\\s+platbu|fizetés\\s+megerősítése|plătește|confirmă\\s+plata|betala\\s+nu|bekräfta\\s+betalning|betal\\s+n[åu]|bekreft\\s+betaling|bekræft\\s+betaling|maksa\\s+nyt|vahvista\\s+maksu)\\b|" +
             "πληρωμή|επιβεβαίωση\\s+πληρωμής|μεταφορά\\s+χρημάτων|" +
             // Arabic / Hebrew / Persian / Urdu / Hindi / Bengali / Tamil
-            "ادفع|دفع\\s+الآن|تأكيد\\s+الدفع|إتمام\\s+الدفع|تحويل\\s+الأموال|" +
+            "ادفع(?:\\s+الآن)?|دفع\\s+الآن|الدفع\\s+الآن|تأكيد\\s+الدفع|إتمام\\s+الدفع|تحويل\\s+الأموال|" +
             "לשלם|אשר\\s+תשלום|תשלום\\s+עכשיו|העברת\\s+כספים|" +
             "پرداخت\\s+کنید|تایید\\s+پرداخت|انتقال\\s+وجه|" +
             "ادائیگی\\s+کریں|رقم\\s+بھیجیں|" +
@@ -130,30 +146,49 @@ object SolSensitiveGuard {
     )
 
     private val EXACT_PAYMENT_BUTTON_REGEX = Regex(
-        "^(?:付款|支付|去付款|去支付|转账|汇款|提现|充值|结算|买单|结账|下单|微信支付|支付宝支付|支付宝付款|pay|checkout|purchase|pagar|payer|bezahlen|paga|betalen|zapłać|zaplatit|fizetés|plătește|betala|betal|maksa|bayar|öde|lipa|оплатить|оплатити|支払う|決済|결제|پرداخت|תשלום|ادفع)$",
+        "^(?:付款|支付|去付款|去支付|转账|汇款|提现|充值|结算|买单|结账|下单|微信支付|支付宝支付|支付宝付款|pay|checkout|purchase|pagar|payer|bezahlen|paga|betalen|zapłać|zaplatit|fizetés|plătește|betala|betal|maksa|bayar|öde|lipa|оплатить|оплатити|支払う|決済|決済する|お支払いへ|결제|پرداخت|תשלום|ادفع|ชำระเงิน)$",
         RegexOption.IGNORE_CASE,
     )
 
-    /** Payment method selector / confirmation triggers that MUST confirm when on a checkout/cashier surface. */
+    /** Unambiguous payment method selector / confirmation triggers that MUST confirm on tap. */
     private val PAYMENT_METHOD_BUTTON_REGEX = Regex(
-        "^(?:支付宝|微信支付|支付宝支付|支付宝付款|云闪付|银行卡支付|花呗|白条|apple\\s*pay|google\\s*pay|samsung\\s*pay|paypal|alipay|wechat\\s*pay)$",
+        "^(?:支付宝|微信支付|支付宝支付|支付宝付款|云闪付|银行卡支付|花呗|白条|apple\\s*pay|google\\s*pay|samsung\\s*pay|alipay|wechat\\s*pay|楽天ペイ|d払い|au\\s*pay|メルペイ|suicaチャージ)$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Global overseas payment wallet button selectors (`PayPal`, `PayPay`, `Cash App`, `Venmo`, `Zelle`,
+     * `Klarna`, `Afterpay`, `GrabPay`, `ShopeePay`, `GoPay`, `GCash`, `VNPay`, `PromptPay`, `PhonePe`,
+     * `Paytm`, `STC Pay`, `Fawry`, plus polysemous `OVO`, `DANA`, `MoMo`, `UPI`, `Mada`, `Tabby`, `Tamara`):
+     * Evaluated strictly against whole (and accessibility-deduplicated) CTA labels — NEVER individual words
+     * inside chat/browse queries (`"What is Klarna?"`, `"PayPal stock price"`) — and exempt from home/launcher
+     * app-icon opens (`"Venmo"` / `"GCash"` on launcher) just like `"支付宝"`/`"Alipay"`.
+     */
+    private val OVERSEAS_WALLET_METHOD_BUTTON_REGEX = Regex(
+        "^(?:paypal|paypay|cash\\s*app|venmo|zelle|klarna|afterpay|grabpay|shopeepay|gopay|gcash|vnpay|promptpay|phonepe|paytm|stc\\s*pay|fawry|ovo|dana|momo|upi|mada|tabby|tamara)$",
         RegexOption.IGNORE_CASE,
     )
 
     private val HARD_CASHIER_SCREEN_REGEX = Regex(
         "(收银台|请输入支付密码|输入交易密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|选择支付方式|确认并支付|" +
-            "confirm\\s+payment|pay\\s+now|enter\\s+(?:payment\\s+)?password|authorize\\s+payment|order\\s+summary.*(?:pay|total)|" +
-            "お支払い方法|決済確認|결제\\s*수단|총\\s*결제금액|confirmar\\s+pago|total\\s+a\\s+pagar|confirmer\\s+le\\s+paiement|zahlung\\s+bestätigen|подтвердить\\s+оплату|تأكيد\\s+الدفع|xác\\s+nhận\\s+thanh\\s+toán|konfirmasi\\s+pembayaran|ยืนยันการชำระเงิน|ödemeyi\\s+onayla)",
+            "confirm\\s+payment|pay\\s+now|complete\\s+purchase|place\\s+your\\s+order|enter\\s+(?:payment\\s+)?password|authorize\\s+payment|select\\s+payment\\s+method|order\\s+summary.*(?:pay|total)|(?:total|amount)\\s+due\\s*[:：]?\\s*[¥￥$€£₹₩₽฿₫₱]|" +
+            "お支払い方法|お支払いへ|決済確認|paypay決済|결제\\s*수단|총\\s*결제금액|confirmar\\s+pago|total\\s+a\\s+pagar|confirmer\\s+le\\s+paiement|zahlung\\s+bestätigen|подтвердить\\s+оплату|" +
+            "تأكيد\\s+الدفع|إتمام\\s+الدفع|ادفع\\s+الآن|اختر\\s+طريقة\\s+الدفع|طريقة\\s+الدفع|" +
+            "xác\\s+nhận\\s+thanh\\s+toán|phương\\s+thức\\s+thanh\\s+toán|thanh\\s+toán\\s+ngay|" +
+            "konfirmasi\\s+pembayaran|pilih\\s+metode\\s+pembayaran|metode\\s+pembayaran|bayar\\s+sekarang|" +
+            "ยืนยันการชำระเงิน|เลือกวิธีชำระเงิน|วิธีการชำระเงิน|ödemeyi\\s+onayla)",
         RegexOption.IGNORE_CASE,
     )
 
     private val ACTIVE_CASHIER_SCREEN_REGEX = Regex(
-        "(收银台|请输入支付密码|输入交易密码|支付密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|确认并支付|选择支付方式|应付金额|订单金额|confirm\\s+payment|pay\\s+now|checkout|total\\s+to\\s+pay|payment\\s+method)",
+        "(收银台|请输入支付密码|输入交易密码|支付密码|指纹支付|刷脸支付|人脸支付|确认支付|立即支付|确认付款|立即付款|确认转账|立即转账|确认并支付|选择支付方式|应付金额|订单金额|" +
+            "confirm\\s+payment|pay\\s+now|checkout|total\\s+to\\s+pay|total\\s+due|amount\\s+due|order\\s+total|payment\\s+method|select\\s+payment|お支払い方法|metode\\s+pembayaran|phương\\s+thức\\s+thanh\\s+toán|طريقة\\s+الدفع|วิธีชำระเงิน)",
         RegexOption.IGNORE_CASE,
     )
 
     private val NON_CHECKOUT_BROWSE_SCREEN_REGEX = Regex(
-        "(加入购物车|进店逛逛|商品详情|宝贝评价|交易成功|已签收|查看物流|申请售后|再次购买|我的订单|历史订单)",
+        "(加入购物车|进店逛逛|商品详情|宝贝评价|交易成功|已签收|查看物流|申请售后|再次购买|我的订单|历史订单|\\b(?:add\\s+to\\s+cart|product\\s+details|customer\\s+reviews|order\\s+history|track\\s+package|buy\\s+again)\\b)",
+        RegexOption.IGNORE_CASE,
     )
 
     /** Free / routine in-game actions — evaluated ONLY AFTER Deny-First payment & checkout checks! */
@@ -183,7 +218,7 @@ object SolSensitiveGuard {
     )
 
     private val FINANCE_APP_REGEX = Regex(
-        "(com\\.eg\\.android\\.alipaygphone|alipay|支付宝|云闪付|com\\.unionpay|中国银行|工商银行|建设银行|农业银行|招商银行|交通银行|邮储银行|平安口袋银行|中信银行|浦发银行|兴业银行|民生银行|光大银行|网商银行|微众银行|手机银行|证券|炒股|同花顺|东方财富|雪球app|雪球股票|打开雪球|com\\.xueqiu|数字人民币|(?:华为|小米|荣耀|oppo|vivo|三星|苹果|系统|手机|零钱|电子|数字)钱包|com\\.huawei\\.wallet|com\\.mipay\\.wallet|com\\.finshell\\.wallet|com\\.google\\.android\\.apps\\.walletnfcrel|com\\.icbc|com\\.chinamworld|cmb\\.pb|com\\.android\\.bankabc|com\\.bankcomm|com\\.pingan\\.paces|com\\.cib\\.cibmb|com\\.spdbccc|com\\.ecitic)",
+        "(com\\.eg\\.android\\.alipaygphone|alipay|支付宝|云闪付|com\\.unionpay|中国银行|工商银行|建设银行|农业银行|招商银行|交通银行|邮储银行|平安口袋银行|中信银行|浦发银行|兴业银行|民生银行|光大银行|网商银行|微众银行|手机银行|证券|炒股|同花顺|东方财富|雪球app|雪球股票|打开雪球|com\\.xueqiu|数字人民币|(?:华为|小米|荣耀|oppo|vivo|三星|苹果|系统|手机|零钱|电子|数字)钱包|com\\.huawei\\.wallet|com\\.mipay\\.wallet|com\\.finshell\\.wallet|com\\.google\\.android\\.apps\\.walletnfcrel|com\\.icbc|com\\.chinamworld|cmb\\.pb|com\\.android\\.bankabc|com\\.bankcomm|com\\.pingan\\.paces|com\\.cib\\.cibmb|com\\.spdbccc|com\\.ecitic|jp\\.ne\\.paypay\\.android\\.app|com\\.squareup\\.cash|com\\.venmo|com\\.paypal\\.android\\.p2pmobile|com\\.globe\\.gcash\\.android|com\\.phonepe\\.app|net\\.one97\\.paytm|com\\.stcpay|com\\.mservice\\.momotransfer|ovo\\.id|id\\.dana)",
         RegexOption.IGNORE_CASE,
     )
 
@@ -199,11 +234,12 @@ object SolSensitiveGuard {
         "确认", "确定", "继续", "立即领取", "支付宝", "微信支付", "支付", "确定支付", "确认付款",
         "花呗", "白条", "结算", "下单",
         "confirm", "continue", "proceed", "pay", "submit", "ok", "next",
-        "pagar", "payer", "bezahlen", "결제", "支払う",
+        "pagar", "payer", "bezahlen", "결제", "支払う", "お支払いへ", "決済する",
+        "bayar", "thanh toán", "ชำระเงิน", "ادفع", "تأكيد",
     )
 
     private val GENERIC_COMMIT_REGEX = Regex(
-        """(?:^|[\s点击按选])(?:确认|确定|继续|立即领取|支付宝|微信支付|支付|付款|花呗|白条|结算|下单|提交|确定支付|下一步|confirm|continue|proceed|pay|checkout|submit|pagar|payer|bezahlen|결제|支払う)(?:按钮|键)?(?:\s|$)""",
+        """(?:^|[\s点击按选])(?:确认|确定|继续|立即领取|支付宝|微信支付|支付|付款|花呗|白条|结算|下单|提交|确定支付|下一步|confirm|continue|proceed|pay|checkout|submit|pagar|payer|bezahlen|결제|支払う|お支払いへ|決済する|bayar|thanh\s+toán|ชำระเงิน|ادفع|تأكيد)(?:按钮|键)?(?:\s|$)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -213,6 +249,26 @@ object SolSensitiveGuard {
 
     private fun normalizeInvisibleChars(raw: String): String =
         ZERO_WIDTH_REGEX.replace(raw, "").replace('\u00A0', ' ')
+
+    private fun extractWholeButtonLabels(cleanAction: String): List<String> {
+        if (cleanAction.isBlank()) return emptyList()
+        val normalized = cleanAction.replace(Regex("\\s+"), " ").trim()
+        val out = LinkedHashSet<String>()
+        out += normalized
+        val tokens = normalized.split(' ').filter { it.isNotBlank() }
+        if (tokens.size >= 2) {
+            if (tokens.all { it.equals(tokens.first(), ignoreCase = true) }) {
+                out += tokens.first()
+            }
+            if (tokens.size % 2 == 0) {
+                val half = tokens.size / 2
+                if ((0 until half).all { idx -> tokens[idx].equals(tokens[idx + half], ignoreCase = true) }) {
+                    out += tokens.subList(0, half).joinToString(" ")
+                }
+            }
+        }
+        return out.toList()
+    }
 
     private fun extractActionCandidates(cleanAction: String): List<String> {
         if (cleanAction.isBlank()) return emptyList()
@@ -360,14 +416,26 @@ object SolSensitiveGuard {
                 GENERIC_COMMIT_REGEX.containsMatchIn(cl)
         }
         val isExactPaymentButton = isClickLikeTool && actionCandidates.any { EXACT_PAYMENT_BUTTON_REGEX.matches(it) }
-        val isPaymentMethodTrigger = isClickLikeTool && actionCandidates.any { cand ->
-            val candLower = cand.lowercase(Locale.ROOT)
-            PAYMENT_METHOD_BUTTON_REGEX.matches(cand) && (
-                onPaymentScreen ||
-                    (candLower != "支付宝" && candLower != "alipay") ||
-                    (cleanPkg.isNotEmpty() && !lowerPkg.contains("launcher") && !lowerPkg.contains("home") && !isFinancePackageOrName(cleanPkg))
+        val wholeButtonLabels = extractWholeButtonLabels(cleanAction)
+        val isLauncherOrHome = lowerPkg.contains("launcher") ||
+            lowerPkg.contains("home") ||
+            lowerPkg.contains("trebuchet") ||
+            lowerPkg.contains("quickstep")
+        val isPaymentMethodTrigger = isClickLikeTool && (
+            actionCandidates.any { cand ->
+                val candLower = cand.lowercase(Locale.ROOT)
+                PAYMENT_METHOD_BUTTON_REGEX.matches(cand) && (
+                    onPaymentScreen ||
+                        (candLower != "支付宝" && candLower != "alipay") ||
+                        (cleanPkg.isNotEmpty() && !isLauncherOrHome && !isFinancePackageOrName(cleanPkg))
+                    )
+            } || (
+                wholeButtonLabels.any { OVERSEAS_WALLET_METHOD_BUTTON_REGEX.matches(it) } && (
+                    onPaymentScreen ||
+                        (normalizedScreen.isBlank() && !isLauncherOrHome && !isFinancePackageOrName(cleanPkg))
+                    )
                 )
-        }
+            )
 
         // DENY-FIRST PAYMENT GATE: ALWAYS evaluate explicit payment, recharge/IAP, payment method triggers,
         // and checkout commits BEFORE any safe/free allowlist (zero bypass on 继续/支付宝/微信支付/立即领取!).

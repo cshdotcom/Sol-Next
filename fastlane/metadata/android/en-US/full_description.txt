@@ -1,0 +1,23 @@
+Sol Next turns your Android phone into up to four isolated, hardware-accelerated 1080p background virtual phones while your main display, focus, and keyboard stay 100% free.
+
+Tell Sol Next what you need in plain language — compare prices across apps, navigate daily quests in mobile games, prepare documents, answer calls, or steer your computer remotely — all running right on your physical handset with zero monthly cloud-phone rent.
+
+WHAT YOU CAN DO WITH SOL NEXT:
+
+• Four Isolated 1080p Virtual Phones (Up to 144Hz): Run up to four real apps or games simultaneously behind your home screen with crisp high-frame-rate previews, instant picture-in-picture zoom, multi-screen matrix view, seamless manual takeover, and ultra-low-power standby.
+• 200-Step Long-Horizon Cross-App Planning: Delegate complex multi-app workflows up to 200 steps ahead across 460+ everyday apps. Sol handles pop-ups, re-plans instantly when pages change, and verifies the live screen before finishing.
+• Continuous On-Device Self-Improvement: Reviews your completed tasks offline on your phone to refine frequent app paths and avoid repeated missteps — making the apps you use daily faster and steadier over time.
+• Universal Mobile Game Co-Pilot: Play landscape, portrait, rotating, or brand-new mobile games without per-game allow-lists. Enlarge PiP to co-drive with up to 5 simultaneous fingers at up to 144Hz or hand control back in one tap. Built-in in-game recharge lock prevents accidental top-ups.
+• 36-Language Payment-Only Guard: Ordinary errands finish without annoying interruptions. Whenever a real payment, money transfer, or final checkout appears, Sol pauses for your explicit manual confirmation. CAPTCHAs automatically return control to you.
+• Encrypted Desktop Bridge (sol-bridge): Pair your Mac (Apple Silicon) or Linux computer via single-binary sol-bridge with end-to-end encrypted solbridge://v2 sessions to run commands, inspect repos, and transfer files straight from your phone.
+• Live Voice & AI Phone Calls: Watch a background virtual screen while steering by voice, or let Sol screen unknown calls and leave concise notes where local rules permit.
+• Local Office, Built-In Browser & Media Suite: Edit DOCX, XLSX, and PPTX locally, export PDFs, toggle desktop/mobile browser pages in one tap, play lossless Hi-Res music with USB-C DAC and spatial sound, and enhance video playback.
+• Offline Maps & Automatic Car Projection: Navigate online or offline and project automatically to compatible car dashboards with car voice trigger support.
+• Flash Mini-App Studio & 3D Roaming Pet: Describe a timer, tracker, flashcard deck, or mini-game to generate an offline mini-app you can pin to Home, plus an optional interactive 3D companion pet.
+• 54+ Zero-Token Offline Tools & Compute Check: Everyday offline utilities, auto-updating ad-skip rule subscriptions, open plugins, WeChat/Feishu/Telegram/WhatsApp remote control, and an on-device ARM64/Vulkan compute inspector.
+
+PRIVACY & MODEL FREEDOM BY DESIGN:
+• Bring your own API key (BYOK) for any compatible model or connect a private local server — keys stay hardware-encrypted in Android Keystore and are never uploaded to Sol Next servers.
+• Zero ads, zero behavioral tracking, and zero IP logging.
+• Accessibility assistance is strictly optional and user-initiated.
+• Full 36-language interface with Arabic RTL support for Android 10–16+.

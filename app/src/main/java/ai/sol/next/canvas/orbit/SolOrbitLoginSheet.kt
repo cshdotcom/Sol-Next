@@ -536,8 +536,7 @@ internal fun OrbitLoginBottomSheet(
                 }
 
                 // Profile & Security Management Row: 修改昵称 | 修改密码
-                val isPasswordAccount = currentAccount.provider == SolAccountAuthManager.AuthProvider.PHONE ||
-                    currentAccount.provider == SolAccountAuthManager.AuthProvider.EMAIL
+                val isPasswordAccount = currentAccount.requiresPasswordForAccountChanges
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AccountActionOutlinePill(
                         palette = palette,
@@ -712,8 +711,7 @@ internal fun OrbitLoginBottomSheet(
         DeleteAccountConfirmDialog(
             palette = palette,
             authManager = authManager,
-            requirePassword = currentAccount.provider == SolAccountAuthManager.AuthProvider.PHONE ||
-                currentAccount.provider == SolAccountAuthManager.AuthProvider.EMAIL,
+            requirePassword = currentAccount.requiresPasswordForAccountChanges,
             onDismiss = { deleteAccountOpen = false },
             onDeleted = { msg ->
                 deleteAccountOpen = false

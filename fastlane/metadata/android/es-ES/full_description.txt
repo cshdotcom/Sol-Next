@@ -1,0 +1,20 @@
+Sol Next convierte tu teléfono Android en hasta cuatro teléfonos virtuales 1080p aislados en segundo plano mientras tu pantalla principal y tu teclado permanecen 100% libres.
+
+Pídele en lenguaje natural lo que necesitas — comparar precios en tiendas, completar misiones diarias en juegos móviles, editar documentos, filtrar llamadas o controlar tu ordenador a distancia — todo ejecutado directamente en tu dispositivo, sin alquiler mensual de teléfonos en la nube.
+
+QUÉ PUEDES HACER CON SOL NEXT:
+
+• Cuatro teléfonos virtuales 1080p hasta 144Hz: Ejecuta hasta cuatro apps o juegos reales a la vez en segundo plano con vistas previas fluidas, ventana PiP ampliable, muro multipantalla, toma de control manual instantánea y modo de espera de bajo consumo.
+• Planificación anticipada de 200 pasos: Delega gestiones complejas entre más de 460 apps cotidianas. Sol gestiona ventanas emergentes, replanifica al instante ante cambios de pantalla y verifica el resultado en vivo antes de terminar.
+• Mejora continua local: Revisa tus tareas completadas sin conexión en tu dispositivo para pulir rutas frecuentes y evitar errores repetidos, haciendo tus apps diarias más rápidas y fiables con cada uso.
+• Copiloto universal para juegos móviles: Compatible con juegos horizontales, verticales, rotativos y recién estrenados sin listas blancas. Juega con hasta 5 dedos a la vez en PiP o cede el control con un toque. El bloqueo automático de recargas evita compras accidentales.
+• Guardia exclusivo de pagos en 36 idiomas: Las tareas normales terminan sin interrupciones molestas. Antes de cualquier pago, transferencia o compra real, Sol se detiene para tu confirmación manual y te devuelve el control ante cualquier CAPTCHA.
+• Puente de escritorio cifrado (sol-bridge): Empareja tu Mac (Apple Silicon) o PC Linux con el binario sol-bridge mediante cifrado extremo a extremo solbridge://v2 para controlar código, terminal y archivos desde tu teléfono.
+• Voz en vivo y llamadas con IA: Dirige una pantalla virtual con tu voz en tiempo real o deja que Sol atienda llamadas desconocidas y guarde un resumen claro donde la ley local lo permita.
+• Office local, navegador integrado y centro multimedia: Edita DOCX, XLSX y PPTX localmente, exporta a PDF, cambia entre vista móvil y escritorio en un toque, disfruta audio Hi-Res con DAC USB-C y sonido espacial, y mejora el vídeo.
+• Mapas offline y proyección automática en coche: Navega con o sin conexión y proyecta automáticamente al tablero compatible con comandos de voz.
+• Estudio de mini-apps, mascota 3D y 54+ herramientas offline: Crea mini-apps offline en una frase y fíjalas al inicio, disfruta una mascota 3D, reglas automáticas contra anuncios, control remoto por WhatsApp/Telegram/WeChat/Feishu y diagnóstico ARM64/Vulkan.
+
+PRIVACIDAD Y LIBERTAD DE MODELOS:
+• Usa tu propia clave API (BYOK) o un servidor local privado — tus claves se guardan cifradas en hardware con Android Keystore y nunca se suben a servidores de Sol Next.
+• Cero anuncios, cero rastreo de comportamiento y cero registros de IP. La accesibilidad es opcional y solo actúa cuando tú la inicias. 36 idiomas con soporte RTL para Android 10–16+.

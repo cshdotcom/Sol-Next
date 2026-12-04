@@ -37,6 +37,10 @@ pub const MAX_FAILURES: i64 = 5;
 pub const LOCKOUT_MS: i64 = 300_000; // 5 minutes
 pub const PLAN_FREE_DEEPSEEK: &str = "free_deepseek";
 pub const DEFAULT_ENTITLEMENTS_JSON: &str = r#"["deepseek-flash"]"#;
+pub const EMAIL_OTP_TTL_MS: i64 = 10 * 60 * 1000; // 10 minutes
+pub const EMAIL_OTP_COOLDOWN_MS: i64 = 45 * 1000; // 45 seconds
+pub const EMAIL_OTP_MAX_ATTEMPTS: i64 = 5;
+pub const EMAIL_OTP_HTTP_TIMEOUT_SECS: u64 = 8;
 
 static DUMMY_ARGON2_HASH: OnceLock<String> = OnceLock::new();
 
@@ -119,6 +123,10 @@ impl UserRow {
         })
     }
 
+    pub fn has_password(&self) -> bool {
+        !self.argon2_hash.is_empty() || self.password_hash.is_some()
+    }
+
     pub fn to_payload(&self, token: Option<String>, expires_at_ms: Option<i64>) -> UserPayload {
         let entitlements: Vec<String> = serde_json::from_str::<Vec<String>>(&self.entitlements_json)
             .ok()
@@ -135,6 +143,7 @@ impl UserRow {
             email: self.email.clone(),
             plan: self.plan.clone(),
             entitlements,
+            has_password: self.has_password(),
             token,
             expires_at_ms,
         }
@@ -246,6 +255,11 @@ pub fn cleanup_stale_auth_rows_sync(
 
     let _ = tx.execute(
         "DELETE FROM oauth_states WHERE expires_at_ms < ?1",
+        params![ts],
+    )?;
+
+    let _ = tx.execute(
+        "DELETE FROM email_otp_codes WHERE expires_at_ms < ?1",
         params![ts],
     )?;
 
@@ -650,10 +664,16 @@ fn check_account_rate_limit(
 pub async fn providers(State(state): State<AppState>) -> Json<Value> {
     let google_idtoken = !state.config.google_client_id.trim().is_empty();
     let google_web = google_idtoken && !state.config.google_client_secret.trim().is_empty();
+    let email_otp = !state.config.resend_api_key.trim().is_empty()
+        && sol_safety::validate_outbound_url(
+            &state.config.resend_api_url,
+            state.config.allow_loopback_outbound_urls,
+        )
+        .is_ok();
     Json(json!({
         "ok": true,
         "phone_otp": false,
-        "email_otp": false,
+        "email_otp": email_otp,
         "wechat": false,
         "qq": false,
         "feishu": false,
@@ -1438,7 +1458,7 @@ pub async fn delete_account(
     let user = sess.user;
     let password = req.password;
 
-    if user.provider == "phone" || user.provider == "email" {
+    if (user.provider == "phone" || user.provider == "email") && user.has_password() {
         // Phase 1: Lockout pre-check (short DB read, dropped before hashing)
         let pre_pool = pool.clone();
         let pre_ident = user.identifier.clone();
@@ -2433,4 +2453,786 @@ pub async fn otp_unconfigured() -> (StatusCode, Json<Value>) {
             "message": "服务端暂未开启短信/邮件验证码通道，请使用「密码登录」或「注册账号」"
         })),
     )
+}
+
+// ---------------------------------------------------------------------------
+// Global International Email OTP Login (Resend API) & Admin Global Stats
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct EmailSendCodeReq {
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub lang: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EmailVerifyCodeReq {
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminGlobalStatsQuery {
+    #[serde(default)]
+    pub days: Option<i64>,
+}
+
+/// Validates and normalizes an email address for OTP delivery:
+/// rejects CR/LF/NUL/whitespace/control chars, caps length at 180, validates `@` and domain labels.
+fn normalize_otp_email(raw: &str) -> Option<String> {
+    if raw.contains('\r') || raw.contains('\n') || raw.contains('\0') {
+        return None;
+    }
+    let s = raw.trim().to_lowercase();
+    if s.len() < 5 || s.len() > 180 {
+        return None;
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let mut parts = s.split('@');
+    let local = parts.next()?;
+    let domain = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'))
+    {
+        return None;
+    }
+    if domain.len() < 3
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return None;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        let bytes = label.as_bytes();
+        if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+            return None;
+        }
+        if !bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-') {
+            return None;
+        }
+    }
+    let tld = labels.last()?;
+    if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(s)
+}
+
+/// Generates a uniform CSPRNG 6-digit OTP code (`000000..=999999`) via OS entropy with rejection sampling.
+fn generate_csprng_6digit_code() -> Result<String, String> {
+    const UPPER_BOUND: u32 = 4_294_000_000; // Largest multiple of 1_000_000 <= u32::MAX + 1
+    let mut buf = [0u8; 4];
+    loop {
+        getrandom::getrandom(&mut buf).map_err(|e| format!("csprng error: {e}"))?;
+        let n = u32::from_be_bytes(buf);
+        if n < UPPER_BOUND {
+            return Ok(format!("{:06}", n % 1_000_000));
+        }
+    }
+}
+
+fn hash_email_otp_bytes(salt: &str, code: &str) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(salt.as_bytes());
+    h.update(b":");
+    h.update(code.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h.finalize());
+    out
+}
+
+fn hash_email_otp_hex(salt: &str, code: &str) -> String {
+    hex::encode(hash_email_otp_bytes(salt, code))
+}
+
+fn email_otp_display_name(email: &str) -> String {
+    let local: String = email
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .take(18)
+        .collect();
+    let suffix = random_hex(2).unwrap_or_else(|_| "0000".to_string());
+    if local.is_empty() {
+        format!("sol_{suffix}")
+    } else {
+        format!("{local}_{suffix}")
+    }
+}
+
+fn render_email_otp_content(lang_raw: &str, code: &str) -> (&'static str, String) {
+    let primary = lang_raw
+        .trim()
+        .to_lowercase()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("en")
+        .to_string();
+
+    let (dir, subject, heading, intro, footer) = match primary.as_str() {
+        "zh" => (
+            "ltr",
+            "Sol Next 登录验证码",
+            "验证你的邮箱",
+            "请在 Sol Next 应用中输入以下 6 位验证码（10 分钟内有效）：",
+            "如非本人操作，请直接忽略此邮件，切勿将验证码分享给他人。",
+        ),
+        "ja" => (
+            "ltr",
+            "Sol Next 認証コード",
+            "メールアドレスの確認",
+            "Sol Next アプリで以下の6桁の認証コードを入力してください（有効期限：10分間）：",
+            "このメールに心当たりがない場合は、このまま破棄してください。コードを他人に共有しないでください。",
+        ),
+        "ar" => (
+            "rtl",
+            "رمز التحقق الخاص بك في Sol Next",
+            "تأكيد بريدك الإلكتروني",
+            "أدخل رمز التحقق المكون من 6 أرقام في تطبيق Sol Next (صالح لمدة 10 دقائق):",
+            "إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة بأمان ولا تشارك الرمز مع أي شخص.",
+        ),
+        _ => (
+            "ltr",
+            "Your Sol Next verification code",
+            "Verify your email",
+            "Enter the 6-digit verification code below in Sol Next (valid for 10 minutes):",
+            "If you did not request this code, you can safely ignore this email. Never share your code.",
+        ),
+    };
+
+    let html = format!(
+        r#"<!doctype html>
+<html dir="{dir}">
+<body style="margin:0;padding:24px;background:#0b0f17;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f3f4f6;">
+  <div style="max-width:440px;margin:0 auto;background:#141b29;border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:28px 24px;">
+    <div style="font-size:13px;font-weight:700;letter-spacing:0.08em;color:#f472b6;text-transform:uppercase;margin-bottom:10px;">Sol Next</div>
+    <h1 style="margin:0 0 12px;font-size:20px;font-weight:600;color:#ffffff;">{heading}</h1>
+    <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#cbd5e1;">{intro}</p>
+    <div dir="ltr" style="text-align:center;padding:16px;border-radius:12px;background:#0b0f17;border:1px solid rgba(244,114,182,0.35);font-size:32px;font-weight:700;letter-spacing:8px;color:#ffffff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">{code}</div>
+    <p style="margin:20px 0 0;font-size:12px;line-height:1.5;color:#94a3b8;">{footer}</p>
+  </div>
+</body>
+</html>"#
+    );
+
+    (subject, html)
+}
+
+/// `POST /v1/auth/email/send-code`
+/// Fail-closed (`503 email_otp_not_configured`) when `SOL_RESEND_API_KEY` is unset
+/// or `SOL_RESEND_API_URL` fails outbound URL validation.
+pub async fn email_send_code(
+    State(state): State<AppState>,
+    MaybeConnectInfo(peer_addr): MaybeConnectInfo,
+    headers: HeaderMap,
+    Json(req): Json<EmailSendCodeReq>,
+) -> (StatusCode, Json<Value>) {
+    if let Err(resp) = check_auth_ip_rate_limit(&state, &headers, peer_addr) {
+        return resp;
+    }
+
+    let api_key = state.config.resend_api_key.trim();
+    if api_key.is_empty()
+        || sol_safety::validate_outbound_url(
+            &state.config.resend_api_url,
+            state.config.allow_loopback_outbound_urls,
+        )
+        .is_err()
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "error": "email_otp_not_configured",
+                "message": "Email verification code sign-in is not configured on this server."
+            })),
+        );
+    }
+
+    let Some(email) = normalize_otp_email(&req.email) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "invalid_email",
+                "message": "Please enter a valid email address."
+            })),
+        );
+    };
+
+    if let Err(resp) = check_account_rate_limit(&state, &email) {
+        return resp;
+    }
+
+    enum EmailOtpPrep {
+        Ready { code: String, code_hash: String },
+        Cooldown(StatusCode, Value),
+    }
+
+    let pool = state.db.clone();
+    let email_db = email.clone();
+    let prep = tokio::task::spawn_blocking(move || -> Result<EmailOtpPrep, String> {
+        let ts = now_ms();
+        let mut conn = pool.get().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        let prev_sent: Option<i64> = tx
+            .query_row(
+                "SELECT sent_at_ms FROM email_otp_codes WHERE email = ?1",
+                params![email_db],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some(sent_at) = prev_sent {
+            let elapsed = ts.saturating_sub(sent_at);
+            if elapsed < EMAIL_OTP_COOLDOWN_MS {
+                let retry_sec = ((EMAIL_OTP_COOLDOWN_MS - elapsed + 999) / 1000).max(1);
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok(EmailOtpPrep::Cooldown(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({
+                        "ok": false,
+                        "error": "cooldown_active",
+                        "retry_after_sec": retry_sec,
+                        "message": format!("Please wait {retry_sec} seconds before requesting another code.")
+                    }),
+                ));
+            }
+        }
+
+        let code = generate_csprng_6digit_code()?;
+        let salt = random_hex(16)?;
+        let code_hash = hash_email_otp_hex(&salt, &code);
+        let expires_at_ms = ts.saturating_add(EMAIL_OTP_TTL_MS);
+
+        tx.execute(
+            "INSERT INTO email_otp_codes (email, code_hash, salt, expires_at_ms, attempts, sent_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5)
+             ON CONFLICT(email) DO UPDATE SET
+                code_hash = excluded.code_hash,
+                salt = excluded.salt,
+                expires_at_ms = excluded.expires_at_ms,
+                attempts = 0,
+                sent_at_ms = excluded.sent_at_ms",
+            params![email_db, code_hash, salt, expires_at_ms, ts],
+        )
+        .map_err(|e| e.to_string())?;
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(EmailOtpPrep::Ready { code, code_hash })
+    })
+    .await;
+
+    let (mut code, code_hash) = match prep {
+        Ok(Ok(EmailOtpPrep::Ready { code, code_hash })) => (code, code_hash),
+        Ok(Ok(EmailOtpPrep::Cooldown(st, body))) => return (st, Json(body)),
+        _ => return internal_error_json(),
+    };
+
+    let (subject, html) = render_email_otp_content(&req.lang, &code);
+    code.zeroize();
+
+    let payload = json!({
+        "from": state.config.email_from.as_str(),
+        "to": [email.as_str()],
+        "subject": subject,
+        "html": html
+    });
+
+    let send_res = state
+        .http_client
+        .post(&state.config.resend_api_url)
+        .timeout(Duration::from_secs(EMAIL_OTP_HTTP_TIMEOUT_SECS))
+        .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
+        .header(header::ACCEPT, "application/json")
+        .header(header::USER_AGENT, "SolNext-Server/0.4")
+        .json(&payload)
+        .send()
+        .await;
+
+    let delivered = matches!(send_res, Ok(ref resp) if resp.status().is_success());
+    if !delivered {
+        // Roll back the stored OTP row (only if it still matches this send) so the user can retry.
+        let rollback_pool = state.db.clone();
+        let rollback_email = email;
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(conn) = rollback_pool.get() {
+                let _ = conn.execute(
+                    "DELETE FROM email_otp_codes WHERE email = ?1 AND code_hash = ?2",
+                    params![rollback_email, code_hash],
+                );
+            }
+        })
+        .await;
+        tracing::warn!("email OTP upstream delivery failed");
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "error": "email_delivery_failed",
+                "message": "Failed to send verification email. Please try again shortly."
+            })),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "expires_in_sec": EMAIL_OTP_TTL_MS / 1000,
+            "cooldown_sec": EMAIL_OTP_COOLDOWN_MS / 1000
+        })),
+    )
+}
+
+/// `POST /v1/auth/email/verify-code`
+/// Verifies a single-use 6-digit email OTP code atomically inside an `IMMEDIATE` transaction
+/// with constant-time SHA-256 verification and 5-attempt lockout, then signs in or creates the user.
+pub async fn email_verify_code(
+    State(state): State<AppState>,
+    MaybeConnectInfo(peer_addr): MaybeConnectInfo,
+    headers: HeaderMap,
+    Json(req): Json<EmailVerifyCodeReq>,
+) -> (StatusCode, Json<Value>) {
+    if let Err(resp) = check_auth_ip_rate_limit(&state, &headers, peer_addr) {
+        return resp;
+    }
+
+    let Some(email) = normalize_otp_email(&req.email) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "invalid_email",
+                "message": "Please enter a valid email address."
+            })),
+        );
+    };
+
+    if let Err(resp) = check_account_rate_limit(&state, &email) {
+        return resp;
+    }
+
+    let code = req.code.trim().to_string();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "invalid_code",
+                "message": "Verification code must be 6 digits."
+            })),
+        );
+    }
+
+    let requested_display_name: String = req
+        .display_name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect();
+    let device_hint = sanitize_device_hint(&headers);
+    let pool = state.db.clone();
+    let ttl = state.config.session_ttl_ms;
+
+    let res = tokio::task::spawn_blocking(move || -> Result<(StatusCode, Value), String> {
+        let ts = now_ms();
+        let mut conn = pool.get().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+
+        let row_opt: Option<(String, String, i64, i64)> = tx
+            .query_row(
+                "SELECT code_hash, salt, expires_at_ms, attempts FROM email_otp_codes WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let Some((stored_hash, salt, expires_at_ms, attempts)) = row_opt else {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "invalid_or_expired_code",
+                    "message": "Invalid or expired verification code."
+                }),
+            ));
+        };
+
+        if expires_at_ms <= ts {
+            tx.execute("DELETE FROM email_otp_codes WHERE email = ?1", params![email])
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "code_expired",
+                    "message": "Verification code has expired. Please request a new one."
+                }),
+            ));
+        }
+
+        // Preserve `sent_at_ms` row on lockout/consumption so 45s cooldown can NEVER be bypassed!
+        if attempts >= EMAIL_OTP_MAX_ATTEMPTS {
+            if !stored_hash.is_empty() {
+                tx.execute(
+                    "UPDATE email_otp_codes SET code_hash = '', salt = '' WHERE email = ?1",
+                    params![email],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({
+                    "ok": false,
+                    "error": "too_many_attempts",
+                    "remaining_attempts": 0,
+                    "message": "Too many incorrect attempts. Please request a new verification code."
+                }),
+            ));
+        }
+
+        if stored_hash.is_empty() {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "invalid_or_expired_code",
+                    "message": "Invalid or expired verification code."
+                }),
+            ));
+        }
+
+        let expected_bytes = hex::decode(&stored_hash).ok();
+        let actual_bytes = hash_email_otp_bytes(&salt, &code);
+        let matched = expected_bytes
+            .as_deref()
+            .filter(|b| b.len() == actual_bytes.len())
+            .is_some_and(|b| bool::from(b.ct_eq(&actual_bytes)));
+
+        if !matched {
+            let new_attempts = attempts + 1;
+            if new_attempts >= EMAIL_OTP_MAX_ATTEMPTS {
+                // Clear hash & salt atomically while KEEPING `sent_at_ms` intact to enforce 45s cooldown!
+                tx.execute(
+                    "UPDATE email_otp_codes SET code_hash = '', salt = '', attempts = ?1 WHERE email = ?2",
+                    params![new_attempts, email],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({
+                        "ok": false,
+                        "error": "too_many_attempts",
+                        "remaining_attempts": 0,
+                        "message": "Too many incorrect attempts. Please request a new verification code."
+                    }),
+                ));
+            }
+            tx.execute(
+                "UPDATE email_otp_codes SET attempts = ?1 WHERE email = ?2",
+                params![new_attempts, email],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "ok": false,
+                    "error": "invalid_code",
+                    "remaining_attempts": EMAIL_OTP_MAX_ATTEMPTS - new_attempts,
+                    "message": "Invalid verification code."
+                }),
+            ));
+        }
+
+        // Single-use: clear hash & salt atomically on match while preserving `sent_at_ms` cooldown!
+        tx.execute(
+            "UPDATE email_otp_codes SET code_hash = '', salt = '', attempts = 0 WHERE email = ?1",
+            params![email],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Find existing user by email (prefer direct email identifier, then email provider, then any verified email)
+        let existing: Option<UserRow> = tx
+            .query_row(
+                "SELECT * FROM users
+                 WHERE identifier = ?1 OR lower(email) = ?1
+                 ORDER BY CASE
+                    WHEN identifier = ?1 THEN 0
+                    WHEN provider = 'email' THEN 1
+                    ELSE 2
+                 END
+                 LIMIT 1",
+                params![email],
+                UserRow::from_row,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let uid = match existing {
+            Some(row) => row.uid,
+            None => {
+                let candidate_uid = stable_uid("email", &email);
+                let uid_taken: Option<String> = tx
+                    .query_row(
+                        "SELECT uid FROM users WHERE uid = ?1",
+                        params![candidate_uid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                let new_uid = if uid_taken.is_some() {
+                    format!("email_{}", random_hex(8)?)
+                } else {
+                    candidate_uid
+                };
+                let display_name = if !requested_display_name.is_empty() {
+                    requested_display_name
+                } else {
+                    email_otp_display_name(&email)
+                };
+                tx.execute(
+                    "INSERT INTO users (
+                        uid, identifier, identifier_type, provider, display_name,
+                        phone_masked, email, password_salt, password_hash,
+                        pbkdf2_iters, argon2_hash, plan, entitlements_json,
+                        created_at_ms, updated_at_ms
+                    ) VALUES (?1, ?2, 'email', 'email', ?3, '', ?4, NULL, NULL, 0, '', ?5, ?6, ?7, ?8)",
+                    params![
+                        new_uid,
+                        email,
+                        display_name,
+                        email,
+                        PLAN_FREE_DEEPSEEK,
+                        DEFAULT_ENTITLEMENTS_JSON,
+                        ts,
+                        ts
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                new_uid
+            }
+        };
+
+        let (token, expires_at_ms) =
+            issue_session_tx(&tx, &uid, &device_hint, ts, ttl).map_err(|e| e.to_string())?;
+        let user = tx
+            .query_row("SELECT * FROM users WHERE uid = ?1", params![uid], UserRow::from_row)
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+
+        let payload = user.to_payload(Some(token), Some(expires_at_ms));
+        Ok((
+            StatusCode::OK,
+            serde_json::to_value(payload).map_err(|e| e.to_string())?,
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((code, body))) => (code, Json(body)),
+        _ => internal_error_json(),
+    }
+}
+
+/// `GET /v1/admin/global-stats?days=30`
+/// Fail-closed (`401`) if `SOL_ADMIN_STATS_TOKEN` is unset or Bearer token mismatches in constant time.
+/// Returns strictly aggregate global metrics (ZERO PII, ZERO IPs, ZERO emails, ZERO UIDs).
+pub async fn admin_global_stats(
+    State(state): State<AppState>,
+    MaybeConnectInfo(peer_addr): MaybeConnectInfo,
+    headers: HeaderMap,
+    Query(q): Query<AdminGlobalStatsQuery>,
+) -> (StatusCode, Json<Value>) {
+    if let Err(resp) = check_auth_ip_rate_limit(&state, &headers, peer_addr) {
+        return resp;
+    }
+
+    let expected = state.config.admin_stats_token.trim();
+    let provided = extract_bearer_token(&headers).unwrap_or_default();
+    let auth_ok = !expected.is_empty()
+        && !provided.is_empty()
+        && bool::from(sha256_bytes(&provided).ct_eq(&sha256_bytes(expected)));
+    if !auth_ok {
+        return unauthorized_json();
+    }
+
+    let days = q.days.unwrap_or(30).clamp(1, 365);
+    let pool = state.db.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let ts = now_ms();
+        let cutoff_24h = ts.saturating_sub(24 * 3600 * 1000);
+        let cutoff_7d = ts.saturating_sub(7 * 24 * 3600 * 1000);
+        let start_day = crate::db::utc_day_string(ts.saturating_sub((days - 1) * 86_400_000));
+
+        let conn = pool.get().map_err(|e| e.to_string())?;
+
+        let total_users: i64 = conn
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let new_users_24h: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE created_at_ms >= ?1",
+                params![cutoff_24h],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let dau_24h: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT uid) FROM sessions WHERE revoked = 0 AND last_seen_ms >= ?1",
+                params![cutoff_24h],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let wau_7d: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT uid) FROM sessions WHERE revoked = 0 AND last_seen_ms >= ?1",
+                params![cutoff_7d],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt_country = conn
+            .prepare(
+                "SELECT
+                    country_code,
+                    COALESCE(SUM(count), 0) AS total_events,
+                    COALESCE(SUM(CASE WHEN event_type = 'ota_check' THEN count ELSE 0 END), 0) AS ota_checks,
+                    COALESCE(SUM(CASE WHEN event_type IN ('auth_login', 'auth_register') THEN count ELSE 0 END), 0) AS auth_events,
+                    COALESCE(SUM(CASE WHEN event_type = 'plaza_view' THEN count ELSE 0 END), 0) AS plaza_views,
+                    COALESCE(SUM(CASE WHEN event_type = 'social_view' THEN count ELSE 0 END), 0) AS social_views,
+                    COALESCE(SUM(CASE WHEN event_type = 'bridge_bind' THEN count ELSE 0 END), 0) AS bridge_binds
+                 FROM country_daily_metrics
+                 WHERE day_utc >= ?1
+                 GROUP BY country_code
+                 ORDER BY total_events DESC, country_code ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let by_country: Vec<Value> = stmt_country
+            .query_map(params![start_day], |r| {
+                let country_code: String = r.get(0)?;
+                let total_events: i64 = r.get(1)?;
+                let ota_checks: i64 = r.get(2)?;
+                let auth_events: i64 = r.get(3)?;
+                let plaza_views: i64 = r.get(4)?;
+                let social_views: i64 = r.get(5)?;
+                let bridge_binds: i64 = r.get(6)?;
+                Ok(json!({
+                    "country_code": country_code,
+                    "total_events": total_events,
+                    "ota_checks": ota_checks,
+                    "auth_events": auth_events,
+                    "plaza_views": plaza_views,
+                    "social_views": social_views,
+                    "bridge_binds": bridge_binds
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt_day = conn
+            .prepare(
+                "SELECT
+                    day_utc,
+                    COALESCE(SUM(count), 0) AS total_events,
+                    COUNT(DISTINCT country_code) AS countries,
+                    COALESCE(SUM(CASE WHEN event_type = 'ota_check' THEN count ELSE 0 END), 0) AS ota_checks,
+                    COALESCE(SUM(CASE WHEN event_type IN ('auth_login', 'auth_register') THEN count ELSE 0 END), 0) AS auth_events,
+                    COALESCE(SUM(CASE WHEN event_type = 'plaza_view' THEN count ELSE 0 END), 0) AS plaza_views,
+                    COALESCE(SUM(CASE WHEN event_type = 'social_view' THEN count ELSE 0 END), 0) AS social_views,
+                    COALESCE(SUM(CASE WHEN event_type = 'bridge_bind' THEN count ELSE 0 END), 0) AS bridge_binds
+                 FROM country_daily_metrics
+                 WHERE day_utc >= ?1
+                 GROUP BY day_utc
+                 ORDER BY day_utc DESC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let by_day: Vec<Value> = stmt_day
+            .query_map(params![start_day], |r| {
+                let day_utc: String = r.get(0)?;
+                let total_events: i64 = r.get(1)?;
+                let countries: i64 = r.get(2)?;
+                let ota_checks: i64 = r.get(3)?;
+                let auth_events: i64 = r.get(4)?;
+                let plaza_views: i64 = r.get(5)?;
+                let social_views: i64 = r.get(6)?;
+                let bridge_binds: i64 = r.get(7)?;
+                Ok(json!({
+                    "day_utc": day_utc,
+                    "total_events": total_events,
+                    "countries": countries,
+                    "ota_checks": ota_checks,
+                    "auth_events": auth_events,
+                    "plaza_views": plaza_views,
+                    "social_views": social_views,
+                    "bridge_binds": bridge_binds
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        Ok(json!({
+            "ok": true,
+            "days": days,
+            "total_users": total_users,
+            "new_users_24h": new_users_24h,
+            "dau_24h": dau_24h,
+            "wau_7d": wau_7d,
+            "by_country": by_country,
+            "by_day": by_day
+        }))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)),
+        _ => internal_error_json(),
+    }
 }

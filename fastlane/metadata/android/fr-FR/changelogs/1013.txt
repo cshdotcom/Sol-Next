@@ -1,0 +1,6 @@
+• Contrôle tactile jusqu’à 144Hz et rendu direct des écrans virtuels avec veille économe
+• Planification sur 200 étapes avec replanification locale immédiate
+• Amélioration continue locale pour des apps quotidiennes plus rapides et fiables
+• Garde exclusif de paiement en 36 langues et retour automatique des CAPTCHAs
+• Pont bureau chiffré pour macOS et Linux (sol-bridge via solbridge://v2)
+• Interface complète en 36 langues avec RTL et diagnostic ARM64/Vulkan

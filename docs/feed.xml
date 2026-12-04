@@ -3,28 +3,42 @@
   <title>Sol Next Releases — 重阳 (Chongyang)</title>
   <link href="https://chongyangzhang92-hub.github.io/Sol-Next/feed.xml" rel="self"/>
   <link href="https://chongyangzhang92-hub.github.io/Sol-Next/"/>
-  <updated>2026-12-02T19:00:00Z</updated>
+  <updated>2026-12-04T04:00:00Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>Sol Next v0.3.2 (Build 1013 — 144Hz Virtual Screens, 200-Step Planning, Self-Improving Skills &amp; Encrypted sol-bridge)</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.2"/>
+    <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.2</id>
+    <updated>2026-12-04T04:00:00Z</updated>
+    <summary>Sol Next v0.3.2 (Build 1013) for Android 10–16+ (minSdk 29) brings up to 144Hz responsive control and direct virtual-screen live previews with ultra-low-power standby; 200-step long-horizon task planning with instant local re-planning; continuous on-device self-improvement that learns faster strategies from completed runs; 36-language payment-only confirmation with automatic CAPTCHA handoff; single-binary encrypted desktop bridge (sol-bridge for macOS Apple Silicon and Linux x86_64 via solbridge://v2); full 36-language RTL UI and on-device ARM64/Vulkan compute self-check. ARM64 APK (~169 MB, SHA-256 2cae139e646782515c1f73ac56ab07a03863ca3f08f646421c4145fcb11701f3) and Universal APK (~193 MB, SHA-256 2d0775a1a7a95a668c970726a7c0cc6fe1ccddf4bcbe93047cf0f56d39122d2d).</summary>
+  </entry>
+  <entry>
+    <title>Sol Next v0.3.1 (Build 1012 — 3D Roaming Pet, Model Hub Upgrade, Open Plugins &amp; Auto-Updating GKD Rules)</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1"/>
+    <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1</id>
+    <updated>2026-12-03T18:00:00Z</updated>
+    <summary>Sol Next v0.3.1 adds an interactive 3D roaming pet, upgraded Model Hub with hybrid subscription + API routing, full 36-language UI coverage, open-source plugin plaza, seamless human-and-assistant takeover, upgraded Media Center with adaptive picture and spatial audio, automatic car-link projection, and automatic GKD ad-skip rule updates.</summary>
+  </entry>
   <entry>
     <title>Sol Next v0.3.0</title>
     <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0"/>
     <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0</id>
     <updated>2026-12-02T19:00:00Z</updated>
-    <summary>Sol Next v0.3.0 is live: play or co-play any mobile game in enlarged picture-in-picture with automatic recharge protection; run up to four background tasks at once while your main screen stays free; finish cross-app errands faster with fewer interruptions and payment-only confirmation; create offline mini-apps in one sentence with Flash Mini-App Studio; remote-control your phone via WeChat, Feishu, Telegram or WhatsApp; and switch across 36 languages with an optional starter credit or your own model.</summary>
+    <summary>Sol Next v0.3.0 is live: play or co-play any mobile game in enlarged picture-in-picture with automatic recharge protection; run up to four background tasks at once while your main screen stays free; finish cross-app errands faster with fewer interruptions and payment-only confirmation; create offline mini-apps in one sentence with Flash Mini-App Studio; remote-control your phone via WeChat, Feishu, Telegram or WhatsApp; and switch across 36 languages with your own model.</summary>
   </entry>
   <entry>
-    <title>Sol Next v0.2.0 (Build 1004 — 82.3 MB Slimmed APK, Clean-Room On-Device Suite &amp; Spatial 3D UI)</title>
+    <title>Sol Next v0.2.0 (Build 1004 — Clean-Room On-Device Suite &amp; Spatial 3D UI)</title>
     <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0"/>
     <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.2.0</id>
     <updated>2026-11-29T08:00:00Z</updated>
-    <summary>Sol Next v0.2.0 for Android 10–17: clean-room self-developed on-device audio, voice, offline map, QR, optical themes, built-in document editor, and hardware diagnostics; Spatial 3D Liquid-Glass UI, 3D living companions, and 1-tap closeable strolling Dynamic Island; enhanced multi-tasking stability and secure remote desktop collaboration.</summary>
+    <summary>Sol Next v0.2.0 for Android 10–16+: clean-room self-developed on-device audio, voice, offline map, QR, optical themes, built-in document editor, and hardware diagnostics; Spatial 3D Liquid-Glass UI, 3D living companions, and 1-tap closeable Dynamic Island; enhanced multi-tasking stability and secure remote desktop collaboration.</summary>
   </entry>
   <entry>
     <title>Sol Next v0.1.0-beta (First Public Beta — Fast &amp; Token-Efficient On-Device Android AI Agent)</title>
     <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.1.0-beta"/>
     <id>https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.1.0-beta</id>
     <updated>2026-11-28T16:00:00Z</updated>
-    <summary>First public beta of Sol Next for Android 10–17 (HarmonyOS not supported): fast cross-app execution, minimal token consumption, 26.2s 20-step real-device demo, background virtual display, offline voice, BYOK / custom endpoints, and desktop MCP collaboration. Published under Sol Next Source-Available License v1.0 (prior written consent required for derivative works).</summary>
+    <summary>First public beta of Sol Next for Android 10–16+ (HarmonyOS not supported): fast cross-app execution, minimal token consumption, background virtual display, offline voice, BYOK / custom endpoints, and desktop collaboration.</summary>
   </entry>
 </feed>

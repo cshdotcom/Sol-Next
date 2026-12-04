@@ -24,9 +24,28 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.net.URI
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+const val HEADER_SOL_REGION = "X-Sol-Region"
+private val ANONYMOUS_ISO_REGION_REGEX = Regex("^[A-Z]{2}$")
+
+/**
+ * Returns a privacy-safe anonymized 2-letter uppercase ISO country code from [Locale.getDefault]
+ * (strictly matching `^[A-Z]{2}$`), or `null` when unavailable/invalid.
+ * ZERO IP address, ZERO device ID, ZERO PII.
+ */
+fun resolveAnonymousRegionCode(locale: Locale = Locale.getDefault()): String? {
+    val raw = locale.country?.trim()?.uppercase(Locale.ROOT).orEmpty()
+    return raw.takeIf { ANONYMOUS_ISO_REGION_REGEX.matches(it) }
+}
+
+/** Attaches the anonymized `X-Sol-Region` header when [resolveAnonymousRegionCode] is non-null. */
+fun Request.Builder.withAnonymousRegionHeader(locale: Locale = Locale.getDefault()): Request.Builder = apply {
+    resolveAnonymousRegionCode(locale)?.let { header(HEADER_SOL_REGION, it) }
+}
 
 /**
  * Built-in OTA release checker for Sol Next GitHub Releases + China VPS direct mirror.
@@ -217,6 +236,7 @@ object SolReleaseUpdater {
                     .header("Accept", "application/vnd.github+json")
                     .header("Cache-Control", "no-cache")
                     .header("User-Agent", "SolNext/$currentVersion")
+                    .withAnonymousRegionHeader()
                 // Strictly attach GitHub Bearer token ONLY on direct official GitHub API requests!
                 if (cleanToken.isNotBlank() && mirrorPrefix == null && isDirectOfficialGitHubApiUrl(url)) {
                     rb.header("Authorization", "Bearer $cleanToken")
@@ -435,6 +455,7 @@ object SolReleaseUpdater {
             .get()
             .header("Cache-Control", "no-cache")
             .header("User-Agent", "SolNext/$currentVersion")
+            .withAnonymousRegionHeader()
             .build()
         executeCancellable(req).use { resp ->
             if (!resp.isSuccessful) return@runCatching null
@@ -573,6 +594,7 @@ object SolReleaseUpdater {
                 .get()
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "SolNext/$currentVersion")
+                .withAnonymousRegionHeader()
                 .build()
             executeCancellable(req).use { resp ->
                 if (!resp.isSuccessful) {

@@ -9,6 +9,9 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.core.net.SolSharedHttp
 import ai.sol.next.core.plugins.SolPluginPlazaSpec
 import ai.sol.next.core.social.SolSocialSquareClient
+import ai.sol.next.hub.SolSharePosterEngine
+import ai.sol.next.i18n.LocalSolLanguage
+import ai.sol.next.i18n.SolLanguage
 import ai.sol.next.i18n.solTr
 import ai.sol.next.plugins.SolQrEngine
 import ai.sol.next.social.SolSocialAndPlazaStore
@@ -122,6 +125,8 @@ internal fun SolPluginPlazaSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activeLang = LocalSolLanguage.current
+    val isZh = activeLang == SolLanguage.ZH_CN || activeLang == SolLanguage.ZH_TW
     val socialState by app.socialPlaza.state.collectAsState()
     val pluginHostState by app.universalPlugins.persisted.collectAsState()
     val installedIds = remember(pluginHostState) {
@@ -487,11 +492,38 @@ internal fun SolPluginPlazaSheet(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (isInstalled) {
+                        val sharePluginPosterPill: @Composable () -> Unit = {
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        val shared = SolSharePosterEngine.sharePluginPosterAsync(context, plugin, isZh)
+                                        if (!shared) {
+                                            feedbackIsError = true
+                                            feedbackMsg = if (isZh) "未找到可用的系统分享应用" else "No share target available"
+                                        }
+                                    }
+                                },
+                                shape = SolShapes.Pill,
+                                color = palette.sheetBg,
+                                border = BorderStroke(0.75.dp, palette.blue.copy(alpha = 0.45f)),
+                            ) {
+                                Text(
+                                    text = solTr("分享海报", "Share"),
+                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = palette.blue,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+
+                        if (isInstalled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         app.universalPlugins.uninstallPlazaPlugin(plugin.id)
@@ -516,7 +548,27 @@ internal fun SolPluginPlazaSheet(
                                         Text("▶ ${qa.label}", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                            } else {
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onSharePluginToSquare(plugin) },
+                                    shape = SolShapes.Pill,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(solTr("安利到广场", "Post to Square"), fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                }
+                                sharePluginPosterPill()
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Button(
                                     enabled = !isInstalling,
                                     onClick = {
@@ -533,7 +585,7 @@ internal fun SolPluginPlazaSheet(
                                         }
                                     },
                                     shape = SolShapes.Pill,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text(
@@ -543,13 +595,14 @@ internal fun SolPluginPlazaSheet(
                                         softWrap = false,
                                     )
                                 }
-                            }
-                            OutlinedButton(
-                                onClick = { onSharePluginToSquare(plugin) },
-                                shape = SolShapes.Pill,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(solTr("安利到广场", "Share"), fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                OutlinedButton(
+                                    onClick = { onSharePluginToSquare(plugin) },
+                                    shape = SolShapes.Pill,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(solTr("安利到广场", "Post"), fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                }
+                                sharePluginPosterPill()
                             }
                         }
                     }
@@ -734,6 +787,8 @@ internal fun SolGlobalSocialSquareSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activeLang = LocalSolLanguage.current
+    val isZh = activeLang == SolLanguage.ZH_CN || activeLang == SolLanguage.ZH_TW
     val state by app.socialPlaza.state.collectAsState()
     val installedIds by app.universalPlugins.persisted.collectAsState()
     val installedSet = remember(installedIds) { installedIds.plazaManifests.map { it.id }.toSet() }
@@ -1358,6 +1413,29 @@ internal fun SolGlobalSocialSquareSheet(
                             }
                             TextButton(onClick = { scope.launch { app.socialPlaza.toggleLike(post.id) } }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                                 Text(if (post.likedByMe) "❤️ ${post.likeCount}" else "🤍 ${post.likeCount}", fontSize = 12.sp, color = if (post.likedByMe) palette.red else palette.ink2)
+                            }
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        val shared = SolSharePosterEngine.shareSquarePostPosterAsync(context, post, isZh)
+                                        if (!shared) {
+                                            toastIsError = true
+                                            toastMsg = if (isZh) "未找到可用的系统分享应用" else "No share target available"
+                                        }
+                                    }
+                                },
+                                shape = SolShapes.Pill,
+                                color = palette.sheetBg,
+                                border = BorderStroke(0.7.dp, palette.blue.copy(alpha = 0.4f)),
+                            ) {
+                                Text(
+                                    text = solTr("分享海报", "Share"),
+                                    style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                    color = palette.blue,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
                             }
                             Box {
                                 TextButton(

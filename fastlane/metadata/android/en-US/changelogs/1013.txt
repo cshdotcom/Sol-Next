@@ -1,0 +1,6 @@
+• Up to 144Hz touch control & direct virtual-screen previews with low-power standby
+• 200-step long-horizon planning with instant local re-planning
+• Continuous local self-improvement for faster, steadier daily apps
+• 36-language payment-only confirmation guard & automatic CAPTCHA handoff
+• Cross-platform encrypted desktop bridge (sol-bridge for macOS & Linux via solbridge://v2)
+• Full 36-language RTL UI & live ARM64/Vulkan compute self-check

@@ -2413,3 +2413,622 @@ async fn test_auth_hardening_pwd_len_session_throttle_lockout_cleanup_and_delete
         .unwrap();
     assert_eq!(resp_trav.status(), StatusCode::BAD_REQUEST);
 }
+
+fn extract_6digit_otp_from_html(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    for i in 0..bytes.len().saturating_sub(5) {
+        let slice = &bytes[i..i + 6];
+        let left_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+        let right_ok = i + 6 >= bytes.len() || !bytes[i + 6].is_ascii_digit();
+        if left_ok && right_ok && slice.iter().all(|b| b.is_ascii_digit()) {
+            // Skip CSS hex/color/font patterns like "000000" only if inside style; OTP is inside >NNNNNN<
+            if i > 0 && bytes[i - 1] == b'>' && i + 6 < bytes.len() && bytes[i + 6] == b'<' {
+                return Some(String::from_utf8_lossy(slice).to_string());
+            }
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn test_email_otp_full_flow_lockout_replay_cooldown_and_fail_closed() {
+    use std::sync::{Arc, Mutex};
+
+    let env = TempEnv::new("email_otp");
+
+    // 1. Fail-closed when SOL_RESEND_API_KEY is empty -> providers.email_otp == false & 503
+    let uncfg_state = AppState::from_config(env.config()).unwrap();
+    let uncfg_app = build_router(uncfg_state);
+
+    let (st, prov, _) = send_json(&uncfg_app, Method::GET, "/v1/auth/providers", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(prov["email_otp"], false);
+
+    let (st, body, _) = send_json(
+        &uncfg_app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "alice@example.com", "lang": "en" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "email_otp_not_configured");
+
+    // 2. Outbound URL SSRF fail-closed when allow_loopback_outbound_urls == false (P1-3: providers() ALSO returns false!)
+    let mut ssrf_cfg = env.config();
+    ssrf_cfg.resend_api_key = "re_test_key_ssrf".to_string();
+    ssrf_cfg.resend_api_url = "http://127.0.0.1:9999/emails".to_string();
+    ssrf_cfg.allow_loopback_outbound_urls = false;
+    let ssrf_app = build_router(AppState::from_config(ssrf_cfg).unwrap());
+    let (st, ssrf_prov, _) = send_json(&ssrf_app, Method::GET, "/v1/auth/providers", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        ssrf_prov["email_otp"], false,
+        "P1-3: providers().email_otp MUST be false when resend_api_url fails outbound URL validation"
+    );
+    let (st, body, _) = send_json(
+        &ssrf_app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "alice@example.com" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "email_otp_not_configured");
+
+    // 3. Spin up local mock Resend endpoint on TcpListener
+    let captured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_mock = captured.clone();
+    let mock_resend = Router::new().route(
+        "/emails",
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, Json(payload): Json<Value>| {
+                let store = captured_mock.clone();
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer re_live_mock_secret_12345" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({ "message": "invalid api key" })),
+                        );
+                    }
+                    store.lock().unwrap().push(payload);
+                    (StatusCode::OK, Json(json!({ "id": "email_mock_001" })))
+                }
+            },
+        ),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_task = tokio::spawn(async move {
+        axum::serve(listener, mock_resend).await.unwrap();
+    });
+
+    let mut cfg = env.config();
+    cfg.resend_api_key = "re_live_mock_secret_12345".to_string();
+    cfg.resend_api_url = format!("http://{mock_addr}/emails");
+    cfg.email_from = "Sol Next <no-reply@solnext.ai>".to_string();
+    let state = AppState::from_config(cfg).unwrap();
+    let app = build_router(state.clone());
+
+    // Providers advertises email_otp == true
+    let (st, prov, _) = send_json(&app, Method::GET, "/v1/auth/providers", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(prov["email_otp"], true);
+
+    // Reject CR/LF header injection and >180 char emails
+    for bad_email in [
+        "victim@example.com\r\nBcc: attacker@evil.com",
+        "victim@example.com\nX-Inject: 1",
+        &format!("{}@example.com", "a".repeat(175)),
+        "not-an-email",
+        "user@localhost",
+    ] {
+        let (st, body, _) = send_json(
+            &app,
+            Method::POST,
+            "/v1/auth/email/send-code",
+            None,
+            Some(json!({ "email": bad_email, "lang": "en" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "bad email should fail: {bad_email}");
+        assert_eq!(body["error"], "invalid_email");
+    }
+
+    // 4. Full happy path: send-code (Japanese) -> verify-code -> UserPayload + active session
+    let (st, send_body, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "Global.User@Example.COM", "lang": "ja-JP" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "send-code failed: {send_body}");
+    assert_eq!(send_body["ok"], true);
+    assert_eq!(send_body["expires_in_sec"], 600);
+    assert_eq!(send_body["cooldown_sec"], 45);
+
+    let first_mail = captured.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(first_mail["from"], "Sol Next <no-reply@solnext.ai>");
+    assert_eq!(first_mail["to"][0], "global.user@example.com");
+    assert_eq!(first_mail["subject"], "Sol Next 認証コード");
+    let code1 = extract_6digit_otp_from_html(first_mail["html"].as_str().unwrap())
+        .expect("6-digit OTP must be present in HTML email");
+
+    // Verify stored OTP in SQLite is salted SHA-256 hash (NEVER plaintext!)
+    {
+        let conn = state.db.get().unwrap();
+        let (stored_hash, stored_salt, attempts): (String, String, i64) = conn
+            .query_row(
+                "SELECT code_hash, salt, attempts FROM email_otp_codes WHERE email = 'global.user@example.com'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_ne!(stored_hash, code1);
+        assert_eq!(stored_hash.len(), 64);
+        assert_eq!(stored_salt.len(), 32);
+        assert_eq!(attempts, 0);
+    }
+
+    // Immediate resend within 45s cooldown -> 429 cooldown_active
+    let (st, cd_body, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "global.user@example.com", "lang": "en" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(cd_body["error"], "cooldown_active");
+
+    // Verify with correct 6-digit code -> creates user & returns standard UserPayload with has_password=false (P1-2)
+    let (st, verify_body, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/verify-code",
+        None,
+        Some(json!({ "email": "global.user@example.com", "code": code1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "verify-code failed: {verify_body}");
+    assert_eq!(verify_body["ok"], true);
+    assert_eq!(verify_body["provider"], "email");
+    assert_eq!(verify_body["email"], "global.user@example.com");
+    assert_eq!(verify_body["has_password"], false);
+    let uid1 = verify_body["uid"].as_str().unwrap().to_string();
+    let tok1 = verify_body["token"].as_str().unwrap().to_string();
+    assert!(uid1.starts_with("email_"));
+    assert!(tok1.starts_with("sol_sess_"));
+    assert!(verify_body["expires_at_ms"].as_i64().unwrap() > 0);
+    assert!(verify_body["display_name"].as_str().unwrap().starts_with("global.user_"));
+
+    // Returned session token works on /v1/auth/me and reports has_password=false
+    let (st, me_body, _) = send_json(&app, Method::GET, "/v1/auth/me", Some(&tok1), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(me_body["uid"], uid1);
+    assert_eq!(me_body["has_password"], false);
+
+    // P1-2: Password-registered user reports has_password=true on register & /me
+    let (_pwd_uid, pwd_tok) = register_user(&app, "pwd.user@example.com", "StrongPwd123!", "PwdUser").await;
+    let (st, pwd_me, _) = send_json(&app, Method::GET, "/v1/auth/me", Some(&pwd_tok), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pwd_me["has_password"], true);
+
+    // P1-2: Custom `display_name` in EmailVerifyCodeReq is applied to newly created email-OTP accounts
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "named.otp@example.com", "lang": "en" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let named_mail = captured.lock().unwrap().last().cloned().unwrap();
+    let named_code = extract_6digit_otp_from_html(named_mail["html"].as_str().unwrap()).unwrap();
+    let (st, named_body, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/verify-code",
+        None,
+        Some(json!({
+            "email": "named.otp@example.com",
+            "code": named_code,
+            "display_name": "Kenji Tanaka"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(named_body["display_name"], "Kenji Tanaka");
+    assert_eq!(named_body["has_password"], false);
+
+    // 5. Single-use replay rejection: reusing exact same code MUST fail with 401!
+    let (st, replay_body, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/verify-code",
+        None,
+        Some(json!({ "email": "global.user@example.com", "code": code1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(replay_body["error"], "invalid_or_expired_code");
+
+    // P1-1: Immediate resend right after successful verify MUST still respect 45s cooldown!
+    let (st, post_verify_cd, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "global.user@example.com", "lang": "ar" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(post_verify_cd["error"], "cooldown_active");
+
+    // 6. Once 45s cooldown elapses, second OTP sign-in (Arabic RTL template) returns SAME uid!
+    {
+        let conn = state.db.get().unwrap();
+        let old_sent = sol_server::db::now_ms() - 60_000;
+        conn.execute(
+            "UPDATE email_otp_codes SET sent_at_ms = ?1 WHERE email = 'global.user@example.com'",
+            params![old_sent],
+        )
+        .unwrap();
+    }
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "global.user@example.com", "lang": "ar" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let second_mail = captured.lock().unwrap().last().cloned().unwrap();
+    assert!(second_mail["html"].as_str().unwrap().contains("dir=\"rtl\""));
+    let code2 = extract_6digit_otp_from_html(second_mail["html"].as_str().unwrap()).unwrap();
+
+    let (st, relogin_body, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/verify-code",
+        None,
+        Some(json!({ "email": "global.user@example.com", "code": code2 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(relogin_body["uid"], uid1);
+
+    // 7. P1-1: Wrong-code attempt lockout after 5 tries clears hash/salt while PRESERVING sent_at_ms cooldown!
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "lockout.otp@example.com", "lang": "zh-CN" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let mails_before_lockout = captured.lock().unwrap().len();
+    let third_mail = captured.lock().unwrap().last().cloned().unwrap();
+    let real_code = extract_6digit_otp_from_html(third_mail["html"].as_str().unwrap()).unwrap();
+    let wrong_code = if real_code == "123456" { "654321" } else { "123456" };
+
+    for attempt in 1..=5 {
+        let (st, body, _) = send_json(
+            &app,
+            Method::POST,
+            "/v1/auth/email/verify-code",
+            None,
+            Some(json!({ "email": "lockout.otp@example.com", "code": wrong_code })),
+        )
+        .await;
+        if attempt < 5 {
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "attempt {attempt} should be 401: {body}");
+            assert_eq!(body["error"], "invalid_code");
+            assert_eq!(body["remaining_attempts"], 5 - attempt);
+        } else {
+            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "5th attempt must lock out: {body}");
+            assert_eq!(body["error"], "too_many_attempts");
+            assert_eq!(body["remaining_attempts"], 0);
+        }
+    }
+
+    // Row MUST be retained with cleared `code_hash` & `attempts = 5` so `sent_at_ms` cooldown is enforced!
+    {
+        let conn = state.db.get().unwrap();
+        let (hash_after, attempts_after, sent_at_after): (String, i64, i64) = conn
+            .query_row(
+                "SELECT code_hash, attempts, sent_at_ms FROM email_otp_codes WHERE email = 'lockout.otp@example.com'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(hash_after.is_empty(), "OTP code_hash MUST be wiped on 5th failure");
+        assert_eq!(attempts_after, 5);
+        assert!(sent_at_after > 0);
+    }
+
+    // Even submitting the previously-valid real code is rejected as locked (`429 too_many_attempts`)
+    let (st, after_lock, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/verify-code",
+        None,
+        Some(json!({ "email": "lockout.otp@example.com", "code": real_code })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(after_lock["error"], "too_many_attempts");
+
+    // P1-1 CRITICAL: Calling POST /v1/auth/email/send-code within 45s after 5 wrong attempts MUST return 429 cooldown (NOT send a fresh email!)
+    let (st, bypass_attempt, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/email/send-code",
+        None,
+        Some(json!({ "email": "lockout.otp@example.com", "lang": "en" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::TOO_MANY_REQUESTS,
+        "P1-1: 5 wrong attempts MUST NOT bypass 45s email send cooldown: {bypass_attempt}"
+    );
+    assert_eq!(bypass_attempt["error"], "cooldown_active");
+    assert_eq!(
+        captured.lock().unwrap().len(),
+        mails_before_lockout,
+        "P1-1: no fresh Resend email may be dispatched while inside 45s cooldown"
+    );
+
+    mock_task.abort();
+}
+
+#[tokio::test]
+async fn test_global_country_metrics_and_admin_global_stats_zero_pii() {
+    let env = TempEnv::new("global_metrics");
+    std::fs::write(
+        env.ota_root.join("latest.json"),
+        r#"{"versionName":"0.3.2","versionCode":1013,"tag":"v0.3.2"}"#,
+    )
+    .unwrap();
+
+    // 1. Fail-closed when admin_stats_token is empty -> 401 even with Bearer header
+    let uncfg_app = build_router(AppState::from_config(env.config()).unwrap());
+    let (st, _, _) = send_json(&uncfg_app, Method::GET, "/v1/admin/global-stats", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_json(
+        &uncfg_app,
+        Method::GET,
+        "/v1/admin/global-stats",
+        Some("any_token"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 2. Configure admin_stats_token and exercise privacy-safe country telemetry
+    let mut cfg = env.config();
+    let admin_secret = "sol_admin_stats_secret_token_0123456789abcdef";
+    cfg.admin_stats_token = admin_secret.to_string();
+    let state = AppState::from_config(cfg).unwrap();
+    let app = build_router(state.clone());
+
+    // Wrong Bearer tokens (same length & different length) -> 401
+    let (st, _, _) = send_json(
+        &app,
+        Method::GET,
+        "/v1/admin/global-stats",
+        Some("sol_admin_stats_secret_token_0123456789abcde0"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send_json(
+        &app,
+        Method::GET,
+        "/v1/admin/global-stats",
+        Some("short"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Helper to send a request with explicit country headers
+    let send_with_headers = |method: Method, uri: &str, hdrs: &[(&str, &str)], body: Option<Value>| {
+        let router = app.clone();
+        let uri = uri.to_string();
+        let hdrs: Vec<(String, String)> = hdrs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        async move {
+            let mut b = Request::builder().method(method).uri(&uri);
+            for (k, v) in hdrs {
+                b = b.header(k.as_str(), v.as_str());
+            }
+            let req = match body {
+                Some(v) => b
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(v.to_string()))
+                    .unwrap(),
+                None => b.body(Body::empty()).unwrap(),
+            };
+            router.oneshot(req).await.unwrap().status()
+        }
+    };
+
+    // Valid country headers (CF-IPCountry, X-Country-Code, X-Sol-Region)
+    assert_eq!(
+        send_with_headers(Method::GET, "/v1/ota/latest", &[("CF-IPCountry", "JP")], None).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_with_headers(Method::GET, "/v1/ota/latest", &[("CF-IPCountry", "JP")], None).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_with_headers(
+            Method::POST,
+            "/v1/auth/register",
+            &[("CF-IPCountry", "JP"), ("X-Real-IP", "198.51.100.77")],
+            Some(json!({
+                "identifier": "privacy_zero_pii@example.com",
+                "password": "StrongPassword123!",
+                "display_name": "PrivacyUser"
+            })),
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_with_headers(Method::GET, "/v1/plugins/catalog", &[("CF-IPCountry", "US")], None).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_with_headers(Method::GET, "/v1/social/feed", &[("X-Sol-Region", "DE")], None).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_with_headers(Method::GET, "/v1/ota/latest", &[("X-Country-Code", "SG")], None).await,
+        StatusCode::OK
+    );
+
+    // Invalid / excluded country codes MUST be strictly rejected!
+    for bad_hdrs in [
+        vec![("CF-IPCountry", "XX")],
+        vec![("CF-IPCountry", "T1")],
+        vec![("CF-IPCountry", "XX"), ("X-Sol-Region", "FR")], // XX must NOT fall back to spoofable X-Sol-Region
+        vec![("X-Sol-Region", "us")],                        // lowercase rejected
+        vec![("X-Sol-Region", "USA")],                       // 3 letters rejected
+        vec![("X-Sol-Region", "12")],                        // digits rejected
+        vec![("X-Sol-Region", "US; DROP TABLE users")],      // injection rejected
+    ] {
+        assert_eq!(
+            send_with_headers(Method::GET, "/v1/ota/latest", &bad_hdrs, None).await,
+            StatusCode::OK
+        );
+    }
+
+    // P2-5: Non-2xx failed/unauth/503 responses MUST NOT be recorded in country_daily_metrics!
+    assert_eq!(
+        send_with_headers(
+            Method::POST,
+            "/v1/auth/login",
+            &[("CF-IPCountry", "BR")],
+            Some(json!({
+                "identifier": "privacy_zero_pii@example.com",
+                "password": "WrongPassword999!"
+            })),
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send_with_headers(
+            Method::POST,
+            "/v1/auth/oauth/google/idtoken",
+            &[("CF-IPCountry", "KR")],
+            Some(json!({ "id_token": "unused_token_value_1234567890" })),
+        )
+        .await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // Wait briefly for detached background spawn_blocking metric upserts to commit
+    let mut total_recorded = 0i64;
+    for _ in 0..40 {
+        {
+            let conn = state.db.get().unwrap();
+            total_recorded = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(count), 0) FROM country_daily_metrics",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        }
+        if total_recorded >= 6 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        total_recorded, 6,
+        "expected exactly 6 valid country events (all invalid codes rejected)"
+    );
+
+    // 3. Query GET /v1/admin/global-stats?days=30 with valid Bearer token
+    let (st, stats, _) = send_json(
+        &app,
+        Method::GET,
+        "/v1/admin/global-stats?days=30",
+        Some(admin_secret),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "admin global-stats failed: {stats}");
+    assert_eq!(stats["ok"], true);
+    assert_eq!(stats["days"], 30);
+    assert_eq!(stats["total_users"], 1);
+    assert_eq!(stats["new_users_24h"], 1);
+    assert_eq!(stats["dau_24h"], 1);
+    assert_eq!(stats["wau_7d"], 1);
+
+    let by_country = stats["by_country"].as_array().unwrap();
+    assert_eq!(by_country.len(), 4, "expected JP, US, DE, SG only: {stats}");
+    let find_cc = |code: &str| {
+        by_country
+            .iter()
+            .find(|row| row["country_code"] == code)
+            .cloned()
+    };
+
+    let jp = find_cc("JP").expect("JP entry missing");
+    assert_eq!(jp["total_events"], 3);
+    assert_eq!(jp["ota_checks"], 2);
+    assert_eq!(jp["auth_events"], 1);
+    assert_eq!(jp["plaza_views"], 0);
+    assert_eq!(jp["social_views"], 0);
+
+    let us = find_cc("US").expect("US entry missing");
+    assert_eq!(us["total_events"], 1);
+    assert_eq!(us["plaza_views"], 1);
+
+    let de = find_cc("DE").expect("DE entry missing");
+    assert_eq!(de["total_events"], 1);
+    assert_eq!(de["social_views"], 1);
+
+    let sg = find_cc("SG").expect("SG entry missing");
+    assert_eq!(sg["total_events"], 1);
+    assert_eq!(sg["ota_checks"], 1);
+
+    // Rejected codes AND non-2xx error requests (BR/KR) MUST NEVER appear
+    for bad in ["XX", "T1", "FR", "us", "USA", "12", "BR", "KR"] {
+        assert!(find_cc(bad).is_none(), "code '{bad}' must never be recorded");
+    }
+
+    let by_day = stats["by_day"].as_array().unwrap();
+    assert_eq!(by_day.len(), 1);
+    assert_eq!(by_day[0]["total_events"], 6);
+    assert_eq!(by_day[0]["countries"], 4);
+
+    // Strict ZERO-PII check: no emails, no IPs, no UIDs anywhere in JSON output!
+    let stats_str = stats.to_string();
+    assert!(!stats_str.contains("privacy_zero_pii@example.com"));
+    assert!(!stats_str.contains("198.51.100.77"));
+    assert!(!stats_str.contains("email_"));
+    assert!(!stats_str.contains("PrivacyUser"));
+}

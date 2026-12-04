@@ -6,6 +6,7 @@
 package ai.sol.next.auth
 
 import ai.sol.next.core.net.SolSharedHttp
+import ai.sol.next.core.net.withAnonymousRegionHeader
 import ai.sol.next.personal.SolLocalCipher
 import android.content.Context
 import android.content.Intent
@@ -40,6 +41,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -122,9 +124,13 @@ class SolAccountAuthManager internal constructor(
         val sessionToken: String = "",
         val plan: String = PLAN_FREE_DEEPSEEK,
         val entitlements: List<String> = listOf(ENTITLEMENT_DEEPSEEK_FLASH),
+        val hasPassword: Boolean = provider == AuthProvider.PHONE || provider == AuthProvider.EMAIL,
     ) {
         val hasFreeDeepseekEntitlement: Boolean
             get() = plan.isNotBlank() || entitlements.isNotEmpty()
+
+        val requiresPasswordForAccountChanges: Boolean
+            get() = (provider == AuthProvider.PHONE || provider == AuthProvider.EMAIL) && hasPassword
     }
 
     data class AuthActionResult(
@@ -332,7 +338,7 @@ class SolAccountAuthManager internal constructor(
         val current = synchronized(accountLock) { _account.value }
             ?: return@withContext AuthActionResult(false, "当前未登录任何账号")
         val requestToken = current.sessionToken
-        val needsPassword = current.provider == AuthProvider.PHONE || current.provider == AuthProvider.EMAIL
+        val needsPassword = current.requiresPasswordForAccountChanges
         if (needsPassword && password.isEmpty()) {
             return@withContext AuthActionResult(false, "请输入当前登录密码以确认永久注销账号")
         }
@@ -416,6 +422,7 @@ class SolAccountAuthManager internal constructor(
             avatarInitial = computeAvatarInitial(updatedName, current.provider),
             plan = updatedPlan,
             entitlements = updatedEntitlements,
+            hasPassword = obj.bool("has_password") ?: current.hasPassword,
         )
         synchronized(accountLock) {
             if (_account.value?.sessionToken == requestToken) {
@@ -570,6 +577,7 @@ class SolAccountAuthManager internal constructor(
             sessionToken = token,
             plan = obj.str("plan").ifBlank { PLAN_FREE_DEEPSEEK },
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
+            hasPassword = obj.bool("has_password") ?: false,
         )
         persistAccount(acct)
         AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = code)
@@ -636,6 +644,7 @@ class SolAccountAuthManager internal constructor(
             sessionToken = cloudToken,
             plan = obj?.str("plan")?.ifBlank { null } ?: PLAN_FREE_DEEPSEEK,
             entitlements = obj?.strList("entitlements")?.ifEmpty { null } ?: listOf(ENTITLEMENT_DEEPSEEK_FLASH),
+            hasPassword = obj?.bool("has_password") ?: false,
         )
         persistAccount(acct)
         AuthActionResult(true, "✓ GitHub 账号 @$login 登录成功 · 已同步解锁内置权益", acct, statusCode = code)
@@ -689,7 +698,7 @@ class SolAccountAuthManager internal constructor(
         val googleWebReady = googleWeb ?: googleIdToken
         AuthCapabilities(
             phoneOtpReady = obj.bool("phone_otp") == true,
-            emailOtpReady = obj.bool("email_otp") == true,
+            emailOtpReady = obj.bool("email_otp") == true || obj.bool("email_code") == true,
             wechatReady = obj.bool("wechat") == true,
             qqReady = obj.bool("qq") == true,
             feishuReady = obj.bool("feishu") == true,
@@ -700,7 +709,106 @@ class SolAccountAuthManager internal constructor(
     }
 
     /**
-     * Requests a real cloud-dispatched 6-digit SMS or Email verification code (`POST /otp/send`).
+     * Requests an international 6-digit email verification code (`POST /email/send-code`).
+     * Never fabricates local codes; respects server rate limits & localization (`lang`).
+     */
+    suspend fun requestEmailOtp(
+        email: String,
+        lang: String = defaultOtpLang(),
+    ): VerificationCodeResult = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim().lowercase(Locale.ROOT)
+        if (!isValidEmail(cleanEmail)) {
+            return@withContext VerificationCodeResult(
+                ok = false,
+                message = "请输入正确的邮箱地址（如 name@example.com）",
+                cooldownSeconds = 0,
+            )
+        }
+        val cleanLang = lang.trim().take(16).ifBlank { defaultOtpLang() }
+        val body = buildJsonObject {
+            put("email", cleanEmail)
+            put("lang", cleanLang)
+        }
+        val (code, obj, netErr) = executeJsonCall(
+            path = "/email/send-code",
+            method = "POST",
+            bearerToken = null,
+            body = body,
+        )
+        if (netErr != null || obj == null) {
+            return@withContext VerificationCodeResult(
+                ok = false,
+                message = if (cleanLang.startsWith("zh", ignoreCase = true)) {
+                    "无法连接云端邮箱验证码服务，请检查网络后重试"
+                } else {
+                    "Unable to reach the email verification service. Please check your network and retry."
+                },
+                cooldownSeconds = 0,
+                statusCode = code,
+            )
+        }
+        val cooldown = (obj.int("cooldown_sec") ?: obj.int("retry_after_sec") ?: 60).coerceIn(1, 300)
+        if (code !in 200..299 || obj.bool("ok") == false) {
+            val msg = extractServerMessage(obj, code, default401 = "邮箱验证码发送失败，请稍后重试")
+            return@withContext VerificationCodeResult(
+                ok = false,
+                message = msg,
+                cooldownSeconds = if (code == 429) cooldown else 0,
+                statusCode = code,
+            )
+        }
+        val ttlMinutes = ((obj.int("expires_in_sec") ?: 600) / 60).coerceIn(1, 60)
+        val fallbackMsg = if (cleanLang.startsWith("zh", ignoreCase = true)) {
+            "✓ 6 位验证码已发送至您的邮箱，$ttlMinutes 分钟内有效"
+        } else {
+            "✓ 6-digit verification code sent to your email (valid for $ttlMinutes min)"
+        }
+        VerificationCodeResult(
+            ok = true,
+            message = obj.str("message").ifBlank { fallbackMsg },
+            cooldownSeconds = cooldown,
+            statusCode = code,
+        )
+    }
+
+    /**
+     * Verifies a cloud-issued 6-digit international email code (`POST /email/verify-code`) and saves
+     * the returned session token & [SolUserAccount] via the exact same encrypted storage path as
+     * password login/register.
+     */
+    suspend fun verifyEmailCode(
+        email: String,
+        code: String,
+        displayName: String = "",
+    ): AuthActionResult = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim().lowercase(Locale.ROOT)
+        if (!isValidEmail(cleanEmail)) {
+            return@withContext AuthActionResult(false, "请输入正确的邮箱地址（如 name@example.com）")
+        }
+        val cleanCode = code.filter { it.isDigit() }
+        if (cleanCode.length != 6) {
+            return@withContext AuthActionResult(false, "请输入 6 位数字验证码")
+        }
+        val cleanDisplay = displayName.trim().take(24)
+        val body = buildJsonObject {
+            put("email", cleanEmail)
+            put("code", cleanCode)
+            if (cleanDisplay.isNotEmpty()) put("display_name", cleanDisplay)
+        }
+        executeAuthAccountRequest(
+            path = "/email/verify-code",
+            method = "POST",
+            bodyJson = body,
+            parsedIdentifier = NormalizedIdentifier(canonical = cleanEmail, isEmail = true),
+            fallbackDisplayName = cleanDisplay,
+            successMessage = "✓ 邮箱验证码登录成功 · 可在模型菜单自由接入自有模型或本地模型",
+            defaultHasPassword = false,
+        )
+    }
+
+    /**
+     * Requests a real cloud-dispatched 6-digit SMS (`POST /otp/send`) or international Email
+     * (`POST /email/send-code`) verification code.
      * Never fabricates local codes: when a server SMS/mail gateway key is not yet configured,
      * returns the server's honest guidance message cleanly.
      */
@@ -710,6 +818,9 @@ class SolAccountAuthManager internal constructor(
     ): VerificationCodeResult = withContext(Dispatchers.IO) {
         val parsed = parseIdentifier(identifier, countryCode)
             ?: return@withContext VerificationCodeResult(false, invalidIdentifierMessage(identifier, countryCode), cooldownSeconds = 0)
+        if (parsed.isEmail) {
+            return@withContext requestEmailOtp(email = parsed.canonical, lang = defaultOtpLang())
+        }
         val body = buildJsonObject {
             put("identifier", parsed.canonical)
             put("country_code", parsed.countryCode)
@@ -728,14 +839,13 @@ class SolAccountAuthManager internal constructor(
             val msg = extractServerMessage(obj, code, default401 = "验证码发送失败，请稍后重试")
             return@withContext VerificationCodeResult(false, msg, cooldownSeconds = if (code == 429) cooldown else 0, statusCode = code)
         }
-        val channelLabel = if (parsed.isEmail) "邮箱" else "手机短信"
-        val msg = obj.str("message").ifBlank { "✓ 6 位验证码已发送至您的$channelLabel，5 分钟内有效" }
+        val msg = obj.str("message").ifBlank { "✓ 6 位验证码已发送至您的手机短信，5 分钟内有效" }
         VerificationCodeResult(true, msg, cooldownSeconds = cooldown, statusCode = code)
     }
 
     /**
-     * Verifies a cloud-issued 6-digit SMS/Email verification code (`POST /otp/verify`),
-     * signing in existing users or automatically creating a new account with built-in DeepSeek access.
+     * Verifies a cloud-issued 6-digit SMS (`POST /otp/verify`) or Email (`POST /email/verify-code`)
+     * verification code, signing in existing users or automatically creating a new account.
      */
     suspend fun signInWithVerificationCode(
         identifier: String,
@@ -750,6 +860,13 @@ class SolAccountAuthManager internal constructor(
             return@withContext AuthActionResult(false, "请输入 6 位数字验证码")
         }
         val cleanDisplay = displayName.trim().take(24)
+        if (parsed.isEmail) {
+            return@withContext verifyEmailCode(
+                email = parsed.canonical,
+                code = cleanCode,
+                displayName = cleanDisplay,
+            )
+        }
         val body = buildJsonObject {
             put("identifier", parsed.canonical)
             put("country_code", parsed.countryCode)
@@ -763,6 +880,7 @@ class SolAccountAuthManager internal constructor(
             parsedIdentifier = parsed,
             fallbackDisplayName = cleanDisplay,
             successMessage = "✓ 验证码登录成功 · 可在模型菜单自由接入自有模型或本地模型",
+            defaultHasPassword = false,
         )
     }
 
@@ -843,6 +961,7 @@ class SolAccountAuthManager internal constructor(
             sessionToken = cleanTok,
             plan = obj.str("plan").ifBlank { PLAN_FREE_DEEPSEEK },
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
+            hasPassword = obj.bool("has_password") ?: (resolvedProv == AuthProvider.PHONE || resolvedProv == AuthProvider.EMAIL),
         )
         persistAccount(acct)
         AuthActionResult(true, "✓ ${resolvedProv.label} 授权登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = code)
@@ -959,6 +1078,7 @@ class SolAccountAuthManager internal constructor(
             sessionToken = token,
             plan = obj.str("plan").ifBlank { PLAN_FREE_DEEPSEEK },
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
+            hasPassword = obj.bool("has_password") ?: false,
         )
         persistAccount(acct)
         AuthActionResult(true, "✓ Google 账号登录成功 · 可在模型菜单自由接入自有模型或本地模型", acct, statusCode = httpCode)
@@ -1027,6 +1147,7 @@ class SolAccountAuthManager internal constructor(
         parsedIdentifier: NormalizedIdentifier,
         fallbackDisplayName: String,
         successMessage: String,
+        defaultHasPassword: Boolean = true,
     ): AuthActionResult {
         val (code, obj, netErr) = executeJsonCall(
             path = path,
@@ -1082,6 +1203,7 @@ class SolAccountAuthManager internal constructor(
             sessionToken = token,
             plan = obj.str("plan").ifBlank { PLAN_FREE_DEEPSEEK },
             entitlements = obj.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) },
+            hasPassword = obj.bool("has_password") ?: defaultHasPassword,
         )
         persistAccount(acct)
         return AuthActionResult(true, successMessage, acct, statusCode = code)
@@ -1099,6 +1221,7 @@ class SolAccountAuthManager internal constructor(
             val reqBuilder = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
+                .withAnonymousRegionHeader()
             if (!bearerToken.isNullOrBlank()) {
                 reqBuilder.header("Authorization", "Bearer $bearerToken")
             }
@@ -1198,6 +1321,7 @@ class SolAccountAuthManager internal constructor(
                     account.entitlements.forEach { add(JsonPrimitive(it)) }
                 },
             )
+            put("hasPassword", account.hasPassword)
         }.toString()
         val enc = cipher.encryptStringToBase64(json)
         prefs.edit().putString(K_ACCOUNT_ENC, enc).apply()
@@ -1219,9 +1343,13 @@ class SolAccountAuthManager internal constructor(
                 return@runCatching null
             }
             val entitlements = o.strList("entitlements").ifEmpty { listOf(ENTITLEMENT_DEEPSEEK_FLASH) }
+            val resolvedProvider = AuthProvider.fromCode(o.str("provider"))
+            val resolvedHasPassword = o.bool("hasPassword")
+                ?: o.bool("has_password")
+                ?: (resolvedProvider == AuthProvider.PHONE || resolvedProvider == AuthProvider.EMAIL)
             SolUserAccount(
                 uid = uid,
-                provider = AuthProvider.fromCode(o.str("provider")),
+                provider = resolvedProvider,
                 displayName = o.str("displayName").ifBlank { "Sol 用户" },
                 phoneMasked = o.str("phoneMasked"),
                 email = o.str("email"),
@@ -1230,6 +1358,7 @@ class SolAccountAuthManager internal constructor(
                 sessionToken = token,
                 plan = o.str("plan").ifBlank { PLAN_FREE_DEEPSEEK },
                 entitlements = entitlements,
+                hasPassword = resolvedHasPassword,
             )
         }.getOrNull()
     }
@@ -1281,6 +1410,9 @@ class SolAccountAuthManager internal constructor(
             "+27" to "South Africa · 南非",
             "+254" to "Kenya · 肯尼亚",
         )
+
+        private fun defaultOtpLang(): String =
+            Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() && it != "und" }?.take(16) ?: "en"
 
         private fun defaultAuthHttpClient(): OkHttpClient =
             SolSharedHttp.newBuilder()

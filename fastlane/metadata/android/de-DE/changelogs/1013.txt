@@ -1,0 +1,6 @@
+• Bis 144Hz Touch-Steuerung und direktes Virtual-Screen-Rendering mit sparsamem Standby
+• 200-Schritte-Langzeitplanung mit sofortiger lokaler Neuplanung bei UI-Änderungen
+• Kontinuierliche lokale Selbstverbesserung für schnellere, stabilere Alltags-Apps
+• Zahlungsschutz in 36 Sprachen & automatische Übergabe bei CAPTCHAs
+• Verschlüsselte Desktop-Bridge für macOS & Linux (sol-bridge via solbridge://v2)
+• Vollständige 36-Sprachen-UI mit RTL & Live-Diagnose für ARM64/Vulkan

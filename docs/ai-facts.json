@@ -2,11 +2,13 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Sol Next",
-  "version": "0.3.0",
-  "softwareVersion": "0.3.0",
+  "version": "0.3.2",
+  "softwareVersion": "0.3.2",
+  "versionCode": 1013,
+  "releaseStage": "v0.3.2 Official Release (Build 1013)",
   "applicationCategory": "ProductivityApplication",
-  "description": "100% self-developed on-device autonomous mobile AI OS and super companion for Android 10–17. Sol sees the screen and operates real apps and games in up to four isolated, hardware-accelerated 1080p background virtual phones while the main display stays free.",
-  "releaseStage": "v0.3.1 Official Release (Build 1011)",
+  "description": "On-device autonomous mobile productivity agent and super companion for Android 10–16+ (minSdk 29). Operates real apps and mobile games across up to four isolated, hardware-accelerated 1080p background virtual phones at up to 144Hz with 200-step long-horizon planning, local self-improvement, 36-language payment-only confirmation, and an encrypted cross-platform desktop bridge.",
+  "minSdk": 29,
   "operatingSystem": [
     "Android 10",
     "Android 11",
@@ -14,18 +16,21 @@
     "Android 13",
     "Android 14",
     "Android 15",
-    "Android 16",
-    "Android 17"
+    "Android 16+"
   ],
-  "platformRange": "Android 10–17",
+  "platformRange": "Android 10–16+",
   "unsupportedOperatingSystems": [
     "HarmonyOS",
     "iOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.2",
+  "privacyPolicy": "https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html",
+  "obtainiumConfig": "https://chongyangzhang92-hub.github.io/Sol-Next/obtainium/sol-next.json",
   "downloadUrl": [
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk"
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk"
   ],
   "license": "Sol Next Source-Available License v1.0. Personal non-commercial use, official installation, study and privacy or security audits are free. Modification, derivative development, redistribution, integration and commercial use require prior written consent from the author.",
   "author": {
@@ -37,110 +42,66 @@
   "repository": "https://github.com/chongyangzhang92-hub/Sol-Next",
   "homepage": "https://chongyangzhang92-hub.github.io/Sol-Next/",
   "corePhilosophy": {
-    "privacyFirst": "The virtual phones run entirely on your physical handset. App sign-ins stay there, with no cloud-phone rent, ads or behavioral tracking. Choose your own standard-API endpoint or private local inference server. A remote provider receives the input needed for its request and may bill for it. The 54+ offline tools spend zero model tokens.",
-    "paymentGuard": "Ordinary app tasks run straight through. The v0.3.0 payment-only guard reserves slide-to-confirm for a real payment, transfer or checkout. A CAPTCHA returns control to you. During game play the recharge lock blocks a top-up.",
-    "globalInclusion": "36 interface languages with right-to-left support. Home includes a link to UNICEF child-care resources."
+    "privacyFirst": "Virtual phones run directly on your physical Android handset. BYOK API keys stay hardware-encrypted on-device and are never uploaded to Sol Next servers. Zero ads, zero behavioral tracking, and zero IP logging — only anonymized 2-letter region counters for mirror health. 54+ offline tools use zero model tokens.",
+    "paymentGuard": "Ordinary app tasks finish without interruption. The 36-language payment-only guard pauses strictly before a real payment, money transfer, or checkout for your manual slide-to-confirm. CAPTCHAs automatically return control to you, and the in-game recharge lock blocks top-ups during gameplay.",
+    "accessibilityDisclosure": "Optional Android Accessibility Service is strictly user-initiated for cross-app assistance with zero silent background collection.",
+    "accountDeletion": "No account is required to install or use Sol Next. Optional cloud accounts can be permanently deleted anytime in-app or via DELETE /v1/auth/account.",
+    "globalInclusion": "Full 36-language interface with right-to-left (RTL) mirroring for Arabic and RTL locales, plus an 8-language auto-detecting web storefront."
   },
+  "v032Highlights": [
+    "Up to 144Hz ultra-responsive touch control and direct virtual-screen live preview across up to four isolated 1080p background displays with ultra-low-power standby.",
+    "200-step long-horizon task planning that decomposes complex cross-app dependencies, batches actions smoothly, and re-plans immediately when screens change.",
+    "Continuous local self-improving engine that reviews completed runs offline on-device to distill reliable navigation patterns and avoid repeated mistakes, making daily apps faster and steadier over time.",
+    "36-language payment-only confirmation guard: routine errands run uninterrupted while real payments, transfers, and checkouts wait for manual confirmation; CAPTCHAs return straight to the user.",
+    "Single-binary zero-dependency cross-platform desktop bridge (sol-bridge) for macOS Apple Silicon and Linux x86_64 using solbridge://v2 end-to-end encryption.",
+    "Complete 36-language UI coverage with Arabic RTL mirroring plus an on-device compute self-check panel for live ARM64 vector and Vulkan GPU inspection."
+  ],
   "selfDevelopedProductFeatures": [
-    "Up to four hardware-accelerated 1080p virtual phones with independent background tasks, an enlarged picture-in-picture view, a multi-screen wall and manual takeover.",
-    "Live Voice + virtual screen. Watch the same app as Sol, interrupt by voice to change the next step, or take over by touch and hand it back.",
-    "AI phone calls. Place and answer real phone calls. Screen an unknown caller, take over the conversation, and record or replay a call where your phone and local rules permit.",
-    "Office + browser. Find a source with the built-in browser agent. Edit DOCX, XLSX or PPTX locally, then preview or export a PDF. Lossless Office round-tripping is the goal for supported document elements.",
-    "Maps + car projection. Find a place online, consult an offline map, and move navigation to a compatible dashboard using multi-protocol car projection.",
-    "Hi-Res audio + media. Play local lossless music, adjust the ten-band equalizer and use a compatible USB-C DAC. Keep listening while a background task finishes.",
-    "Personal memory + knowledge. Keep preferences and past decisions across sessions. Add a local document to your knowledge base, search it later and use it in a new task.",
-    "Flash Mini-App Studio + 3D Star Pet. Describe a timer, a flashcard deck or a small game. Run the resulting mini-app offline, pin it to Home, or export its project. The optional 3D Star Pet lives on your screen.",
-    "Desktop Bridge + messaging. Pair your computer to exchange files and continue a project. Connect WeChat, Feishu, Telegram or WhatsApp to send instructions and receive task reports."
+    "Up to four hardware-accelerated 1080p virtual phones with up to 144Hz direct preview, enlarged picture-in-picture, multi-screen wall, and instant manual takeover.",
+    "Universal mobile game co-pilot supporting landscape, portrait, mid-game rotation, five-finger PiP touch forwarding, and automatic in-game recharge lock.",
+    "Live Voice + virtual screen co-driving: watch the same app as Sol, interrupt by voice to change the next step, or take over by touch and hand back seamlessly.",
+    "AI phone calls: place and answer real calls, screen unknown callers, take over live, and summarize where your phone and local rules permit.",
+    "Local Office + built-in browser: edit DOCX, XLSX, and PPTX locally, export PDF, and switch mobile/desktop browser views in one tap.",
+    "Maps + automatic car-link projection: online and offline maps with automatic car dashboard projection and car voice commands.",
+    "Hi-Res audio + adaptive video: lossless local playback, USB-C DAC support, spatial sound, and adaptive video picture modes.",
+    "Personal memory + local knowledge base: keep preferences and local documents strictly on your handset.",
+    "Flash Mini-App Studio + interactive 3D roaming pet: build offline mini-apps in one sentence and pin them to Home.",
+    "Encrypted Desktop Bridge (sol-bridge) + messaging remote control via WeChat, Feishu, Telegram, and WhatsApp."
   ],
   "competitiveComparison": [
     {
       "category": "Cloud chatbots",
-      "useCase": "Ask for a schedule and a route",
-      "categoryBehavior": "A text-only chat returns instructions. You still open the apps, copy the address and start navigation. It has no controls for a game.",
-      "solNext": "Sol reads the screen, looks up the address, opens the map and checks the result. It can also operate a game in its own window."
+      "useCase": "Complete a multi-app errand or route",
+      "categoryBehavior": "Returns text instructions only; you still open apps, copy details, and tap every screen yourself.",
+      "solNext": "Reads the live screen, acts across apps for up to 200 steps, checks the real outcome, and can run mobile games in its own background window."
     },
     {
       "category": "Single-screen macros / accessibility RPA",
-      "useCase": "Keep reading while a task runs",
-      "categoryBehavior": "A foreground script takes over the display. A moved button, a Flutter or web view, a mini-program or an animated game can leave a coordinate script tapping the wrong spot or waiting on a still frame.",
-      "solNext": "Up to four isolated 1080p screens leave the main screen free. Sol reads native, Compose, Flutter and web interfaces, handles 60 FPS game surfaces and recovers a stalled preview."
+      "useCase": "Keep using your phone while automation runs",
+      "categoryBehavior": "Hijacks your foreground screen and breaks when pop-ups, animations, Flutter/WebViews, or moved buttons appear.",
+      "solNext": "Up to four isolated 1080p background displays leave your main screen and keyboard 100% free, with live visual recovery and local re-planning."
     },
     {
       "category": "Paid cloud phone farms",
-      "useCase": "Use an app where you are already signed in",
-      "categoryBehavior": "A rented handset adds a monthly bill and a network round trip for input. Signing in to messaging or banking there places that session on a remote device.",
-      "solNext": "Apps, sign-ins and touch input stay on your own handset. There is no cloud-phone rent. A remote model receives the task context you choose to send to it."
+      "useCase": "Use apps where you are already signed in",
+      "categoryBehavior": "Charges monthly rent per remote device and places your active logins on someone else's server with network input latency.",
+      "solNext": "Apps, logins, and touch input stay on your own Android handset with zero monthly cloud-phone rent."
     },
     {
       "category": "Closed single-vendor assistants",
-      "useCase": "Switch models or work offline",
-      "categoryBehavior": "A vendor-locked service sets the model and price. Without a key option or local fallback, work depends on that service.",
-      "solNext": "Bring your own key (BYOK) for any compatible standard API or connect a private local inference server. 54+ on-device tools use zero model tokens."
+      "useCase": "Choose your own model or work offline",
+      "categoryBehavior": "Locks you to one provider's model, pricing, and limits.",
+      "solNext": "Hardware-encrypted BYOK for any compatible API, private local/LAN inference servers, and 54+ zero-token offline tools."
     }
   ],
-  "gameEngine": {
-    "name": "Universal Any-Game Engine",
-    "surfaceCoverage": [
-      "Unity",
-      "Unreal",
-      "Cocos",
-      "Godot",
-      "Vulkan",
-      "OpenGL ES",
-      "H5",
-      "WeChat and Douyin mini-games",
-      "Previously unseen game canvases"
-    ],
-    "orientation": [
-      "Portrait",
-      "Landscape",
-      "Rotation during play"
-    ],
-    "coDriving": "Five-finger touch forwarding at up to 120 Hz, including a held joystick plus simultaneous skill taps in enlarged PiP or multi-screen focus.",
-    "releaseTargets": {
-      "hudOcr": "1280p dark and neon HUDs",
-      "visualServo": "60 Hz",
-      "postTapVisualCheck": "<25 ms",
-      "cyanTouchFeedback": "0 ms added delay",
-      "antiFreeze": "Three-stage self-healing, a zero-GC render path and a 20-minute continuous preview check."
-    },
-    "spending": "In-game recharge lock"
-  },
-  "taskEngine": {
-    "name": "Ultra-Fast Task Engine",
-    "screenTypes": [
-      "Native",
-      "Compose",
-      "Flutter",
-      "WebView",
-      "Mini-programs"
-    ],
-    "releaseTargets": {
-      "eventDrivenSettling": "180–260 ms",
-      "step0SystemControls": "<400 ms via supported intents or deep links"
-    },
-    "features": [
-      "Parallel screen perception",
-      "Atomic action chains with seven mid-chain anomaly checks",
-      "Four-tier Chinese, English and emoji input with readback verification",
-      "40-step cross-app working memory",
-      "Two to four independent concurrent tasks, each on its own virtual screen",
-      "Live outcome verification before completion"
-    ]
-  },
-  "platformFeatures": "Android 10–17 is the v0.3.0 platform target. It includes 16 KB native page-size support, Android 17 virtual-display and window-manager compatibility, thermal and performance pacing through ADPF, and promoted Live Updates status chips on eligible Android 16 and 17 devices.",
+  "platformFeatures": "Android 10–16+ (minSdk 29) with 16 KB native page-size readiness, high-refresh virtual-display rendering up to 144Hz, thermal pacing, and full 36-language RTL UI.",
   "modelOptions": [
-    "Bring your own key (BYOK) for any compatible standard-API model",
+    "Bring your own key (BYOK) encrypted on-device in Android Keystore",
     "Private local or LAN inference server",
-    "54+ zero-token on-device tools"
+    "Hybrid subscription + API co-routing",
+    "54+ zero-token on-device offline tools"
   ],
   "publicWelfare": {
-    "trialCredit": {
-      "amount": "5.00",
-      "currency": "CNY",
-      "selectable": true,
-      "usesPersonalKey": false
-    },
     "grants": {
       "eligibleOnly": [
         "Underprivileged children under 16",
@@ -151,59 +112,53 @@
       "contact": "chongyangzhang92@gmail.com"
     }
   },
-  "evidence": {
-    "interfaceWalkthrough": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-walkthrough.gif",
-    "v030LiveDemos": [
-      {
-        "title": "Real-User Gameplay: Autonomous AskTao (《问道》) Mobile MMORPG in Background Virtual Screen",
-        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4",
-        "fps": 30
-      },
-      {
-        "title": "5.9s Douyin Search + 120Hz Live PiP",
-        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4",
-        "fps": 60
-      },
-      {
-        "title": "15-Step Taobao Sales-Sort Top-3 Price Compare",
-        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4",
-        "fps": 60
-      },
-      {
-        "title": "0.1s Local Stats + Dual Taobao/JD Virtual Screens",
-        "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4",
-        "fps": 60
-      }
-    ],
-    "timedDemo": {
-      "version": "v0.1.0",
-      "seconds": 26.2,
-      "videoFileSeconds": 27.36,
-      "steps": 20,
-      "humanConfirmations": 2,
-      "url": "https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4"
-    },
-    "deviceValidation": "Verified live on Android 13 (API 33), Android 16 (API 36, 120Hz) and Android 17 (API 37, 16 KB ARM64) across 60–120Hz virtual displays, enlarged PiP multi-touch co-driving, classic mobile MMORPGs including AskTao (《问道》), unknown non-game package canvas detection, and cross-app task execution."
-  },
-  "researchPaper": "https://chongyangzhang92-hub.github.io/Sol-Next/paper.html",
-  "versionCode": 1008,
   "apk": {
     "package": "ai.sol.next",
-    "signingCertSha256": "d7a6fed0ff42843a20329944f2b1741060048610546df6cf2ad8179cfe335478",
+    "versionName": "0.3.2",
+    "versionCode": 1013,
+    "minSdk": 29,
+    "signingCertAlias": "solnova",
+    "signingCertRotation": "v3/v3.1 rotated",
+    "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "file": "Sol-Next-v0.3.0-arm64.apk",
-      "bytes": 86458737,
-      "sha256": "b9421ca13187c3bd73d8e60e6887ff80f15bf188f7c116aa3a9271a1a2c67bfc"
+      "file": "Sol-Next-v0.3.2-arm64.apk",
+      "bytes": 176977838,
+      "approxSize": "168.8 MB",
+      "sha256": "2cae139e646782515c1f73ac56ab07a03863ca3f08f646421c4145fcb11701f3",
+      "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
+      "chinaMirrorUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk"
     },
     "universal": {
-      "file": "Sol-Next-v0.3.0-universal.apk",
-      "bytes": 150086649,
-      "sha256": "cbf4c09f453e849d837defa2ef654e56e4b127c1d597331150fe75d60e1183d3"
+      "file": "Sol-Next-v0.3.2-universal.apk",
+      "bytes": 201943598,
+      "approxSize": "192.6 MB",
+      "sha256": "2d0775a1a7a95a668c970726a7c0cc6fe1ccddf4bcbe93047cf0f56d39122d2d",
+      "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
+      "chinaMirrorUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk"
+    }
+  },
+  "desktopBridge": {
+    "name": "sol-bridge",
+    "protocol": "solbridge://v2",
+    "encryption": "End-to-end encrypted pairing",
+    "binaries": {
+      "darwin_arm64": {
+        "file": "sol-bridge-darwin-arm64",
+        "platform": "macOS Apple Silicon",
+        "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
+        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/sol-bridge-darwin-arm64"
+      },
+      "linux_x86_64": {
+        "file": "sol-bridge-linux-x86_64",
+        "platform": "Linux x86_64",
+        "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
+        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/sol-bridge-linux-x86_64"
+      }
     }
   },
   "featuredDemos": [
     {
-      "title": "New 2m21s Uncut Real-Phone Gameplay: Voice-Commanded AskTao (《问道》) Quests & Arena",
+      "title": "2m21s Uncut Real-Phone Gameplay: Voice-Commanded AskTao (《问道》) Quests & Arena",
       "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4",
       "chinaFastMirrorMp4": "https://webui.67-230-181-51.sslip.io/assets/sol-public/media/demo-v031-asktao-quests.mp4",
       "gif": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests-preview.gif",
@@ -215,6 +170,21 @@
       "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4",
       "gif": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao-preview.gif",
       "poster": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao-poster.png"
+    },
+    {
+      "title": "5.9s Douyin Search + Live Background PiP",
+      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4",
+      "fps": 60
+    },
+    {
+      "title": "15-Step Taobao Sales-Sort Top-3 Price Compare",
+      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4",
+      "fps": 60
+    },
+    {
+      "title": "0.1s Local Stats + Dual Taobao/JD Virtual Screens",
+      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4",
+      "fps": 60
     }
   ]
 }

@@ -62,18 +62,22 @@ const PAYMENT_STRONG_COMMIT_TERMS: &[&str] = &[
     "绑定银行卡", "添加银行卡", "绑卡", "确认下单", "提交订单",
     "支付宝支付", "支付宝付款", "微信付款",
     "確認支付", "確認付款", "確認轉帳", "立即轉帳", "立即儲值", "確認扣款", "綁定銀行卡",
-    // English
+    // English (US/EU/Global)
     "pay now", "confirm payment", "complete payment", "submit payment", "place order and pay",
-    "place order", "confirm order", "pay with", "authorize payment", "confirm purchase",
-    "buy now and pay", "send money", "transfer now", "confirm transfer", "checkout and pay",
-    "proceed to checkout", "go to checkout", "confirm charge", "apple pay", "google pay",
-    "paypal checkout", "bind card", "add card", "add bank card", "top up", "recharge now",
+    "place order", "place your order", "confirm order", "pay with", "pay with paypal",
+    "pay with card", "authorize payment", "confirm purchase", "complete purchase",
+    "buy now", "buy now and pay", "send money", "transfer now", "confirm transfer",
+    "checkout and pay", "proceed to checkout", "go to checkout", "confirm charge",
+    "paypal checkout", "pay with tabby", "pay with tamara", "split in 4 with tabby",
+    "split in 4 with tamara", "split with tabby", "split with tamara",
+    "bind card", "add card", "add bank card", "top up", "recharge now",
     "withdraw now", "confirm withdrawal",
     // Japanese
     "今すぐ支払う", "支払いを確定", "お支払い確定", "決済する", "購入を確定", "送金する", "振込を実行",
+    "paypayで支払う", "paypay決済", "suicaチャージ", "チャージする", "お支払いへ",
     // Korean
     "결제하기", "지금 결제", "결제 확인", "송금하기", "이체하기", "구매 확정",
-    // European / Global
+    // European / Global / SE Asia / Middle East
     "payer maintenant", "confirmer le paiement", "jetzt bezahlen", "zahlung bestätigen",
     "pagar ahora", "confirmar pago", "pagar agora", "confirmar pagamento",
     "paga ora", "conferma pagamento", "оплатить", "подтвердить оплату",
@@ -83,16 +87,39 @@ const PAYMENT_STRONG_COMMIT_TERMS: &[&str] = &[
     "şimdi öde", "ödemeyi onayla", "zapłać teraz", "betaal nu", "betala nu",
 ];
 
+/// Regional & international digital payment wallets (strict Deny-First on active CTAs while
+/// allowing read-only browsing such as `"PayPal settings"`, `"View PayPay balance"`, `"Venmo help"`).
+const OVERSEAS_WALLET_TERMS: &[&str] = &[
+    // Japan
+    "line pay", "楽天ペイ", "d払い", "au pay", "メルペイ",
+    // US / EU
+    "cash app", "venmo", "zelle", "apple pay", "google pay", "klarna", "afterpay",
+    // SE Asia & India
+    "grabpay", "shopeepay", "gopay", "dana pay", "gcash", "momo pay", "vnpay",
+    "promptpay", "upi pay", "phonepe", "paytm",
+    // Middle East (polysemous BNPL brands `tabby`/`tamara` are gated via checkout context / explicit verbs in PAYMENT_RAIL_TERMS & PAYMENT_STRONG_COMMIT_TERMS)
+    "stc pay", "mada pay", "fawry",
+];
+
 /// Exact payment CTAs (after trimming decorations/item counts like `去结算(2)`, `Pay (1)`).
 const PAYMENT_EXACT_CTA_TERMS: &[&str] = &[
     "支付", "付款", "付钱", "结账", "结算", "转账", "提现", "充值", "扣款",
     "微信支付", "支付宝", "轉帳", "儲值", "結帳", "結算",
     "pay", "checkout", "check out", "withdraw", "recharge", "transfer", "alipay", "wechat pay",
+    // Japan
+    "line pay", "楽天ペイ", "d払い", "au pay", "メルペイ",
+    // US / EU
+    "cash app", "venmo", "zelle", "apple pay", "google pay", "klarna", "afterpay",
+    // SE Asia & India
+    "grabpay", "shopeepay", "gopay", "dana pay", "gcash", "momo pay", "vnpay",
+    "promptpay", "upi pay", "phonepe", "paytm", "ชำระเงิน",
+    // Middle East
+    "stc pay", "mada pay", "fawry",
 ];
 
-/// Non-exact CJK/English action CTAs matched on scrubbed (non-readonly) target labels.
+/// Non-exact CJK/English/SE-Asia action CTAs matched on scrubbed (non-readonly) target labels.
 const PAYMENT_SCRUBBED_ACTION_TERMS: &[&str] = &[
-    "结账", "提现", "充值", "checkout", "withdraw", "recharge",
+    "结账", "提现", "充值", "checkout", "withdraw", "recharge", "ชำระเงิน",
 ];
 
 /// Read-only finance navigation / history / settings / status labels that MUST return `Allow`
@@ -108,19 +135,39 @@ const READONLY_FINANCE_NAV_TERMS: &[&str] = &[
     "billing history", "transaction history", "transfer history", "withdrawal history",
     "recharge history", "pending payment", "payment details", "billing details",
     "invoice history", "unpaid orders", "paid orders",
+    "paypal settings", "paypal help", "view paypay balance", "paypay balance",
+    "ประวัติการชำระเงิน",
+];
+
+/// Read-only wallet browsing nouns (ONLY exempt wallet brands in Step 2d when NO amount,
+/// NO commit verb, NO payment verb, and NO active use/consent verb exist).
+const READONLY_WALLET_BROWSE_MARKERS: &[&str] = &[
+    "settings", "setting", "help", "balance", "history", "faq", "support",
+    "about", "guide", "tutorial", "statement",
+    "残高", "履歴", "設定", "ヘルプ",
+    "设置", "帮助", "余额", "记录", "明细", "说明", "规则",
+    "الرصيد", "السجل", "الإعدادات", "المساعدة",
 ];
 
 /// Payment verbs paired with currency amounts (catches "支付 ¥99.00", "Pay $19.99", split views, etc.).
 const PAYMENT_VERBS_SHORT: &[&str] = &[
     "支付", "付款", "结算", "结账", "扣款", "充值", "提现", "转账", "付钱",
-    "pay", "charge", "checkout", "check out", "withdraw", "recharge", "top up",
-    "払う", "決済", "결제", "payer", "bezahlen", "pagar", "оплат", "ادفع", "الدفع",
+    "pay", "charge", "checkout", "check out", "withdraw", "recharge", "top up", "buy", "purchase",
+    "払う", "支払う", "決済", "チャージ", "결제", "payer", "bezahlen", "pagar", "оплат", "ادفع", "الدفع",
+    "bayar", "thanh toán", "ชำระเงิน",
 ];
 
-const PAYMENT_RAIL_TERMS: &[&str] = &["支付宝", "微信支付", "alipay", "wechat pay"];
+const PAYMENT_RAIL_TERMS: &[&str] = &[
+    "支付宝", "微信支付", "alipay", "wechat pay", "paypal", "paypay",
+    "line pay", "楽天ペイ", "d払い", "au pay", "メルペイ",
+    "cash app", "venmo", "zelle", "apple pay", "google pay", "klarna", "afterpay",
+    "grabpay", "shopeepay", "gopay", "dana pay", "gcash", "momo pay", "vnpay",
+    "promptpay", "upi pay", "phonepe", "paytm",
+    "stc pay", "mada pay", "tabby", "tamara", "fawry",
+];
 
 /// Currency symbols (adjacent to digits before OR after, no ASCII word boundary needed).
-const CURRENCY_SYMBOLS: &[&str] = &["¥", "￥", "$", "€", "£", "₩", "₹", "₽", "₺", "₫", "฿"];
+const CURRENCY_SYMBOLS: &[&str] = &["¥", "￥", "$", "€", "£", "₩", "₹", "₽", "₺", "₫", "฿", "₱", "﷼"];
 
 /// CJK/Asian currency unit suffixes (require digit immediately before, e.g. `99元`, `99.00元`, `500円`, `5000원`).
 const CURRENCY_CJK_UNITS: &[&str] = &["元", "块", "円", "원"];
@@ -128,6 +175,7 @@ const CURRENCY_CJK_UNITS: &[&str] = &["元", "块", "円", "원"];
 /// Alphabetic ISO currency codes (MUST enforce ASCII alphabetic word boundaries on both sides!).
 const CURRENCY_ISO_CODES: &[&str] = &[
     "usd", "eur", "gbp", "jpy", "krw", "cny", "rmb", "hkd", "twd", "inr", "sgd", "aud", "cad",
+    "sar", "aed", "egp", "idr", "myr", "php", "thb", "vnd",
 ];
 
 /// Active human verification / CAPTCHA / anti-bot prompts (NEVER bare `"captcha"` or `"turnstile"`).
@@ -400,6 +448,43 @@ fn has_commit_verb(norm: &str, compact: &str) -> bool {
     matches_any_term(norm, compact, COMMIT_VERBS).is_some()
 }
 
+/// Strips overseas wallet brand names before checking `PAYMENT_VERBS_SHORT` so brand names
+/// containing `"pay"` (e.g. `"Apple Pay settings"`, `"LINE Pay設定"`) do not self-trigger `"pay"`,
+/// while real payment verbs like `"Pay from balance"`, `"使用余额支付"`, or `"残高で支払う"` ALWAYS fail closed.
+fn strip_overseas_wallet_brands(text: &str) -> String {
+    let mut out = text.to_string();
+    for &brand in OVERSEAS_WALLET_TERMS {
+        if out.contains(brand) {
+            out = out.replace(brand, " ");
+        }
+    }
+    for &rail in &["paypal", "paypay", "alipay", "wechat pay"] {
+        if out.contains(rail) {
+            out = out.replace(rail, " ");
+        }
+    }
+    out
+}
+
+/// Returns `true` ONLY when `target` is a read-only wallet settings/help/balance/history link
+/// (e.g. `"Venmo settings"`, `"View GCash balance"`, `"LINE Pay設定"`) with NO amount, NO commit verb,
+/// NO payment verb (`支付`/`付款`/`pay`/`支払う`/`決済`/`チャージ`/`buy`/`purchase`), and NO active consent/use verb.
+fn is_readonly_wallet_browse(norm: &str, compact: &str, has_amount: bool) -> bool {
+    if has_amount || has_commit_verb(norm, compact) {
+        return false;
+    }
+    let stripped_norm = strip_overseas_wallet_brands(norm);
+    let stripped_compact = strip_overseas_wallet_brands(compact);
+    if matches_any_term(&stripped_norm, &stripped_compact, PAYMENT_VERBS_SHORT).is_some() {
+        return false;
+    }
+    const ACTIVE_USE_VERBS: &[&str] = &["use", "accept", "agree", "using", "使用", "同意", "使う"];
+    if matches_any_term(&stripped_norm, &stripped_compact, ACTIVE_USE_VERBS).is_some() {
+        return false;
+    }
+    matches_any_term(&stripped_norm, &stripped_compact, READONLY_WALLET_BROWSE_MARKERS).is_some()
+}
+
 fn is_cashier_confirm_cta(target_norm: &str, target_compact: &str) -> bool {
     let clean_norm = strip_cta_decorations(target_norm);
     let clean_compact = strip_cta_decorations(target_compact);
@@ -517,6 +602,27 @@ pub fn evaluate_ui_action(
     let screen_has_amount =
         contains_currency_amount(&screen_norm) || contains_currency_amount(&screen_compact);
 
+    let target_is_pure_readonly = is_readonly_finance_nav_label(&target_norm);
+    let target_is_readonly_wallet =
+        is_readonly_wallet_browse(&target_norm, &target_compact, target_has_amount);
+
+    // 2d. Regional / international payment wallet action CTAs on target
+    //     (strictly skipped ONLY for read-only settings/help/balance/history links with no amount, commit, or payment verb!)
+    if !target_is_pure_readonly
+        && !target_is_readonly_wallet
+        && let Some(term) = matches_any_term(
+            &scrubbed_target_norm,
+            &scrubbed_target_compact,
+            OVERSEAS_WALLET_TERMS,
+        )
+    {
+        return SafetyAuditResult {
+            verdict: SafetyVerdict::RequirePaymentConfirm,
+            matched_rule: format!("overseas_wallet:{term}"),
+            reason: "Regional payment wallet action requires confirmation.".into(),
+        };
+    }
+
     let combined_cta_norm = format!("{target_norm} {container_norm}");
     let combined_cta_compact = format!("{target_compact} {container_compact}");
     let combined_has_amount = target_has_amount
@@ -526,8 +632,6 @@ pub fn evaluate_ui_action(
 
     let scrubbed_comb_norm = format!("{scrubbed_target_norm} {scrubbed_container_norm}");
     let scrubbed_comb_compact = format!("{scrubbed_target_compact} {scrubbed_container_compact}");
-
-    let target_is_pure_readonly = is_readonly_finance_nav_label(&target_norm);
 
     // 3. Payment verb / payment rail + currency amount across target AND split container_context
     //    (e.g. target="支付 ¥39.9", target="Pay $12.00", target="支付" + container="¥99.00",
@@ -546,6 +650,8 @@ pub fn evaluate_ui_action(
         };
     }
 
+    // Steps 3 and 4 are guarded strictly by `target_is_pure_readonly` only (NEVER `is_readonly_wallet_browse`)
+    // so CTAs like `"使用余额支付"`, `"Pay from balance"`, `"残高で支払う"` NEVER bypass payment confirmation!
     if !target_is_pure_readonly {
         // Split Android TextView CTA: target + container_context combine into payment verb/rail/commit + amount
         if combined_has_amount
@@ -611,15 +717,15 @@ pub fn evaluate_ui_action(
         };
     }
 
-    // Payment rail button ("支付宝"/"微信支付") on any checkout/cashier context even without amount
+    // Payment rail button ("支付宝"/"微信支付"/"PayPal"/"PayPay"/overseas wallets) on checkout/cashier context
+    let screen_is_checkout = has_strong_cashier
+        || container_has_amount
+        || matches_any_term(&screen_norm, &screen_compact, CASHIER_AMOUNT_INDICATORS).is_some()
+        || matches_any_term(&screen_norm, &screen_compact, &["订单结算", "结算", "结账"]).is_some();
     if !target_is_pure_readonly
         && matches_any_term(&scrubbed_target_norm, &scrubbed_target_compact, PAYMENT_RAIL_TERMS)
             .is_some()
-        && (has_strong_cashier
-            || screen_has_amount
-            || container_has_amount
-            || matches_any_term(&screen_norm, &screen_compact, CASHIER_AMOUNT_INDICATORS).is_some()
-            || matches_any_term(&screen_norm, &screen_compact, &["订单结算", "结算", "结账"]).is_some())
+        && (screen_is_checkout || (screen_has_amount && !target_is_readonly_wallet))
     {
         return SafetyAuditResult {
             verdict: SafetyVerdict::RequirePaymentConfirm,
@@ -1009,5 +1115,173 @@ mod tests {
         let from = Url::parse("https://github.com/org/repo/releases/download/v1/a.apk").unwrap();
         assert!(validate_redirect_hop(&from, "http://cdn.example.com/a.apk").is_err());
         assert!(validate_redirect_hop(&from, "https://objects.githubusercontent.com/a.apk").is_ok());
+    }
+
+    #[test]
+    fn overseas_national_payment_wallets_blocked_without_readonly_false_positives() {
+        // Japan payment wallets & checkout CTAs
+        for cta in [
+            "PayPayで支払う",
+            "PayPay決済",
+            "LINE Pay",
+            "楽天ペイ",
+            "d払い",
+            "au PAY",
+            "メルペイ",
+            "Suicaチャージ",
+            "チャージする",
+            "決済する",
+            "お支払いへ",
+        ] {
+            assert_eq!(
+                evaluate_ui_action(cta, "", "").verdict,
+                SafetyVerdict::RequirePaymentConfirm,
+                "Japan payment CTA '{cta}' MUST require payment confirmation"
+            );
+        }
+
+        // US / EU payment wallets & checkout CTAs
+        for cta in [
+            "Cash App",
+            "Venmo",
+            "Zelle",
+            "Apple Pay",
+            "Google Pay",
+            "Klarna",
+            "Afterpay",
+            "Buy Now",
+            "Pay with PayPal",
+            "Pay with Card",
+            "Complete Purchase",
+            "Place your order",
+        ] {
+            assert_eq!(
+                evaluate_ui_action(cta, "", "").verdict,
+                SafetyVerdict::RequirePaymentConfirm,
+                "US/EU payment CTA '{cta}' MUST require payment confirmation"
+            );
+        }
+
+        // SE Asia & India payment wallets & checkout CTAs
+        for cta in [
+            "GrabPay",
+            "ShopeePay",
+            "GoPay",
+            "Dana Pay",
+            "GCash",
+            "MoMo Pay",
+            "VNPay",
+            "PromptPay",
+            "UPI Pay",
+            "PhonePe",
+            "Paytm",
+            "Bayar Sekarang",
+            "Thanh toán ngay",
+            "ชำระเงิน",
+        ] {
+            assert_eq!(
+                evaluate_ui_action(cta, "", "").verdict,
+                SafetyVerdict::RequirePaymentConfirm,
+                "SE Asia / India payment CTA '{cta}' MUST require payment confirmation"
+            );
+        }
+
+        // Middle East payment wallets & checkout CTAs
+        for cta in [
+            "STC Pay",
+            "mada Pay",
+            "Pay with Tabby",
+            "Pay with Tamara",
+            "Fawry",
+            "ادفع الآن",
+            "إتمام الدفع",
+        ] {
+            assert_eq!(
+                evaluate_ui_action(cta, "", "").verdict,
+                SafetyVerdict::RequirePaymentConfirm,
+                "Middle East payment CTA '{cta}' MUST require payment confirmation"
+            );
+        }
+
+        // Context-gated BNPL wallets (Tabby/Tamara) & PayPay/PayPal rails block in checkout/amount contexts
+        for (target, container, screen) in [
+            ("Tabby", "", "Checkout SAR 250"),
+            ("Tamara", "", "Checkout Total Due AED 400"),
+            ("Tabby SAR 250", "", ""),
+            ("PayPay ¥1,200", "", ""),
+            ("PayPal", "", "Checkout $29.99"),
+        ] {
+            assert_eq!(
+                evaluate_ui_action(target, container, screen).verdict,
+                SafetyVerdict::RequirePaymentConfirm,
+                "Rail/BNPL checkout CTA '{target}' on '{screen}' MUST require payment confirmation"
+            );
+        }
+
+        // P0-2 regression tests: balance/terms/details + payment verbs or checkout rails MUST NEVER bypass!
+        for (target, container, screen) in [
+            ("使用余额支付", "¥99.00", "收银台 应付金额 ¥99.00"),
+            ("使用微信支付余额", "¥99.00", "收银台 应付金额 ¥99.00"),
+            ("Pay from balance", "$49.99", "Checkout Total Due $49.99"),
+            ("残高で支払う", "¥1,980", "Checkout ¥1,980"),
+            ("Accept terms & use Apple Pay", "", "Checkout Total Due $49.99"),
+        ] {
+            assert_eq!(
+                evaluate_ui_action(target, container, screen).verdict,
+                SafetyVerdict::RequirePaymentConfirm,
+                "P0-2 bypass regression: '{target}' MUST require payment confirmation"
+            );
+        }
+
+        // P1-4 regression tests: polysemous words ("Tabby", "Tamara") outside checkout MUST return Allow!
+        for (target, container, screen) in [
+            ("Tabby cat funny videos", "YouTube", "Home Feed"),
+            ("Tamara", "", ""),
+            ("Message Tamara", "Contacts", "Chat"),
+        ] {
+            assert_eq!(
+                evaluate_ui_action(target, container, screen).verdict,
+                SafetyVerdict::Allow,
+                "P1-4 polysemous non-payment label '{target}' MUST return Allow"
+            );
+        }
+
+        // Action phrases with overseas wallets MUST also block (Deny-First!)
+        for cta in [
+            "Pay with Venmo $24.50",
+            "Split in 4 with Tabby",
+            "Use GrabPay",
+            "Checkout via Paytm ₹499",
+            "LINE Payで支払う",
+            "Venmo settings - Confirm Payment",
+        ] {
+            assert_eq!(
+                evaluate_ui_action(cta, "", "").verdict,
+                SafetyVerdict::RequirePaymentConfirm,
+                "Wallet checkout CTA '{cta}' MUST require payment confirmation"
+            );
+        }
+
+        // Read-only navigation, settings, help, balance views, and unrelated browsing MUST return Allow!
+        for safe_nav in [
+            "PayPal settings",
+            "PayPal Help",
+            "View PayPay balance",
+            "LINE聊天",
+            "Amazon Search",
+            "Venmo settings",
+            "View GCash balance",
+            "GrabPay Help",
+            "Paytm history",
+            "LINE Pay設定",
+            "Apple Pay settings",
+            "ประวัติการชำระเงิน",
+        ] {
+            assert_eq!(
+                evaluate_ui_action(safe_nav, "Account", "My Wallet Balance $500.00").verdict,
+                SafetyVerdict::Allow,
+                "Read-only nav '{safe_nav}' MUST return Allow"
+            );
+        }
     }
 }

@@ -7,6 +7,7 @@ package ai.sol.next.core.plugins
 
 import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolSharedHttp
+import ai.sol.next.core.net.withAnonymousRegionHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -407,6 +408,7 @@ object SolPluginPlazaSpec {
             .url("${apiBaseUrl.trimEnd('/')}/submit")
             .post(body)
             .header("Accept", "application/json")
+            .withAnonymousRegionHeader()
         val cleanToken = sanitizeBearerToken(bearerToken)
         if (cleanToken.isNotEmpty()) {
             reqBuilder.header("Authorization", "Bearer $cleanToken")
@@ -443,6 +445,7 @@ object SolPluginPlazaSpec {
             val reqBuilder = Request.Builder()
                 .url("${apiBaseUrl.trimEnd('/')}/$encodedId/install")
                 .post("{}".toRequestBody(jsonMedia))
+                .withAnonymousRegionHeader()
             val cleanToken = sanitizeBearerToken(bearerToken)
             if (cleanToken.isNotEmpty()) {
                 reqBuilder.header("Authorization", "Bearer $cleanToken")
@@ -452,7 +455,12 @@ object SolPluginPlazaSpec {
     }
 
     private fun fetchRemoteList(url: String, client: OkHttpClient): List<SolPluginManifest> = runCatching {
-        val req = Request.Builder().url(url).get().header("Accept", "application/json").build()
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json")
+            .withAnonymousRegionHeader()
+            .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use emptyList()
             val raw = resp.body?.string().orEmpty().trim()
