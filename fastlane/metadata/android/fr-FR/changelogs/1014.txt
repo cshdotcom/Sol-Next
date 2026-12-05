@@ -1,0 +1,5 @@
+• Domaine officiel solnext.app, api.solnext.app et miroir rapide dl.solnext.app
+• Connexion mondiale par code OTP e-mail et suppression de compte sans mot de passe
+• Affiches QR 1080×1350 en 1 tap pour Flash Apps, Plugin Plaza et Global Square
+• Protection de confirmation de paiement étendue (JP, US/UE, Asie du Sud-Est, Inde, Moyen-Orient)
+• Stabilité et gestion mémoire renforcées pour le multitâche multi-écrans virtuels

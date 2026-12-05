@@ -3,18 +3,18 @@
 > **Product**: Sol Next v0.3.0 (`口袋里的生产力智能体` · Your Pocket Productivity Agent)
 > **Live Links**:
 > - GitHub Repo: https://github.com/chongyangzhang92-hub/Sol-Next
-> - Product Website: https://chongyangzhang92-hub.github.io/Sol-Next/
-> - Creator Personal Site: https://chongyangzhang92-hub.github.io/Sol-Next/creator.html
-> - Interactive Press & Media Kit: https://chongyangzhang92-hub.github.io/Sol-Next/press.html
-> - v0.3.0 Release: https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0
-> - ARM64 APK (82.5 MB · Build 1008): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
-> - Universal APK (143.1 MB · Build 1008): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk
-> - China Accelerated ARM64 Mirror: https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.0/Sol-Next-v0.3.0-arm64.apk
+> - Product Website: https://solnext.app/
+> - Creator Personal Site: https://solnext.app/creator.html
+> - Interactive Press & Media Kit: https://solnext.app/press.html
+> - v0.3.0 Release: https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3
+> - ARM64 APK (82.5 MB · Build 1008): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk
+> - Universal APK (143.1 MB · Build 1008): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk
+> - China Accelerated ARM64 Mirror: https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk
 > - Live Real-User & Real-Device Demos:
->   - 🔥 **Real-User AskTao (`《问道》`) Autonomous MMORPG Gameplay (849 KB)**: https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4 (2m21s voice-commanded quests & Arena) & https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4
->   - 5.9s Douyin Search + 120Hz PiP (781 KB): https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4
->   - 15-Step Taobao Top-3 Price Compare (972 KB): https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4
->   - 0.1s Local Stats + Dual Virtual Screens (373 KB): https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4
+>   - 🔥 **Real-User AskTao (`《问道》`) Autonomous MMORPG Gameplay (849 KB)**: https://solnext.app/media/v031/demo-v031-asktao-quests.mp4 (2m21s voice-commanded quests & Arena) & https://solnext.app/media/v030/demo-v030-asktao.mp4
+>   - 5.9s Douyin Search + 120Hz PiP (781 KB): https://solnext.app/media/v030/demo-v030-douyin.mp4
+>   - 15-Step Taobao Top-3 Price Compare (972 KB): https://solnext.app/media/v030/demo-v030-taobao.mp4
+>   - 0.1s Local Stats + Dual Virtual Screens (373 KB): https://solnext.app/media/v030/demo-v030-multiscreen.mp4
 > - GitHub Discussions Announcement: https://github.com/chongyangzhang92-hub/Sol-Next/discussions/8
 > - Press & Grants Contact: 重阳 (Chongyang) · `chongyangzhang92@gmail.com`
 
@@ -45,7 +45,7 @@ Four private 1080p virtual phones run real apps and any mobile game in the backg
 No cloud-phone rent. Bring your own model key. 54+ offline tools.
 
 Android 10–17 ↓
-https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0
+https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3
 ```
 
 **Tweet 2 (The Problem)**
@@ -114,10 +114,10 @@ Dedicated compute grants for underprivileged children <16, teachers, and student
 ```text
 Sol Next v0.3.0 is live for Android 10–17 (verified on Android 13, 16 & 17).
 
-ARM64 (82.5 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk
-Universal (143.1 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk
-Website & 60fps Demos: https://chongyangzhang92-hub.github.io/Sol-Next/
-Press Kit: https://chongyangzhang92-hub.github.io/Sol-Next/press.html
+ARM64 (82.5 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk
+Universal (143.1 MB): https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk
+Website & 60fps Demos: https://solnext.app/
+Press Kit: https://solnext.app/press.html
 
 Already on v0.2.0? Open Settings → Check for Updates.
 ```
@@ -141,8 +141,8 @@ A few honest details:
 
 Verified live on Android 13, Android 16 and Android 17 devices. Happy to answer anything about display isolation, focus handling, battery trade-offs, or what breaks on specific phones.
 
-Website: https://chongyangzhang92-hub.github.io/Sol-Next/
-Press kit: https://chongyangzhang92-hub.github.io/Sol-Next/press.html
+Website: https://solnext.app/
+Press kit: https://solnext.app/press.html
 ```
 
 ### 2.3 Product Hunt
@@ -264,8 +264,8 @@ v0.3.0 几个比较实在的变化：
 支持 Android 10–17（不含鸿蒙/iOS），ARM64 包 82.5 MB，已过 Android 13 / 16 / 17 实机验证。老版本 App 内检查更新即可原地升级。
 
 项目仓库：https://github.com/chongyangzhang92-hub/Sol-Next
-演示官网（含 4 段原速视频）：https://chongyangzhang92-hub.github.io/Sol-Next/
-国内加速直链：https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.0/Sol-Next-v0.3.0-arm64.apk
+演示官网（含 4 段原速视频）：https://solnext.app/
+国内加速直链：https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk
 
 欢迎各路机型实测反馈，特别是续航发热和冷门游戏的适配情况！
 ```
@@ -277,7 +277,7 @@ Sol Next v0.3.0 正式上线了——口袋里的生产力智能体。
 一台安卓手机后台最多同时开 4 部独立 1080p 虚拟手机：左边画中画左手摇杆右手放技能玩游戏，后台三块屏同时比价、查资料、改文档，主屏继续回微信，键盘一次都不被抢。
 
 零云手机月租，模型自己挑，只有动钱才请你滑动确认。
-官网与原速演示：https://chongyangzhang92-hub.github.io/Sol-Next/?lang=zh
+官网与原速演示：https://solnext.app/?lang=zh
 ```
 
 **微信公众号推文标题备选**：
@@ -296,7 +296,7 @@ Sol Next v0.3.0 正式上线了——口袋里的生产力智能体。
 Sol Next v0.3.0 は、本体のなかに最大4つの独立した1080p仮想スマホを立ち上げます。本物のアプリも、どんなゲームもバックグラウンドで。あなたの画面・キーボード・集中は、そのまま。
 
 クラウドスマホの月額は0円。広告も追跡もなし。Android 10–17。
-https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0
+https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3
 ```
 
 ### 한국어 (GeekNews / Clien / X)
@@ -306,7 +306,7 @@ https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0
 Sol Next v0.3.0은 내 기기 안에 최대 4개의 독립된 1080p 가상 폰을 띄웁니다. 진짜 앱, 진짜 게임이 백그라운드에서 돌아가는 동안 내 화면과 키보드, 집중력은 그대로 내 것입니다.
 
 클라우드 폰 월세 0원. 광고 없음, 추적 없음. Android 10–17.
-https://chongyangzhang92-hub.github.io/Sol-Next/
+https://solnext.app/
 ```
 
 ### Español (X / Reddit / Comunidades Tech)
@@ -326,7 +326,7 @@ Ein Smartphone. Fünf Bildschirme.
 Sol Next v0.3.0 startet bis zu vier isolierte 1080p-Virtual-Phones direkt auf deinem Android-Gerät. Echte Apps und beliebige Spiele laufen im Hintergrund — dein Hauptbildschirm und deine Tastatur bleiben jederzeit frei.
 
 Keine Cloud-Phone-Miete. Keine Werbung. BYOK. Android 10–17.
-https://chongyangzhang92-hub.github.io/Sol-Next/
+https://solnext.app/
 ```
 
 ### Français (X / Frandroid / Communautés Tech)
@@ -336,7 +336,7 @@ Un téléphone. Cinq écrans.
 Sol Next v0.3.0 lance jusqu’à quatre téléphones virtuels 1080p isolés directement sur votre Android. Vos vraies apps et tous vos jeux tournent en arrière-plan pendant que votre écran principal et votre clavier restent entièrement libres.
 
 Zéro loyer de téléphone cloud. Sans publicité. Modèle au choix (BYOK). Android 10–17.
-https://chongyangzhang92-hub.github.io/Sol-Next/
+https://solnext.app/
 ```
 
 ### العربية (X / مجتمعات أندرويد)
@@ -346,7 +346,7 @@ https://chongyangzhang92-hub.github.io/Sol-Next/
 يشغّل Sol Next v0.3.0 حتى أربعة هواتف افتراضية مستقلة بدقة 1080p داخل جهازك الأندرويد. التطبيقات الحقيقية وأي لعبة تعمل في الخلفية بينما تبقى شاشتك ولوحة مفاتيحك حرة تمامًا.
 
 بلا إيجار شهري لهاتف سحابي، بلا إعلانات، وبدعم كامل للغة العربية (RTL). Android 10–17:
-https://chongyangzhang92-hub.github.io/Sol-Next/
+https://solnext.app/
 ```
 
 ---

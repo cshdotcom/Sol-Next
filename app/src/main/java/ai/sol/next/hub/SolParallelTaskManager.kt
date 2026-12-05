@@ -9,6 +9,7 @@ import ai.sol.next.core.hyper.SolHumanStepNarrator
 import ai.sol.next.core.hyper.SolProtocolFastRouter
 import ai.sol.next.core.net.SolMeshClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,7 +70,10 @@ data class ParallelTaskItem(
  *  - Individual Stop / Inspect / Dismiss / Copy / Adopt-to-Chat controls!
  */
 class SolParallelTaskManager(private val app: SolNextApp) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, t ->
+        android.util.Log.e("SolParallelTask", "Uncaught parallel task coroutine failure", t)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val _tasks = MutableStateFlow<List<ParallelTaskItem>>(emptyList())

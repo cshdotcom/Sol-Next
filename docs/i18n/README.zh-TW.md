@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://chongyangzhang92-hub.github.io/Sol-Next/">
+<a href="https://solnext.app/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../media/v030/hero-v030-zh-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="../media/v030/hero-v030-zh-light.png" />
@@ -25,7 +25,7 @@ App 與登入狀態留在本機，免雲手機月租，模型也可自行選擇�
 
 <sub><b>v0.3.0</b> &nbsp;·&nbsp; Android 10–17 &nbsp;·&nbsp; 100% 純自研 &nbsp;·&nbsp; Source-Available License v1.0</sub>
 
-[ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [通用 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [版本發佈頁](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
+[ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk) · [通用 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk) · [版本發佈頁](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3)
 
 <sub>安裝包會在本版公開發佈後開放下載。</sub>
 
@@ -59,7 +59,7 @@ App 與登入狀態留在本機，免雲手機月租，模型也可自行選擇�
 <table>
   <tr>
     <td width="52%" valign="top">
-      <a href="https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4">
+      <a href="https://solnext.app/media/demo/sol-next-demo.mp4">
         <img src="../media/demo/sol-next-demo-preview.gif" alt="Sol Next 26.2s 20-step Taobao live run" width="286" />
       </a>
       <h3>26.2 秒，20 步，全程未加速</h3>
@@ -147,7 +147,7 @@ Sol Next 面向世界各地的普通人，而不是某一個地區、某一種�
 ## 版本發布
 
 - 目前版本：Sol Next 0.3.0（Sol Next）· Android 10–17 · 不支援 HarmonyOS 與 iOS。
-- 安裝包會在本版公開發佈後開放下載。 [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [通用 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [版本發佈頁](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
+- 安裝包會在本版公開發佈後開放下載。 [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk) · [通用 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk) · [版本發佈頁](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3)
 - 作者與公益聯絡：重陽（Chongyang）· chongyangzhang92@gmail.com
 
 <br/>

@@ -3,10 +3,10 @@
 **Effective Date:** December 4, 2026  
 **Last Updated:** December 4, 2026  
 **Application:** Sol Next (`ai.sol.next`)  
-**Version Covered:** v0.3.2 (Build 1013) and subsequent releases  
+**Version Covered:** v0.3.3 (Build 1014) and subsequent releases  
 **Developer / Data Controller:** 重阳 (Chongyang)  
 **Contact Email:** [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)  
-**Public Privacy Policy URL:** https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html
+**Public Privacy Policy URL:** https://solnext.app/privacy.html
 
 ---
 
@@ -121,7 +121,7 @@ For our global public-welfare compute grant program supporting underprivileged c
 
 ## 10. Policy Changes & Contact
 
-If we make material updates to this Privacy Policy, we will update the "Last Updated" date at the top of this page and publish the updated policy at `https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html`.
+If we make material updates to this Privacy Policy, we will update the "Last Updated" date at the top of this page and publish the updated policy at `https://solnext.app/privacy.html`.
 
 For privacy questions, security reports, GDPR/APPI/CCPA requests, or deletion assistance, contact:
 

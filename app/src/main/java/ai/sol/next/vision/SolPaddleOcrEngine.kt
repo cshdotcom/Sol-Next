@@ -17,6 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.FloatBuffer
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -49,7 +51,7 @@ object SolPaddleOcrEngine {
     private const val REC_MAX_WIDTH = 640
     private const val MAX_DET_BOXES = 48
 
-    private val lock = Any()
+    internal val inferenceLock = ReentrantLock()
     @Volatile private var initializedDir: String? = null
     @Volatile private var detSession: OrtSession? = null
     @Volatile private var recSession: OrtSession? = null
@@ -77,11 +79,11 @@ object SolPaddleOcrEngine {
         if (initializedDir == key && detSession != null && recSession != null && dictionary.isNotEmpty()) {
             return true
         }
-        synchronized(lock) {
+        return inferenceLock.withLock {
             if (initializedDir == key && detSession != null && recSession != null && dictionary.isNotEmpty()) {
-                return true
+                return@withLock true
             }
-            return runCatching {
+            runCatching {
                 val env = OrtEnvironment.getEnvironment()
                 val opts = OrtSession.SessionOptions().apply {
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
@@ -116,43 +118,57 @@ object SolPaddleOcrEngine {
     ): List<OcrBox> = withContext(Dispatchers.Default) {
         val ctx = context ?: return@withContext emptyList()
         if (source.isRecycled || source.width < 16 || source.height < 16) return@withContext emptyList()
-        if (!ensureSessionsLoaded(ctx)) return@withContext emptyList()
-        val det = detSession ?: return@withContext emptyList()
-        val rec = recSession ?: return@withContext emptyList()
-        val dict = dictionary
-        if (dict.size < 4) return@withContext emptyList()
+        inferenceLock.withLock {
+            if (source.isRecycled || source.width < 16 || source.height < 16) return@withLock emptyList()
+            if (!ensureSessionsLoaded(ctx)) return@withLock emptyList()
+            val det = detSession ?: return@withLock emptyList()
+            val rec = recSession ?: return@withLock emptyList()
+            val dict = dictionary
+            if (dict.size < 4) return@withLock emptyList()
 
-        runCatching {
-            val env = OrtEnvironment.getEnvironment()
-            val boxesPx = detectTextRects(env, det, source)
-            if (boxesPx.isEmpty()) return@runCatching emptyList()
-            val out = ArrayList<OcrBox>(boxesPx.size)
-            for (rect in boxesPx.take(MAX_DET_BOXES)) {
-                val cropW = (rect.right - rect.left).coerceAtLeast(1)
-                val cropH = (rect.bottom - rect.top).coerceAtLeast(1)
-                if (cropW < 6 || cropH < 6) continue
-                val crop = runCatching {
-                    Bitmap.createBitmap(source, rect.left, rect.top, cropW, cropH)
-                }.getOrNull() ?: continue
-                val text = try {
-                    recognizeLineCrop(env, rec, dict, crop)
-                } finally {
-                    if (!crop.isRecycled) crop.recycle()
+            try {
+                val env = OrtEnvironment.getEnvironment()
+                val boxesPx = detectTextRects(env, det, source)
+                if (boxesPx.isEmpty()) return@withLock emptyList()
+                val out = ArrayList<OcrBox>(boxesPx.size)
+                for (rect in boxesPx.take(MAX_DET_BOXES)) {
+                    if (source.isRecycled) break
+                    val cropW = (rect.right - rect.left).coerceAtLeast(1)
+                    val cropH = (rect.bottom - rect.top).coerceAtLeast(1)
+                    if (cropW < 6 || cropH < 6) continue
+                    val crop = try {
+                        Bitmap.createBitmap(source, rect.left, rect.top, cropW, cropH)
+                    } catch (_: OutOfMemoryError) {
+                        break
+                    } catch (_: Throwable) {
+                        continue
+                    }
+                    val text = try {
+                        recognizeLineCrop(env, rec, dict, crop)
+                    } catch (_: OutOfMemoryError) {
+                        break
+                    } finally {
+                        if (!crop.isRecycled) crop.recycle()
+                    }
+                    if (text.isNotBlank()) {
+                        SolVisionEngine.normalizeBoundsToOcrBox(
+                            text = text,
+                            left = rect.left,
+                            top = rect.top,
+                            right = rect.right,
+                            bottom = rect.bottom,
+                            imageWidth = source.width,
+                            imageHeight = source.height,
+                        )?.let { out += it }
+                    }
                 }
-                if (text.isNotBlank()) {
-                    SolVisionEngine.normalizeBoundsToOcrBox(
-                        text = text,
-                        left = rect.left,
-                        top = rect.top,
-                        right = rect.right,
-                        bottom = rect.bottom,
-                        imageWidth = source.width,
-                        imageHeight = source.height,
-                    )?.let { out += it }
-                }
+                out
+            } catch (_: OutOfMemoryError) {
+                emptyList()
+            } catch (_: Throwable) {
+                emptyList()
             }
-            out
-        }.getOrDefault(emptyList())
+        }
     }
 
     private fun detectTextRects(env: OrtEnvironment, det: OrtSession, src: Bitmap): List<Rect> {
@@ -160,17 +176,28 @@ object SolPaddleOcrEngine {
         val scale = if (longest > DET_MAX_SIDE) DET_MAX_SIDE.toFloat() / longest.toFloat() else 1f
         val targetW = max(32, ((src.width * scale) / 32f).roundToInt() * 32)
         val targetH = max(32, ((src.height * scale) / 32f).roundToInt() * 32)
-        val resized = Bitmap.createScaledBitmap(src, targetW, targetH, true)
-        val pixels = IntArray(targetW * targetH)
-        try {
-            resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+        val resized = try {
+            Bitmap.createScaledBitmap(src, targetW, targetH, true)
+        } catch (_: OutOfMemoryError) {
+            return emptyList()
+        }
+        val pixels = try {
+            IntArray(targetW * targetH).also {
+                resized.getPixels(it, 0, targetW, 0, 0, targetW, targetH)
+            }
+        } catch (_: OutOfMemoryError) {
+            return emptyList()
         } finally {
             if (resized !== src && !resized.isRecycled) resized.recycle()
         }
 
         // ImageNet CHW float tensor (BGR/RGB normalized with standard PP-OCR mean/std)
         val planeSize = targetW * targetH
-        val tensorData = FloatArray(3 * planeSize)
+        val tensorData = try {
+            FloatArray(3 * planeSize)
+        } catch (_: OutOfMemoryError) {
+            return emptyList()
+        }
         val inv255 = 1f / 255f
         val meanR = 0.485f; val meanG = 0.456f; val meanB = 0.406f
         val stdR = 0.229f; val stdG = 0.224f; val stdB = 0.225f
@@ -280,16 +307,27 @@ object SolPaddleOcrEngine {
     ): String {
         val ratio = crop.width.toFloat() / max(1, crop.height).toFloat()
         val resizedW = ceil(REC_HEIGHT * ratio).toInt().coerceIn(16, REC_MAX_WIDTH)
-        val scaled = Bitmap.createScaledBitmap(crop, resizedW, REC_HEIGHT, true)
-        val pixels = IntArray(resizedW * REC_HEIGHT)
-        try {
-            scaled.getPixels(pixels, 0, resizedW, 0, 0, resizedW, REC_HEIGHT)
+        val scaled = try {
+            Bitmap.createScaledBitmap(crop, resizedW, REC_HEIGHT, true)
+        } catch (_: OutOfMemoryError) {
+            return ""
+        }
+        val pixels = try {
+            IntArray(resizedW * REC_HEIGHT).also {
+                scaled.getPixels(it, 0, resizedW, 0, 0, resizedW, REC_HEIGHT)
+            }
+        } catch (_: OutOfMemoryError) {
+            return ""
         } finally {
             if (scaled !== crop && !scaled.isRecycled) scaled.recycle()
         }
 
         val plane = resizedW * REC_HEIGHT
-        val data = FloatArray(3 * plane)
+        val data = try {
+            FloatArray(3 * plane)
+        } catch (_: OutOfMemoryError) {
+            return ""
+        }
         for (i in 0 until plane) {
             val p = pixels[i]
             val r = (((p ushr 16) and 0xFF) / 255f - 0.5f) / 0.5f
@@ -334,7 +372,7 @@ object SolPaddleOcrEngine {
     }
 
     fun close() {
-        synchronized(lock) {
+        inferenceLock.withLock {
             runCatching { detSession?.close() }
             runCatching { recSession?.close() }
             detSession = null

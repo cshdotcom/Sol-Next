@@ -1,0 +1,5 @@
+• Official solnext.app domain, api.solnext.app & dl.solnext.app high-speed mirror
+• International 6-digit Email OTP login (EN/ZH/JA/AR) & passwordless account deletion
+• 1-tap 1080×1350 QR Share Posters for Flash Mini-Apps, Plugin Plaza & Global Square
+• Payment confirmation guards expanded for JP, US/EU, SEA, India & Middle East wallets
+• Major multi-virtual-screen concurrent multitasking stability & memory upgrades

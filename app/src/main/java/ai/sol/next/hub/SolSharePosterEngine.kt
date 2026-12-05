@@ -39,7 +39,7 @@ import java.io.FileOutputStream
  */
 object SolSharePosterEngine {
 
-    const val SOL_LANDING_URL = "https://chongyangzhang92-hub.github.io/Sol-Next/"
+    const val SOL_LANDING_URL = "https://solnext.app/"
     const val POSTER_WIDTH_PX = 1080
     const val POSTER_HEIGHT_PX = 1350
 

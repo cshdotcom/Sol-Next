@@ -20,6 +20,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
@@ -132,6 +134,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 private data class PipColors(
@@ -278,7 +281,7 @@ internal fun computeImeSafePipLayout(
  * Zero-sibling leaf Composable that collects 60 FPS [frameFlow] updates ONLY inside itself so the
  * outer 700-line [FloatingVirtualPhonePip], [PipLiveFrameViewport], and [SolCanvasRoot] NEVER
  * recompose on video frames! Uses [androidx.compose.ui.graphics.FilterQuality.Low] for low-latency
- * GPU bilinear sampling while holding `lastValidFrame` strictly across transient null gaps.
+ * GPU bilinear sampling while NEVER retaining a raw ring-owned `Bitmap` across null frames.
  */
 @Composable
 private fun PipLiveFrameSurface(
@@ -288,25 +291,13 @@ private fun PipLiveFrameSurface(
     modifier: Modifier = Modifier,
 ) {
     val rawFrame by frameFlow.collectAsState()
-    var lastValidFrame by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(mustClearFrame) {
-        if (mustClearFrame) lastValidFrame = null
-    }
-    val incoming = if (mustClearFrame) {
+    val valid = if (mustClearFrame) {
         null
     } else {
         rawFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     }
-    if (incoming != null && incoming !== lastValidFrame) {
-        lastValidFrame = incoming
-    }
-    val valid = if (mustClearFrame) {
-        null
-    } else {
-        incoming ?: lastValidFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-    }
     val image = remember(valid) {
-        valid?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+        valid?.takeIf { !it.isRecycled }?.let { runCatching { it.asImageBitmap() }.getOrNull() }
     }
     if (image != null) {
         Image(
@@ -1823,8 +1814,9 @@ private fun PipLiveFrameViewport(
             gpuDirectReady = false
             gpuDirectFramePainted = false
             if (prev != null) {
-                // Delegate EGL teardown + Surface.release() onto glThread; NEVER release synchronously on Main!
-                detachAction?.invoke(prev, true, null)
+                // Detach EGL preview surface only (releaseSurfaceAfterDetach = false);
+                // TextureView.onSurfaceTextureDestroyed owns the single Surface.release() + deferred st.release().
+                detachAction?.invoke(prev, false, null)
             }
         }
     }
@@ -2050,22 +2042,34 @@ private fun PipLiveFrameViewport(
                             isOpaque = false
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 private var ownedSurface: Surface? = null
+                                private var ownedSurfaceReleased: AtomicBoolean = AtomicBoolean(false)
+                                private val mainHandler = Handler(Looper.getMainLooper())
 
-                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                    val old = ownedSurface ?: directSurfaceRef
+                                private fun attachTextureSurface(st: SurfaceTexture, width: Int, height: Int) {
+                                    if (width <= 0 || height <= 0) return
+                                    val old = ownedSurface
+                                    val oldReleased = ownedSurfaceReleased
                                     if (old != null) {
                                         ownedSurface = null
                                         if (directSurfaceRef === old) directSurfaceRef = null
-                                        detachAction?.invoke(old, true, null)
+                                        detachAction?.invoke(old, oldReleased.compareAndSet(false, true), null)
                                     }
-                                    val surf = Surface(st)
+                                    val surf = runCatching { Surface(st) }.getOrNull() ?: run {
+                                        gpuDirectReady = false
+                                        gpuDirectFramePainted = false
+                                        return
+                                    }
+                                    val releaseGuard = AtomicBoolean(false)
                                     val attached = attachAction?.invoke(surf, width, height) == true
                                     if (attached) {
                                         ownedSurface = surf
+                                        ownedSurfaceReleased = releaseGuard
                                         directSurfaceRef = surf
                                         gpuDirectReady = true
                                     } else {
-                                        runCatching { surf.release() }
+                                        if (releaseGuard.compareAndSet(false, true)) {
+                                            runCatching { surf.release() }
+                                        }
                                         ownedSurface = null
                                         if (directSurfaceRef === surf) directSurfaceRef = null
                                         gpuDirectReady = false
@@ -2073,14 +2077,23 @@ private fun PipLiveFrameViewport(
                                     }
                                 }
 
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    if (width <= 0 || height <= 0) return
+                                    attachTextureSurface(st, width, height)
+                                }
+
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                    if (ownedSurface != null && gpuDirectReady && width > 0 && height > 0) {
+                                    if (width <= 0 || height <= 0) return
+                                    if (ownedSurface == null) {
+                                        attachTextureSurface(st, width, height)
+                                    } else if (gpuDirectReady) {
                                         resizeAction?.invoke(width, height)
                                     }
                                 }
 
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     val prev = ownedSurface
+                                    val prevReleased = ownedSurfaceReleased
                                     ownedSurface = null
                                     if (prev != null && directSurfaceRef === prev) {
                                         directSurfaceRef = null
@@ -2088,13 +2101,27 @@ private fun PipLiveFrameViewport(
                                     gpuDirectReady = false
                                     gpuDirectFramePainted = false
                                     if (prev == null) return true
+                                    val shouldReleaseSurface = prevReleased.compareAndSet(false, true)
                                     val detach = detachAction
                                     if (detach != null) {
-                                        // Return false so Android does not release SurfaceTexture before glThread detaches EGLSurface!
-                                        detach.invoke(prev, true) { runCatching { st.release() } }
+                                        val stReleased = AtomicBoolean(false)
+                                        // Return false so Android does not release SurfaceTexture before glThread detaches EGLSurface,
+                                        // then defer st.release() onto Main thread (+32ms) so it NEVER runs on glThread!
+                                        detach.invoke(prev, shouldReleaseSurface) {
+                                            mainHandler.postDelayed(
+                                                {
+                                                    if (stReleased.compareAndSet(false, true)) {
+                                                        runCatching { st.release() }
+                                                    }
+                                                },
+                                                32L,
+                                            )
+                                        }
                                         return false
                                     }
-                                    runCatching { prev.release() }
+                                    if (shouldReleaseSurface) {
+                                        runCatching { prev.release() }
+                                    }
                                     return true
                                 }
 

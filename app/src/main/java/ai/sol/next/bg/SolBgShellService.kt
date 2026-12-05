@@ -71,6 +71,8 @@ class SolBgShellService(
     private val shellUiTree: SolShellUiTree = SolShellUiTree()
     private val displays = HashMap<Int, VirtualDisplay>()
     private val displaySurfaces = HashMap<Int, Surface>()
+    private val virtualDisplaySeq = AtomicInteger(0)
+    private val createDisplayLock = Any()
     private val displayFlagsByDisplay = ConcurrentHashMap<Int, Int>()
     private val displaySpecsByDisplay = ConcurrentHashMap<Int, Triple<Int, Int, Int>>()
     private val displayPausedBySystem = ConcurrentHashMap<Int, Boolean>()
@@ -342,46 +344,49 @@ class SolBgShellService(
         }
         // Android 13 P1 Fix: 1-arg / 3-arg DisplayManager.createVirtualDisplay(VirtualDisplayConfig) was
         // introduced in API 34 (UPSIDE_DOWN_CAKE), NOT API 33 (TIRAMISU)! Gate strictly on API >= 34.
-        val vd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val viaConfig = runCatching {
-                val builder = android.hardware.display.VirtualDisplayConfig.Builder(VIRTUAL_DISPLAY_NAME, width, height, dpi)
-                    .setSurface(surface)
-                    .setFlags(flags)
-                if (nativeRefreshHz in 30f..144f) {
-                    runCatching { builder.setRequestedRefreshRate(nativeRefreshHz) }
-                }
-                // CRITICAL (empirically verified live on Android 17 / API 37):
-                // NEVER call setIgnoreActivitySizeRestrictions(true) on a phone VirtualDisplay!
-                // Doing so makes Android 16/17 WindowManager forcibly ignore `screenOrientation="sensorLandscape"`,
-                // crushing landscape games (《问道》, MOBA, FPS, ARPG) into portrait 1080x2400!
-                val cfg = builder.build()
-                runCatching {
-                    displayManager.createVirtualDisplay(cfg, vdCallbackHandler, vdCallback)
-                }.getOrElse { firstErr ->
-                    if (Build.VERSION.SDK_INT >= ai.sol.next.os.SolAndroid17Compat.ANDROID_17_API && firstErr is SecurityException) {
-                        throw firstErr
+        val displayName = formatVirtualDisplayName(virtualDisplaySeq.incrementAndGet())
+        val vd = synchronized(createDisplayLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val viaConfig = runCatching {
+                    val builder = android.hardware.display.VirtualDisplayConfig.Builder(displayName, width, height, dpi)
+                        .setSurface(surface)
+                        .setFlags(flags)
+                    if (nativeRefreshHz in 30f..144f) {
+                        runCatching { builder.setRequestedRefreshRate(nativeRefreshHz) }
                     }
-                    displayManager.createVirtualDisplay(cfg)
+                    // CRITICAL (empirically verified live on Android 17 / API 37):
+                    // NEVER call setIgnoreActivitySizeRestrictions(true) on a phone VirtualDisplay!
+                    // Doing so makes Android 16/17 WindowManager forcibly ignore `screenOrientation="sensorLandscape"`,
+                    // crushing landscape games (《问道》, MOBA, FPS, ARPG) into portrait 1080x2400!
+                    val cfg = builder.build()
+                    runCatching {
+                        displayManager.createVirtualDisplay(cfg, vdCallbackHandler, vdCallback)
+                    }.getOrElse { firstErr ->
+                        if (Build.VERSION.SDK_INT >= ai.sol.next.os.SolAndroid17Compat.ANDROID_17_API && firstErr is SecurityException) {
+                            throw firstErr
+                        }
+                        displayManager.createVirtualDisplay(cfg)
+                    }
                 }
-            }
-            val cfgVd = viaConfig.getOrNull()
-            if (cfgVd != null) {
-                cfgVd
+                val cfgVd = viaConfig.getOrNull()
+                if (cfgVd != null) {
+                    cfgVd
+                } else {
+                    // On Android 17 (API 37+), if VirtualDisplayConfig rejected a flag tier with SecurityException,
+                    // propagate cleanly so createDisplay() steps down through DisplayFlagTier immediately.
+                    val cfgErr = viaConfig.exceptionOrNull()
+                    if (Build.VERSION.SDK_INT >= ai.sol.next.os.SolAndroid17Compat.ANDROID_17_API && cfgErr is SecurityException) {
+                        throw cfgErr
+                    }
+                    displayManager.createVirtualDisplay(
+                        displayName, width, height, dpi, surface, flags, vdCallback, vdCallbackHandler,
+                    )
+                }
             } else {
-                // On Android 17 (API 37+), if VirtualDisplayConfig rejected a flag tier with SecurityException,
-                // propagate cleanly so createDisplay() steps down through DisplayFlagTier immediately.
-                val cfgErr = viaConfig.exceptionOrNull()
-                if (Build.VERSION.SDK_INT >= ai.sol.next.os.SolAndroid17Compat.ANDROID_17_API && cfgErr is SecurityException) {
-                    throw cfgErr
-                }
                 displayManager.createVirtualDisplay(
-                    VIRTUAL_DISPLAY_NAME, width, height, dpi, surface, flags, vdCallback, vdCallbackHandler,
+                    displayName, width, height, dpi, surface, flags, vdCallback, vdCallbackHandler,
                 )
             }
-        } else {
-            displayManager.createVirtualDisplay(
-                VIRTUAL_DISPLAY_NAME, width, height, dpi, surface, flags, vdCallback, vdCallbackHandler,
-            )
         } ?: return -1
         val displayId = vd.display.displayId
         boundDisplayId.set(displayId)
@@ -4189,19 +4194,29 @@ class SolBgShellService(
             Log.w(TAG, "Command failed to start: ${cmd.joinToString(" ")}", t)
             return -1 to ""
         }
+        runCatching { proc.outputStream.close() }
         val out = AtomicReference("")
         val reader = Thread {
-            out.set(runCatching { proc.inputStream.bufferedReader().readText() }.getOrDefault(""))
+            out.set(runCatching { proc.inputStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
         }.apply {
             isDaemon = true
             start()
         }
-        if (!proc.waitFor(timeoutSec, TimeUnit.SECONDS)) {
-            proc.destroyForcibly()
-            return -1 to "timeout"
+        try {
+            if (!proc.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                runCatching { proc.destroyForcibly() }
+                runCatching { proc.inputStream.close() }
+                runCatching { reader.join(250L) }
+                return -1 to "timeout"
+            }
+            reader.join(1_000L)
+            return proc.exitValue() to out.get()
+        } finally {
+            runCatching { proc.outputStream.close() }
+            runCatching { proc.inputStream.close() }
+            runCatching { proc.errorStream.close() }
+            runCatching { if (proc.isAlive) proc.destroyForcibly() }
         }
-        reader.join(1_000L)
-        return proc.exitValue() to out.get()
     }
 
     private fun escapeXml(s: String): String =
@@ -4213,6 +4228,9 @@ class SolBgShellService(
     companion object {
         private const val TAG = "SolBgShell"
         const val VIRTUAL_DISPLAY_NAME = "sol-next-bg"
+
+        /** Generates unique per-instance virtual display names (`sol-next-bg-<seq>`) matching [isSolInternalVirtualDisplayName]. */
+        internal fun formatVirtualDisplayName(seq: Int): String = "$VIRTUAL_DISPLAY_NAME-$seq"
 
         /** Identifies Sol Next's own virtual displays so external car/HDMI projectors never hijack them. */
         fun isSolInternalVirtualDisplayName(name: String?): Boolean {

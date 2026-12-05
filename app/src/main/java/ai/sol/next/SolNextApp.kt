@@ -258,6 +258,10 @@ class SolNextApp : Application() {
     companion object {
         /** Built-in public-welfare trial budget cap (RMB ¥5.00) for the Rust-vault-sealed DeepSeek channel. */
         const val BUILTIN_CHARITY_GRANT_YUAN = 5.00
+
+        /** Guards main-session cancellation so whiteboard, takeover, and virtual-screen slot prompts never cancel Main! */
+        internal fun shouldStopMainSessionForInteractionTurn(turnId: String): Boolean =
+            !turnId.startsWith("wb_") && !turnId.startsWith("takeover_") && !turnId.startsWith("slot_")
     }
 
     /** Computes metered RMB spend against the built-in ¥5.00 public-welfare quota from the dedicated charity counter ONLY. */
@@ -1412,7 +1416,7 @@ class SolNextApp : Application() {
         ai.sol.next.vision.SolPaddleOcrEngine.attachContext(this)
         ai.sol.next.interaction.SolTaskInteractionHub.init(this)
         ai.sol.next.interaction.SolTaskInteractionHub.onStopTaskRequested = { turnId ->
-            if (!turnId.startsWith("wb_") && !turnId.startsWith("takeover_")) {
+            if (shouldStopMainSessionForInteractionTurn(turnId)) {
                 runCatching { session.stopCurrent() }
             }
         }
@@ -1624,7 +1628,8 @@ class SolNextApp : Application() {
                         (liveMediaCompanionLazy.isInitialized() && liveMediaCompanion.state.value.active)
                     val liveTaskBusy = (sessionLazy.isInitialized() && session.liveTurn.value?.active == true) ||
                         ai.sol.next.bg.SolBgTaskService.activeTokenCount() > 0 ||
-                        (parallelTasksLazy.isInitialized() && parallelTasks.activeRunningCount > 0)
+                        (parallelTasksLazy.isInitialized() && parallelTasks.activeRunningCount > 0) ||
+                        (vscreenPoolLazy.isInitialized() && vscreenPool.snapshot.value.let { it.activeCount > 0 || it.slots.any { s -> s.status == "running" } })
                     if (!liveVoiceBusy && !liveTaskBusy) {
                         runCatching {
                             if (sharedLocalNeuralAsrLazy.isInitialized()) {

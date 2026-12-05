@@ -18,6 +18,9 @@ import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.theme.SolType
 import ai.sol.next.ui.theme.keepsKeyboard
 import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import android.view.inputmethod.EditorInfo
@@ -97,6 +100,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -121,6 +127,17 @@ internal fun SolMultiVirtualScreenWallSheet(
     fun trRuntime(zh: String, en: String): String = SolZeroBlindspotLocalizer.tr(latestLang, zh, en)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    fun launchIoSafe(block: suspend CoroutineScope.() -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("SolWallSheet", "Wall UI IO action failed", t)
+            }
+        }
+    }
     val poolState by app.vscreenPool.snapshot.collectAsState()
     val crossScreenSummary by app.vscreenPool.crossScreenSummary.collectAsState()
     val helperConnected by app.bgHelper.connected.collectAsState()
@@ -153,9 +170,15 @@ internal fun SolMultiVirtualScreenWallSheet(
             } else if (app.wirelessAdb.state.value.paired) {
                 onToast(trRuntime("正在连接已配对的无线调试虚拟屏助手…", "Connecting to paired Wireless ADB virtual display helper…"))
                 scope.launch {
-                    val ok = app.wirelessAdb.connectAndLaunchHelper(silent = false)
-                    if (!ok) {
-                        app.wirelessAdb.startAutoPairingAndOpenSettings(context)
+                    try {
+                        val ok = app.wirelessAdb.connectAndLaunchHelper(silent = false)
+                        if (!ok) {
+                            app.wirelessAdb.startAutoPairingAndOpenSettings(context)
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w("SolWallSheet", "Wall UI wireless ADB action failed", t)
                     }
                 }
             } else {
@@ -346,7 +369,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             },
                             onMoveToMain = {
                                 val targetId = focusedSlot.id
-                                scope.launch(Dispatchers.IO) {
+                                launchIoSafe {
                                     val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                     withContext(Dispatchers.Main) {
                                         onToast(if (ok) trRuntime("已将该虚拟屏应用移至主屏", "Moved app to main display") else trRuntime("当前虚拟屏暂无可移出的应用", "No active app to move"))
@@ -503,7 +526,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             fg = if (focusedSlot.muted) palette.onBlueContainer else palette.ink,
                             onClick = {
                                 val targetId = focusedSlot.id
-                                scope.launch(Dispatchers.IO) {
+                                launchIoSafe {
                                     val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId)
                                     withContext(Dispatchers.Main) { onToast(msg) }
                                 }
@@ -529,7 +552,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             fg = palette.ink,
                             onClick = {
                                 val targetId = focusedSlot.id
-                                scope.launch(Dispatchers.IO) {
+                                launchIoSafe {
                                     val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                     withContext(Dispatchers.Main) {
                                         onToast(if (ok) trRuntime("已将该虚拟屏应用移至主屏", "Moved app to main display") else trRuntime("当前虚拟屏暂无可移出的应用", "No active app to move"))
@@ -552,7 +575,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             val targetId = focusedSlot.id
                             focusedSlotId = null
                             app.vscreenPool.focusSlot(null)
-                            scope.launch(Dispatchers.IO) { app.vscreenPool.closeSlot(targetId) }
+                            launchIoSafe { app.vscreenPool.closeSlot(targetId) }
                         },
                     )
                 }
@@ -695,7 +718,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     Surface(
                         onClick = {
                             val shouldAutoFocus = focusedSlotId != null || poolState.slots.isEmpty()
-                            scope.launch(Dispatchers.IO) {
+                            launchIoSafe {
                                 val slot = app.vscreenPool.createStandbySlot()
                                 withContext(Dispatchers.Main) {
                                     if (slot != null) {
@@ -729,7 +752,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         onClick = {
                             focusedSlotId = null
                             app.vscreenPool.focusSlot(null)
-                            scope.launch(Dispatchers.IO) {
+                            launchIoSafe {
                                 app.vscreenPool.closeAll()
                                 withContext(Dispatchers.Main) {
                                     onToast(trRuntime("已关闭全部虚拟屏", "Closed all virtual screens"))
@@ -851,7 +874,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         },
                         onMoveToMain = {
                             val targetId = focusedSlot.id
-                            scope.launch(Dispatchers.IO) {
+                            launchIoSafe {
                                 val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                 withContext(Dispatchers.Main) {
                                     onToast(if (ok) trRuntime("已将该虚拟屏应用移至主屏", "Moved app to main display") else trRuntime("当前虚拟屏暂无可移出的应用", "No active app to move"))
@@ -978,7 +1001,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             fg = if (focusedSlot.muted) palette.onBlueContainer else palette.ink,
                             onClick = {
                                 val targetId = focusedSlot.id
-                                scope.launch(Dispatchers.IO) {
+                                launchIoSafe {
                                     val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId)
                                     withContext(Dispatchers.Main) { onToast(msg) }
                                 }
@@ -1015,7 +1038,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             fg = palette.ink,
                             onClick = {
                                 val targetId = focusedSlot.id
-                                scope.launch(Dispatchers.IO) {
+                                launchIoSafe {
                                     val ok = app.vscreenPool.controlSlot(targetId, "to_main")
                                     withContext(Dispatchers.Main) {
                                         onToast(if (ok) "Moved app to main display" else "No active app to move")
@@ -1032,7 +1055,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             val targetId = focusedSlot.id
                             focusedSlotId = null
                             app.vscreenPool.focusSlot(null)
-                            scope.launch(Dispatchers.IO) {
+                            launchIoSafe {
                                 app.vscreenPool.closeSlot(targetId)
                             }
                         },
@@ -1059,7 +1082,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             Surface(
                                 onClick = {
                                     val targetId = focusedSlot.id
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val (_, msg) = app.vscreenPool.launchAppOnSlot(targetId, appName)
                                         withContext(Dispatchers.Main) { onToast(msg) }
                                     }
@@ -1230,7 +1253,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         ) {
                             Surface(
                                 onClick = {
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val tasks = app.vscreenPool.recommendedDualParallelTasks()
                                         app.vscreenPool.launchParallelTasks(tasks)
                                         withContext(Dispatchers.Main) {
@@ -1252,7 +1275,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             }
                             Surface(
                                 onClick = {
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val created = app.vscreenPool.createStandbySlot(trRuntime("独立虚拟屏 #1", "Virtual Screen #1"))
                                         withContext(Dispatchers.Main) {
                                             if (created != null) {
@@ -1294,7 +1317,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             ).forEach { (presetId, presetLabel) ->
                                 Surface(
                                     onClick = {
-                                        scope.launch(Dispatchers.IO) {
+                                        launchIoSafe {
                                             val (label, presetTasks) = app.vscreenPool.recommendedQuadPresetTasks(presetId)
                                             val launched = app.vscreenPool.launchParallelTasks(presetTasks)
                                             withContext(Dispatchers.Main) {
@@ -1378,7 +1401,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 bg = ed.segmentTrack,
                                 fg = palette.ink,
                                 onClick = {
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val (_, msg) = app.vscreenPool.toggleMuteAllSlots()
                                         withContext(Dispatchers.Main) { onToast(msg) }
                                     }
@@ -1475,7 +1498,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 },
                                 onToggleMute = {
                                     val targetId = slot.id
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId)
                                         withContext(Dispatchers.Main) { onToast(msg) }
                                     }
@@ -1575,7 +1598,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         val directed = app.vscreenPool.parseDirectedSlotRequest(raw)
                         if (directed != null) {
                             batchInput = ""
-                            scope.launch(Dispatchers.IO) {
+                            launchIoSafe {
                                 val (_, msg) = app.vscreenPool.executeDirectedSlotRequest(directed)
                                 withContext(Dispatchers.Main) { onToast(msg) }
                             }
@@ -1587,7 +1610,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                     onToast(msg)
                                 }
                                 SolMultiVirtualScreenPool.ScheduleMode.COMPARE_RACE -> {
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val (_, msg) = app.vscreenPool.launchCompareRace(raw)
                                         withContext(Dispatchers.Main) { onToast(msg) }
                                     }
@@ -1596,7 +1619,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                     val steps = raw.split(Regex("""(?:->|→|然后|接着|再|；|;|\n)+"""))
                                         .map { it.trim() }
                                         .filter { it.isNotEmpty() }
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val launched = app.vscreenPool.launchPipelineTasks(steps)
                                         withContext(Dispatchers.Main) {
                                             if (launched.isEmpty()) {
@@ -1617,7 +1640,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                             .map { it.trim() }
                                             .filter { it.isNotEmpty() }
                                     }
-                                    scope.launch(Dispatchers.IO) {
+                                    launchIoSafe {
                                         val launched = app.vscreenPool.launchParallelTasks(parts)
                                         withContext(Dispatchers.Main) {
                                             if (launched.isEmpty()) {
@@ -1865,15 +1888,17 @@ private fun VirtualScreenGridCard(
                                     isOpaque = false
                                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                         private var ownedSurface: Surface? = null
+                                        private val mainHandler = Handler(Looper.getMainLooper())
 
-                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                        private fun attachTextureSurface(st: SurfaceTexture, width: Int, height: Int) {
+                                            if (width <= 0 || height <= 0) return
                                             val old = ownedSurface
                                             if (old != null) {
                                                 ownedSurface = null
                                                 app.vscreenPool.detachSlotDirectSurface(slot.id, surface = old, releaseSurfaceAfterDetach = true)
                                             }
                                             gpuDirectFramePainted = false
-                                            val surf = Surface(st)
+                                            val surf = runCatching { Surface(st) }.getOrNull() ?: return
                                             val attached = app.vscreenPool.attachSlotDirectSurface(slot.id, surf, width, height)
                                             if (attached) {
                                                 ownedSurface = surf
@@ -1883,8 +1908,16 @@ private fun VirtualScreenGridCard(
                                             }
                                         }
 
+                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                            if (width <= 0 || height <= 0) return
+                                            attachTextureSurface(st, width, height)
+                                        }
+
                                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                            if (ownedSurface != null) {
+                                            if (width <= 0 || height <= 0) return
+                                            if (ownedSurface == null) {
+                                                attachTextureSurface(st, width, height)
+                                            } else {
                                                 app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
                                             }
                                         }
@@ -1898,12 +1931,23 @@ private fun VirtualScreenGridCard(
                                                 // passing surface=null (which would cross-clobber Focus Mode's live surface).
                                                 return true
                                             }
-                                            // Return false so Android does not abandon the BufferQueue before glThread detaches EGLSurface!
+                                            val stReleased = AtomicBoolean(false)
+                                            // Return false so Android does not abandon the BufferQueue before glThread detaches EGLSurface,
+                                            // then defer st.release() onto Main thread (+32ms) so it NEVER runs on glThread!
                                             app.vscreenPool.detachSlotDirectSurface(
                                                 slotId = slot.id,
                                                 surface = surf,
                                                 releaseSurfaceAfterDetach = true,
-                                                onReleased = { runCatching { st.release() } },
+                                                onReleased = {
+                                                    mainHandler.postDelayed(
+                                                        {
+                                                            if (stReleased.compareAndSet(false, true)) {
+                                                                runCatching { st.release() }
+                                                            }
+                                                        },
+                                                        32L,
+                                                    )
+                                                },
                                             )
                                             return false
                                         }
@@ -2116,15 +2160,17 @@ private fun LiveSlotTouchCanvas(
                                 isOpaque = false
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     private var ownedSurface: Surface? = null
+                                    private val mainHandler = Handler(Looper.getMainLooper())
 
-                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                    private fun attachTextureSurface(st: SurfaceTexture, width: Int, height: Int) {
+                                        if (width <= 0 || height <= 0) return
                                         val old = ownedSurface
                                         if (old != null) {
                                             ownedSurface = null
                                             app.vscreenPool.detachSlotDirectSurface(slot.id, surface = old, releaseSurfaceAfterDetach = true)
                                         }
                                         gpuDirectFramePainted = false
-                                        val surf = Surface(st)
+                                        val surf = runCatching { Surface(st) }.getOrNull() ?: return
                                         val attached = app.vscreenPool.attachSlotDirectSurface(slot.id, surf, width, height)
                                         if (attached) {
                                             ownedSurface = surf
@@ -2134,8 +2180,16 @@ private fun LiveSlotTouchCanvas(
                                         }
                                     }
 
+                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                        if (width <= 0 || height <= 0) return
+                                        attachTextureSurface(st, width, height)
+                                    }
+
                                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                        if (ownedSurface != null) {
+                                        if (width <= 0 || height <= 0) return
+                                        if (ownedSurface == null) {
+                                            attachTextureSurface(st, width, height)
+                                        } else {
                                             app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
                                         }
                                     }
@@ -2149,12 +2203,23 @@ private fun LiveSlotTouchCanvas(
                                             // passing surface=null (which would cross-clobber Grid/Focus live surface).
                                             return true
                                         }
-                                        // Return false so Android defers SurfaceTexture release until glThread detaches EGLSurface!
+                                        val stReleased = AtomicBoolean(false)
+                                        // Return false so Android defers SurfaceTexture release until glThread detaches EGLSurface,
+                                        // then defer st.release() onto Main thread (+32ms) so it NEVER runs on glThread!
                                         app.vscreenPool.detachSlotDirectSurface(
                                             slotId = slot.id,
                                             surface = surf,
                                             releaseSurfaceAfterDetach = true,
-                                            onReleased = { runCatching { st.release() } },
+                                            onReleased = {
+                                                mainHandler.postDelayed(
+                                                    {
+                                                        if (stReleased.compareAndSet(false, true)) {
+                                                            runCatching { st.release() }
+                                                        }
+                                                    },
+                                                    32L,
+                                                )
+                                            },
                                         )
                                         return false
                                     }

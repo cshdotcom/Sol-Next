@@ -312,8 +312,11 @@ class SolVirtualDisplay(
         .resolveRenderAndInputViewport(bufferWidth, bufferHeight, alreadyRotatedByContent = false)
     @Volatile
     private var reflexFrameListener: ((Bitmap) -> Unit)? = null
+    @Volatile
     private var hasFrame = false
+    @Volatile
     private var hasNonBlackFrame = false
+    @Volatile
     private var consecutiveBlackFrames = 0
     @Volatile
     private var blackStreakStartMs: Long = 0L
@@ -384,9 +387,12 @@ class SolVirtualDisplay(
     private var previewVisible = true
     @Volatile
     private var frameIntervalMs = ACTIVE_FRAME_INTERVAL_MS
+    private val destroyStarted = AtomicBoolean(false)
     private val destroyedFlag = AtomicBoolean(false)
+    @Volatile
+    private var shuttingDownForTeeRelease = false
     private val removedBySystem = AtomicBoolean(false)
-    private val destroyed: Boolean get() = destroyedFlag.get()
+    private val destroyed: Boolean get() = destroyedFlag.get() || shuttingDownForTeeRelease
 
     private enum class CpuCopyOutcome { COPIED, DROPPED_BLACK, FRAME_UNAVAILABLE, CLEARED_EMPTY, CLEARED_SECURE, FAILED }
 
@@ -878,9 +884,22 @@ class SolVirtualDisplay(
         handler.postDelayed(livenessWatchdogRunnable, WATCHDOG_TICK_MS)
     }
 
+    private fun drainAndDiscardPendingImages(r: ImageReader) {
+        while (true) {
+            val img = runCatching { r.acquireNextImage() }.getOrNull() ?: break
+            runCatching { img.close() }
+        }
+        pendingQueuedFrames.set(0)
+    }
+
     private fun attachListener(target: ImageReader) {
         target.setOnImageAvailableListener({ incoming ->
-            if (incoming !== reader || destroyed) return@setOnImageAvailableListener
+            if (incoming !== reader) return@setOnImageAvailableListener
+            if (shuttingDownForTeeRelease) {
+                drainAndDiscardPendingImages(incoming)
+                return@setOnImageAvailableListener
+            }
+            if (destroyed) return@setOnImageAvailableListener
             val now = SystemClock.uptimeMillis()
             _lastBufferArrivalMs.set(now)
             cadenceClassifier.onBufferArrived(now)
@@ -1335,7 +1354,13 @@ class SolVirtualDisplay(
                     existing
                 } else {
                     existing?.takeIf { !it.isRecycled }?.recycle()
-                    Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also { reusableFullSnapshot = it }
+                    reusableFullSnapshot = null
+                    try {
+                        Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also { reusableFullSnapshot = it }
+                    } catch (oom: OutOfMemoryError) {
+                        Log.w(TAG, "OOM allocating reusableFullSnapshot (${dstW}x${dstH}): ${oom.message}")
+                        return@synchronized null
+                    }
                 }
                 renderUprightFrameInto(
                     buffer = f,
@@ -1631,14 +1656,20 @@ class SolVirtualDisplay(
                         maxWidth = previewMaxW,
                         alreadyRotatedByContent = rotatesWithContent,
                     )
-                    fun acquireReflexScratch(): Bitmap {
+                    fun acquireReflexScratch(): Bitmap? {
                         val scratch = reflexScratchBitmap
                         return if (scratch != null && !scratch.isRecycled && scratch.width == dstW && scratch.height == dstH) {
                             scratch
                         } else {
                             scratch?.takeIf { !it.isRecycled }?.recycle()
-                            Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also {
-                                reflexScratchBitmap = it
+                            reflexScratchBitmap = null
+                            try {
+                                Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also {
+                                    reflexScratchBitmap = it
+                                }
+                            } catch (oom: OutOfMemoryError) {
+                                Log.w(TAG, "OOM allocating reflexScratchBitmap (${dstW}x${dstH}): ${oom.message}")
+                                null
                             }
                         }
                     }
@@ -1649,13 +1680,13 @@ class SolVirtualDisplay(
                             pooled
                         } else if (reflexMode) {
                             // Keep 60Hz reflex servo fed via scratch bitmap while deferring PiP ring publication.
-                            acquireReflexScratch()
+                            acquireReflexScratch() ?: return@synchronized null
                         } else {
                             // All pooled ring slots temporarily busy/leased -> defer preview publication cleanly!
                             return@synchronized null
                         }
                     } else {
-                        acquireReflexScratch()
+                        acquireReflexScratch() ?: return@synchronized null
                     }
                     val activePaint = if (reflexMode) reflexPaint else previewPaint
                     try {
@@ -1805,17 +1836,26 @@ class SolVirtualDisplay(
             gpuConsecutiveFailures = 0
             consecutiveAcquireFailures = 0
             pendingQueuedFrames.set(0)
+            // Drain any pending images from old reader BEFORE calling attachAiSurface so glThread
+            // cannot deadlock inside eglSwapBuffers(oldAiEglSurface) waiting for a free ImageReader slot!
+            synchronized(readerLock) { drainAndDiscardPendingImages(reader) }
             val fresh = runCatching { createImageReader(gpu = false) }.getOrNull() ?: return@synchronized false
             val tee = gpuTee
             val ok = if (tee != null) {
-                tee.attachAiSurface(fresh.surface, bufferWidth, bufferHeight)
+                tee.attachAiSurface(
+                    surface = fresh.surface,
+                    width = bufferWidth,
+                    height = bufferHeight,
+                    onAbandoned = { runCatching { fresh.close() } },
+                )
             } else {
-                runCatching { shell.replaceDisplaySurface(displayId, fresh.surface) }
+                val replaced = runCatching { shell.replaceDisplaySurface(displayId, fresh.surface) }
                     .onFailure(::handleShellError)
                     .getOrDefault(false)
+                if (!replaced) runCatching { fresh.close() }
+                replaced
             }
             if (!ok) {
-                runCatching { fresh.close() }
                 return@synchronized false
             }
             val old = synchronized(readerLock) {
@@ -1826,6 +1866,7 @@ class SolVirtualDisplay(
             // Safe: we are ALREADY on thread.looper (the ONLY thread that calls acquireLatestImage)!
             // When gpuTee != null, attachAiSurface() already synchronously disconnected EGL from old.surface.
             runCatching { old.setOnImageAvailableListener(null, null) }
+            drainAndDiscardPendingImages(old)
             runCatching { old.close() }
             attachListener(fresh)
             Log.i(TAG, "Hot-rebound CPU ImageReader for VirtualDisplay #$displayId (reason=$reason, gpuTee=${tee != null})")
@@ -1930,8 +1971,15 @@ class SolVirtualDisplay(
                 existing
             } else {
                 existing?.takeIf { !it.isRecycled }?.recycle()
-                Bitmap.createBitmap(strideWidth, targetH, Bitmap.Config.ARGB_8888).also {
-                    fullFrame = it
+                fullFrame = null
+                hasFrame = false
+                try {
+                    Bitmap.createBitmap(strideWidth, targetH, Bitmap.Config.ARGB_8888).also {
+                        fullFrame = it
+                    }
+                } catch (oom: OutOfMemoryError) {
+                    Log.w(TAG, "OOM allocating fullFrame (${strideWidth}x${targetH}): ${oom.message}")
+                    return CpuCopyOutcome.FAILED
                 }
             }
             val copied = runCatching {
@@ -2055,29 +2103,50 @@ class SolVirtualDisplay(
     }
 
     /**
-     * True 0-copy, 0-GC read-only reference to the latest immutable upright preview bitmap.
-     * Safe for 60Hz Rust `AndroidBitmap_lockPixels` inspection (emitted preview bitmaps are never recycled).
+     * Safe immutable upright preview snapshot copied while pinned in [previewRing], guaranteeing
+     * callers NEVER observe an unpinned ring slot mutated in-place by subsequent frames.
      */
     fun peekLivePreviewImmutable(): Bitmap? {
         if (destroyed) return null
-        return _liveFrames.value?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        return withPinnedLivePreview { cur ->
+            if (!cur.isRecycled && cur.width > 0 && cur.height > 0) {
+                try {
+                    cur.copy(Bitmap.Config.ARGB_8888, false)
+                } catch (oom: OutOfMemoryError) {
+                    Log.w(TAG, "OOM copying live preview snapshot (${cur.width}x${cur.height}): ${oom.message}")
+                    null
+                } catch (_: Throwable) {
+                    null
+                }
+            } else {
+                null
+            }
+        }
     }
 
     /**
-     * Ultra-fast (< 0.4ms) upright preview ARGB_8888 copy for System-1 30–60Hz visual servo perception.
-     * Avoids allocating 10MB full-resolution copies on every reflex tick. Caller should recycle it.
+     * Ultra-fast (< 0.4ms) upright preview ARGB_8888 copy for System-1 30–60Hz visual servo perception
+     * and multi-screen thumbnail fallbacks. Always capped to [PREVIEW_SHORT_SIDE] (~0.9 MB) even when
+     * direct GPU preview is active, avoiding 10.37 MB full-resolution OOM spikes. Caller should recycle it.
      */
     fun latestPreviewBitmapCopy(): Bitmap? {
         if (destroyed) return null
         val pinnedCopy = withPinnedLivePreview { cur ->
             if (!cur.isRecycled && cur.width > 0 && cur.height > 0) {
-                runCatching { cur.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                try {
+                    cur.copy(Bitmap.Config.ARGB_8888, false)
+                } catch (oom: OutOfMemoryError) {
+                    Log.w(TAG, "OOM copying pinned live preview (${cur.width}x${cur.height}): ${oom.message}")
+                    null
+                } catch (_: Throwable) {
+                    null
+                }
             } else {
                 null
             }
         }
         if (pinnedCopy != null) return pinnedCopy
-        return latestFullBitmapCopy()
+        return captureUprightBitmapCopy(maxShortSide = PREVIEW_SHORT_SIDE)
     }
 
     /**
@@ -2085,7 +2154,9 @@ class SolVirtualDisplay(
      * When GPU Zero-Copy Direct Surface is active, uses hardware `PixelCopy` directly from the live
      * 60–120 FPS Surface without interrupting or detaching the display! Caller should recycle it.
      */
-    fun latestFullBitmapCopy(): Bitmap? {
+    fun latestFullBitmapCopy(): Bitmap? = captureUprightBitmapCopy(maxShortSide = null)
+
+    private fun captureUprightBitmapCopy(maxShortSide: Int?): Bitmap? {
         if (destroyed) return null
         val tee = gpuTee
         if (tee != null) {
@@ -2134,38 +2205,80 @@ class SolVirtualDisplay(
             Looper.myLooper() != thread.looper
         ) {
             val g = SolDisplayGeometry(bufferWidth, bufferHeight, resolveRotation(forceShellPoll = false))
-            val dst = runCatching { Bitmap.createBitmap(bufferWidth, bufferHeight, Bitmap.Config.ARGB_8888) }.getOrNull()
+            val dst = try {
+                Bitmap.createBitmap(bufferWidth, bufferHeight, Bitmap.Config.ARGB_8888)
+            } catch (oom: OutOfMemoryError) {
+                Log.w(TAG, "OOM allocating PixelCopy target (${bufferWidth}x${bufferHeight}): ${oom.message}")
+                null
+            } catch (_: Throwable) {
+                null
+            }
             if (dst != null) {
                 val latch = CountDownLatch(1)
-                var copyCode = -1
+                val callerTimedOut = AtomicBoolean(false)
+                val callbackDone = AtomicBoolean(false)
+                val dstRecycled = AtomicBoolean(false)
+                val copyCode = AtomicInteger(-1)
                 val requested = runCatching {
                     PixelCopy.request(
                         direct,
                         dst,
                         { res ->
-                            copyCode = res
+                            copyCode.set(res)
+                            callbackDone.set(true)
+                            if (callerTimedOut.get() && dstRecycled.compareAndSet(false, true)) {
+                                runCatching { if (!dst.isRecycled) dst.recycle() }
+                            }
                             latch.countDown()
                         },
                         handler,
                     )
                     true
                 }.getOrDefault(false)
-                if (requested && latch.await(320L, TimeUnit.MILLISECONDS) && copyCode == PixelCopy.SUCCESS) {
-                    val vp = g.resolveRenderAndInputViewport(dst.width, dst.height, alreadyRotatedByContent = rotatesWithContent)
-                    val upright = try {
-                        renderUprightFrame(
-                            dst,
-                            g,
-                            maxWidth = vp.logicalWidth,
-                            paint = fullCopyPaint,
-                            alreadyRotatedByContent = rotatesWithContent,
-                        )
-                    } finally {
-                        if (!dst.isRecycled) dst.recycle()
+                if (!requested) {
+                    if (dstRecycled.compareAndSet(false, true)) {
+                        runCatching { if (!dst.isRecycled) dst.recycle() }
                     }
-                    return upright
+                } else {
+                    val completed = runCatching { latch.await(320L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+                    if (completed) {
+                        if (copyCode.get() == PixelCopy.SUCCESS) {
+                            val vp = g.resolveRenderAndInputViewport(dst.width, dst.height, alreadyRotatedByContent = rotatesWithContent)
+                            val targetMaxW = if (maxShortSide != null) {
+                                SolDisplayGeometry(vp.logicalWidth, vp.logicalHeight, rotation = 0).previewWidth(maxShortSide)
+                            } else {
+                                vp.logicalWidth
+                            }
+                            val upright = try {
+                                renderUprightFrame(
+                                    dst,
+                                    g,
+                                    maxWidth = targetMaxW,
+                                    paint = fullCopyPaint,
+                                    alreadyRotatedByContent = rotatesWithContent,
+                                )
+                            } catch (oom: OutOfMemoryError) {
+                                Log.w(TAG, "OOM rendering PixelCopy upright frame (maxW=$targetMaxW): ${oom.message}")
+                                null
+                            } finally {
+                                if (dstRecycled.compareAndSet(false, true)) {
+                                    runCatching { if (!dst.isRecycled) dst.recycle() }
+                                }
+                            }
+                            return upright
+                        }
+                        if (dstRecycled.compareAndSet(false, true)) {
+                            runCatching { if (!dst.isRecycled) dst.recycle() }
+                        }
+                    } else {
+                        // Timed out: NEVER recycle dst while PixelCopy may still be writing into it!
+                        // Defer recycle to the PixelCopy listener callback (or recycle now if it just finished).
+                        callerTimedOut.set(true)
+                        if (callbackDone.get() && dstRecycled.compareAndSet(false, true)) {
+                            runCatching { if (!dst.isRecycled) dst.recycle() }
+                        }
+                    }
                 }
-                if (!dst.isRecycled) dst.recycle()
             }
         }
         return synchronized(frameLock) {
@@ -2177,13 +2290,23 @@ class SolVirtualDisplay(
                     actualBufferHeight = frame.height,
                     alreadyRotatedByContent = rotatesWithContent,
                 )
-                renderUprightFrame(
-                    frame,
-                    fullFrameGeometry,
-                    maxWidth = vp.logicalWidth,
-                    paint = fullCopyPaint,
-                    alreadyRotatedByContent = rotatesWithContent,
-                )
+                val targetMaxW = if (maxShortSide != null) {
+                    SolDisplayGeometry(vp.logicalWidth, vp.logicalHeight, rotation = 0).previewWidth(maxShortSide)
+                } else {
+                    vp.logicalWidth
+                }
+                try {
+                    renderUprightFrame(
+                        frame,
+                        fullFrameGeometry,
+                        maxWidth = targetMaxW,
+                        paint = fullCopyPaint,
+                        alreadyRotatedByContent = rotatesWithContent,
+                    )
+                } catch (oom: OutOfMemoryError) {
+                    Log.w(TAG, "OOM rendering upright bitmap copy (maxW=$targetMaxW): ${oom.message}")
+                    null
+                }
             }
         }
     }
@@ -2445,7 +2568,12 @@ class SolVirtualDisplay(
                 val scale = cap.toFloat() / longSide.toFloat()
                 val sw = (bmp.width * scale).roundToInt().coerceAtLeast(1)
                 val sh = (bmp.height * scale).roundToInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(bmp, sw, sh, true)
+                try {
+                    Bitmap.createScaledBitmap(bmp, sw, sh, true)
+                } catch (oom: OutOfMemoryError) {
+                    Log.w(TAG, "OOM scaling JPEG snapshot (${bmp.width}x${bmp.height} -> ${sw}x${sh}): ${oom.message}")
+                    return@withFullFrameSnapshot null
+                }
             } else {
                 bmp
             }
@@ -2979,7 +3107,8 @@ class SolVirtualDisplay(
 
     fun destroy() {
         val shouldDestroy = synchronized(surfaceSwitchLock) {
-            if (!destroyedFlag.compareAndSet(false, true)) return
+            if (!destroyStarted.compareAndSet(false, true)) return
+            shuttingDownForTeeRelease = true
             directSurfaceRef = null
             _directGpuActive.value = false
             reflexFrameListener = null
@@ -2990,10 +3119,37 @@ class SolVirtualDisplay(
             true
         }
         if (!shouldDestroy) return
+        // Drain any pending images from ImageReader on handler thread FIRST (while shuttingDownForTeeRelease
+        // keeps a drain-and-discard listener active) so glThread cannot deadlock inside
+        // eglSwapBuffers(aiEglSurface) waiting for a free BufferQueue slot during gpuTee.release()!
+        if (Looper.myLooper() == thread.looper) {
+            synchronized(readerLock) { drainAndDiscardPendingImages(reader) }
+        } else {
+            val drainLatch = CountDownLatch(1)
+            val posted = handler.post {
+                try {
+                    synchronized(readerLock) { drainAndDiscardPendingImages(reader) }
+                } finally {
+                    drainLatch.countDown()
+                }
+            }
+            if (posted) {
+                runCatching { drainLatch.await(300L, TimeUnit.MILLISECONDS) }
+            }
+        }
         // Execute slow cross-process Binder IPC strictly OUTSIDE `surfaceSwitchLock` so Main-thread
         // Compose disposal / TextureView detach NEVER stalls waiting on `shell.destroyDisplay`!
         runCatching { shell.destroyDisplay(displayId) }
+        // Defense-in-depth if destroy() was ever invoked on thread.looper: drain again right after
+        // shell.destroyDisplay() before gpuTee.release() so BufferQueue has free slots for glThread.
+        if (Looper.myLooper() == thread.looper) {
+            synchronized(readerLock) { drainAndDiscardPendingImages(reader) }
+        }
+        // Release gpuTee FIRST while ImageReader is still alive and draining so glThread destroys
+        // aiEglSurface cleanly before closeReaderAndThread() closes reader!
         runCatching { gpuTee?.release() }
+        destroyedFlag.set(true)
+        shuttingDownForTeeRelease = false
         runCatching { ai.sol.next.os.SolOsAccessibilityService.clearDisplayState(displayId) }
         runCatching { ai.sol.next.vision.SolUniversalVisualBridge.clearDisplayDelta(displayId) }
         runCatching { ai.sol.next.vision.SolUniversalVisualBridge.clearDisplayOcrCache(displayId) }
@@ -3002,7 +3158,9 @@ class SolVirtualDisplay(
     }
 
     private fun closeReaderAndThread() {
+        destroyStarted.set(true)
         destroyedFlag.set(true)
+        shuttingDownForTeeRelease = false
         directSurfaceRef = null
         _directGpuActive.value = false
         reflexFrameListener = null
@@ -3013,6 +3171,7 @@ class SolVirtualDisplay(
         handler.post {
             synchronized(readerLock) {
                 runCatching { reader.setOnImageAvailableListener(null, null) }
+                drainAndDiscardPendingImages(reader)
                 runCatching { reader.close() }
             }
             synchronized(frameLock) {
@@ -3291,7 +3450,12 @@ class SolVirtualDisplay(
                     // instead of allocating unpooled untracked Bitmaps that break markPublished()!
                     return null
                 }
-                val freshBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+                val freshBmp = try {
+                    Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+                } catch (oom: OutOfMemoryError) {
+                    Log.w(TAG, "OOM allocating PreviewBitmapRing slot (${safeW}x${safeH}): ${oom.message}")
+                    return null
+                }
                 val freshSlot = Slot(bitmap = freshBmp, lastEmittedMs = 0L, activeLeases = 0, inFlight = true)
                 slots.add(freshSlot)
                 return freshBmp
@@ -3404,8 +3568,8 @@ class SolVirtualDisplay(
         private const val REFLEX_FRAME_INTERVAL_MS = 7L        // 144Hz (6.94ms) real-time reflex capture (0 alloc via reflexScratchBitmap!)
         private const val REFLEX_PREVIEW_PUBLISH_INTERVAL_MS = 16L
         private const val HIDDEN_GAME_FRAME_INTERVAL_MS = 33L  // 30 FPS drain for hidden Vulkan/GLES FIFO swapchains
-        internal const val MAX_RING_SLOTS = 4
-        internal const val RING_REUSE_COOLDOWN_MS = 32L
+        internal const val MAX_RING_SLOTS = 6
+        internal const val RING_REUSE_COOLDOWN_MS = 200L
         private const val WATCHDOG_TICK_MS = 600L
         internal const val STAGE1_STALL_MS = 1_800L
         internal const val STAGE2_STALL_MS = 3_500L

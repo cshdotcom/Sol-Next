@@ -660,6 +660,7 @@ class SolLocalVirtualScreen(
             val shouldEmitPreview = cb == null || (now - lastPreviewEmitAtMs >= 16L)
             var publishFromRing = false
             val previewOrReflex = synchronized(frameLock) {
+                if (r !== reader) return@synchronized null
                 val existing = stagingFrame
                 val target = if (existing != null && !existing.isRecycled &&
                     existing.width == strideW && existing.height == hPx
@@ -802,28 +803,37 @@ class SolLocalVirtualScreen(
             runCatching { oldMp.unregisterCallback(oldCb) }
         }
         runCatching { oldVd?.release() }
-        // Close ImageReader strictly on its own handler thread BEFORE quitSafely() so it never races acquireLatestImage()!
-        if (oldR != null) {
-            if (oldH != null && oldT != null && oldT.isAlive && Thread.currentThread() !== oldT) {
-                oldH.post {
-                    runCatching { oldR.setOnImageAvailableListener(null, null) }
-                    runCatching { oldR.close() }
-                }
-            } else {
+        // Detach stagingFrame & reflexScratchBitmap references immediately so rapid restarts or readers
+        // never see stale bitmaps, then recycle them strictly on sol-local-vscreen thread BEFORE quitSafely()
+        // so recycling NEVER races cb(previewOrReflex) or native Rust AndroidBitmap_lockPixels!
+        val oldStaging: Bitmap?
+        val oldReflexScratch: Bitmap?
+        synchronized(frameLock) {
+            oldStaging = stagingFrame
+            stagingFrame = null
+            oldReflexScratch = reflexScratchBitmap
+            reflexScratchBitmap = null
+            hasStagingFrame = false
+        }
+        val cleanupOnOldThread = {
+            if (oldR != null) {
                 runCatching { oldR.setOnImageAvailableListener(null, null) }
                 runCatching { oldR.close() }
             }
+            oldStaging?.takeIf { !it.isRecycled }?.recycle()
+            oldReflexScratch?.takeIf { !it.isRecycled }?.recycle()
+        }
+        val postedCleanup = if (oldH != null && oldT != null && oldT.isAlive && Thread.currentThread() !== oldT) {
+            oldH.post { cleanupOnOldThread() }
+        } else {
+            false
+        }
+        if (!postedCleanup) {
+            cleanupOnOldThread()
         }
         runCatching { oldMp?.stop() }
         runCatching { oldT?.quitSafely() }
         previewRing.clearReferencesOnly()
-        synchronized(frameLock) {
-            stagingFrame?.takeIf { !it.isRecycled }?.recycle()
-            stagingFrame = null
-            reflexScratchBitmap?.takeIf { !it.isRecycled }?.recycle()
-            reflexScratchBitmap = null
-            hasStagingFrame = false
-        }
         hasNonBlackFrame = false
         consecutiveBlackFrames = 0
         _liveFrames.value = null

@@ -6,6 +6,7 @@
 package ai.sol.next.core.net
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -328,7 +329,10 @@ class SolMeshClient(
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backgroundExceptionHandler = CoroutineExceptionHandler { _, t ->
+        System.err.println("[SolMeshClient] Uncaught backgroundScope failure: ${t.javaClass.simpleName}: ${t.message}")
+    }
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + backgroundExceptionHandler)
 
     private val lanClient: OkHttpClient = SolSharedHttp.newBuilder()
         .proxy(Proxy.NO_PROXY)

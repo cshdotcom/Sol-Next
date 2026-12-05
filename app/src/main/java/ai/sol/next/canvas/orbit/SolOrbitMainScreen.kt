@@ -20,6 +20,8 @@ import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
 import ai.sol.next.voice.SolLiveVoiceEngine
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -75,8 +77,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -2908,18 +2910,72 @@ internal fun OrbitInlineVirtualScreenCard(
 ) {
     val virtualFrame by virtualFrameFlow.collectAsState()
     var cachedValidFrame by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(virtualScreenActive) {
-        if (!virtualScreenActive) cachedValidFrame = null
-    }
-    val freshBmp = virtualFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-    SideEffect {
-        if (freshBmp != null && freshBmp !== cachedValidFrame) {
-            cachedValidFrame = freshBmp
+    var lastCachedAtMs by remember { mutableLongStateOf(0L) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    fun recycleFallbackLater(bmp: Bitmap?) {
+        if (bmp == null || bmp.isRecycled) return
+        val posted = runCatching {
+            mainHandler.postDelayed(
+                { runCatching { if (!bmp.isRecycled) bmp.recycle() } },
+                64L,
+            )
+        }.getOrDefault(false)
+        if (!posted) {
+            runCatching { if (!bmp.isRecycled) bmp.recycle() }
         }
     }
-    val safeBmp = freshBmp ?: cachedValidFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    val freshBmp = if (virtualScreenActive) {
+        virtualFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    } else {
+        null
+    }
+    LaunchedEffect(virtualScreenActive) {
+        if (!virtualScreenActive) {
+            val prev = cachedValidFrame
+            cachedValidFrame = null
+            lastCachedAtMs = 0L
+            recycleFallbackLater(prev)
+        }
+    }
+    LaunchedEffect(freshBmp) {
+        val src = freshBmp ?: return@LaunchedEffect
+        val now = SystemClock.uptimeMillis()
+        if (cachedValidFrame == null || (now - lastCachedAtMs) >= 250L) {
+            val copied = try {
+                if (!src.isRecycled && src.width > 0 && src.height > 0) {
+                    src.copy(src.config ?: Bitmap.Config.ARGB_8888, false)
+                } else {
+                    null
+                }
+            } catch (_: OutOfMemoryError) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+            if (copied != null) {
+                val prev = cachedValidFrame
+                cachedValidFrame = copied
+                lastCachedAtMs = now
+                if (prev !== copied) {
+                    recycleFallbackLater(prev)
+                }
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val prev = cachedValidFrame
+            cachedValidFrame = null
+            recycleFallbackLater(prev)
+        }
+    }
+    val safeBmp = if (virtualScreenActive) {
+        freshBmp ?: cachedValidFrame?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    } else {
+        null
+    }
     val safeImage: ImageBitmap? = remember(safeBmp) {
-        safeBmp?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+        safeBmp?.takeIf { !it.isRecycled }?.let { runCatching { it.asImageBitmap() }.getOrNull() }
     }
 
     val frameAspect = remember(safeBmp?.width, safeBmp?.height) {

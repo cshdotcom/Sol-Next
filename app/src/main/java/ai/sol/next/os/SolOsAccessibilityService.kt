@@ -1246,9 +1246,10 @@ class SolOsAccessibilityService : AccessibilityService() {
             if (c.editable && c.focused) focusedElementId = id
         }
 
-        val previousHandles = groundedHandlesByDisplay.put(displayId, handles)
+        groundedHandlesByDisplay.put(displayId, handles)
         updatePasswordRectsNorm(displayId, passwordRectsNorm)
-        // Recycle unused & previous AccessibilityNodeInfo instances on API < 33 to prevent Binder node-pool exhaustion.
+        // Recycle only transient traversal AccessibilityNodeInfo instances on API < 33; NEVER recycle
+        // shared groundedHandlesByDisplay entries (previousHandles) while concurrent slot clicks may inspect them!
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val retained = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
             handles.values.forEach { h -> h.node?.let(retained::add) }
@@ -1256,10 +1257,6 @@ class SolOsAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty()) {
                 val n = queue.removeFirst()
                 if (n !in retained) safeRecycleNode(n)
-            }
-            previousHandles?.values?.forEach { h ->
-                val oldNode = h.node
-                if (oldNode != null && oldNode !in retained) safeRecycleNode(oldNode)
             }
         }
 
@@ -1640,13 +1637,17 @@ class SolOsAccessibilityService : AccessibilityService() {
             val cxNorm = ((cxPx.toDouble() / (dw - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
             val cyNorm = ((cyPx.toDouble() / (dh - 1).coerceAtLeast(1)) * 999.0).roundToInt().coerceIn(0, 999)
 
-            val preChecked = readNodeOrChildChecked(node)
+            val preChecked = runCatching { readNodeOrChildChecked(node) }.getOrNull()
             val isToggle = handle.element.checkable || handle.element.role in setOf("switch", "check") || preChecked != null
 
             if (node != null) {
                 // On secondary VirtualDisplays, avoid unnecessary ACTION_FOCUS before ACTION_CLICK so Display 0's IME never collapses!
-                if (preferEditable && node.isEditable && displayId == Display.DEFAULT_DISPLAY) {
-                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                if (preferEditable && displayId == Display.DEFAULT_DISPLAY) {
+                    runCatching {
+                        if (node.isEditable) {
+                            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        }
+                    }
                 }
                 val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
                 val maxHops = if (displayId != Display.DEFAULT_DISPLAY) 7 else 5
@@ -1654,7 +1655,10 @@ class SolOsAccessibilityService : AccessibilityService() {
                 var hops = 0
                 try {
                     while (cur != null && hops < maxHops) {
-                        if (isActionClickCapable(cur, longPress) && cur.performAction(action)) {
+                        val performed = runCatching {
+                            isActionClickCapable(cur, longPress) && cur.performAction(action)
+                        }.getOrDefault(false)
+                        if (performed) {
                             return GroundedHandleClickAttempt(
                                 dispatched = true,
                                 method = if (longPress) "a11y_handle_long_click" else "a11y_handle_click",
@@ -1666,7 +1670,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                                 preChecked = preChecked,
                             )
                         }
-                        val next = cur.parent
+                        val next = runCatching { cur.parent }.getOrNull()
                         if (cur !== node) safeRecycleNode(cur)
                         cur = next
                         hops++
@@ -1678,7 +1682,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                     Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
                     !longPress &&
                     handle.element.clickable &&
-                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
                 ) {
                     return GroundedHandleClickAttempt(
                         dispatched = true,
@@ -3951,10 +3955,9 @@ class SolOsAccessibilityService : AccessibilityService() {
             imeStateByDisplay.remove(displayId)
             val svc = instance ?: return
             svc.indexedNodesByDisplay.remove(displayId)
-            val removed = svc.groundedHandlesByDisplay.remove(displayId)
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                removed?.values?.forEach { svc.safeRecycleNode(it.node) }
-            }
+            // Do NOT call safeRecycleNode() on shared groundedHandlesByDisplay entries here: concurrent
+            // Android 11–12 handle clicks may still hold references and would crash with IllegalStateException.
+            svc.groundedHandlesByDisplay.remove(displayId)
             svc.cachedHashByDisplay.remove(displayId)
         }
 

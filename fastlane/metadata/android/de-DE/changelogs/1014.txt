@@ -1,0 +1,5 @@
+• Offizielle Domain solnext.app, api.solnext.app & dl.solnext.app Highspeed-Mirror
+• Weltweiter E-Mail-OTP-Login (6-stellig) & passwortlose Kontolöschung
+• 1-Tap 1080×1350 QR-Share-Poster für Flash-Apps, Plugin Plaza & Global Square
+• Zahlungsschutz erweitert für Wallets in JP, US/EU, Südostasien, Indien & Nahost
+• Deutlich höhere Stabilität & geringerer Speicherbedarf bei Multi-Virtual-Screen-Multitasking

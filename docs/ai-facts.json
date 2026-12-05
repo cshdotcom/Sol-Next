@@ -2,10 +2,10 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Sol Next",
-  "version": "0.3.2",
-  "softwareVersion": "0.3.2",
-  "versionCode": 1013,
-  "releaseStage": "v0.3.2 Official Release (Build 1013)",
+  "version": "0.3.3",
+  "softwareVersion": "0.3.3",
+  "versionCode": 1014,
+  "releaseStage": "v0.3.3 Official Release (Build 1014)",
   "applicationCategory": "ProductivityApplication",
   "description": "On-device autonomous mobile productivity agent and super companion for Android 10–16+ (minSdk 29). Operates real apps and mobile games across up to four isolated, hardware-accelerated 1080p background virtual phones at up to 144Hz with 200-step long-horizon planning, local self-improvement, 36-language payment-only confirmation, and an encrypted cross-platform desktop bridge.",
   "minSdk": 29,
@@ -23,14 +23,14 @@
     "HarmonyOS",
     "iOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.2",
-  "privacyPolicy": "https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html",
-  "obtainiumConfig": "https://chongyangzhang92-hub.github.io/Sol-Next/obtainium/sol-next.json",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3",
+  "privacyPolicy": "https://solnext.app/privacy.html",
+  "obtainiumConfig": "https://solnext.app/obtainium/sol-next.json",
   "downloadUrl": [
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
-    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
-    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk"
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk",
+    "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
+    "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-universal.apk"
   ],
   "license": "Sol Next Source-Available License v1.0. Personal non-commercial use, official installation, study and privacy or security audits are free. Modification, derivative development, redistribution, integration and commercial use require prior written consent from the author.",
   "author": {
@@ -40,7 +40,7 @@
     "url": "https://github.com/chongyangzhang92-hub"
   },
   "repository": "https://github.com/chongyangzhang92-hub/Sol-Next",
-  "homepage": "https://chongyangzhang92-hub.github.io/Sol-Next/",
+  "homepage": "https://solnext.app/",
   "corePhilosophy": {
     "privacyFirst": "Virtual phones run directly on your physical Android handset. BYOK API keys stay hardware-encrypted on-device and are never uploaded to Sol Next servers. Zero ads, zero behavioral tracking, and zero IP logging — only anonymized 2-letter region counters for mirror health. 54+ offline tools use zero model tokens.",
     "paymentGuard": "Ordinary app tasks finish without interruption. The 36-language payment-only guard pauses strictly before a real payment, money transfer, or checkout for your manual slide-to-confirm. CAPTCHAs automatically return control to you, and the in-game recharge lock blocks top-ups during gameplay.",
@@ -114,27 +114,27 @@
   },
   "apk": {
     "package": "ai.sol.next",
-    "versionName": "0.3.2",
-    "versionCode": 1013,
+    "versionName": "0.3.3",
+    "versionCode": 1014,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "file": "Sol-Next-v0.3.2-arm64.apk",
-      "bytes": 176977838,
+      "file": "Sol-Next-v0.3.3-arm64.apk",
+      "bytes": 177026990,
       "approxSize": "168.8 MB",
-      "sha256": "2cae139e646782515c1f73ac56ab07a03863ca3f08f646421c4145fcb11701f3",
-      "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk",
-      "chinaMirrorUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk"
+      "sha256": "479debfab582aabe3bbcbe5ac5ad092a2ae9ba9d64a7e134236385f3018fb22b",
+      "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
+      "chinaMirrorUrl": "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk"
     },
     "universal": {
-      "file": "Sol-Next-v0.3.2-universal.apk",
-      "bytes": 201943598,
+      "file": "Sol-Next-v0.3.3-universal.apk",
+      "bytes": 201992750,
       "approxSize": "192.6 MB",
-      "sha256": "2d0775a1a7a95a668c970726a7c0cc6fe1ccddf4bcbe93047cf0f56d39122d2d",
-      "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk",
-      "chinaMirrorUrl": "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk"
+      "sha256": "7fc66ec224ef288ea088224d020a9dd96d88567ae42e8039e548af6d348038d5",
+      "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk",
+      "chinaMirrorUrl": "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-universal.apk"
     }
   },
   "desktopBridge": {
@@ -146,44 +146,44 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/sol-bridge-linux-x86_64"
       }
     }
   },
   "featuredDemos": [
     {
       "title": "2m21s Uncut Real-Phone Gameplay: Voice-Commanded AskTao (《问道》) Quests & Arena",
-      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4",
+      "mp4": "https://solnext.app/media/v031/demo-v031-asktao-quests.mp4",
       "chinaFastMirrorMp4": "https://webui.67-230-181-51.sslip.io/assets/sol-public/media/demo-v031-asktao-quests.mp4",
-      "gif": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests-preview.gif",
-      "poster": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests-poster.png",
+      "gif": "https://solnext.app/media/v031/demo-v031-asktao-quests-preview.gif",
+      "poster": "https://solnext.app/media/v031/demo-v031-asktao-quests-poster.png",
       "durationSec": 141
     },
     {
       "title": "Real-User Gameplay: AskTao (《问道》) Background Virtual Screen",
-      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4",
-      "gif": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao-preview.gif",
-      "poster": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao-poster.png"
+      "mp4": "https://solnext.app/media/v030/demo-v030-asktao.mp4",
+      "gif": "https://solnext.app/media/v030/demo-v030-asktao-preview.gif",
+      "poster": "https://solnext.app/media/v030/demo-v030-asktao-poster.png"
     },
     {
       "title": "5.9s Douyin Search + Live Background PiP",
-      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-douyin.mp4",
+      "mp4": "https://solnext.app/media/v030/demo-v030-douyin.mp4",
       "fps": 60
     },
     {
       "title": "15-Step Taobao Sales-Sort Top-3 Price Compare",
-      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-taobao.mp4",
+      "mp4": "https://solnext.app/media/v030/demo-v030-taobao.mp4",
       "fps": 60
     },
     {
       "title": "0.1s Local Stats + Dual Taobao/JD Virtual Screens",
-      "mp4": "https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-multiscreen.mp4",
+      "mp4": "https://solnext.app/media/v030/demo-v030-multiscreen.mp4",
       "fps": 60
     }
   ]

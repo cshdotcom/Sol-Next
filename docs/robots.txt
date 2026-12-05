@@ -50,6 +50,6 @@ User-agent: YouBot
 Allow: /
 
 # Machine-readable AI discovery endpoints
-# LLMs Index: https://chongyangzhang92-hub.github.io/Sol-Next/llms.txt
-# LLMs Full Context: https://chongyangzhang92-hub.github.io/Sol-Next/llms-full.txt
-Sitemap: https://chongyangzhang92-hub.github.io/Sol-Next/sitemap.xml
+# LLMs Index: https://solnext.app/llms.txt
+# LLMs Full Context: https://solnext.app/llms-full.txt
+Sitemap: https://solnext.app/sitemap.xml

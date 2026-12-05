@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://chongyangzhang92-hub.github.io/Sol-Next/">
+<a href="https://solnext.app/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../media/v030/hero-v030-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="../media/v030/hero-v030-light.png" />
@@ -49,7 +49,7 @@ Sol Next स्क्रीन पढ़कर असली ऐप चलात�
 <table>
   <tr>
     <td width="52%" valign="top">
-      <a href="https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4">
+      <a href="https://solnext.app/media/demo/sol-next-demo.mp4">
         <img src="../media/demo/sol-next-demo-preview.gif" alt="Sol Next 26.2s 20-step Taobao live run" width="286" />
       </a>
       <h3>26.2 सेकंड। 20 कदम। बिना स्पीड-अप।</h3>
@@ -137,7 +137,7 @@ Sol Next दुनिया भर के आम लोगों के लि�
 ## रिलीज़
 
 - वर्तमान संस्करण: Sol Next 0.3.0 · Android 10–17 · HarmonyOS और iOS समर्थित नहीं हैं।
-- पैकेज प्रकाशित होने पर डाउनलोड लिंक चालू होंगे। [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [Universal APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [v0.3.0](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
+- पैकेज प्रकाशित होने पर डाउनलोड लिंक चालू होंगे। [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk) · [Universal APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk) · [v0.3.0](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3)
 - लेखक और कल्याण संपर्क: 重阳 (Chongyang) · chongyangzhang92@gmail.com
 
 <br/>

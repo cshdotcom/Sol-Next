@@ -28,10 +28,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
@@ -110,6 +115,27 @@ object SolVisionEngine {
     }
 
     private val ocrCacheLock = Any()
+    private val visionConcurrencyLimiter = Semaphore(permits = 2)
+
+    private object VisionPermitHeld : AbstractCoroutineContextElement(Key) {
+        object Key : CoroutineContext.Key<VisionPermitHeld>
+    }
+
+    /**
+     * Process-wide non-reentrant concurrency gate (`permits = 2`) for heavy full-frame OCR/SoM pipelines.
+     * Nested calls inside the same coroutine tree (e.g. `annotateGroundedSnapshot` -> `analyzeOcrBoxes`)
+     * inherit [VisionPermitHeld] and never deadlock on a second permit!
+     */
+    private suspend fun <T> withVisionPermit(block: suspend () -> T): T {
+        if (coroutineContext[VisionPermitHeld.Key] != null) {
+            return block()
+        }
+        return visionConcurrencyLimiter.withPermit {
+            withContext(VisionPermitHeld) {
+                block()
+            }
+        }
+    }
     private val ocrCache = object : LinkedHashMap<String, List<OcrBox>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<OcrBox>>?): Boolean = size > 16
     }
@@ -177,7 +203,8 @@ object SolVisionEngine {
         maxSide: Int = 0,
         overlaySomBoxes: Boolean = !skipOcrAndQr,
         passwordRectsNorm: List<Rect> = emptyList(),
-    ): ScreenSnapshot = withContext(ai.sol.next.os.SolAdpfEngine.coreTurboDispatcher) {
+    ): ScreenSnapshot = withVisionPermit {
+        withContext(ai.sol.next.os.SolAdpfEngine.coreTurboDispatcher) {
         ai.sol.next.os.SolAdpfEngine.pulseCpuLoadUp()
         val t0Ns = System.nanoTime()
         val t0 = SystemClock.elapsedRealtime()
@@ -209,7 +236,7 @@ object SolVisionEngine {
         )
         val effectivePwdRects = resolvePasswordRects(passwordRectsNorm)
         val argb = if (effectivePwdRects.isNotEmpty()) {
-            val copy = rawArgb.copy(Bitmap.Config.ARGB_8888, true) ?: rawArgb
+            val copy = try { rawArgb.copy(Bitmap.Config.ARGB_8888, true) ?: rawArgb } catch (_: OutOfMemoryError) { rawArgb }
             if (copy.isMutable) maskPasswordRectsOnBitmap(copy, effectivePwdRects)
             copy
         } else {
@@ -224,7 +251,7 @@ object SolVisionEngine {
         val rawScaled = scaleDownIfNeeded(argb, maxSide = targetMaxSide)
         val needsMutable = overlayCoordGrid || overlaySomBoxes || effectivePwdRects.isNotEmpty()
         val scaled = if (needsMutable && !rawScaled.isMutable) {
-            rawScaled.copy(Bitmap.Config.ARGB_8888, true) ?: rawScaled
+            try { rawScaled.copy(Bitmap.Config.ARGB_8888, true) ?: rawScaled } catch (_: OutOfMemoryError) { rawScaled }
         } else {
             rawScaled
         }
@@ -304,6 +331,7 @@ object SolVisionEngine {
             if (argb !== rawArgb && !argb.isRecycled) argb.recycle()
             if (rawArgb !== source && !rawArgb.isRecycled) rawArgb.recycle()
         }
+        }
     }
 
     /**
@@ -324,7 +352,8 @@ object SolVisionEngine {
         highRecall: Boolean = false,
         gameCanvasMode: Boolean = false,
         enableCjkExtraScripts: Boolean = false,
-    ): Pair<List<OcrBox>, Long> = withContext(ai.sol.next.os.SolAdpfEngine.visionOcrDispatcher) {
+    ): Pair<List<OcrBox>, Long> = withVisionPermit {
+        withContext(ai.sol.next.os.SolAdpfEngine.visionOcrDispatcher) {
         ai.sol.next.os.SolAdpfEngine.pulseCpuLoadUp()
         val t0Ns = System.nanoTime()
         if (source.isRecycled || source.width <= 0 || source.height <= 0) {
@@ -343,7 +372,7 @@ object SolVisionEngine {
             // Always hand ML Kit a privately owned software bitmap so caller-side `finally { source.recycle() }`
             // after `withTimeoutOrNull` cancellation can NEVER race against an in-flight native OCR job!
             val owned = if (scaledCandidate === source) {
-                scaledCandidate.copy(Bitmap.Config.ARGB_8888, false) ?: scaledCandidate
+                try { scaledCandidate.copy(Bitmap.Config.ARGB_8888, false) ?: scaledCandidate } catch (_: OutOfMemoryError) { scaledCandidate }
             } else {
                 scaledCandidate
             }
@@ -385,7 +414,9 @@ object SolVisionEngine {
             }
             val isDark = luma in 0.001f..0.42f
             val primaryLease = if (isDark) {
-                BitmapLease(enhanceDarkModeForOcr(owned), owned = true).also { enhancedLease = it }
+                enhanceDarkModeForOcr(owned)?.let { darkBmp ->
+                    BitmapLease(darkBmp, owned = true).also { enhancedLease = it }
+                } ?: activeScaledLease
             } else {
                 activeScaledLease
             }
@@ -483,6 +514,7 @@ object SolVisionEngine {
             val os = ownedScaled
             if (rs != null && rs !== os && rs !== argb && rs !== source && !rs.isRecycled) rs.recycle()
             if (argb !== source && argb !== os && !argb.isRecycled) argb.recycle()
+        }
         }
     }
 
@@ -727,18 +759,30 @@ object SolVisionEngine {
                             confidence = ab.confidence,
                         )
                     }
-                    val dst = Bitmap.createBitmap(zoomW, zoomH, Bitmap.Config.ARGB_8888)
-                    val resized = if (SolNativeKernel.resizeCropBitmapZeroCopy(crop, dst, 0, 0, cropW, cropH)) {
+                    val dst = try {
+                        Bitmap.createBitmap(zoomW, zoomH, Bitmap.Config.ARGB_8888)
+                    } catch (_: OutOfMemoryError) {
+                        null
+                    }
+                    val resized = if (dst != null && SolNativeKernel.resizeCropBitmapZeroCopy(crop, dst, 0, 0, cropW, cropH)) {
                         dst
                     } else {
-                        dst.recycle()
-                        Bitmap.createScaledBitmap(crop, zoomW, zoomH, true)
+                        dst?.recycle()
+                        try {
+                            Bitmap.createScaledBitmap(crop, zoomW, zoomH, true)
+                        } catch (_: OutOfMemoryError) {
+                            crop
+                        }
                     }
                     rawZoomed = resized
                     val mutable = if (resized.isMutable) {
                         resized
                     } else {
-                        resized.copy(Bitmap.Config.ARGB_8888, true) ?: resized
+                        try {
+                            resized.copy(Bitmap.Config.ARGB_8888, true) ?: resized
+                        } catch (_: OutOfMemoryError) {
+                            resized
+                        }
                     }
                     zoomed = mutable
                     if (mutable.isMutable) {
@@ -867,8 +911,12 @@ object SolVisionEngine {
      * using Rec.601 inverted luma pivoted at 118 (`OLED #000000..#1E1E1E -> pure white #FFFFFF`,
      * white/colored text -> crisp black/charcoal) so ML Kit Chinese OCR reads dark WeChat/OLED UI accurately.
      */
-    private fun enhanceDarkModeForOcr(src: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+    private fun enhanceDarkModeForOcr(src: Bitmap): Bitmap? {
+        val out = try {
+            Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
         val canvas = Canvas(out)
         val wr = -DARK_MODE_CONTRAST * 0.299f
         val wg = -DARK_MODE_CONTRAST * 0.587f
@@ -953,10 +1001,15 @@ object SolVisionEngine {
         val top = (cyPx - side / 2).coerceIn(0, (h - side).coerceAtLeast(0))
         val cropW = side.coerceAtMost(w - left).coerceAtLeast(1)
         val cropH = side.coerceAtMost(h - top).coerceAtLeast(1)
-        val rawCrop = Bitmap.createBitmap(argb, left, top, cropW, cropH)
+        val rawCrop = try {
+            Bitmap.createBitmap(argb, left, top, cropW, cropH)
+        } catch (_: OutOfMemoryError) {
+            if (argb !== source && !argb.isRecycled) argb.recycle()
+            return null
+        }
         val effectivePwdRects = resolvePasswordRects(passwordRectsNorm)
         val crop = if (effectivePwdRects.isNotEmpty() && !rawCrop.isMutable) {
-            rawCrop.copy(Bitmap.Config.ARGB_8888, true) ?: rawCrop
+            try { rawCrop.copy(Bitmap.Config.ARGB_8888, true) ?: rawCrop } catch (_: OutOfMemoryError) { rawCrop }
         } else {
             rawCrop
         }
@@ -1182,7 +1235,11 @@ object SolVisionEngine {
         val ratio = maxSide.toFloat() / longest.toFloat()
         val w = (src.width * ratio).roundToInt().coerceAtLeast(1)
         val h = (src.height * ratio).roundToInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(src, w, h, true)
+        return try {
+            Bitmap.createScaledBitmap(src, w, h, true)
+        } catch (_: OutOfMemoryError) {
+            src
+        }
     }
 
     /**
@@ -1400,7 +1457,8 @@ object SolVisionEngine {
         passwordRectsNorm: List<Rect> = emptyList(),
         encodeImage: Boolean = true,
         displayId: Int = 0,
-    ): GroundedVisualFrame = withContext(ai.sol.next.os.SolAdpfEngine.visionOcrDispatcher) {
+    ): GroundedVisualFrame = withVisionPermit {
+        withContext(ai.sol.next.os.SolAdpfEngine.visionOcrDispatcher) {
         ai.sol.next.os.SolAdpfEngine.pulseCpuLoadUp()
         val t0 = SystemClock.elapsedRealtime()
         if (source.isRecycled || source.width <= 0 || source.height <= 0) {
@@ -1431,7 +1489,7 @@ object SolVisionEngine {
         // Always black-box visible `isPassword` EditText rects BEFORE OCR/QR/dHash/Base64 encoding so
         // password fields can never leak to cloud VLMs even when "show password" is toggled on!
         val argb = if (effectivePwdRects.isNotEmpty()) {
-            val copy = rawArgb.copy(Bitmap.Config.ARGB_8888, true) ?: rawArgb
+            val copy = try { rawArgb.copy(Bitmap.Config.ARGB_8888, true) ?: rawArgb } catch (_: OutOfMemoryError) { rawArgb }
             if (copy.isMutable) maskPasswordRectsOnBitmap(copy, effectivePwdRects)
             copy
         } else {
@@ -1599,7 +1657,7 @@ object SolVisionEngine {
                     } else if (rawScaled.isMutable && rawScaled !== argb) {
                         rawScaled
                     } else {
-                        rawScaled.copy(Bitmap.Config.ARGB_8888, true) ?: rawScaled
+                        try { rawScaled.copy(Bitmap.Config.ARGB_8888, true) ?: rawScaled } catch (_: OutOfMemoryError) { rawScaled }
                     }
                     if (drawCopy != null) canvasBmpRef.set(drawCopy)
                     val nativeTarget = drawCopy ?: rawScaled
@@ -1968,7 +2026,7 @@ object SolVisionEngine {
             val drawBmp = preparedDrawBmp ?: (if (rawScaled.isMutable) {
                 rawScaled
             } else {
-                rawScaled.copy(Bitmap.Config.ARGB_8888, true) ?: rawScaled
+                try { rawScaled.copy(Bitmap.Config.ARGB_8888, true) ?: rawScaled } catch (_: OutOfMemoryError) { rawScaled }
             }.also { canvasBmpRef.set(it) })
             if (effectivePwdRects.isNotEmpty() && drawBmp.isMutable) {
                 maskPasswordRectsOnBitmap(drawBmp, effectivePwdRects)
@@ -2099,6 +2157,7 @@ object SolVisionEngine {
             if (rawScaled !== argb && !rawScaled.isRecycled) rawScaled.recycle()
             if (argb !== rawArgb && !argb.isRecycled) argb.recycle()
             if (rawArgb !== source && !rawArgb.isRecycled) rawArgb.recycle()
+        }
         }
     }
 

@@ -1,8 +1,8 @@
-# Sol Next v0.3.2 (Build 1013)
+# Sol Next v0.3.3 (Build 1014)
 
 > An on-device autonomous mobile productivity agent and super companion for Android 10–16+ (`minSdk 29`, package `ai.sol.next`). Sol reads the screen, acts across real apps and mobile games, and checks live outcomes across up to four isolated 1080p background virtual phones while your main display stays 100% free.
 
-## What You Can Do in v0.3.2
+## What You Can Do in v0.3.3
 
 - **144Hz Control & Direct Virtual-Screen Preview**: Run up to four independent 1080p background screens with up to 144Hz touch responsiveness, smooth live previews, instant manual takeover, and ultra-low-power standby.
 - **200-Step Long-Horizon Task Planning**: Plan and execute complex cross-app workflows up to 200 steps ahead across 460+ apps, with immediate local re-planning whenever pop-ups or page layouts change.
@@ -17,22 +17,22 @@
 - Zero ads, zero behavioral tracking, zero IP logging (only anonymized 2-letter region counters for mirror health).
 - Optional Accessibility Service is strictly user-initiated with zero silent capture. Optional cloud accounts can be permanently deleted via `DELETE /v1/auth/account`.
 
-## Verified Downloads (v0.3.2 · Build 1013)
+## Verified Downloads (v0.3.3 · Build 1014)
 
-- [Homepage](https://chongyangzhang92-hub.github.io/Sol-Next/)
-- [Privacy Policy](https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html)
-- [v0.3.2 Release Notes](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.2)
-- [ARM64 APK (168.8 MB, 176,977,838 bytes)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-arm64.apk) — SHA-256: `2cae139e646782515c1f73ac56ab07a03863ca3f08f646421c4145fcb11701f3`
-- [China Direct Mirror — ARM64 APK](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk)
-- [Universal APK (192.6 MB, 201,943,598 bytes)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/Sol-Next-v0.3.2-universal.apk) — SHA-256: `2d0775a1a7a95a668c970726a7c0cc6fe1ccddf4bcbe93047cf0f56d39122d2d`
-- [China Direct Mirror — Universal APK](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk)
-- [Obtainium Auto-Update Config](https://chongyangzhang92-hub.github.io/Sol-Next/obtainium/sol-next.json)
-- [`sol-bridge-darwin-arm64` (macOS Apple Silicon)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/sol-bridge-darwin-arm64) — SHA-256: `059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3`
-- [`sol-bridge-linux-x86_64` (Linux x86_64)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.2/sol-bridge-linux-x86_64) — SHA-256: `00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824`
+- [Homepage](https://solnext.app/)
+- [Privacy Policy](https://solnext.app/privacy.html)
+- [v0.3.3 Release Notes](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3)
+- [ARM64 APK (168.8 MB, 177,026,990 bytes)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk) — SHA-256: `479debfab582aabe3bbcbe5ac5ad092a2ae9ba9d64a7e134236385f3018fb22b`
+- [China Direct Mirror — ARM64 APK](https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk)
+- [Universal APK (192.6 MB, 201,992,750 bytes)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk) — SHA-256: `7fc66ec224ef288ea088224d020a9dd96d88567ae42e8039e548af6d348038d5`
+- [China Direct Mirror — Universal APK](https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-universal.apk)
+- [Obtainium Auto-Update Config](https://solnext.app/obtainium/sol-next.json)
+- [`sol-bridge-darwin-arm64` (macOS Apple Silicon)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/sol-bridge-darwin-arm64) — SHA-256: `059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3`
+- [`sol-bridge-linux-x86_64` (Linux x86_64)](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/sol-bridge-linux-x86_64) — SHA-256: `00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824`
 - Signing Certificate SHA-256 (`solnova`, v3/v3.1 rotated): `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`
-- [Machine-Readable Facts (`ai-facts.json`)](https://chongyangzhang92-hub.github.io/Sol-Next/ai-facts.json)
-- [Full Profile (`llms-full.txt`)](https://chongyangzhang92-hub.github.io/Sol-Next/llms-full.txt)
-- [Release Atom Feed (`feed.xml`)](https://chongyangzhang92-hub.github.io/Sol-Next/feed.xml)
+- [Machine-Readable Facts (`ai-facts.json`)](https://solnext.app/ai-facts.json)
+- [Full Profile (`llms-full.txt`)](https://solnext.app/llms-full.txt)
+- [Release Atom Feed (`feed.xml`)](https://solnext.app/feed.xml)
 
 ## Global Compute Grants
 

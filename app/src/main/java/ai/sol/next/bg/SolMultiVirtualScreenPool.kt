@@ -27,6 +27,7 @@ import android.view.KeyEvent
 import android.view.Surface
 import android.view.WindowManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -248,10 +249,32 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         return result.get()
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, t ->
+        android.util.Log.e(TAG, "Uncaught pool coroutine failure", t)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val slots = ConcurrentHashMap<String, LiveSlot>()
-    private val closingVdsBySlot = ConcurrentHashMap<String, SolVirtualDisplay>()
+    private val closingVdsBySlot = ConcurrentHashMap<String, MutableSet<SolVirtualDisplay>>()
+
+    private fun registerClosingVd(slotId: String, vd: SolVirtualDisplay) {
+        closingVdsBySlot.compute(slotId) { _, existing ->
+            (existing ?: ConcurrentHashMap.newKeySet<SolVirtualDisplay>()).apply { add(vd) }
+        }
+    }
+
+    private fun unregisterClosingVd(slotId: String, vd: SolVirtualDisplay) {
+        closingVdsBySlot.computeIfPresent(slotId) { _, existing ->
+            existing.remove(vd)
+            if (existing.isEmpty()) null else existing
+        }
+    }
+
+    private fun unregisterClosingVdEverywhere(vd: SolVirtualDisplay) {
+        closingVdsBySlot.keys.forEach { slotId ->
+            unregisterClosingVd(slotId, vd)
+        }
+    }
     private val respawnInFlight = ConcurrentHashMap.newKeySet<String>()
     private val respawnTimestampsBySlot = HashMap<String, ArrayDeque<Long>>()
     private val respawnRateLock = Any()
@@ -481,12 +504,9 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     /** Attaches a GPU TextureView Surface directly to a slot's VirtualDisplay for crisp native 60–120 FPS rendering (Grid + Stage + Focus!). */
     fun attachSlotDirectSurface(slotId: String, surface: Surface, width: Int = 0, height: Int = 0): Boolean {
+        if (width <= 0 || height <= 0 || !surface.isValid) return false
         val vd = slots[slotId]?.vd ?: return false
-        return if (width > 0 && height > 0) {
-            vd.attachDirectSurface(surface, width, height)
-        } else {
-            vd.attachDirectSurface(surface)
-        }
+        return vd.attachDirectSurface(surface, width, height)
     }
 
     /** Resizes an attached GPU TextureView Surface cleanly without recreating EGLSurface. */
@@ -502,7 +522,21 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         releaseSurfaceAfterDetach: Boolean = false,
         onReleased: (() -> Unit)? = null,
     ) {
-        val vd = synchronized(lock) { slots[slotId]?.vd } ?: closingVdsBySlot[slotId]
+        val activeVd = synchronized(lock) { slots[slotId]?.vd }
+        val closingSet = closingVdsBySlot[slotId]
+        val closingMatch = if (surface != null && closingSet != null) {
+            closingSet.firstOrNull { it.attachedDirectSurfaceSnapshot()?.first === surface }
+        } else {
+            null
+        }
+        val anyClosing = closingSet?.firstOrNull()
+        val vd = when {
+            closingMatch != null -> closingMatch
+            surface != null && activeVd != null && activeVd.attachedDirectSurfaceSnapshot()?.first === surface -> activeVd
+            surface != null && activeVd != null && anyClosing != null -> anyClosing
+            activeVd != null -> activeVd
+            else -> anyClosing
+        }
         if (vd != null) {
             vd.detachDirectSurface(
                 surface = surface,
@@ -826,6 +860,9 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                             if (deadVd != null) {
                                 s.frameJob?.cancel()
                                 s.frameJob = null
+                                // Record in closingVdsBySlot BEFORE clearing s.vd so detachSlotDirectSurface()
+                                // routes TextureView surface release onto deadVd's glThread instead of UAF!
+                                registerClosingVd(s.id, deadVd)
                                 deadVds += deadVd
                                 s.vd = null
                                 s.lastStep = "虚拟屏助手已断开（等待重连）"
@@ -834,8 +871,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                             }
                         }
                     }
-                    deadVds.forEach { runCatching { it.destroy() } }
-                    if (deadVds.isNotEmpty()) publishSnapshot()
+                    if (deadVds.isNotEmpty()) {
+                        destroyVirtualDisplaysAsync(deadVds)
+                        publishSnapshot()
+                    }
                 } else {
                     // Reconnected! Automatically attach fresh real Android VirtualDisplays to all active slots lacking vd.
                     val needAttach = synchronized(lock) {
@@ -1209,14 +1248,20 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         if (isOnMainLooper()) {
             scope.launch(Dispatchers.IO) {
                 vds.forEach { vd ->
-                    runCatching { vd.destroy() }
-                    closingVdsBySlot.entries.removeIf { it.value === vd }
+                    try {
+                        runCatching { vd.destroy() }
+                    } finally {
+                        unregisterClosingVdEverywhere(vd)
+                    }
                 }
             }
         } else {
             vds.forEach { vd ->
-                runCatching { vd.destroy() }
-                closingVdsBySlot.entries.removeIf { it.value === vd }
+                try {
+                    runCatching { vd.destroy() }
+                } finally {
+                    unregisterClosingVdEverywhere(vd)
+                }
             }
         }
     }
@@ -1611,9 +1656,12 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             idleIds.size to idleIds.mapNotNull { detachSlotLocked(it) }
         }
         vds.forEach { vd ->
-            runCatching { vd.detachDirectSurface(null) }
-            runCatching { vd.destroy() }
-            closingVdsBySlot.entries.removeIf { it.value === vd }
+            try {
+                runCatching { vd.detachDirectSurface(null) }
+                runCatching { vd.destroy() }
+            } finally {
+                unregisterClosingVdEverywhere(vd)
+            }
         }
         if (trimmedCount > 0) {
             publishSnapshot()
@@ -2074,10 +2122,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             }
         } finally {
             zeroAnimLease = false
-            app.dualDriver.releaseTaskZeroAnimationLease(zeroAnimToken)
+            runCatching { app.dualDriver.releaseTaskZeroAnimationLease(zeroAnimToken) }
             if (holdsGameVeto) {
                 holdsGameVeto = false
-                app.dualDriver.releaseGameZeroAnimVeto(gameVetoToken)
+                runCatching { app.dualDriver.releaseGameZeroAnimVeto(gameVetoToken) }
             }
         }
     }
@@ -2316,6 +2364,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             callRuntimeProvider = { null },
             meshProvider = { app.mesh },
             anchorCache = app.dualDriver.sharedAnchorCache,
+            credentialVault = app.dualDriver.sharedCredentialVault,
+            foldableTracker = app.dualDriver.sharedFoldableTracker,
             negativeStore = app.dualDriver.sharedNegativeStore,
             pinnedVirtualDisplayProvider = { currentSlotVd() },
             isIsolatedPoolSlot = true,
@@ -3308,13 +3358,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             rawH = m.heightPixels.coerceAtLeast(1600)
             rawDpi = m.densityDpi.coerceAtLeast(280)
         }
-        val portraitW = minOf(rawW, rawH)
-        val portraitH = maxOf(rawW, rawH)
-        return SolDisplayGeometry.computeOptimalVirtualDisplaySpec(
-            rawWidth = portraitW,
-            rawHeight = portraitH,
-            rawDpi = rawDpi.coerceIn(160, 840),
-        )
+        return computePoolPortraitDisplaySpec(rawW, rawH, rawDpi)
     }
 
     private fun tryCreateShellVirtualDisplay(): SolVirtualDisplay? {
@@ -3328,7 +3372,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 bufferHeight = optH,
                 dpi = optDpi,
                 displayManager = dm,
-                maxImages = 2,
+                maxImages = POOL_IMAGE_READER_MAX_IMAGES,
             ).also { created ->
                 SolOsAccessibilityService.registerVirtualDisplayGeometry(created.displayId, created.width, created.height)
                 created.onDisplayRecoveryNeeded = {
@@ -3342,131 +3386,141 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
 
     /** Stage-3 transparent respawn + verified task evacuation (`__sol_display_evacuate__`) for an individual slot! */
     private suspend fun respawnSlotVirtualDisplay(stalledVd: SolVirtualDisplay, reason: String): SolVirtualDisplay? {
-        val (slotId, storedPkg) = synchronized(lock) {
-            val hit = slots.values.firstOrNull { it.vd === stalledVd } ?: return null
-            hit.id to hit.appPkg
-        }
-        if (!respawnInFlight.add(slotId)) {
-            return null
-        }
-        try {
-            val nowUptime = android.os.SystemClock.uptimeMillis()
-            val rateAllowed = synchronized(respawnRateLock) {
-                val q = respawnTimestampsBySlot.getOrPut(slotId) { ArrayDeque(4) }
-                while (q.isNotEmpty() && nowUptime - q.first() > 60_000L) {
-                    q.removeFirst()
-                }
-                if (q.size >= MAX_SLOT_RESPAWNS_PER_MIN) {
-                    false
-                } else {
-                    q.addLast(nowUptime)
-                    true
-                }
+        return try {
+            val (slotId, storedPkg) = synchronized(lock) {
+                val hit = slots.values.firstOrNull { it.vd === stalledVd } ?: return null
+                hit.id to hit.appPkg
             }
-            if (!rateAllowed) {
-                android.util.Log.w(
-                    "SolMultiVScreen",
-                    "Slot $slotId respawn rate limit exceeded ($MAX_SLOT_RESPAWNS_PER_MIN/min; reason=$reason)",
-                )
+            if (!respawnInFlight.add(slotId)) {
                 return null
             }
-            val pkgHint = storedPkg.ifBlank { runCatching { stalledVd.topPackage().trim() }.getOrDefault("") }
-            if (!app.bgHelper.connected.value) return null
-            val freshVd = tryCreateShellVirtualDisplay() ?: return null
-            val safePkgHint = pkgHint.trim().takeIf { it.matches(Regex("^[a-zA-Z0-9._]+$")) }.orEmpty()
-            val evacuateCmd = if (safePkgHint.isNotEmpty()) {
-                "__sol_display_evacuate__:${stalledVd.displayId}:${freshVd.displayId}:$safePkgHint"
-            } else {
-                "__sol_display_evacuate__:${stalledVd.displayId}:${freshVd.displayId}"
-            }
-            val evacuated = app.bgHelper.runShellCommand(evacuateCmd)?.first == 0
-            val relaunched = if (!evacuated && safePkgHint.isNotEmpty()) {
-                runCatching { freshVd.startApp(safePkgHint) }.getOrDefault(false)
-            } else {
-                false
-            }
-            var freshTopPkg = if (evacuated || relaunched) {
-                runCatching { freshVd.topPackage().trim() }.getOrDefault("")
-            } else {
-                ""
-            }
-            if ((evacuated || relaunched) && freshTopPkg.isBlank()) {
-                for (attempt in 0 until 3) {
-                    delay(100L)
-                    freshTopPkg = runCatching { freshVd.topPackage().trim() }.getOrDefault("")
-                    if (freshTopPkg.isNotBlank()) break
+            try {
+                val nowUptime = android.os.SystemClock.uptimeMillis()
+                val rateAllowed = synchronized(respawnRateLock) {
+                    val q = respawnTimestampsBySlot.getOrPut(slotId) { ArrayDeque(4) }
+                    while (q.isNotEmpty() && nowUptime - q.first() > 60_000L) {
+                        q.removeFirst()
+                    }
+                    if (q.size >= MAX_SLOT_RESPAWNS_PER_MIN) {
+                        false
+                    } else {
+                        q.addLast(nowUptime)
+                        true
+                    }
                 }
-            }
-            val taskReachedFresh = freshVd.isAlive() && (evacuated || relaunched) && freshTopPkg.isNotBlank()
-            if (!taskReachedFresh) {
-                val oldTopPkg = if (stalledVd.isAlive()) {
-                    runCatching { stalledVd.topPackage().trim() }.getOrDefault("")
+                if (!rateAllowed) {
+                    android.util.Log.w(
+                        TAG,
+                        "Slot $slotId respawn rate limit exceeded ($MAX_SLOT_RESPAWNS_PER_MIN/min; reason=$reason)",
+                    )
+                    return null
+                }
+                val pkgHint = storedPkg.ifBlank { runCatching { stalledVd.topPackage().trim() }.getOrDefault("") }
+                if (!app.bgHelper.connected.value) return null
+                val freshVd = tryCreateShellVirtualDisplay() ?: return null
+                val safePkgHint = pkgHint.trim().takeIf { it.matches(Regex("^[a-zA-Z0-9._]+$")) }.orEmpty()
+                val evacuateCmd = if (safePkgHint.isNotEmpty()) {
+                    "__sol_display_evacuate__:${stalledVd.displayId}:${freshVd.displayId}:$safePkgHint"
+                } else {
+                    "__sol_display_evacuate__:${stalledVd.displayId}:${freshVd.displayId}"
+                }
+                val evacuated = app.bgHelper.runShellCommand(evacuateCmd)?.first == 0
+                val relaunched = if (!evacuated && safePkgHint.isNotEmpty()) {
+                    runCatching { freshVd.startApp(safePkgHint) }.getOrDefault(false)
+                } else {
+                    false
+                }
+                var freshTopPkg = if (evacuated || relaunched) {
+                    runCatching { freshVd.topPackage().trim() }.getOrDefault("")
                 } else {
                     ""
                 }
-                val hadHostedTask = pkgHint.isNotBlank() || oldTopPkg.isNotBlank()
-                val oldStillOwnsTask = stalledVd.isAlive() &&
-                    (oldTopPkg.isNotBlank() || (!evacuated && !relaunched && hadHostedTask))
-                if (oldStillOwnsTask) {
-                    android.util.Log.w(
-                        "SolMultiVScreen",
-                        "Slot $slotId respawn aborted ($reason): hosted task did not reach d#${freshVd.displayId} " +
-                            "(evacuated=$evacuated relaunched=$relaunched freshTop='$freshTopPkg' oldTop='$oldTopPkg'); " +
-                            "destroying empty replacement and retaining live d#${stalledVd.displayId}",
-                    )
-                    runCatching { freshVd.destroy() }
-                    return stalledVd
-                }
-            }
-            val previewSnapshot = stalledVd.attachedDirectSurfaceSnapshot()
-            val swapped = synchronized(lock) {
-                val s = slots[slotId]
-                if (s == null || s.vd !== stalledVd) {
-                    false
-                } else {
-                    s.vd = freshVd
-                    if (freshTopPkg.isNotBlank() && s.appPkg.isBlank()) {
-                        s.appPkg = freshTopPkg
+                if ((evacuated || relaunched) && freshTopPkg.isBlank()) {
+                    for (attempt in 0 until 3) {
+                        delay(100L)
+                        freshTopPkg = runCatching { freshVd.topPackage().trim() }.getOrDefault("")
+                        if (freshTopPkg.isNotBlank()) break
                     }
-                    s.lastStep = "已自愈恢复独立虚拟屏 #${freshVd.displayId}"
-                    s.appendLog("虚拟屏防冻结自愈 ($reason): #${stalledVd.displayId} -> #${freshVd.displayId}")
-                    attachFrameCollectorLocked(s, freshVd)
-                    s.nextFrameVersion()
-                    s.updatedAtMs = System.currentTimeMillis()
-                    true
                 }
-            }
-            if (swapped) {
-                if (previewSnapshot != null) {
-                    // Disconnect the TextureView Surface from stalledVd's EGL synchronously on IO thread FIRST
-                    // before connecting it to freshVd (ANativeWindow allows only one EGL producer at a time!).
-                    runCatching {
-                        stalledVd.detachDirectSurface(
-                            surface = previewSnapshot.first,
-                            releaseSurfaceAfterDetach = false,
+                val taskReachedFresh = freshVd.isAlive() && (evacuated || relaunched) && freshTopPkg.isNotBlank()
+                if (!taskReachedFresh) {
+                    val oldTopPkg = if (stalledVd.isAlive()) {
+                        runCatching { stalledVd.topPackage().trim() }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                    val hadHostedTask = pkgHint.isNotBlank() || oldTopPkg.isNotBlank()
+                    val oldStillOwnsTask = stalledVd.isAlive() &&
+                        (oldTopPkg.isNotBlank() || (!evacuated && !relaunched && hadHostedTask))
+                    if (oldStillOwnsTask) {
+                        android.util.Log.w(
+                            TAG,
+                            "Slot $slotId respawn aborted ($reason): hosted task did not reach d#${freshVd.displayId} " +
+                                "(evacuated=$evacuated relaunched=$relaunched freshTop='$freshTopPkg' oldTop='$oldTopPkg'); " +
+                                "destroying empty replacement and retaining live d#${stalledVd.displayId}",
                         )
+                        runCatching { freshVd.destroy() }
+                        return stalledVd
                     }
                 }
-                SolOsAccessibilityService.clearDisplayState(stalledVd.displayId)
-                SolGameRuntimeClassifier.clearDisplay(stalledVd.displayId)
-                app.dualDriver.syncDisplayGameVetoAsync(stalledVd.displayId, false)
-                SolOsAccessibilityService.registerVirtualDisplayGeometry(freshVd.displayId, freshVd.width, freshVd.height)
-                if (previewSnapshot != null && previewSnapshot.first.isValid) {
-                    runCatching {
-                        freshVd.attachDirectSurface(previewSnapshot.first, previewSnapshot.second, previewSnapshot.third)
+                val previewSnapshot = stalledVd.attachedDirectSurfaceSnapshot()
+                val swapped = synchronized(lock) {
+                    val s = slots[slotId]
+                    if (s == null || s.vd !== stalledVd) {
+                        false
+                    } else {
+                        // Record stalledVd in closingVdsBySlot BEFORE swapping s.vd so any concurrent
+                        // TextureView teardown routes Surface release cleanly through stalledVd's glThread!
+                        registerClosingVd(slotId, stalledVd)
+                        s.vd = freshVd
+                        if (freshTopPkg.isNotBlank() && s.appPkg.isBlank()) {
+                            s.appPkg = freshTopPkg
+                        }
+                        s.lastStep = "已自愈恢复独立虚拟屏 #${freshVd.displayId}"
+                        s.appendLog("虚拟屏防冻结自愈 ($reason): #${stalledVd.displayId} -> #${freshVd.displayId}")
+                        attachFrameCollectorLocked(s, freshVd)
+                        s.nextFrameVersion()
+                        s.updatedAtMs = System.currentTimeMillis()
+                        true
                     }
                 }
-                runCatching { stalledVd.destroy() }
-                freshVd.requestImmediateFrame()
-                publishSnapshot()
-                syncCaptureThrottling()
-                return freshVd
-            } else {
-                runCatching { freshVd.destroy() }
-                return null
+                if (swapped) {
+                    try {
+                        if (previewSnapshot != null) {
+                            runCatching {
+                                stalledVd.detachDirectSurface(
+                                    surface = previewSnapshot.first,
+                                    releaseSurfaceAfterDetach = false,
+                                )
+                            }
+                        }
+                        SolOsAccessibilityService.clearDisplayState(stalledVd.displayId)
+                        SolGameRuntimeClassifier.clearDisplay(stalledVd.displayId)
+                        app.dualDriver.syncDisplayGameVetoAsync(stalledVd.displayId, false)
+                        SolOsAccessibilityService.registerVirtualDisplayGeometry(freshVd.displayId, freshVd.width, freshVd.height)
+                        // Do NOT manually re-attach old stalled TextureView Surface onto freshVd (prevents
+                        // double-producer ANativeWindow UAF): publishSnapshot() changes slot.displayId so
+                        // key(slot.id, slot.displayId) in the Wall sheet recreates & attaches a clean TextureView!
+                        runCatching { stalledVd.destroy() }
+                    } finally {
+                        unregisterClosingVd(slotId, stalledVd)
+                    }
+                    freshVd.requestImmediateFrame()
+                    publishSnapshot()
+                    syncCaptureThrottling()
+                    freshVd
+                } else {
+                    runCatching { freshVd.destroy() }
+                    null
+                }
+            } finally {
+                respawnInFlight.remove(slotId)
             }
-        } finally {
-            respawnInFlight.remove(slotId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            android.util.Log.e(TAG, "Slot respawn failed unexpectedly (reason=$reason)", t)
+            null
         }
     }
 
@@ -3773,7 +3827,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             s.vd?.let { oldVd ->
                 // Keep vd reachable via closingVdsBySlot until destroy() completes so TextureView.onSurfaceTextureDestroyed
                 // routes surface/SurfaceTexture release onto glThread instead of releasing synchronously mid-blit!
-                closingVdsBySlot[slotId] = oldVd
+                registerClosingVd(slotId, oldVd)
                 SolOsAccessibilityService.clearDisplayState(oldVd.displayId)
                 SolGameRuntimeClassifier.clearDisplay(oldVd.displayId)
                 app.dualDriver.syncDisplayGameVetoAsync(oldVd.displayId, false)
@@ -3826,10 +3880,29 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
     }
 
     companion object {
+        private const val TAG = "SolMultiVScreen"
         const val MAX_SLOTS = 4
+        internal const val POOL_MAX_SHORT_SIDE = 720
+        internal const val POOL_IMAGE_READER_MAX_IMAGES = 4
         private const val MAX_SLOT_RESPAWNS_PER_MIN = 3
         private const val POOL_KEEPALIVE_TOKEN = "multi_vscreen_pool"
         private val RECLAIMABLE_STATUSES = setOf("idle", "standby", "done", "error", "cancelled", "incomplete")
+
+        /** Computes 720p-capped portrait virtual display spec for multi-screen pool slots (cuts gralloc + bitmap RAM by 56%). */
+        internal fun computePoolPortraitDisplaySpec(
+            rawWidth: Int,
+            rawHeight: Int,
+            rawDpi: Int,
+        ): Triple<Int, Int, Int> {
+            val portraitW = minOf(rawWidth, rawHeight)
+            val portraitH = maxOf(rawWidth, rawHeight)
+            return SolDisplayGeometry.computeOptimalVirtualDisplaySpec(
+                rawWidth = portraitW,
+                rawHeight = portraitH,
+                rawDpi = rawDpi.coerceIn(160, 840),
+                maxShortSide = POOL_MAX_SHORT_SIDE,
+            )
+        }
 
         @Volatile
         private var activePoolInstance: SolMultiVirtualScreenPool? = null

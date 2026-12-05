@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://chongyangzhang92-hub.github.io/Sol-Next/">
+<a href="https://solnext.app/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../media/v030/hero-v030-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="../media/v030/hero-v030-light.png" />
@@ -49,7 +49,7 @@ Sol Next membaca layar dan mengoperasikan aplikasi sungguhan. Hingga empat ponse
 <table>
   <tr>
     <td width="52%" valign="top">
-      <a href="https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4">
+      <a href="https://solnext.app/media/demo/sol-next-demo.mp4">
         <img src="../media/demo/sol-next-demo-preview.gif" alt="Sol Next 26.2s 20-step Taobao live run" width="286" />
       </a>
       <h3>26,2 detik. 20 langkah. Tanpa percepatan.</h3>
@@ -137,7 +137,7 @@ Sol Next dibuat untuk orang biasa di mana saja, bukan untuk satu wilayah atau ek
 ## Rilis
 
 - Versi saat ini: Sol Next 0.3.0 · Android 10–17 · HarmonyOS dan iOS tidak didukung.
-- Tautan unduhan tersedia setelah paket dipublikasikan. [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [Universal APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [v0.3.0](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
+- Tautan unduhan tersedia setelah paket dipublikasikan. [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk) · [Universal APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk) · [v0.3.0](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3)
 - Penulis dan kontak kesejahteraan: 重阳 (Chongyang) · chongyangzhang92@gmail.com
 
 <br/>

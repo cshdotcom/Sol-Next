@@ -16,6 +16,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -135,7 +136,10 @@ object SolTaskInteractionHub {
     private const val FOLLOWUP_REMINDER_DELAY_MS = 5 * 60_000L
     const val DEFAULT_LONG_WAIT_TIMEOUT_MS = 30 * 60_000L
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, t ->
+        android.util.Log.e("SolTaskInteraction", "Uncaught interaction hub coroutine failure", t)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopeExceptionHandler)
     private val lock = Any()
     private var activeDeferred: CompletableDeferred<TaskInteractionReply>? = null
     private var reminderJob: Job? = null

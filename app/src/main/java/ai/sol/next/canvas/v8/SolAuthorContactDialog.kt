@@ -395,7 +395,7 @@ private fun ContactPillRow(
 const val AUTHOR_EMAIL = "chongyangzhang92@gmail.com"
 const val AUTHOR_GITHUB_URL = "https://github.com/chongyangzhang92-hub"
 const val AUTHOR_DISCUSSIONS_URL = "https://github.com/chongyangzhang92-hub/Sol-Next/discussions"
-const val AUTHOR_WEBSITE_URL = "https://chongyangzhang92-hub.github.io/Sol-Next/"
+const val AUTHOR_WEBSITE_URL = "https://solnext.app/"
 
 private fun saveAuthorQrToGallery(context: Context): Boolean = runCatching {
     val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.sol_author_wechat_qr) ?: return@runCatching false

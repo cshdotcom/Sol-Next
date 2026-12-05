@@ -20,8 +20,8 @@ android {
         applicationId = if (solPublicEdition) "ai.sol.next" else "ai.sol.next.dev"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1013
-        versionName = "0.3.2"
+        versionCode = 1014
+        versionName = "0.3.3"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -37,12 +37,12 @@ android {
         // Unified China High-Speed OTA Mirror enabled for BOTH Public AND Private Editions!
         val updateVpsMirror = "https://webui.67-230-181-51.sslip.io/assets/sol-updates/"
         val updateFallbackJson = if (solPublicEdition) {
-            "https://webui.67-230-181-51.sslip.io/assets/sol-public/latest.json"
+            "https://dl.solnext.app/latest.json"
         } else {
             "https://webui.67-230-181-51.sslip.io/sol-world/v1/ota/latest"
         }
         val publicDirectMirror = if (solPublicEdition) {
-            "https://webui.67-230-181-51.sslip.io/assets/sol-public/"
+            "https://dl.solnext.app/"
         } else ""
 
         buildConfigField("boolean", "SOL_PUBLIC_EDITION", solPublicEdition.toString())

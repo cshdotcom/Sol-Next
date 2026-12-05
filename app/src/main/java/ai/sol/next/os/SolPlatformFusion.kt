@@ -622,17 +622,17 @@ object SolAdpfEngine {
     fun reportHotWork(actualDurationNs: Long) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || actualDurationNs <= 0L) return
         val app = cachedAppContext
-        if (app != null) {
-            val now = SystemClock.uptimeMillis()
-            if (lastThermalCheckMs == 0L || (now - lastThermalCheckMs) >= THERMAL_RECHECK_INTERVAL_MS) {
-                synchronized(sessionLock) {
+        synchronized(sessionLock) {
+            if (app != null) {
+                val now = SystemClock.uptimeMillis()
+                if (lastThermalCheckMs == 0L || (now - lastThermalCheckMs) >= THERMAL_RECHECK_INTERVAL_MS) {
                     refreshThermalTierIfDueLocked(app, force = false)
                 }
             }
+            if (thermalThrottled) return
+            val session = activeHintSession ?: return
+            reportWorkDurationCompat(session, actualDurationNs)
         }
-        if (thermalThrottled) return
-        val session = activeHintSession ?: return
-        reportWorkDurationCompat(session, actualDurationNs)
     }
 
     inline fun <T> traceHotWork(block: () -> T): T {

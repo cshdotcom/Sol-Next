@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://chongyangzhang92-hub.github.io/Sol-Next/">
+<a href="https://solnext.app/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../media/v030/hero-v030-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="../media/v030/hero-v030-light.png" />
@@ -25,7 +25,7 @@ Deine App-Sitzungen bleiben auf dem Gerät. Die monatliche Cloud-Telefonmiete en
 
 <sub><b>v0.3.0</b> &nbsp;·&nbsp; Android 10–17 &nbsp;·&nbsp; 100 % Eigenentwicklung &nbsp;·&nbsp; Source-Available License v1.0</sub>
 
-[ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [Universelles APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [Versionsseite](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
+[ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk) · [Universelles APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk) · [Versionsseite](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3)
 
 <sub>Die Downloadlinks werden mit der Veröffentlichung der Pakete verfügbar.</sub>
 
@@ -59,7 +59,7 @@ Deine App-Sitzungen bleiben auf dem Gerät. Die monatliche Cloud-Telefonmiete en
 <table>
   <tr>
     <td width="52%" valign="top">
-      <a href="https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4">
+      <a href="https://solnext.app/media/demo/sol-next-demo.mp4">
         <img src="../media/demo/sol-next-demo-preview.gif" alt="Sol Next 26.2s 20-step Taobao live run" width="286" />
       </a>
       <h3>26,2 Sekunden. 20 Schritte. Unbeschleunigt.</h3>
@@ -147,7 +147,7 @@ Sol Next ist für gewöhnliche Menschen überall auf der Welt gemacht, nicht fü
 ## Release
 
 - Aktuelle Version: Sol Next 0.3.0 · Android 10–17 · HarmonyOS und iOS werden nicht unterstützt.
-- Die Downloadlinks werden mit der Veröffentlichung der Pakete verfügbar. [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [Universelles APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [Versionsseite](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
+- Die Downloadlinks werden mit der Veröffentlichung der Pakete verfügbar. [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk) · [Universelles APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk) · [Versionsseite](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3)
 - Autor und Gemeinwohl-Kontakt: 重阳 (Chongyang) · chongyangzhang92@gmail.com
 
 <br/>

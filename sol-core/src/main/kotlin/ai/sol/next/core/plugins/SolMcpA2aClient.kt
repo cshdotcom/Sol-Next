@@ -478,7 +478,7 @@ object SolMcpA2aClient {
             put("name", "Sol Next Mobile OS Agent")
             put("description", "Autonomous Android OS Agent with Background Virtual Display, AI Phone Calls, Multi-Agent Swarm, Deep Research, World Model, Titans Memory, GraphRAG, and WeChat/Feishu Bridges ($deviceLabel).")
             put("version", versionName)
-            put("url", "https://chongyangzhang92-hub.github.io/Sol-Next/")
+            put("url", "https://solnext.app/")
             put(
                 "capabilities",
                 buildJsonObject {

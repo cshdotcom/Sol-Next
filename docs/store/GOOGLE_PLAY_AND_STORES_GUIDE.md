@@ -1,24 +1,24 @@
-# Global Distribution & App Store Submission Guide — Sol Next v0.3.2 (Build 1013)
+# Global Distribution & App Store Submission Guide — Sol Next v0.3.3 (Build 1014)
 
 Complete, copy-paste operational playbook for shipping **Sol Next (`ai.sol.next`)** across **Google Play**, **Samsung Galaxy Store**, **Huawei AppGallery**, **CoolApk (酷安)**, **IzzyOnDroid / F-Droid**, and **Obtainium**.
 
 ---
 
-## 1. Verified v0.3.2 (Build 1013) Release Manifest
+## 1. Verified v0.3.3 (Build 1014) Release Manifest
 
 | Field | Exact Verified Value |
 | :--- | :--- |
 | **Application ID** | `ai.sol.next` |
-| **Version Name / Code** | `0.3.2` / `1013` |
+| **Version Name / Code** | `0.3.3` / `1013` |
 | **Min / Target SDK** | `minSdk 29` (Android 10–16+) / `targetSdk 36` · 16 KB native page-size ready |
 | **Signing Certificate (`solnova`, v3/v3.1 rotated) SHA-256** | `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4` |
-| **ARM64 APK** | `Sol-Next-v0.3.2-arm64.apk` · `176,977,838` bytes (168.8 MB)<br>SHA-256: `2cae139e646782515c1f73ac56ab07a03863ca3f08f646421c4145fcb11701f3` |
-| **Universal APK** | `Sol-Next-v0.3.2-universal.apk` · `201,943,598` bytes (192.6 MB)<br>SHA-256: `2d0775a1a7a95a668c970726a7c0cc6fe1ccddf4bcbe93047cf0f56d39122d2d` |
+| **ARM64 APK** | `Sol-Next-v0.3.3-arm64.apk` · `177,026,990` bytes (168.8 MB)<br>SHA-256: `479debfab582aabe3bbcbe5ac5ad092a2ae9ba9d64a7e134236385f3018fb22b` |
+| **Universal APK** | `Sol-Next-v0.3.3-universal.apk` · `201,992,750` bytes (192.6 MB)<br>SHA-256: `7fc66ec224ef288ea088224d020a9dd96d88567ae42e8039e548af6d348038d5` |
 | **Desktop Bridge (`darwin-arm64`)** | `sol-bridge-darwin-arm64`<br>SHA-256: `059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3` |
 | **Desktop Bridge (`linux-x86_64`)** | `sol-bridge-linux-x86_64`<br>SHA-256: `00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824` |
-| **Public Privacy Policy URL** | `https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html` |
-| **Account Deletion URL** | `https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html#account-deletion` (`DELETE /v1/auth/account`) |
-| **Obtainium Config URL** | `https://chongyangzhang92-hub.github.io/Sol-Next/obtainium/sol-next.json` |
+| **Public Privacy Policy URL** | `https://solnext.app/privacy.html` |
+| **Account Deletion URL** | `https://solnext.app/privacy.html#account-deletion` (`DELETE /v1/auth/account`) |
+| **Obtainium Config URL** | `https://solnext.app/obtainium/sol-next.json` |
 | **Fastlane Metadata Locales (8)** | `en-US`, `zh-CN`, `ja-JP`, `ko-KR`, `ar`, `es-ES`, `de-DE`, `fr-FR` (`fastlane/metadata/android/`) |
 
 ---
@@ -60,7 +60,7 @@ Navigate to **Play Console → App content → Data safety**:
 | :--- | :--- | :--- |
 | **Does your app collect or share any of the required user data types?** | **Yes** *(only if optional cloud account/trial credits are enabled)* OR **No** *(if Play flavor is purely BYOK + offline)* | Recommended for Play release with optional account sign-in: **Yes (Collected: Optional Account Email/ID only; Shared: No)**. |
 | **Is all of the user data collected by your app encrypted in transit?** | **Yes** | All network requests enforce HTTPS/TLS 1.2+; `sol-bridge` uses `solbridge://v2` E2EE. |
-| **Do you provide a way for users to request that their data is deleted?** | **Yes** | In-app Settings → Account → Delete Account (`DELETE /v1/auth/account`) + Web Deletion URL: `https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html#account-deletion`. |
+| **Do you provide a way for users to request that their data is deleted?** | **Yes** | In-app Settings → Account → Delete Account (`DELETE /v1/auth/account`) + Web Deletion URL: `https://solnext.app/privacy.html#account-deletion`. |
 | **Can users use the app without creating an account?** | **Yes** | Install & run directly with BYOK or 54+ offline tools. |
 | **Independent Security Review** | **No** *(unless MASA audited)* | Source-available codebase open for public audit. |
 
@@ -74,7 +74,7 @@ Navigate to **Play Console → App content → Data safety**:
 - **Files & docs:** Collected = **No**, Shared = **No** *(local Office editor stays on-device)*.
 - **App activity / App info & performance / Device or other IDs:** Collected = **No**, Shared = **No** *(zero behavioral analytics SDKs, zero ad IDs, zero IP logs)*.
 
-> **Important BYOK Note:** User-supplied API keys stored in Android Keystore and sent directly from the user's device to a third-party LLM provider selected by the user are user-directed transfers, not data collected by the developer. Clearly link `https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html` in the Play listing.
+> **Important BYOK Note:** User-supplied API keys stored in Android Keystore and sent directly from the user's device to a third-party LLM provider selected by the user are user-directed transfers, not data collected by the developer. Clearly link `https://solnext.app/privacy.html` in the Play listing.
 
 ---
 
@@ -104,13 +104,13 @@ fastlane supply \
 ## 3. Samsung Galaxy Store Submission Checklist
 
 - [ ] **Developer Portal:** Register at [Samsung Galaxy Store Seller Portal](https://seller.samsungapps.com/) (`ai.sol.next`).
-- [ ] **Binary:** Upload `Sol-Next-v0.3.2-arm64.apk` (or universal APK) signed with the rotated `solnova` certificate (`0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`) — Galaxy Store supports direct APK upload with your own signing key (preserving seamless upgrades with GitHub/Obtainium users!).
+- [ ] **Binary:** Upload `Sol-Next-v0.3.3-arm64.apk` (or universal APK) signed with the rotated `solnova` certificate (`0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`) — Galaxy Store supports direct APK upload with your own signing key (preserving seamless upgrades with GitHub/Obtainium users!).
 - [ ] **Device Compatibility:** Target Android 10–16+ (`minSdk 29`), highlight Galaxy 120Hz/144Hz adaptive display & DeX / multi-window compatibility.
 - [ ] **Metadata:** Reuse `fastlane/metadata/android/` copy for English (`en-US`), Korean (`ko-KR`), Japanese (`ja-JP`), Simplified Chinese (`zh-CN`), Arabic (`ar`), Spanish (`es-ES`), French (`fr-FR`), and German (`de-DE`).
 - [ ] **Review Notes for Samsung Testers:**
   - Explain that Sol Next requires **no login** to test offline tools, Office editor, Mini-App Studio, and local compute check.
   - Explain the optional Accessibility Service & Overlay permissions, plus the 36-language Payment-Only Guard and automatic CAPTCHA handoff.
-- [ ] **Privacy Policy URL:** `https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html`.
+- [ ] **Privacy Policy URL:** `https://solnext.app/privacy.html`.
 
 ---
 
@@ -121,8 +121,8 @@ fastlane supply \
 - [ ] **China Mainland Compliance (if publishing to CN AppGallery):**
   - Complete MIIT Mobile App ICP Filing (`APP 备案`) for package `ai.sol.next` and certificate SHA-256 `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`.
   - Ensure first-launch Privacy Policy popup appears before any network request or sensitive permission request (with explicit Agree / Disagree & Exit options).
-  - Verify `PRIVACY_POLICY.md` / `https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html?lang=zh` includes developer contact and `DELETE /v1/auth/account` deletion flow.
-- [ ] **Global AppGallery (Non-CN regions):** Upload `Sol-Next-v0.3.2-arm64.apk`, paste localized descriptions from `fastlane/metadata/android/`, and include the Accessibility reviewer walkthrough video.
+  - Verify `PRIVACY_POLICY.md` / `https://solnext.app/privacy.html?lang=zh` includes developer contact and `DELETE /v1/auth/account` deletion flow.
+- [ ] **Global AppGallery (Non-CN regions):** Upload `Sol-Next-v0.3.3-arm64.apk`, paste localized descriptions from `fastlane/metadata/android/`, and include the Accessibility reviewer walkthrough video.
 
 ---
 
@@ -131,26 +131,26 @@ fastlane supply \
 CoolApk is a premier channel for Android power users in Mainland China.
 
 - [ ] **Developer Verification:** Verify developer account on CoolApk Developer Center for `ai.sol.next` (matching signing cert SHA-256 `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`).
-- [ ] **Upload Package:** Upload `Sol-Next-v0.3.2-arm64.apk` (`176,977,838` bytes, 168.8 MB) as primary package; provide the China High-Speed Mirror link in the release post for direct download fallback:
-  - ARM64 Mirror: `https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-arm64.apk`
-  - Universal Mirror: `https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.2/Sol-Next-v0.3.2-universal.apk`
+- [ ] **Upload Package:** Upload `Sol-Next-v0.3.3-arm64.apk` (`177,026,990` bytes, 168.8 MB) as primary package; provide the China High-Speed Mirror link in the release post for direct download fallback:
+  - ARM64 Mirror: `https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk`
+  - Universal Mirror: `https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-universal.apk`
 - [ ] **Metadata & Changelog:** Paste `fastlane/metadata/android/zh-CN/short_description.txt`, `full_description.txt`, and `changelogs/1013.txt`.
 - [ ] **Community Release Post Essentials:**
-  - Highlight v0.3.2 user benefits: 144Hz fluid virtual screens, 200-step long-horizon planning, local self-improvement for daily apps, 36-language payment-only guard, `sol-bridge` encrypted desktop control, and zero cloud-phone rent.
-  - Include SHA-256 checksum (`2cae139e646782515c1f73ac56ab07a03863ca3f08f646421c4145fcb11701f3`) and Privacy Policy link (`https://chongyangzhang92-hub.github.io/Sol-Next/privacy.html?lang=zh`).
+  - Highlight v0.3.3 user benefits: 144Hz fluid virtual screens, 200-step long-horizon planning, local self-improvement for daily apps, 36-language payment-only guard, `sol-bridge` encrypted desktop control, and zero cloud-phone rent.
+  - Include SHA-256 checksum (`479debfab582aabe3bbcbe5ac5ad092a2ae9ba9d64a7e134236385f3018fb22b`) and Privacy Policy link (`https://solnext.app/privacy.html?lang=zh`).
 
 ---
 
 ## 6. IzzyOnDroid, F-Droid & Obtainium Checklist
 
 ### 6.1 Obtainium (Live Immediately — Zero Gatekeeper)
-- Config JSON hosted at: `https://chongyangzhang92-hub.github.io/Sol-Next/obtainium/sol-next.json`
+- Config JSON hosted at: `https://solnext.app/obtainium/sol-next.json`
 - 1-Click Deep Link: `obtainium://add/https://github.com/chongyangzhang92-hub/Sol-Next`
 - Matches `Sol-Next-v.*-arm64\.apk` directly from GitHub Releases (`trackOnly: false`) and verifies APK signature continuity against the rotated `solnova` certificate.
 
 ### 6.2 IzzyOnDroid Fast-Track Submission
 IzzyOnDroid automatically ingests `fastlane/metadata/android/` from your GitHub repository and distributes your official signed GitHub Release APKs!
-- [ ] Confirm GitHub Release `v0.3.2` attaches `Sol-Next-v0.3.2-arm64.apk` and `Sol-Next-v0.3.2-universal.apk`.
+- [ ] Confirm GitHub Release `v0.3.3` attaches `Sol-Next-v0.3.3-arm64.apk` and `Sol-Next-v0.3.3-universal.apk`.
 - [ ] Confirm `fastlane/metadata/android/en-US/` and localized folders are pushed to `main` (IzzyOnDroid pulls `title.txt`, `short_description.txt`, `full_description.txt`, and `changelogs/1013.txt`).
 - [ ] Open a submission issue in `IzzyOnDroid/repo` referencing:
   - Package: `ai.sol.next`
@@ -161,6 +161,6 @@ IzzyOnDroid automatically ingests `fastlane/metadata/android/` from your GitHub 
 
 ### 6.3 F-Droid Reproducible Build Submission (`fdroid/ai.sol.next.yml`)
 - [ ] Test local reproducible build with `fdroid build -v -l ai.sol.next` against `fdroid/ai.sol.next.yml`.
-- [ ] Verify APK binary reproducibility against `Binaries:` URL (`Sol-Next-v0.3.2-arm64.apk`) and `AllowedAPKSigningKeys: 0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`.
+- [ ] Verify APK binary reproducibility against `Binaries:` URL (`Sol-Next-v0.3.3-arm64.apk`) and `AllowedAPKSigningKeys: 0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`.
 - [ ] Ensure no proprietary closed-source telemetry blobs exist in the Gradle dependency graph (`fdroid scanner ai.sol.next`).
 - [ ] Submit Merge Request adding `metadata/ai.sol.next.yml` to `https://gitlab.com/fdroid/fdroiddata`.

@@ -17,7 +17,7 @@ Categories:
 License: Proprietary
 AuthorName: Chongyang
 AuthorEmail: chongyangzhang92@gmail.com
-WebSite: https://chongyangzhang92-hub.github.io/Sol-Next/
+WebSite: https://solnext.app/
 SourceCode: https://github.com/chongyangzhang92-hub/Sol-Next
 IssueTracker: https://github.com/chongyangzhang92-hub/Sol-Next/issues
 Changelog: https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/CHANGELOG.md
@@ -30,7 +30,7 @@ Description: |-
     four isolated 1080p background virtual phones while your main display and
     keyboard stay completely free.
 
-    Key capabilities in v0.3.2:
+    Key capabilities in v0.3.3:
     * Up to 144Hz responsive control and direct virtual-screen live previews
     * 200-step long-horizon cross-app planning with instant local re-planning
     * Continuous on-device skill refinement that speeds up everyday apps
@@ -49,9 +49,9 @@ Repo: https://github.com/chongyangzhang92-hub/Sol-Next.git
 Binaries: https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v%v/Sol-Next-v%v-arm64.apk
 
 Builds:
-  - versionName: 0.3.2
-    versionCode: 1013
-    commit: v0.3.2
+  - versionName: 0.3.3
+    versionCode: 1014
+    commit: v0.3.3
     subdir: app
     ndk: 29.0.13846066
     gradle:
@@ -67,5 +67,5 @@ AllowedAPKSigningKeys: 0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f7
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 UpdateCheckData: app/build.gradle.kts|versionCode\s*=\s*(\d+)|.|versionName\s*=\s*"([^"]+)"
-CurrentVersion: 0.3.2
-CurrentVersionCode: 1013
+CurrentVersion: 0.3.3
+CurrentVersionCode: 1014

@@ -1,0 +1,5 @@
+• Dominio oficial solnext.app, api.solnext.app y descargas rápidas dl.solnext.app
+• Acceso global por código OTP de correo electrónico y eliminación de cuenta sin contraseña
+• Pósters QR 1080×1350 en 1 toque para Flash Apps, Plugin Plaza y Global Square
+• Protección de confirmación de pagos ampliada para billeteras de JP, EE. UU./UE, SEA, India y Oriente Medio
+• Gran mejora de estabilidad y memoria en multitarea multivirtual

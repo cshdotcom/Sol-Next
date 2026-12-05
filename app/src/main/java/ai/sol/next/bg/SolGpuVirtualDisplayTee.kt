@@ -62,6 +62,30 @@ class SolGpuVirtualDisplayTee private constructor(
         private const val TAG = "SolGpuVdTee"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
 
+        // Process-wide shared EGL_DEFAULT_DISPLAY initialized strictly once across all VirtualDisplay tees.
+        // NEVER call EGL14.eglTerminate() on EGL_DEFAULT_DISPLAY: doing so destroys EGL globally for
+        // sibling VirtualDisplays and Android HWUI RenderThread!
+        private val eglDisplayInitLock = Any()
+        @Volatile
+        private var sharedEglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+
+        private fun getOrInitSharedEglDisplay(): EGLDisplay {
+            val cached = sharedEglDisplay
+            if (cached != EGL14.EGL_NO_DISPLAY) return cached
+            synchronized(eglDisplayInitLock) {
+                val recheck = sharedEglDisplay
+                if (recheck != EGL14.EGL_NO_DISPLAY) return recheck
+                val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                if (display == EGL14.EGL_NO_DISPLAY) return EGL14.EGL_NO_DISPLAY
+                val version = IntArray(2)
+                if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+                    return EGL14.EGL_NO_DISPLAY
+                }
+                sharedEglDisplay = display
+                return display
+            }
+        }
+
         private const val VERTEX_SHADER = """
             attribute vec4 aPosition;
             attribute vec4 aTexCoord;
@@ -126,6 +150,8 @@ class SolGpuVirtualDisplayTee private constructor(
 
     private val glThread = HandlerThread("sol-gpu-vd-tee", Process.THREAD_PRIORITY_URGENT_DISPLAY)
     private lateinit var glHandler: Handler
+    @Volatile
+    private var glTid: Int = -1
 
     private val released = AtomicBoolean(false)
     private val previewAttached = AtomicBoolean(false)
@@ -197,7 +223,6 @@ class SolGpuVirtualDisplayTee private constructor(
     private fun initSync(): Boolean {
         return runCatching {
             glThread.start()
-            runCatching { ai.sol.next.os.SolAdpfEngine.registerHotThread(glThread.threadId) }
             glHandler = Handler(glThread.looper)
             val ready = CountDownLatch(1)
             val ok = AtomicBoolean(false)
@@ -216,10 +241,11 @@ class SolGpuVirtualDisplayTee private constructor(
     }
 
     private fun initGlOnThread(): Boolean {
-        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val tid = Process.myTid()
+        glTid = tid
+        runCatching { ai.sol.next.os.SolAdpfEngine.registerHotThread(tid) }
+        eglDisplay = getOrInitSharedEglDisplay()
         if (eglDisplay == EGL14.EGL_NO_DISPLAY) return false
-        val version = IntArray(2)
-        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return false
 
         val attribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
@@ -471,14 +497,34 @@ class SolGpuVirtualDisplayTee private constructor(
      * Completes synchronously (bounded 250ms) with a cancellation guard checked on [glThread] before
      * creating or storing the EGL surface so hot-rebind callers can safely close the replaced `ImageReader`
      * with zero EGL use-after-close races.
+     *
+     * When returning `false`, [onAbandoned] (if provided) is invoked exactly once strictly AFTER [glThread]
+     * has destroyed any abandoned EGLSurface (or immediately if [glHandler] rejected the task), so callers
+     * NEVER close a fresh `ImageReader` concurrently with [glThread].
      */
-    fun attachAiSurface(surface: Surface?, width: Int = bufferWidth, height: Int = bufferHeight): Boolean {
-        if (released.get() || !::glHandler.isInitialized) return false
+    fun attachAiSurface(
+        surface: Surface?,
+        width: Int = bufferWidth,
+        height: Int = bufferHeight,
+        onAbandoned: (() -> Unit)? = null,
+    ): Boolean {
+        val abandonedInvoked = AtomicBoolean(false)
+        fun notifyAbandonedOnce() {
+            if (abandonedInvoked.compareAndSet(false, true)) {
+                runCatching { onAbandoned?.invoke() }
+            }
+        }
+        if (released.get() || !::glHandler.isInitialized) {
+            notifyAbandonedOnce()
+            return false
+        }
         val ok = AtomicBoolean(false)
         val cancelled = AtomicBoolean(false)
         val stateLock = Any()
         val latch = CountDownLatch(1)
         val task = Runnable {
+            var accepted = false
+            var abandonedEglSurf: EGLSurface = EGL14.EGL_NO_SURFACE
             try {
                 if (released.get() || cancelled.get()) return@Runnable
                 if (surface == null) {
@@ -486,19 +532,21 @@ class SolGpuVirtualDisplayTee private constructor(
                         if (!cancelled.get() && !released.get()) {
                             destroyAiSurfaceOnThread()
                             ok.set(true)
+                            accepted = true
                         }
                     }
                     return@Runnable
                 }
                 if (!surface.isValid || cancelled.get() || released.get()) return@Runnable
                 val cfg = eglConfig ?: return@Runnable
+                if (eglDisplay == EGL14.EGL_NO_DISPLAY) return@Runnable
                 // Create the replacement EGL window surface FIRST before destroying the old aiEglSurface,
                 // preventing permanent AI surface starvation if eglCreateWindowSurface fails or caller times out!
                 val newEglSurf = runCatching {
                     EGL14.eglCreateWindowSurface(eglDisplay, cfg, surface, intArrayOf(EGL14.EGL_NONE), 0)
                 }.getOrDefault(EGL14.EGL_NO_SURFACE)
                 if (newEglSurf != EGL14.EGL_NO_SURFACE) {
-                    val accepted = synchronized(stateLock) {
+                    accepted = synchronized(stateLock) {
                         if (cancelled.get() || released.get()) {
                             false
                         } else {
@@ -518,7 +566,7 @@ class SolGpuVirtualDisplayTee private constructor(
                         }
                     }
                     if (!accepted) {
-                        runCatching { EGL14.eglDestroySurface(eglDisplay, newEglSurf) }
+                        abandonedEglSurf = newEglSurf
                         return@Runnable
                     }
                     if (totalFrames.get() > 0L) {
@@ -527,6 +575,12 @@ class SolGpuVirtualDisplayTee private constructor(
                     }
                 }
             } finally {
+                if (abandonedEglSurf != EGL14.EGL_NO_SURFACE && eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                    runCatching { EGL14.eglDestroySurface(eglDisplay, abandonedEglSurf) }
+                }
+                if (!accepted) {
+                    notifyAbandonedOnce()
+                }
                 latch.countDown()
             }
         }
@@ -535,7 +589,10 @@ class SolGpuVirtualDisplayTee private constructor(
             return ok.get()
         }
         val posted = glHandler.post(task)
-        if (!posted) return false
+        if (!posted) {
+            notifyAbandonedOnce()
+            return false
+        }
         runCatching { latch.await(250L, TimeUnit.MILLISECONDS) }
         return synchronized(stateLock) {
             if (ok.get()) {
@@ -731,8 +788,8 @@ class SolGpuVirtualDisplayTee private constructor(
     }
 
     private fun destroyPreviewSurfaceOnThread(notifyState: Boolean = true) {
-        if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
-            if (pbufferSurface != EGL14.EGL_NO_SURFACE) {
+        if (previewEglSurface != EGL14.EGL_NO_SURFACE && eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            if (pbufferSurface != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT) {
                 EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
             }
             EGL14.eglDestroySurface(eglDisplay, previewEglSurface)
@@ -744,8 +801,8 @@ class SolGpuVirtualDisplayTee private constructor(
     }
 
     private fun destroyAiSurfaceOnThread() {
-        if (aiEglSurface != EGL14.EGL_NO_SURFACE) {
-            if (pbufferSurface != EGL14.EGL_NO_SURFACE) {
+        if (aiEglSurface != EGL14.EGL_NO_SURFACE && eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            if (pbufferSurface != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT) {
                 EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
             }
             EGL14.eglDestroySurface(eglDisplay, aiEglSurface)
@@ -758,50 +815,77 @@ class SolGpuVirtualDisplayTee private constructor(
         if (!released.compareAndSet(false, true)) return
         previewAttached.set(false)
         notifyPreviewState(false)
-        runCatching { ai.sol.next.os.SolAdpfEngine.unregisterHotThread(glThread.threadId) }
+        val tidSnapshot = glTid
+        if (tidSnapshot > 0) {
+            glTid = -1
+            runCatching { ai.sol.next.os.SolAdpfEngine.unregisterHotThread(tidSnapshot) }
+        }
         if (!::glHandler.isInitialized) return
+        val teardownOnGlThread = {
+            val postTid = glTid
+            if (postTid > 0) {
+                glTid = -1
+                runCatching { ai.sol.next.os.SolAdpfEngine.unregisterHotThread(postTid) }
+            }
+            destroyPreviewSurfaceOnThread()
+            destroyAiSurfaceOnThread()
+            runCatching { surfaceTexture?.setOnFrameAvailableListener(null) }
+            runCatching { producerSurface?.release() }
+            producerSurface = null
+            runCatching { surfaceTexture?.release() }
+            surfaceTexture = null
+            val hasValidContext = eglDisplay != EGL14.EGL_NO_DISPLAY &&
+                eglContext != EGL14.EGL_NO_CONTEXT &&
+                pbufferSurface != EGL14.EGL_NO_SURFACE
+            val contextCurrent = hasValidContext &&
+                EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
+            if (oesTextureId != 0) {
+                if (contextCurrent) {
+                    GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
+                }
+                oesTextureId = 0
+            }
+            if (programId != 0) {
+                if (contextCurrent) {
+                    GLES20.glDeleteProgram(programId)
+                }
+                programId = 0
+            }
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(
+                    eglDisplay,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_CONTEXT,
+                )
+                if (pbufferSurface != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglDestroySurface(eglDisplay, pbufferSurface)
+                    pbufferSurface = EGL14.EGL_NO_SURFACE
+                }
+                if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                    EGL14.eglDestroyContext(eglDisplay, eglContext)
+                    eglContext = EGL14.EGL_NO_CONTEXT
+                }
+                // NEVER call EGL14.eglTerminate(eglDisplay) on process-wide EGL_DEFAULT_DISPLAY!
+                EGL14.eglReleaseThread()
+                eglDisplay = EGL14.EGL_NO_DISPLAY
+            }
+        }
+        if (Thread.currentThread() === glThread) {
+            runCatching { teardownOnGlThread() }
+            runCatching { glThread.quitSafely() }
+            return
+        }
         val latch = CountDownLatch(1)
         val posted = glHandler.post {
             try {
-                destroyPreviewSurfaceOnThread()
-                destroyAiSurfaceOnThread()
-                runCatching { surfaceTexture?.setOnFrameAvailableListener(null) }
-                runCatching { producerSurface?.release() }
-                producerSurface = null
-                runCatching { surfaceTexture?.release() }
-                surfaceTexture = null
-                if (oesTextureId != 0) {
-                    GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
-                    oesTextureId = 0
-                }
-                if (programId != 0) {
-                    GLES20.glDeleteProgram(programId)
-                    programId = 0
-                }
-                if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                    EGL14.eglMakeCurrent(
-                        eglDisplay,
-                        EGL14.EGL_NO_SURFACE,
-                        EGL14.EGL_NO_SURFACE,
-                        EGL14.EGL_NO_CONTEXT,
-                    )
-                    if (pbufferSurface != EGL14.EGL_NO_SURFACE) {
-                        EGL14.eglDestroySurface(eglDisplay, pbufferSurface)
-                        pbufferSurface = EGL14.EGL_NO_SURFACE
-                    }
-                    if (eglContext != EGL14.EGL_NO_CONTEXT) {
-                        EGL14.eglDestroyContext(eglDisplay, eglContext)
-                        eglContext = EGL14.EGL_NO_CONTEXT
-                    }
-                    EGL14.eglTerminate(eglDisplay)
-                    eglDisplay = EGL14.EGL_NO_DISPLAY
-                }
+                teardownOnGlThread()
             } finally {
                 latch.countDown()
             }
         }
         if (posted) {
-            runCatching { latch.await(400L, TimeUnit.MILLISECONDS) }
+            runCatching { latch.await(1_500L, TimeUnit.MILLISECONDS) }
         }
         runCatching { glThread.quitSafely() }
     }
