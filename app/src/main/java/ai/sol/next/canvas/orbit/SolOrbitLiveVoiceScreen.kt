@@ -88,6 +88,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -119,8 +120,8 @@ private enum class LiveTranscriptKind {
  */
 @Composable
 fun SolOrbitLiveVoiceScreen(
-    mode: SolOrbitMode,
-    onSelectMode: (SolOrbitMode) -> Unit,
+    mode: SolOrbitMode = SolOrbitMode.CHAT,
+    onSelectMode: (SolOrbitMode) -> Unit = {},
     voiceState: SolLiveVoiceEngine.VoiceState,
     micAmplitudeFlow: StateFlow<Float>,
     aiAmplitudeFlow: StateFlow<Float>,
@@ -146,6 +147,9 @@ fun SolOrbitLiveVoiceScreen(
 ) {
     val app = LocalContext.current.applicationContext as? SolNextApp
     val reduceMotion = SolTheme.reduceMotion
+    val language = ai.sol.next.i18n.LocalSolLanguage.current
+    val copy = remember(language) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(language) }
+    val modeLabel = if (mode == SolOrbitMode.TASK) copy.modeTask else copy.modeChat
 
     val appVoiceSidFlow = app?.settings?.neuralVoiceSid
     val collectedSid = if (appVoiceSidFlow != null) {
@@ -301,7 +305,7 @@ fun SolOrbitLiveVoiceScreen(
                         reduceMotion = reduceMotion,
                     )
                     Text(
-                        text = "实时语音",
+                        text = ai.sol.next.i18n.SolLabels.show("实时语音"),
                         style = SolType.Micro.copy(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
@@ -313,8 +317,9 @@ fun SolOrbitLiveVoiceScreen(
                     )
                 }
 
-                // Right: Subtle settings / mode / timbre switch button + dropdown menu
+                // Voice mode shares the same selection as the composer.
                 Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                    val settingsLabel = ai.sol.next.i18n.SolLabels.show("模型与语音设置")
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -323,10 +328,10 @@ fun SolOrbitLiveVoiceScreen(
                             .border(0.75.dp, Color(0x20FFFFFF), CircleShape)
                             .dawnPressable(
                                 onClick = { optionsMenuOpen = true },
-                                label = "语音选项与设置",
+                                label = settingsLabel,
                                 pressedScale = 0.92f,
                             )
-                            .semantics { contentDescription = "切换音色与语音设置，当前 $activeVoiceLabel" }
+                            .semantics { contentDescription = "$settingsLabel · $modeLabel · $activeVoiceLabel" }
                             .testTag("orbit-live-voice-sid"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -340,38 +345,31 @@ fun SolOrbitLiveVoiceScreen(
                         shape = RoundedCornerShape(22.dp),
                     ) {
                         Text(
-                            text = "云端高精识别 · 系统自然音色",
+                            text = ai.sol.next.i18n.SolLabels.show("云端高精识别 · 系统自然音色"),
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             color = Color(0xFF93C5FD),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
 
-                        // Mode switch (对话 / 任务)
-                        DropdownMenuItem(
-                            text = {
-                                OrbitVoiceMenuRow(
-                                    label = "对话模式",
-                                    selected = mode == SolOrbitMode.CHAT,
-                                )
-                            },
-                            onClick = {
-                                optionsMenuOpen = false
-                                onSelectMode(SolOrbitMode.CHAT)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                OrbitVoiceMenuRow(
-                                    label = "任务协同模式",
-                                    selected = mode == SolOrbitMode.TASK,
-                                )
-                            },
-                            onClick = {
-                                optionsMenuOpen = false
-                                onSelectMode(SolOrbitMode.TASK)
-                            },
-                        )
-
+                        SolOrbitMode.entries.forEach { target ->
+                            val isTask = target == SolOrbitMode.TASK
+                            val isSelected = mode == target
+                            DropdownMenuItem(
+                                modifier = Modifier
+                                    .testTag(if (isTask) "orbit-live-mode-task" else "orbit-live-mode-chat")
+                                    .semantics { selected = isSelected },
+                                text = {
+                                    OrbitVoiceMenuRow(
+                                        label = if (isTask) copy.modeTask else copy.modeChat,
+                                        selected = isSelected,
+                                    )
+                                },
+                                onClick = {
+                                    optionsMenuOpen = false
+                                    if (!isSelected) onSelectMode(target)
+                                },
+                            )
+                        }
                         HorizontalDivider(
                             color = Color(0x18FFFFFF),
                             modifier = Modifier.padding(vertical = 4.dp),
@@ -438,7 +436,7 @@ fun SolOrbitLiveVoiceScreen(
 
                         // Natural voice timbre selection
                         Text(
-                            text = "播发音色",
+                            text = ai.sol.next.i18n.SolLabels.show("播发音色"),
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             color = Color(0xFF94A3B8),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -476,7 +474,7 @@ fun SolOrbitLiveVoiceScreen(
                                 ) {
                                     OrbitIcon(OrbitIconKind.TOOLS, Color(0xFF93C5FD), 16.dp)
                                     Text(
-                                        text = "模型与语音设置",
+                                        text = ai.sol.next.i18n.SolLabels.show("模型与语音设置"),
                                         style = SolType.Body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
                                         color = Color(0xFFBFDBFE),
                                         maxLines = 1,
@@ -513,7 +511,7 @@ fun SolOrbitLiveVoiceScreen(
                 if (isTaskRunning) {
                     Spacer(Modifier.height(8.dp))
                     val steeringChips = remember {
-                        listOf("换一个结果", "慢一点给我看", "汇报目前进展")
+                        listOf("换一个结果", "慢一点给我看", "进度如何")
                     }
                     Row(
                         modifier = Modifier
@@ -600,7 +598,7 @@ fun SolOrbitLiveVoiceScreen(
                     exit = fadeOut(tween(if (reduceMotion) 0 else 120)),
                 ) {
                     Text(
-                        text = "前往配置模型与 API ›",
+                        text = ai.sol.next.i18n.SolLabels.show("前往配置模型与 API ›"),
                         style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                         color = Color(0xFFBFDBFE),
                         modifier = Modifier
@@ -619,7 +617,7 @@ fun SolOrbitLiveVoiceScreen(
                     exit = fadeOut(tween(if (reduceMotion) 0 else 120)),
                 ) {
                     Text(
-                        text = "说完了 · 立即发送 ▸",
+                        text = ai.sol.next.i18n.SolLabels.show("说完了 · 立即发送 ▸"),
                         style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                         color = Color(0xFFBFDBFE),
                         modifier = Modifier
@@ -1539,7 +1537,7 @@ private fun OrbitLiveCompactTaskCapsule(
             if (safeImage != null) {
                 Image(
                     bitmap = safeImage,
-                    contentDescription = "虚拟屏实时预览",
+                    contentDescription = ai.sol.next.i18n.SolLabels.show("虚拟屏实时预览"),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1592,7 +1590,7 @@ private fun OrbitLiveCompactTaskCapsule(
 
         if (isTaskRunning) {
             Text(
-                text = "停止",
+                text = ai.sol.next.i18n.SolLabels.show("停止"),
                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                 color = Color(0xFFFECACA),
                 maxLines = 1,

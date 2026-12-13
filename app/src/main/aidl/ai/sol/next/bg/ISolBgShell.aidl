@@ -76,4 +76,6 @@ interface ISolBgShell {
         int count,
         long seq
     );
+    // Appended to preserve the transaction numbers of all existing display operations.
+    int createCalibrationDisplay(in Surface surface, int width, int height, int dpi);
 }

@@ -373,7 +373,7 @@ object SolPrecisionGroundingEngine {
         // tie-breaking by tightest bounding box so inner title labels beat outer card wrappers!
         val cleanNear = nearText.trim()
         val anchorEl: UiElement? = if (cleanNear.isNotEmpty()) {
-            snapshot.elements
+            val anchors = snapshot.elements
                 .asSequence()
                 .filter { it.bounds.isValid && it.displayName.isNotBlank() }
                 .map { it to labelMatchScore(it, cleanNear) }
@@ -383,8 +383,13 @@ object SolPrecisionGroundingEngine {
                         .thenBy { if (it.first.bounds.area > 200_000) 1 else 0 }
                         .thenBy { it.first.bounds.area },
                 )
-                .firstOrNull()
-                ?.first
+                .toList()
+            val first = anchors.firstOrNull() ?: return null
+            // Repeated labels in separate rows do not uniquely identify an anchor.
+            if (anchors.drop(1).any { (el, score) ->
+                    score == first.second && !el.bounds.toIntBox().intersects(first.first.bounds.toIntBox())
+                }) return null
+            first.first
         } else {
             null
         }
@@ -397,6 +402,14 @@ object SolPrecisionGroundingEngine {
             if (match < 62) null else el to match
         }
         if (candidates.isEmpty()) return null
+        if (anchorEl == null && candidates.size > 1) {
+            val best = candidates.maxOf { it.second }
+            val tied = candidates.filter { it.second == best }.distinctBy { it.first.bounds }
+            if (tied.size > 1) {
+                if (hintX == null || hintY == null) return null
+                return tied.singleOrNull { it.first.bounds.toIntBox().contains(hintX, hintY) }?.first
+            }
+        }
 
         val isMultiColumnGrid = if (anchorEl != null && candidates.size >= 2) {
             val minCx = candidates.minOf { it.first.bounds.centerX }
@@ -408,6 +421,7 @@ object SolPrecisionGroundingEngine {
 
         var best: UiElement? = null
         var bestScore = Int.MIN_VALUE
+        var tied = false
 
         for ((el, match) in candidates) {
             var score = match
@@ -418,6 +432,7 @@ object SolPrecisionGroundingEngine {
             if (anchorEl != null && anchorEl.id != el.id) {
                 val signedDy = el.bounds.centerY - anchorEl.bounds.centerY
                 val dy = abs(signedDy)
+                if (dy > 260 && !el.bounds.toIntBox().intersects(anchorEl.bounds.toIntBox())) continue
                 val dx = abs(el.bounds.centerX - anchorEl.bounds.centerX)
                 val hOverlap = min(el.bounds.right, anchorEl.bounds.right) - max(el.bounds.left, anchorEl.bounds.left)
                 val sameHalf = (anchorEl.bounds.centerX < 500 && el.bounds.centerX < 520) ||
@@ -425,6 +440,7 @@ object SolPrecisionGroundingEngine {
                 val sameColumn = hOverlap > -40 || dx <= 220 || sameHalf
 
                 if (isMultiColumnGrid) {
+                    if (!sameColumn) continue
                     // Multi-column grid (Taobao/JD/PDD/Xiaohongshu cards): column alignment is primary!
                     score += if (sameColumn) 110 - (dx / 12) else -95
                     score += when {
@@ -454,12 +470,14 @@ object SolPrecisionGroundingEngine {
                 val dist = abs(el.bounds.centerX - hintX) + abs(el.bounds.centerY - hintY)
                 score += ((300 - dist.coerceAtMost(300)) / 10)
             }
-            if (score > bestScore || (score == bestScore && best != null && el.bounds.area < best.bounds.area)) {
+            if (score == bestScore && best?.bounds != el.bounds) tied = true
+            if (score > bestScore) {
+                tied = false
                 bestScore = score
                 best = el
             }
         }
-        return best
+        return if (tied) null else best
     }
 
     /**

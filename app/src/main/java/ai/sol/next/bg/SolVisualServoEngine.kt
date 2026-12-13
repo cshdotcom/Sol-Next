@@ -5,6 +5,8 @@
 
 package ai.sol.next.bg
 
+import ai.sol.next.core.agent.GameFrameWindow
+
 import ai.sol.next.core.graph.MultiTouchTrack
 import ai.sol.next.core.graph.RealtimePlayParams
 import ai.sol.next.kernel.SolNativeKernel
@@ -229,6 +231,7 @@ object SolVisualServoEngine {
         private var lastCommittedSeq = 0L
         @Volatile
         private var closed = false
+        private var hasActiveContacts = false
         @Volatile
         private var cachedGeometry: SolDisplayGeometry = vd.geometry
         @Volatile
@@ -264,6 +267,11 @@ object SolVisualServoEngine {
         ): Boolean = synchronized(commitLock) {
             if (closed || seq <= lastCommittedSeq) return false
             lastCommittedSeq = seq
+            if (activeMask != 0 && !frameStillUsable()) {
+                releaseStalledContacts()
+                return false
+            }
+            hasActiveContacts = activeMask != 0
             val g = cachedGeometry
             val inW = cachedInputW
             val inH = cachedInputH
@@ -296,6 +304,11 @@ object SolVisualServoEngine {
         ): Boolean = synchronized(commitLock) {
             if (closed || seq <= lastCommittedSeq) return false
             lastCommittedSeq = seq
+            if (count > 0 && !frameStillUsable()) {
+                releaseStalledContacts()
+                return false
+            }
+            hasActiveContacts = count > 0
             val n = minOf(
                 count.coerceIn(0, MAX_RHYTHM_POINTERS),
                 pointerIds.size,
@@ -330,6 +343,21 @@ object SolVisualServoEngine {
                 states = states,
                 count = n,
             )
+        }
+
+        private fun frameStillUsable(): Boolean =
+            GameFrameWindow.mayContinue(vd.lastNonBlackFrameMs, SystemClock.uptimeMillis())
+
+        private fun releaseStalledContacts() {
+            if (hasActiveContacts) {
+                hasActiveContacts = false
+                vd.releaseTouchFrame()
+            }
+        }
+
+        // Invoked by the watchdog even when no new frame callback arrives.
+        fun releaseIfStalled() = synchronized(commitLock) {
+            if (!closed && !frameStillUsable()) releaseStalledContacts()
         }
 
         fun closeAndRelease() = synchronized(commitLock) {
@@ -830,6 +858,7 @@ object SolVisualServoEngine {
                 try {
                     while (currentCoroutineContext().isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
                         delay(16L)
+                        touchGate.releaseIfStalled()
                         val sinceLastTick = synchronized(nerveLock) { SystemClock.elapsedRealtime() - lastTickAt }
                         if (sinceLastTick >= 18L) {
                             stepNerveInline(null, sameFrame = true)
@@ -1130,6 +1159,7 @@ object SolVisualServoEngine {
                 try {
                     while (currentCoroutineContext().isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
                         delay(32L)
+                        touchGate.releaseIfStalled()
                     }
                 } finally {
                     vd.setReflexFrameListener(null)
@@ -1378,6 +1408,7 @@ object SolVisualServoEngine {
                 try {
                     while (currentCoroutineContext().isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
                         delay(24L)
+                        touchGate.releaseIfStalled()
                     }
                 } finally {
                     vd.setReflexFrameListener(null)
@@ -1691,6 +1722,7 @@ object SolVisualServoEngine {
                 try {
                     while (currentCoroutineContext().isActive && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline) {
                         delay(20L)
+                        touchGate.releaseIfStalled()
                     }
                 } finally {
                     vd.setReflexFrameListener(null)

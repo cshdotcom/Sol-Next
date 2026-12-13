@@ -7,18 +7,15 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.auth.SolAccountAuthManager
-import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SolPermissionBootstrap
-import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,12 +25,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -47,9 +51,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -60,11 +61,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 
-/**
- * Native Material 3 Mandatory Permission Setup Screen (Stage 2 of 2: Login -> Permissions -> Workspace).
- * Users MUST grant all 3 mandatory permission groups (Voice/Notif/Calls, Accessibility, Overlay & Battery Keep-Alive)
- * before entering the workspace. Zero skip bypass while any mandatory permission is missing.
- */
+/** Permission setup. The existing permission audit determines which actions are offered. */
 @Composable
 fun SolOrbitOnboardingScreen(
     isDark: Boolean,
@@ -170,160 +167,43 @@ fun SolOrbitOnboardingScreen(
         }
     }
 
-    val hairlineColor = palette.ink.copy(alpha = if (palette.isDark) 0.11f else 0.08f)
-
+    val copy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
+    var showDetails by remember { mutableStateOf(false) }
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.bg)
+        modifier = modifier.fillMaxSize().background(palette.bg)
+            .statusBarsPadding().navigationBarsPadding().imePadding()
             .testTag("sol-orbit-onboarding"),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        // Subtle studio bottom atmospheric wash
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(280.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.55f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.24f else 0.30f),
-                        1.0f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.48f else 0.62f),
-                    ),
-                ),
-        )
-
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp),
+            modifier = Modifier.widthIn(max = 556.dp).fillMaxSize().padding(horizontal = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            OrbitOnboardingStepHeader(palette, activeStep = 2, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = 18.dp, bottom = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(top = 14.dp, bottom = 22.dp),
             ) {
-                OrbitOnboardingStepHeader(palette = palette, activeStep = 2)
-
+                OrbitArrivalTitle(copy.stepPermissions, palette)
                 if (currentAccount != null) {
-                    Surface(
-                        shape = SolShapes.Pill,
-                        color = if (palette.isDark) palette.surfaceHigh else Color.White,
-                        border = BorderStroke(0.5.dp, hairlineColor),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OrbitIcon(OrbitIconKind.CHECK, palette.green, 13.dp)
-                            Text(
-                                text = "${solTr("已登录", "Signed in")}: ${currentAccount.displayName}",
-                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = palette.ink,
-                            )
-                            Surface(
-                                onClick = onSwitchAccount,
-                                shape = SolShapes.Pill,
-                                color = palette.blueContainer.copy(alpha = 0.85f),
-                            ) {
-                                Text(
-                                    text = solTr("切换账号", "Switch"),
-                                    style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                                    color = palette.onBlueContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OrbitIcon(OrbitIconKind.CHECK, palette.green, 17.dp)
+                        Text(
+                            text = "${solTr("已登录", "Signed in")} · ${currentAccount.displayName}",
+                            style = SolType.Body.copy(fontSize = 14.sp), color = palette.ink2,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onSwitchAccount) {
+                            Text(solTr("切换账号", "Switch"), color = palette.blue,
+                                style = SolType.BodyStrong.copy(fontSize = 14.sp))
                         }
                     }
                 }
-
-                // Centered iconic 96dp 3D Research Spirit Fox Logo over soft ambient radial glow
-                Box(
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .size(144.dp)
-                        .background(
-                            brush = Brush.radialGradient(
-                                0.0f to palette.blue.copy(alpha = if (palette.isDark) 0.28f else 0.18f),
-                                0.56f to palette.blue.copy(alpha = if (palette.isDark) 0.10f else 0.06f),
-                                1.0f to Color.Transparent,
-                            ),
-                            shape = CircleShape,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SolOrbitLogoMark(size = 96.dp)
-                }
-
-                Text(
-                    text = solTr("开启 Sol Next 旗舰体验", "Unlock Sol Next"),
-                    style = SolType.Title.copy(
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.5).sp,
-                        lineHeight = 34.sp,
-                    ),
-                    color = palette.ink,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = solTr(
-                        "全栈自研旗舰引擎与原生 AI 智能代办，开启核心权限即可步入你的专属工作台",
-                        "Grant the essential permissions below to activate real-time voice and cross-app AI automation.",
-                    ),
-                    style = SolType.Body.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
-                    color = palette.ink2,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
-
-                Spacer(Modifier.height(4.dp))
-
-                // Calm 3-point flagship capability highlights (16dp padding & 0.5dp hairline borders)
-                OrbitOnboardingCapabilityCard(
-                    palette = palette,
-                    icon = OrbitIconKind.MIC,
-                    title = solTr("自研实时语音 · 64 位高解析音频", "Real-Time Voice · 64-bit Studio Audio"),
-                    subtitle = solTr(
-                        "100% 纯自研 64-bit 高解析调音与超低延迟全双工实时语音交互",
-                        "Low-latency full-duplex voice interaction with native 64-bit audio tuning",
-                    ),
-                )
-                OrbitOnboardingCapabilityCard(
-                    palette = palette,
-                    icon = OrbitIconKind.FILE,
-                    title = solTr("端侧沙盒工作台 · 闪应用与办公套件", "On-Device Workbench · Flash Apps & Office"),
-                    subtitle = solTr(
-                        "一句话生成可安装闪应用，支持原生离线地图、公式表格与正式报价合同",
-                        "Generate installable mini-apps, offline maps, spreadsheets, and documents in one prompt",
-                    ),
-                )
-                OrbitOnboardingCapabilityCard(
-                    palette = palette,
-                    icon = OrbitIconKind.GEM,
-                    title = solTr("1080p 多虚拟屏并行 · 悬浮窗真屏接管", "1080p Multi-Virtual-Screen · Seamless Takeover"),
-                    subtitle = solTr(
-                        "最多 4 个独立后台虚拟屏并发执行，主屏随时对话与丝滑一键接管",
-                        "Run up to 4 background virtual screens while chatting freely on your main screen",
-                    ),
-                )
-
-                Spacer(Modifier.height(4.dp))
-
                 Text(
                     text = solTr("推荐权限配置（可随时在设置中调整）", "Recommended Permissions (adjustable anytime in Settings)"),
-                    style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = palette.ink3,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                    style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = palette.ink2, modifier = Modifier.padding(top = 5.dp, bottom = 16.dp)
                 )
 
                 OrbitOnboardingStepCard(
@@ -391,9 +271,50 @@ fun SolOrbitOnboardingScreen(
                         onAction = ::triggerWireless,
                     )
                 }
+                HorizontalDivider(color = palette.hairline, thickness = .8.dp)
+                Row(
+                    Modifier.fillMaxWidth().clickable { showDetails = !showDetails }.padding(vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = solTr("开启 Sol Next 旗舰体验", "Unlock Sol Next"), color = palette.blue,
+                        style = SolType.BodyStrong.copy(fontSize = 14.sp), modifier = Modifier.weight(1f)
+                    )
+                    OrbitIcon(if (showDetails) OrbitIconKind.CHEVRON_UP else OrbitIconKind.CHEVRON_DOWN, palette.blue, 16.dp)
+                }
+                if (showDetails) {
+                    OrbitOnboardingCapabilityCard(
+                        palette = palette,
+                        icon = OrbitIconKind.MIC,
+                        title = solTr("自研实时语音 · 64 位高解析音频", "Real-Time Voice · 64-bit Studio Audio"),
+                        subtitle = solTr(
+                            "100% 纯自研 64-bit 高解析调音与超低延迟全双工实时语音交互",
+                            "Low-latency full-duplex voice interaction with native 64-bit audio tuning",
+                        ),
+                    )
+                    OrbitOnboardingCapabilityCard(
+                        palette = palette,
+                        icon = OrbitIconKind.FILE,
+                        title = solTr("端侧沙盒工作台 · 闪应用与办公套件", "On-Device Workbench · Flash Apps & Office"),
+                        subtitle = solTr(
+                            "一句话生成可安装闪应用，支持原生离线地图、公式表格与正式报价合同",
+                            "Generate installable mini-apps, offline maps, spreadsheets, and documents in one prompt",
+                        ),
+                    )
+                    OrbitOnboardingCapabilityCard(
+                        palette = palette,
+                        icon = OrbitIconKind.GEM,
+                        title = solTr("1080p 多虚拟屏并行 · 悬浮窗真屏接管", "1080p Multi-Virtual-Screen · Seamless Takeover"),
+                        subtitle = solTr(
+                            "最多 4 个独立后台虚拟屏并发执行，主屏随时对话与丝滑一键接管",
+                            "Run up to 4 background virtual screens while chatting freely on your main screen",
+                        ),
+                    )
+                }
             }
+            HorizontalDivider(color = palette.hairline, thickness = .8.dp)
+            Spacer(Modifier.height(12.dp))
 
-            // Generous 54dp Primary CTA Pill — guides through recommended permissions
             val primaryLabel = when {
                 allDone -> solTr("全部就绪 · 进入 Sol Next", "All Ready · Enter Sol Next")
                 !step1Granted -> solTr("第 1 步：一键开启语音、通知与通话权限", "Step 1: Grant Voice, Notifications & Calls")
@@ -419,19 +340,20 @@ fun SolOrbitOnboardingScreen(
 
             Button(
                 onClick = primaryAction,
-                shape = SolShapes.Pill,
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.blue,
                     contentColor = palette.onBlue,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .heightIn(min = 54.dp)
                     .testTag("orbit-onboarding-primary"),
             ) {
                 Text(
                     text = primaryLabel,
-                    style = SolType.BodyStrong.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                    style = SolType.BodyStrong.copy(fontSize = 15.5.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+                    textAlign = TextAlign.Center,
                 )
             }
 
@@ -443,10 +365,10 @@ fun SolOrbitOnboardingScreen(
                             "开启以上推荐权限可解锁完整语音与跨应用自动化（还差 $mandatoryRemainingCount 项）",
                             "Enable the recommended permissions above ($mandatoryRemainingCount remaining) for full voice & automation.",
                         ),
-                        style = SolType.Micro.copy(fontSize = 12.sp),
-                        color = palette.ink3,
+                        style = SolType.Micro.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                        color = palette.ink2,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 10.dp),
+                        modifier = Modifier.padding(top = 7.dp),
                     )
                     TextButton(
                         onClick = {
@@ -511,45 +433,11 @@ private fun OrbitOnboardingCapabilityCard(
     title: String,
     subtitle: String,
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = if (palette.isDark) palette.surface else Color.White,
-        border = BorderStroke(0.5.dp, palette.ink.copy(alpha = if (palette.isDark) 0.11f else 0.08f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(palette.blueContainer.copy(alpha = 0.80f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                OrbitIcon(icon, palette.onBlueContainer, 18.dp)
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = SolType.BodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                    color = palette.ink3,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OrbitIcon(icon, palette.blue, 20.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = SolType.BodyStrong.copy(fontSize = 15.sp, lineHeight = 21.sp), color = palette.ink)
+            Text(subtitle, style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp), color = palette.ink2)
         }
     }
 }
@@ -566,90 +454,43 @@ private fun OrbitOnboardingStepCard(
     actionLabel: String,
     onAction: () -> Unit,
 ) {
-    val hairlineColor = palette.ink.copy(alpha = if (palette.isDark) 0.11f else 0.08f)
-    Surface(
-        onClick = { if (!granted) onAction() },
-        shape = RoundedCornerShape(20.dp),
-        color = if (palette.isDark) palette.surface else Color.White,
-        border = BorderStroke(
-            width = 0.5.dp,
-            color = if (granted) palette.green.copy(alpha = 0.34f) else hairlineColor,
-        ),
-        modifier = Modifier.fillMaxWidth(),
+    val icon = when (index) {
+        1 -> OrbitIconKind.MIC
+        2 -> OrbitIconKind.LAYERS
+        3 -> OrbitIconKind.POP_OUT
+        else -> OrbitIconKind.VIRTUAL_PHONE
+    }
+    HorizontalDivider(color = palette.hairline, thickness = .8.dp)
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = !granted, onClick = onAction).padding(vertical = 15.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(if (granted) palette.greenSoft else palette.blueContainer.copy(alpha = 0.85f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (granted) {
-                    OrbitIcon(OrbitIconKind.CHECK, palette.green, 17.dp)
-                } else {
-                    Text(
-                        text = "$index",
-                        style = SolType.BodyStrong.copy(fontSize = 14.sp),
-                        color = palette.onBlueContainer,
-                    )
-                }
-            }
-
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (!granted) {
-                        val isMandatory = requiredBadge == "必选" || requiredBadge.equals("Required", ignoreCase = true)
-                        Text(
-                            text = requiredBadge,
-                            style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
-                            color = if (isMandatory) palette.red else palette.ink3,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .clip(SolShapes.Pill)
-                                .background(
-                                    if (isMandatory) palette.redSoft
-                                    else palette.ink.copy(alpha = if (palette.isDark) 0.08f else 0.05f),
-                                )
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = if (granted) grantedLabel else subtitle,
-                    style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                    color = if (granted) palette.green else palette.ink2,
-                )
-            }
-
+        Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+            OrbitIcon(if (granted) OrbitIconKind.CHECK else icon, if (granted) palette.green else palette.blue, 21.dp)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(title, color = palette.ink, style = SolType.BodyStrong.copy(fontSize = 16.sp, lineHeight = 23.sp))
+            Text(
+                if (granted) grantedLabel else subtitle,
+                style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                color = if (granted) palette.green else palette.ink2
+            )
             if (!granted) {
-                Surface(
-                    onClick = onAction,
-                    shape = SolShapes.Pill,
-                    color = palette.blueContainer.copy(alpha = 0.85f),
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = actionLabel,
-                        style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = palette.onBlueContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                    Text(requiredBadge, style = SolType.Micro.copy(fontSize = 13.sp),
+                        color = palette.ink2, modifier = Modifier.weight(1f))
+                    Surface(onClick = onAction, color = palette.blueContainer, shape = RoundedCornerShape(10.dp)) {
+                        Row(
+                            Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text(actionLabel, color = palette.onBlueContainer, style = SolType.BodyStrong.copy(fontSize = 14.sp))
+                            OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.onBlueContainer, 13.dp)
+                        }
+                    }
                 }
             }
         }

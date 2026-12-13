@@ -4,6 +4,8 @@
 
 package ai.sol.next.os
 
+import ai.sol.next.BuildConfig
+
 import ai.sol.next.core.graph.SolInstantIntentLauncher
 import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolSharedHttp
@@ -253,7 +255,7 @@ class SolUniversalAppInstaller(context: Context) {
                 .build()
             val req = Request.Builder()
                 .url(httpUrl)
-                .header("User-Agent", "SolNext-Installer/9.5.0")
+                .header("User-Agent", "SolNext-Installer/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
             val resp = pinnedClient.newCall(req).execute()

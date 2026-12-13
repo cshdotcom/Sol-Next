@@ -1,0 +1,2 @@
+Sol Next 0.3.4 (Build 1024)
+Improves multi-step task completeness, preserving return trips, overnight stays and app choices. Independent steps can continue while a task awaits your reply. Updates cover interruption recovery, daily briefings, preferences, game input, multiple virtual screens and manual takeover.

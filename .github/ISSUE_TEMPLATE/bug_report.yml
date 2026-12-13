@@ -6,13 +6,13 @@ body:
     id: version
     attributes:
       label: Sol Next Version / Build
-      placeholder: e.g. v0.2.0 (Build 21)
+      placeholder: e.g. v0.3.7 (Build 1038)
     validations:
       required: true
   - type: input
     id: device
     attributes:
-      label: Device Model & Android Version (Android 10–16; HarmonyOS not supported)
+      label: Device Model & Android Version (Android 10–17, HarmonyOS not supported)
       placeholder: e.g. Pixel 9 Pro / Android 15 (arm64-v8a)
     validations:
       required: true

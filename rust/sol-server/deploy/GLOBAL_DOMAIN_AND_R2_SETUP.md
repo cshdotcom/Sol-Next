@@ -1,6 +1,6 @@
 # Sol Next — 5-Minute Global Brand Domain, Cloudflare R2 & Email OTP Runbook
 
-This runbook upgrades Sol Next to a custom brand domain (`api.YOUR_DOMAIN` + `dl.YOUR_DOMAIN`), global zero-egress Cloudflare R2 OTA distribution, international Email OTP sign-in (Resend), and privacy-safe global country analytics — with **100% zero downtime and zero impact** on existing `v0.3.1` / `v0.3.2` users connected to `webui.67-230-181-51.sslip.io`.
+This runbook upgrades Sol Next to a custom brand domain (`api.YOUR_DOMAIN` + `dl.YOUR_DOMAIN`), global zero-egress Cloudflare R2 OTA distribution, international Email OTP sign-in (Resend), and privacy-safe global country analytics — with **100% zero downtime and zero impact** on existing `v0.3.1` through `v0.3.3` users connected to `webui.67-230-181-51.sslip.io`.
 
 > **Zero-Breakage Rule:** Keep the existing `webui.67-230-181-51.sslip.io` Nginx vhost and TLS cert permanently intact. Existing Android apps continue working with zero forced logouts while new builds transition smoothly to `api.YOUR_DOMAIN` and `dl.YOUR_DOMAIN`.
 
@@ -24,7 +24,7 @@ In Cloudflare DNS for `YOUR_DOMAIN`:
 1. In Cloudflare Dashboard → **R2 Object Storage**, create a bucket named `sol-next-releases`.
 2. Open bucket **Settings → Public access → Custom Domains** and connect **`dl.YOUR_DOMAIN`** (Cloudflare provisions DNS + edge TLS automatically with zero egress fees).
 3. Create an R2 API Token (**Object Read & Write** scoped to `sol-next-releases`) and note `CF_ACCOUNT_ID`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`.
-4. Sync `v0.3.2` APKs, `sol-bridge-*` desktop binaries, `SHA256SUMS.txt`, and `latest.json` with SHA-256 verification:
+4. Sync `v0.3.6` APKs, `sol-bridge-*` desktop binaries, `SHA256SUMS.txt`, and `latest.json` with SHA-256 verification:
 
 ```bash
 export R2_BUCKET="sol-next-releases"
@@ -33,7 +33,7 @@ export AWS_ACCESS_KEY_ID="<r2-access-key-id>"
 export AWS_SECRET_ACCESS_KEY="<r2-secret-access-key>"
 
 ./rust/sol-server/deploy/cloudflare-r2-sync.sh \
-  --version v0.3.2 \
+  --version v0.3.6 \
   --source /var/lib/sol-auth-cloud/static/sol-public \
   --public-url https://dl.YOUR_DOMAIN
 ```
@@ -100,7 +100,7 @@ SOL_ADMIN_STATS_TOKEN=<64-char-random-hex-from-openssl>
    ```
 3. Run the live verification smoke checks:
    ```bash
-   # 1. Legacy endpoint still 100% live (zero breakage for v0.3.1 / v0.3.2)
+   # 1. Legacy endpoint still 100% live (zero breakage for v0.3.1 through v0.3.3)
    curl -fsS https://webui.67-230-181-51.sslip.io/sol-world/v1/health
 
    # 2. Custom brand API live + email_otp advertised as true
@@ -109,7 +109,7 @@ SOL_ADMIN_STATS_TOKEN=<64-char-random-hex-from-openssl>
 
    # 3. Branded R2 download edge headers (`no-cache` for latest.json, `immutable` for APKs)
    curl -fsSI https://dl.YOUR_DOMAIN/latest.json
-   curl -fsSI https://dl.YOUR_DOMAIN/v0.3.2/Sol-Next-v0.3.2-arm64.apk
+   curl -fsSI https://dl.YOUR_DOMAIN/v0.3.6/Sol-Next-v0.3.6-arm64.apk
 
    # 4. Privacy-safe global analytics (zero PII, zero IPs, zero emails)
    curl -fsS -H "Authorization: Bearer ${SOL_ADMIN_STATS_TOKEN}" \

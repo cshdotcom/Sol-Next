@@ -99,6 +99,8 @@ fun SolTaskReportArchiveSheet(
     onEditReport: (SolTaskReportStore.TaskReportRecord) -> Unit = {},
     onExportSingleReport: (SolTaskReportStore.TaskReportRecord) -> Unit = {},
     onBatchExportReports: (List<SolTaskReportStore.TaskReportRecord>, String) -> Unit = { _, _ -> },
+    legacyCount:Int=0,
+    onClaimLegacy:()->Unit={},
     onRequestDeleteReport: (SolTaskReportStore.TaskReportRecord) -> Unit = {},
     isDark: Boolean = isSystemInDarkTheme(),
 ) {
@@ -168,7 +170,7 @@ fun SolTaskReportArchiveSheet(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "历史报告文档",
+                        text = ai.sol.next.i18n.SolLabels.show("历史报告文档"),
                         style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
@@ -187,8 +189,12 @@ fun SolTaskReportArchiveSheet(
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("收起", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("收起"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
                 }
+            }
+
+            if(legacyCount>0)androidx.compose.material3.TextButton(onClick=onClaimLegacy) {
+                Text(ai.sol.next.i18n.solTr("关联本会话的 $legacyCount 份旧报告","Link $legacyCount earlier reports in this chat"))
             }
 
             ReportArchiveTextField(
@@ -233,7 +239,7 @@ fun SolTaskReportArchiveSheet(
                             .padding(horizontal = 11.dp, vertical = 7.dp),
                     ) {
                         Text(
-                            "导出全部 (.md)",
+                            ai.sol.next.i18n.SolLabels.show("导出全部 (.md)"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.green,
                         )
@@ -254,7 +260,7 @@ fun SolTaskReportArchiveSheet(
                             .padding(horizontal = 11.dp, vertical = 7.dp),
                     ) {
                         Text(
-                            "AI汇总全轮",
+                            ai.sol.next.i18n.SolLabels.show("AI汇总全轮"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlue,
                         )
@@ -276,7 +282,7 @@ fun SolTaskReportArchiveSheet(
                         color = palette.ink,
                     )
                     Text(
-                        text = "每完成一轮任务，完整报告都会自动归档到这里，支持随时修改、导出为 Markdown/TXT/HTML、分享或删除。",
+                        text = ai.sol.next.i18n.SolLabels.show("每完成一轮任务，完整报告都会自动归档到这里，支持随时修改、导出为 Markdown/TXT/HTML、分享或删除。"),
                         style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 18.sp),
                         color = palette.ink3,
                     )
@@ -469,7 +475,7 @@ fun SolReportEditorDialog(
         subtitle = "修改将同步保存至任务页与永久历史文档（当前 ${body.length} 字）",
         onDismiss = onDismiss,
         dismissText = "取消",
-        confirmText = "保存修改",
+        confirmText = ai.sol.next.i18n.SolLabels.show("保存修改"),
         confirmEnabled = body.trim().isNotEmpty() && !rewriting,
         onConfirm = { onSave(title.trim(), body.trim()) },
     ) {
@@ -544,7 +550,7 @@ fun SolReportExportDialog(
         subtitle = "导出文件将后台异步保存至手机「下载/SolNext/」目录，免授权开箱即用",
         onDismiss = onDismiss,
         dismissText = "关闭",
-        confirmText = "系统分享给其他 App",
+        confirmText = ai.sol.next.i18n.SolLabels.show("系统分享给其他 App"),
         onConfirm = {
             onDismiss()
             onShareFile()
@@ -792,7 +798,7 @@ private fun ExportFormatRow(
                 .background(bg)
                 .padding(horizontal = 9.dp, vertical = 4.dp),
         ) {
-            Text("导出", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = badgeFg)
+            Text(ai.sol.next.i18n.SolLabels.show("导出"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = badgeFg)
         }
     }
 }

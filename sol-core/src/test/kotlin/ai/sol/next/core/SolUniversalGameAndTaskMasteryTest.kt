@@ -487,7 +487,7 @@ class SolUniversalGameAndTaskMasteryTest {
         val server = MockWebServer()
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sseToolCalls(Triple("t1", "ui_navigate", """{"action":"wait","duration_ms":3200}"""))))
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sseToolCalls(Triple("t2", "ui_gesture", """{"kind":"hold_drag","x1":200,"y1":500,"x2":700,"y2":500,"hold_ms":250}"""))))
-        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sseToolCalls(Triple("t3", "ui_gesture", """{"kind":"joystick_move","direction":"right","duration_ms":1400}"""))))
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sseToolCalls(Triple("t3", "ui_gesture", """{"kind":"joystick_move","x1":180,"y1":710,"direction":"right","duration_ms":1400}"""))))
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sseToolCalls(Triple("t4", "ui_gesture", """{"kind":"rapid_tap","x1":500,"y1":600,"count":4,"interval_ms":80}"""))))
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sseToolCalls(Triple("t5", "ui_inspect", """{"mode":"region","x1":100,"y1":100,"x2":400,"y2":220}"""))))
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sseToolCalls(Triple("t6", "task_finish", """{"status":"done","summary":"已验证全部通用游戏原语。","evidence":"全部成功"}"""))))
@@ -518,9 +518,19 @@ class SolUniversalGameAndTaskMasteryTest {
                     dragHoldMs = holdMs
                     return "✓ drag hold=$holdMs"
                 }
-                override suspend fun joystickHold(cx: Int, cy: Int, tx: Int, ty: Int, holdMs: Long): Boolean {
-                    joystickHoldMs = holdMs
-                    return true
+                override suspend fun multiTouch(tracks: List<ai.sol.next.core.graph.MultiTouchTrack>): String {
+                    val stick=tracks.single()
+                    val samples=stick.timedPoints()
+                    assertEquals(180,stick.x1)
+                    assertEquals(710,stick.y1)
+                    assertTrue(stick.x2>stick.x1)
+                    assertEquals(stick.y1,stick.y2)
+                    assertEquals(stick.x2,samples[1].x)
+                    assertEquals(stick.y2,samples[1].y)
+                    assertTrue(samples[1].atMs in 1..110L)
+                    assertEquals(0L,stick.startMs)
+                    joystickHoldMs=stick.endMs
+                    return "✓ joystick"
                 }
                 override suspend fun groundedTapSequence(points: List<TapPoint>): GroundedActionResult {
                     rapidTapCount = points.size

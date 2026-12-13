@@ -297,6 +297,7 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
                 )
             }
 
+            if (!browser.matchesSnapshot(dom)) continue
             val confPct = (decision.confidence * 100.0).toInt().coerceIn(0, 100)
             val action = decision.action.uppercase(Locale.US)
             val targetLabel = elements.firstOrNull { it.first == decision.targetRef }?.second.orEmpty()
@@ -323,6 +324,7 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
                 }
             }
 
+            if (action == "DONE" && dom.excerpt.isBlank()) return JevLoopResult(true, "incomplete", "页面暂无可核验内容")
             if (action == "DONE") {
                 controller.updateStep(
                     RunStepView(
@@ -365,7 +367,7 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
                         return JevLoopResult(true, "cancelled", "已根据你的指令暂停 JEV 浏览器任务（可在页面直接接管）。")
                     }
                     browser.setAgentHud(true, "⚡ JEV System-1 · ${cfg.model}", stepDesc)
-                    ok = if (ref > 0) browser.clickRef(ref) else false
+                    ok = if (ref > 0) browser.clickRef(ref, revision=dom.revision) else false
                     if (ok && isRunCurrent()) browser.waitForPageSettle()
                 }
                 "TYPE_TEXT" -> {
@@ -378,8 +380,8 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
                     stepDesc = "⚡ JEV 输入 [$ref]「${textToType.take(24)}」(${confPct}%)"
                     browser.setAgentHud(true, "⚡ JEV System-1 · ${cfg.model}", stepDesc)
                     // Default submit = false so TYPE_TEXT never blindly submits forms (explicit SUBMIT is payment-gated!).
-                    ok = if (ref > 0 && textToType.isNotBlank()) {
-                        browser.typeRef(ref, textToType, submit = false)
+                    ok = if (ref > 0 && textToType.isNotBlank() && browser.matchesSnapshot(dom)) {
+                        browser.typeRef(ref, textToType, submit = false, revision=dom.revision)
                     } else false
                 }
                 "SUBMIT" -> {

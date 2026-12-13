@@ -5,6 +5,8 @@
 
 package ai.sol.next.auth
 
+import ai.sol.next.BuildConfig
+
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -242,9 +244,7 @@ object SolDeviceAttestation {
         }.getOrDefault("")
         val level = detectKeystoreSecurityLevel()
         val isDebug = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        val appVer = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-        }.getOrDefault("0.3.0")
+        val appVer = BuildConfig.VERSION_NAME
 
         return DeviceProofSnapshot(
             widevineHash = widevine,

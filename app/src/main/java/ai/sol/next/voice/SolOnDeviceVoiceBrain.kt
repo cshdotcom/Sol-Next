@@ -105,7 +105,7 @@ object SolOnDeviceVoiceBrain {
         val lower = text.lowercase(Locale.ROOT)
 
         // 0. Instant Hands-Free Notification Voice Readout Control (`开车 / 休息通知语音朗读`)
-        if (containsAny(lower, "开启通知朗读", "打开通知朗读", "开启通知播报", "打开通知播报", "开启开车播报", "朗读新通知", "帮我读通知")) {
+        if (allowDeviceControl && containsAny(lower, "开启通知朗读", "打开通知朗读", "开启通知播报", "打开通知播报", "开启开车播报", "朗读新通知", "帮我读通知")) {
             app.settings.setNotificationVoiceReadout(true)
             return if (app.notificationReader.isNotificationAccessEnabled()) {
                 LocalVoiceResult(true, "已为你开启通知语音朗读，开车或休息时收到微信和重要消息我都会直接念给你听。")
@@ -114,7 +114,7 @@ object SolOnDeviceVoiceBrain {
                 LocalVoiceResult(true, "已打开通知语音朗读开关，请在刚打开的系统页面中勾选 Sol Next 的通知读取权限。")
             }
         }
-        if (containsAny(lower, "关闭通知朗读", "停止通知朗读", "关闭通知播报", "停止通知播报", "别读通知了", "不用读通知")) {
+        if (allowDeviceControl && containsAny(lower, "关闭通知朗读", "停止通知朗读", "关闭通知播报", "停止通知播报", "别读通知了", "不用读通知")) {
             app.settings.setNotificationVoiceReadout(false)
             app.notificationReader.stop()
             return LocalVoiceResult(true, "好的，已为你关闭通知语音朗读。")
@@ -171,7 +171,7 @@ object SolOnDeviceVoiceBrain {
         }
 
         // 5. On-Device Titans Memory Write & Recall
-        REMEMBER_REGEX.matchEntire(text)?.let { m ->
+        if (allowDeviceControl) REMEMBER_REGEX.matchEntire(text)?.let { m ->
             val content = m.groupValues[1].trim()
             if (content.length >= 2) {
                 val storableContent = if (content.length < 6) "语音备忘：$content" else content
@@ -328,7 +328,7 @@ object SolOnDeviceVoiceBrain {
                     in 14..18 -> "下午好"
                     else -> "晚上好"
                 }
-                "${greet}！我在呢。现在正运行 Sol Next 内置端侧实时语音系统，不用配置云端 API 就能随时陪你聊天、查时间电量、记备忘，或者切换任务模式在虚拟屏帮你打开应用。"
+                "${greet}！我在呢。现在正运行 Sol Next 内置端侧实时语音系统，不用配置云端 API 就能随时陪你聊天、查时间电量、记备忘，或直接在虚拟屏帮你打开应用。"
             }
             containsAny(lower, "你是谁", "介绍一下你自己", "你能做什么", "有什么功能", "怎么用") -> {
                 "我是 Sol Next 内置端侧实时语音助手，本地自带流式语音识别和自然语音合成，完全免配 API。你可以让我报时间、查电量存储、算术、记备忘、打开手机应用或后台虚拟屏；如果在设置里配上云端模型，还能解锁复杂多步自动化和深度研究。"
@@ -346,7 +346,7 @@ object SolOnDeviceVoiceBrain {
                 "已收到你的指令“${text.take(24)}”。当前运行在纯端侧免 API 语音模式下，直接打开应用、启动虚拟屏、返回、调音量、查电量或设倒计时都可以立刻执行；如需复杂多步跨应用视觉操作，可在设置里开启内置或自定义云端模型。"
             }
             else -> {
-                "我听清了，你说的是“${text.take(28)}”。目前正以内置端侧实时语音模式离线运行，无需配置云端 API。你可以直接让我记下这条内容、查时间电量、做快速计算，或切到任务模式控制应用和虚拟屏。"
+                "我听清了，你说的是“${text.take(28)}”。目前正以内置端侧实时语音模式离线运行，无需配置云端 API。你可以直接让我记下这条内容、查时间电量、做快速计算，或直接告诉我要操作哪个应用。"
             }
         }
     }

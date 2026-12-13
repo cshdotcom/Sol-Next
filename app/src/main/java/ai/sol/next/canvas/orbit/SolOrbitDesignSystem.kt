@@ -5,31 +5,33 @@
 
 package ai.sol.next.canvas.orbit
 
+import ai.sol.next.canvas.LocalPhotoDraft
+import ai.sol.next.canvas.LocalScreenAttachment
+import ai.sol.next.canvas.ComposerPhotoStrip
+
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.canvas.v8.SolVirtualScreenStatus
 import ai.sol.next.canvas.v8.dawnPressable
 import ai.sol.next.i18n.solTr
 import ai.sol.next.personal.SolAgentPersonaStore
 import ai.sol.next.settings.SolSettingsStore
-import ai.sol.next.ui.graphics.Sol3DSculptedIconBadge
-import ai.sol.next.ui.graphics.Sol3DSpatialCard
-import ai.sol.next.ui.graphics.sol3DFresnelRimBrush
-import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
 import ai.sol.next.ui.theme.keepsKeyboard
 import ai.sol.next.voice.SolLiveVoiceEngine
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextRange
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -46,6 +48,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,9 +64,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -90,7 +91,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.StrokeCap
@@ -99,7 +99,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -107,16 +106,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/**
- * Explicit Dual Mode for Sol Next's Material 3 Spatial Mobile UI:
- * - [CHAT] (`对话`): Pure conversational chat, Q&A, deep research, writing, and specialist agents.
- * - [TASK] (`任务`): Full conversation UI + Background Virtual Display pulled up automatically for phone automation.
- */
+/** The user's choice for the next message, independent of any task already in progress. */
 enum class SolOrbitMode {
     CHAT,
     TASK,
@@ -236,28 +230,22 @@ internal fun rememberOrbitPalette(isDark: Boolean): OrbitPalette {
 }
 
 internal object OrbitBrandColors {
-    val GoogleBlue = Color(0xFFE05282)
-    val DeepBlue = Color(0xFFC83E6B)
-    val SendBlue = Color(0xFFD64575)
-    val Violet = Color(0xFFC468A8)
-    val Coral = Color(0xFFF07B8B)
-    val Cyan = Color(0xFFFF9EBF)
-    val EndRed = Color(0xFFE0485A)
-
-    val SparkleGradient: Brush = Brush.linearGradient(
-        colors = listOf(Color(0xFFE85C8B), Color(0xFFF48BA9), Color(0xFFD96BA8)),
-    )
-
+    val GoogleBlue = Color(0xFF405DB7)
+    val DeepBlue = Color(0xFF233D8B)
+    val SendBlue = Color(0xFF354FAD)
+    val Violet = Color(0xFF5866BA)
+    val Coral = Color(0xFFC99852)
+    val Cyan = Color(0xFF72A5DA)
+    val EndRed = Color(0xFFB23548)
+    val SparkleGradient: Brush = Brush.linearGradient(listOf(DeepBlue, GoogleBlue, Cyan))
     val AvatarRingGradient: Brush = Brush.sweepGradient(
-        colors = listOf(
-            Color(0xFFE85C8B),
-            Color(0xFFF7A1B9),
-            Color(0xFFF5B895),
-            Color(0xFFD96BA8),
-            Color(0xFFE85C8B),
-        ),
+        listOf(GoogleBlue, Cyan, Coral, DeepBlue, GoogleBlue),
     )
 }
+
+@Composable
+private fun dockText(zh: String, en: String, ru: String): String =
+    if (ai.sol.next.i18n.LocalSolLanguage.current.code == "ru") ru else solTr(zh, en)
 
 internal enum class OrbitIconKind {
     MENU,
@@ -344,7 +332,7 @@ internal fun OrbitSparkleMark(
             drawPath(
                 path = path,
                 brush = Brush.linearGradient(
-                    colors = listOf(Color(0xFF4285F4), Color(0xFF7B68EE), Color(0xFF9B72CB), Color(0xFFD96570)),
+                    colors = listOf(OrbitBrandColors.DeepBlue, OrbitBrandColors.GoogleBlue, OrbitBrandColors.Cyan),
                     start = Offset(0f, 0f),
                     end = Offset(w, h),
                 ),
@@ -388,14 +376,16 @@ internal fun OrbitIcon(
     Canvas(modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val sw = (w * 0.082f).coerceIn(1.45.dp.toPx(), 2.2.dp.toPx())
+        val sw = (w * 0.073f).coerceIn(1.3.dp.toPx(), 2.dp.toPx())
         val st = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
         when (kind) {
             OrbitIconKind.MENU -> {
-                // Sleek 2-bar menu glyph (`=`)
-                drawLine(tint, Offset(w * 0.15f, h * 0.38f), Offset(w * 0.85f, h * 0.38f), sw * 1.05f, StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.15f, h * 0.62f), Offset(w * 0.85f, h * 0.62f), sw * 1.05f, StrokeCap.Round)
+                val start = if (isRtl) 0.86f else 0.14f
+                val end = if (isRtl) 0.14f else 0.86f
+                drawLine(tint, Offset(w * start, h * .27f), Offset(w * end, h * .27f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * start, h * .50f), Offset(w * (start + (end-start)*.74f), h * .50f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * start, h * .73f), Offset(w * end, h * .73f), sw, StrokeCap.Round)
             }
             OrbitIconKind.CHEVRON_DOWN -> {
                 val p = Path().apply {
@@ -428,17 +418,18 @@ internal fun OrbitIcon(
                 drawPath(p, tint, style = st)
             }
             OrbitIconKind.NEW_CHAT -> {
-                // Smooth open-arc compose bubble + diagonal pen
-                drawArc(
-                    tint,
-                    startAngle = 15f,
-                    sweepAngle = 250f,
-                    useCenter = false,
-                    topLeft = Offset(w * 0.16f, h * 0.22f),
-                    size = Size(w * 0.66f, h * 0.64f),
-                    style = st,
-                )
-                drawLine(tint, Offset(w * 0.46f, h * 0.54f), Offset(w * 0.82f, h * 0.18f), sw, StrokeCap.Round)
+                val outline = Path().apply {
+                    moveTo(w * .52f, h * .19f)
+                    lineTo(w * .28f, h * .19f)
+                    quadraticTo(w * .15f, h * .19f, w * .15f, h * .32f)
+                    lineTo(w * .15f, h * .73f)
+                    quadraticTo(w * .15f, h * .86f, w * .28f, h * .86f)
+                    lineTo(w * .69f, h * .86f)
+                    quadraticTo(w * .82f, h * .86f, w * .82f, h * .73f)
+                    lineTo(w * .82f, h * .51f)
+                }
+                drawPath(outline, tint, style = st)
+                drawLine(tint, Offset(w * .44f, h * .57f), Offset(w * .85f, h * .16f), sw * 1.2f, StrokeCap.Round)
             }
             OrbitIconKind.TEMP_CHAT -> {
                 // Dotted circular compose icon
@@ -817,11 +808,7 @@ internal fun OrbitIcon(
     }
 }
 
-/**
- * Sol Next Material 3 Top App Bar:
- * `[=]   Sol Next DeepSeek Flash ⌄    [✎] [Original Orbit Logo Avatar]`
- * Tapping `Sol Next DeepSeek Flash ⌄` opens the anchored rounded Material 3 Model Dropdown Card.
- */
+/** The model selector remains one anchor even when the current model has a long name. */
 @Composable
 internal fun OrbitTopBar(
     palette: OrbitPalette,
@@ -850,76 +837,46 @@ internal fun OrbitTopBar(
 ) {
     var chatMoreOpen by remember { mutableStateOf(false) }
     val displayModelName = solTr(activeModelName, activeModelName)
-    val avatarRingBrush = remember(palette.blue, palette.chatBottomGlow, palette.taskBottomGlow) {
-        Brush.sweepGradient(
-            colors = listOf(
-                palette.blue,
-                palette.chatBottomGlow,
-                palette.taskBottomGlow,
-                palette.blue.copy(alpha = 0.72f),
-                palette.blue,
-            ),
-        )
-    }
+    val compact = LocalConfiguration.current.screenHeightDp < 460
+    val menuLabel = dockText("菜单", "Menu", "Меню")
+    val newChatLabel = dockText("发起新对话", "New chat", "Новый чат")
+    val moreLabel = dockText("更多操作", "More", "Ещё")
+    val accountLabel = currentAccount?.displayName ?: dockText("账号", "Account", "Профиль")
+    val motion = !ai.sol.next.ui.theme.SolTheme.reduceMotion
+    val arrow by animateFloatAsState(
+        if (modelMenuExpanded) 180f else 0f, tween(if (motion) 180 else 0), label = "modelDisclosure",
+    )
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compact) 1.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Left: Sleek 2-line Menu button (`=`)
         IconButton(
             onClick = onOpenDrawer,
-            modifier = Modifier
-                .size(40.dp)
-                .semantics { contentDescription = "Menu" }
-                .testTag("orbit-top-menu"),
-        ) {
-            OrbitIcon(OrbitIconKind.MENU, palette.ink, 21.dp)
-        }
-
-        Spacer(Modifier.width(4.dp))
-
-        // Top-Left Single-Line Inline Model Selector (`Sol Next <Model> ⌄`) + Anchored Dropdown Card
+            modifier = Modifier.size(44.dp).semantics { contentDescription = menuLabel }.testTag("orbit-top-menu"),
+        ) { OrbitIcon(OrbitIconKind.MENU, palette.ink, 24.dp) }
         Box(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+            Column(
+                modifier = Modifier.clip(RoundedCornerShape(12.dp))
                     .clickable { onToggleModelMenu(!modelMenuExpanded) }
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
                     .semantics { contentDescription = "Sol Next $displayModelName" }
-                    .testTag("orbit-model-selector"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    .testTag("orbit-model-selector")
+                    .heightIn(min = 44.dp).padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    text = "Sol Next",
-                    style = SolType.Title.copy(
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = (-0.2).sp,
-                    ),
-                    color = palette.ink,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Text(
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Sol Next",
+                        style = SolType.Title.copy(fontSize = 19.sp, lineHeight = 22.sp,
+                            fontWeight = FontWeight.SemiBold, letterSpacing = (-0.45).sp),
+                        color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    OrbitIcon(OrbitIconKind.CHEVRON_DOWN, palette.blue, 15.dp, Modifier.rotate(arrow))
+                }
+                if (displayModelName.isNotBlank()) Text(
                     text = displayModelName,
-                    style = SolType.Title.copy(
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = (-0.2).sp,
-                    ),
-                    color = palette.ink3,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                OrbitIcon(
-                    kind = if (modelMenuExpanded) OrbitIconKind.CHEVRON_UP else OrbitIconKind.CHEVRON_DOWN,
-                    tint = palette.ink2,
-                    size = 15.dp,
+                    style = SolType.Body.copy(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
+                    color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -943,112 +900,68 @@ internal fun OrbitTopBar(
             )
         }
 
-        // Right 1: New Chat / Active Chat Paired Pill
-        if (hasMessages) {
-            Row(
-                modifier = Modifier
-                    .clip(SolShapes.Pill)
-                    .background(palette.surface.copy(alpha = if (palette.isDark) 0.9f else 0.85f))
-                    .padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = onNewChat,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .semantics { contentDescription = "New Chat" }
-                        .testTag("orbit-top-newchat"),
-                ) {
-                    OrbitIcon(OrbitIconKind.NEW_CHAT, palette.ink, 19.dp)
-                }
-                Box {
-                    IconButton(
-                        onClick = { chatMoreOpen = true },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .semantics { contentDescription = "More" }
-                            .testTag("orbit-top-chat-more"),
-                    ) {
-                        OrbitIcon(OrbitIconKind.MORE_HORIZ, palette.ink, 18.dp)
-                    }
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = chatMoreOpen,
-                        onDismissRequest = { chatMoreOpen = false },
-                        shape = RoundedCornerShape(18.dp),
-                        containerColor = palette.menuBg,
-                    ) {
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text(solTr("发起新对话", "New Chat"), fontSize = 14.sp, color = palette.ink) },
-                            onClick = { chatMoreOpen = false; onNewChat() },
-                        )
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text(solTr("打开后台虚拟屏", "Open Virtual Display"), fontSize = 14.sp, color = palette.ink) },
-                            onClick = { chatMoreOpen = false; onOpenVirtualScreen() },
-                        )
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text(solTr("查看报告与文档库", "View Report Archive"), fontSize = 14.sp, color = palette.ink) },
-                            onClick = { chatMoreOpen = false; onOpenReportArchive() },
-                        )
-                    }
-                }
-            }
-        } else {
+        IconButton(
+            onClick = onNewChat,
+            modifier = Modifier.size(44.dp).semantics { contentDescription = newChatLabel }.testTag("orbit-top-newchat"),
+        ) { OrbitIcon(OrbitIconKind.NEW_CHAT, palette.ink, 22.dp) }
+        if (hasMessages) Box {
             IconButton(
-                onClick = onNewChat,
-                modifier = Modifier
-                    .size(40.dp)
-                    .semantics { contentDescription = "New Chat" }
-                    .testTag("orbit-top-newchat"),
+                onClick = { chatMoreOpen = true },
+                modifier = Modifier.size(44.dp).semantics { contentDescription = moreLabel }.testTag("orbit-top-chat-more"),
+            ) { OrbitIcon(OrbitIconKind.MORE_HORIZ, palette.ink, 22.dp) }
+            androidx.compose.material3.DropdownMenu(
+                expanded = chatMoreOpen,
+                onDismissRequest = { chatMoreOpen = false },
+                shape = RoundedCornerShape(18.dp),
+                containerColor = palette.menuBg,
             ) {
-                OrbitIcon(OrbitIconKind.TEMP_CHAT, palette.ink, 21.dp)
+                androidx.compose.material3.DropdownMenuItem(
+                    leadingIcon = { OrbitIcon(OrbitIconKind.NEW_CHAT, palette.blue) },
+                    text = { Text(newChatLabel, color = palette.ink) },
+                    onClick = { chatMoreOpen = false; onNewChat() },
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    leadingIcon = { OrbitIcon(OrbitIconKind.VIRTUAL_PHONE, palette.blue) },
+                    text = { Text(dockText("打开后台虚拟屏", "Open virtual display", "Открыть виртуальный экран"), color = palette.ink) },
+                    onClick = { chatMoreOpen = false; onOpenVirtualScreen() },
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    leadingIcon = { OrbitIcon(OrbitIconKind.GRID_LIBRARY, palette.blue) },
+                    text = { Text(dockText("报告与文档库", "Reports and files", "Отчёты и файлы"), color = palette.ink) },
+                    onClick = { chatMoreOpen = false; onOpenReportArchive() },
+                )
             }
         }
-
-        Spacer(Modifier.width(4.dp))
-
-        // Right 2: Circular Avatar preserving Sol Next's original Orbit Logo with theme-harmonized ring
         Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .border(1.7.dp, avatarRingBrush, CircleShape)
-                .padding(2.5.dp)
-                .clip(CircleShape)
-                .background(if (currentAccount != null) palette.blueContainer else palette.menuBg)
-                .clickable(onClick = onOpenAccount)
-                .semantics {
-                    contentDescription = if (currentAccount != null) {
-                        currentAccount.displayName
-                    } else {
-                        "Account"
-                    }
-                }
-                .testTag("orbit-top-avatar"),
+            modifier = Modifier.size(44.dp).semantics { contentDescription = accountLabel }
+                .testTag("orbit-top-avatar").dawnPressable(onClick = onOpenAccount, label = accountLabel),
             contentAlignment = Alignment.Center,
         ) {
-            if (currentAccount != null) {
-                Text(
-                    text = currentAccount.avatarInitial.take(2),
-                    style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                    color = palette.onBlueContainer,
-                    maxLines = 1,
-                )
+            if (currentAccount == null) {
+                SolOrbitLogoMark(size = 32.dp)
             } else {
-                SolOrbitLogoMark(size = 26.dp)
+                Box(
+                    Modifier.size(34.dp).border(1.dp, OrbitBrandColors.AvatarRingGradient, CircleShape)
+                        .padding(3.dp).clip(CircleShape).background(palette.blueContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(currentAccount.avatarInitial.take(2), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        color = palette.onBlueContainer, maxLines = 1)
+                }
             }
         }
     }
 }
 
-/**
- * Floating Mode Pill Switcher (`对话` | `任务`), centered directly above the floating pill composer,
- * with a live 1-tap Virtual Screen / Accessibility status pill when Task Mode is active.
- */
+/** Keep both tabs together. At narrow widths the tools can wrap as a group. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun OrbitModeSwitcherPills(
+internal fun OrbitConversationTools(
     palette: OrbitPalette,
     mode: SolOrbitMode,
-    onSelectMode: (SolOrbitMode) -> Unit,
+    onModeChange: (SolOrbitMode) -> Unit,
+    onWorkspace: () -> Unit,
+    onProgress: () -> Unit,
     virtualScreen: SolVirtualScreenStatus? = null,
     isTaskRunning: Boolean = false,
     onOpenVirtualScreen: (() -> Unit)? = null,
@@ -1056,176 +969,143 @@ internal fun OrbitModeSwitcherPills(
     onOpenMultiVirtualScreen: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
-    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OrbitModePillTab(
-                    palette = palette,
-                    label = globalCopy.modeChat,
-                    selected = mode == SolOrbitMode.CHAT,
-                    onClick = { onSelectMode(SolOrbitMode.CHAT) },
-                    tag = "orbit-mode-chat",
-                )
-                OrbitModePillTab(
-                    palette = palette,
-                    label = globalCopy.modeTask,
-                    selected = mode == SolOrbitMode.TASK,
-                    onClick = { onSelectMode(SolOrbitMode.TASK) },
-                    tag = "orbit-mode-task",
-                )
-                if (onOpenMultiVirtualScreen != null) {
-                    Spacer(Modifier.width(4.dp))
-                    Surface(
-                        onClick = onOpenMultiVirtualScreen,
-                        shape = SolShapes.Pill,
-                        color = if (multiVScreenCount > 0) palette.blueContainer else palette.surfaceHigh.copy(alpha = 0.85f),
-                        border = BorderStroke(
-                            0.6.dp,
-                            if (multiVScreenCount > 0) palette.blue.copy(alpha = 0.35f) else palette.hairline,
-                        ),
+    val language = ai.sol.next.i18n.LocalSolLanguage.current
+    val copy = remember(language) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(language) }
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val width = maxWidth
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val showStatus = virtualScreen != null && onOpenVirtualScreen != null
+        val allowLabels = width >= (if (showStatus) 520.dp else 410.dp) * scale
+        val statusLimit = if (showStatus && width >= 420.dp * scale) width * .22f else 44.dp
+        val reserve = (if (showStatus) statusLimit else 0.dp) +
+            (if (onOpenMultiVirtualScreen == null) 0.dp else if (allowLabels) 122.dp else 58.dp)
+        val labelLimit = (width - reserve - 130.dp * scale).coerceIn(48.dp, 212.dp)
+        val tabLimit = ((width - 6.dp) / 2f).coerceAtLeast(48.dp)
+        val hints = remember(language) { ai.sol.next.i18n.SubmissionCopy.forLanguage(language) }
+        Column(Modifier.fillMaxWidth()) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.selectableGroup().keepsKeyboard(), verticalAlignment = Alignment.CenterVertically) {
+                OrbitModeTab(palette, copy.modeChat, mode == SolOrbitMode.CHAT, tabLimit, "orbit-mode-chat") {
+                    onModeChange(SolOrbitMode.CHAT)
+                }
+                Spacer(Modifier.width(6.dp))
+                OrbitModeTab(palette, copy.modeTask, mode == SolOrbitMode.TASK, tabLimit, "orbit-mode-task") {
+                    onModeChange(SolOrbitMode.TASK)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val label = if (isTaskRunning) dockText("查看进度", "Progress", "Ход задачи")
+                    else dockText("工作区", "Workspace", "Рабочая область")
+                Row(
+                    Modifier.widthIn(min = 48.dp, max = labelLimit).heightIn(min = 44.dp)
+                        .semantics { contentDescription = label }
+                        .testTag("orbit-conversation-tools")
+                        .dawnPressable(onClick = if (isTaskRunning) onProgress else onWorkspace, label = label)
+                        .padding(horizontal = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+                ) {
+                    OrbitIcon(if (isTaskRunning) OrbitIconKind.CLOCK else OrbitIconKind.GRID_LIBRARY, palette.blue, 19.dp)
+                    if (labelLimit > 78.dp * scale) Text(
+                        label, color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (showStatus) {
+                    val app = virtualScreen.appName.takeIf { it.isNotBlank() && !it.contains("虚拟") }
+                    val active = virtualScreen.active || virtualScreen.ready
+                    val status = when {
+                        virtualScreen.active && app != null -> app
+                        virtualScreen.active -> dockText("运行中", "Active", "Активен")
+                        virtualScreen.ready -> dockText("已就绪", "Ready", "Готов")
+                        else -> dockText("主屏", "Main", "Основной")
+                    }
+                    val description = dockText("虚拟屏", "Virtual display", "Виртуальный экран") + " · " + status
+                    val signal by animateColorAsState(
+                        if (isTaskRunning) palette.blue else if (active) palette.green else palette.amber,
+                        label = "displaySignal",
+                    )
+                    Row(
+                        Modifier.heightIn(min = 44.dp).widthIn(min = 44.dp, max = statusLimit)
+                            .semantics { contentDescription = description }.testTag("orbit-task-vscreen-pill")
+                            .dawnPressable(onClick = onOpenVirtualScreen, label = description)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            OrbitIcon(
-                                kind = OrbitIconKind.VIRTUAL_PHONE,
-                                tint = if (multiVScreenCount > 0) palette.blue else palette.ink2,
-                                size = 13.dp,
-                            )
-                            val multiLabel = solTr("多虚拟屏", "Multi-Screen")
-                            Text(
-                                text = if (multiVScreenCount > 0) "$multiLabel·$multiVScreenCount" else multiLabel,
-                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = if (multiVScreenCount > 0) palette.onBlueContainer else palette.ink2,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                        Box {
+                            OrbitIcon(OrbitIconKind.VIRTUAL_PHONE, palette.ink2, 20.dp)
+                            Box(Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(signal)
+                                .border(1.dp, palette.bg, CircleShape))
+                        }
+                        if (statusLimit > 44.dp) {
+                            Text(status, fontSize = 13.sp, color = palette.ink2, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         }
                     }
                 }
-            }
-
-            if (mode == SolOrbitMode.TASK && virtualScreen != null && onOpenVirtualScreen != null) {
-                val cleanApp = virtualScreen.appName.takeIf { it.isNotBlank() && !it.contains("虚拟") }
-                val isVdReadyOrActive = virtualScreen.active || virtualScreen.ready
-                val statusText = when {
-                    virtualScreen.active && cleanApp != null -> solTr("独立虚拟屏 · $cleanApp", "Virtual Display · $cleanApp")
-                    virtualScreen.active -> solTr("独立虚拟屏运行中", "Virtual Display Active")
-                    virtualScreen.ready -> solTr("独立虚拟屏就绪", "Virtual Display Ready")
-                    else -> solTr("主屏无障碍模式", "Main Screen Accessibility")
-                }
-                val dotColor = when {
-                    isTaskRunning -> palette.blue
-                    isVdReadyOrActive -> palette.green
-                    else -> palette.amber
-                }
-                val pillBg = when {
-                    isVdReadyOrActive -> palette.greenSoft.copy(alpha = if (palette.isDark) 0.85f else 0.92f)
-                    else -> palette.surface.copy(alpha = if (palette.isDark) 0.92f else 0.90f)
-                }
-                Surface(
-                    onClick = onOpenVirtualScreen,
-                    shape = SolShapes.Pill,
-                    color = pillBg,
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (isVdReadyOrActive) palette.green.copy(alpha = 0.35f) else palette.border,
-                    ),
-                    modifier = Modifier
-                        .semantics { contentDescription = statusText }
-                        .testTag("orbit-task-vscreen-pill"),
-                ) {
+                if (onOpenMultiVirtualScreen != null) {
+                    val label = dockText("多虚拟屏", "Screens", "Экраны")
+                    val count = multiVScreenCount.takeIf { it > 0 }?.toString()
+                    val description = if (count == null) label else "$label · $count"
+                    val tint = if (count == null) palette.ink2 else palette.blue
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        Modifier.heightIn(min = 44.dp).widthIn(min = 44.dp, max = if (allowLabels) 122.dp else 58.dp)
+                            .semantics { contentDescription = description }.testTag("orbit-screen-wall")
+                            .dawnPressable(onClick = onOpenMultiVirtualScreen, label = description)
+                            .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     ) {
-                        Box(
-                            Modifier
-                                .size(6.5.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                        Text(
-                            text = statusText,
-                            style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                            color = if (isVdReadyOrActive) palette.green else palette.ink2,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        OrbitIcon(
-                            kind = OrbitIconKind.CHEVRON_RIGHT,
-                            tint = if (isVdReadyOrActive) palette.green else palette.ink3,
-                            size = 12.dp,
+                        OrbitIcon(OrbitIconKind.LAYERS, tint, 20.dp)
+                        if (allowLabels || count != null) Text(
+                            if (allowLabels) description else count.orEmpty(), color = tint,
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
             }
         }
+        Text(if (mode == SolOrbitMode.CHAT) hints.chatHint else hints.taskHint,
+            color = palette.ink2, fontSize = 12.sp, lineHeight = 16.sp,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+        }
     }
 }
 
 @Composable
-private fun OrbitModePillTab(
+private fun OrbitModeTab(
     palette: OrbitPalette,
     label: String,
     selected: Boolean,
-    onClick: () -> Unit,
+    limit: Dp,
     tag: String,
+    onClick: () -> Unit,
 ) {
-    val bg by animateColorAsState(
-        targetValue = when {
-            selected && !palette.isDark -> palette.menuBg
-            selected && palette.isDark -> palette.surfaceHigh
-            else -> Color.Transparent
-        },
-        animationSpec = tween(180),
-        label = "orbit_mode_tab_bg",
+    val duration = if (ai.sol.next.ui.theme.SolTheme.reduceMotion) 0 else 190
+    val tint by animateColorAsState(
+        if (selected) palette.blue else palette.ink2, tween(duration), label = "modeInk",
     )
-    Surface(
-        onClick = onClick,
-        shape = SolShapes.Pill,
-        color = bg,
-        border = if (selected) {
-            BorderStroke(
-                0.9.dp,
-                sol3DFresnelRimBrush(isDark = palette.isDark, borderColor = palette.border),
-            )
-        } else {
-            null
-        },
-        shadowElevation = if (selected && !palette.isDark) 4.dp else 0.dp,
-        modifier = Modifier.testTag(tag),
+    val indicator by animateFloatAsState(
+        if (selected) 1f else 0f, tween(duration), label = "modeRule",
+    )
+    Box(
+        Modifier.widthIn(min = 48.dp, max = limit).heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .selectable(selected, role = Role.Tab) { if (!selected) onClick() }
+            .testTag(tag).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label,
-            style = SolType.Body.copy(
-                fontSize = 14.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            ),
-            color = if (selected) palette.ink else palette.ink2,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+            text = label, color = tint, fontSize = 15.sp, lineHeight = 20.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Box(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                .size(width = 24.dp * indicator, height = 2.5.dp)
+                .clip(CircleShape).background(palette.blue.copy(alpha = indicator)),
         )
     }
 }
@@ -1241,6 +1121,8 @@ internal fun OrbitPlusToolsBottomSheet(
     notificationReadoutEnabled: Boolean,
     onDismiss: () -> Unit,
     onPickPhoto: () -> Unit = {},
+    onCircleSearch: () -> Unit = {},
+    onAssist: () -> Unit = {},
     onPickFile: () -> Unit = {},
     onOpenVirtualScreen: () -> Unit,
     onToggleLiveVoice: () -> Unit,
@@ -1271,181 +1153,118 @@ internal fun OrbitPlusToolsBottomSheet(
         containerColor = palette.sheetBg,
         contentColor = palette.ink,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(bottom = 18.dp)
-                .testTag("orbit-plus-sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Top horizontal large rounded-square attachment & quick-action tiles
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.PHOTO,
-                    label = solTr("图/视频", "Photo/Video"),
-                    highlighted = false,
-                    onClick = { onDismiss(); onPickPhoto() },
-                )
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.FILE,
-                    label = solTr("导入文件", "Import File"),
-                    highlighted = false,
-                    onClick = { onDismiss(); onPickFile() },
-                )
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.VIRTUAL_PHONE,
-                    label = if (virtualScreenActive) solTr("虚拟屏中", "V-Screen On") else solTr("虚拟屏", "V-Screen"),
-                    highlighted = virtualScreenActive,
-                    onClick = { onDismiss(); onOpenVirtualScreen() },
-                )
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.LAYERS,
-                    label = solTr("多虚拟屏", "Multi-Screen"),
-                    highlighted = false,
-                    onClick = { onDismiss(); onOpenMultiVirtualScreen() },
-                )
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.MIC,
-                    label = solTr("实时语音", "Live Voice"),
-                    highlighted = false,
-                    onClick = { onDismiss(); onToggleLiveVoice() },
-                )
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.SPEAKER,
-                    label = if (notificationReadoutEnabled) solTr("朗读中", "Reading On") else solTr("通知朗读", "Readout"),
-                    highlighted = notificationReadoutEnabled,
-                    onClick = { onDismiss(); onToggleNotificationReadout() },
-                )
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.PHONE_CALL,
-                    label = solTr("AI 电话", "AI Call"),
-                    highlighted = false,
-                    onClick = { onDismiss(); onOpenPhoneCall() },
-                )
-                OrbitBigSheetTile(
-                    palette = palette,
-                    icon = OrbitIconKind.CLOCK,
-                    label = solTr("已安排", "Scheduled"),
-                    highlighted = false,
-                    onClick = { onDismiss(); onOpenRoutines() },
-                )
+        val actions = listOf(
+            OrbitSheetAction(OrbitIconKind.PHOTO, dockText("图/视频","Photo/Video","Фото, видео"), onPickPhoto),
+            OrbitSheetAction(OrbitIconKind.FILE, dockText("导入文件","Import File","Файл"), onPickFile),
+            OrbitSheetAction(OrbitIconKind.VIRTUAL_PHONE,
+                if (virtualScreenActive) dockText("虚拟屏中","V-Screen On","Экран активен") else dockText("虚拟屏","V-Screen","Вирт. экран"),
+                onOpenVirtualScreen, virtualScreenActive),
+            OrbitSheetAction(OrbitIconKind.LAYERS, dockText("多虚拟屏","Screens","Экраны"), onOpenMultiVirtualScreen),
+            OrbitSheetAction(OrbitIconKind.MIC, dockText("实时语音","Live Voice","Голос"), onToggleLiveVoice),
+            OrbitSheetAction(OrbitIconKind.SPEAKER,
+                if (notificationReadoutEnabled) dockText("朗读中","Reading On","Чтение вкл.") else dockText("通知朗读","Readout","Озвучка"),
+                onToggleNotificationReadout, notificationReadoutEnabled),
+            OrbitSheetAction(OrbitIconKind.PHONE_CALL, dockText("AI 电话","AI Call","ИИ-звонок"), onOpenPhoneCall),
+            OrbitSheetAction(OrbitIconKind.CLOCK, dockText("已安排","Scheduled","Расписание"), onOpenRoutines),
+        )
+        val sections = listOf(
+            dockText("工作与资料","Work and files","Работа и файлы") to listOf(
+                OrbitSheetAction(OrbitIconKind.BRAIN, dockText("个人助理","Personal assistant","Помощник"),onAssist),
+                OrbitSheetAction(OrbitIconKind.SEARCH, dockText("即圈即搜","Circle to search","Обвести и найти"), onCircleSearch),
+                OrbitSheetAction(OrbitIconKind.SEARCH, dockText("深度研究","Deep research","Исследования"), onOpenFrontierHub),
+                OrbitSheetAction(OrbitIconKind.GRID_LIBRARY, dockText("报告与文档库","Reports and files","Отчёты и файлы"), onOpenReportArchive),
+                OrbitSheetAction(OrbitIconKind.FILE, dockText("Sol 办公套件","Sol Office","Офис Sol"), onOpenOfficeWps),
+                OrbitSheetAction(OrbitIconKind.PHOTO, dockText("图像与视频生成","Image and video generation","Генерация изображений и видео"), onOpenMediaGenConfig),
+                OrbitSheetAction(OrbitIconKind.LAYERS, dockText("连接飞书与微信","Connect Feishu and WeChat","Подключить Feishu и WeChat"), onOpenConnectors),
+            ),
+            dockText("设备与应用","Devices and apps","Устройства и приложения") to listOf(
+                OrbitSheetAction(OrbitIconKind.VIRTUAL_PHONE, dockText("多屏与手动接管","Screen wall and takeover","Экраны и ручное управление"), onOpenMultiVirtualScreen),
+                OrbitSheetAction(OrbitIconKind.PHONE_CALL, dockText("常用应用","Essential apps","Основные приложения"), onOpenEssentialApps),
+                OrbitSheetAction(OrbitIconKind.PLAY, dockText("音乐与影音","Music and media","Музыка и медиа"), onOpenOpenMedia),
+                OrbitSheetAction(OrbitIconKind.SEARCH, dockText("地图与导航","Maps and navigation","Карты и навигация"), onOpenOpenMap),
+                OrbitSheetAction(OrbitIconKind.POP_OUT, dockText("车机投屏","Car projection","Экран автомобиля"), onOpenCarDriving),
+                OrbitSheetAction(OrbitIconKind.SPEAKER, dockText("蓝牙耳机","Bluetooth audio","Bluetooth-наушники"), onOpenBluetoothHeadset),
+                OrbitSheetAction(OrbitIconKind.BRAIN, dockText("电池健康","Battery health","Состояние батареи"), onOpenBatteryHealth),
+            ),
+            dockText("工具与设置","Tools and settings","Инструменты и настройки") to listOf(
+                OrbitSheetAction(OrbitIconKind.TOOLS, dockText("前沿工具箱","Toolbox","Инструменты"), onOpenToolbox),
+                OrbitSheetAction(OrbitIconKind.SETTINGS, dockText("模型与 JEV 浏览器","Models and JEV browser","Модели и браузер JEV"), onOpenCcSwitchStudio),
+                OrbitSheetAction(OrbitIconKind.GEM, dockText("主题工坊","Themes","Темы"), onOpenThemeStudio),
+            ),
+        )
+        val closeLabel = dockText("关闭", "Close", "Закрыть")
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .navigationBarsPadding().padding(horizontal = 18.dp).padding(bottom = 22.dp).testTag("orbit-plus-sheet")) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(dockText("附件与工具", "Attachments and tools", "Вложения и инструменты"),
+                    fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold,
+                    color = palette.ink, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.semantics { contentDescription = closeLabel }) {
+                    OrbitIcon(OrbitIconKind.CLOSE, palette.ink2, 20.dp)
+                }
             }
-
-            Spacer(Modifier.height(2.dp))
-
-            // Clean vertical action list
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.SEARCH,
-                label = solTr("深度研究与前沿中心", "Deep Research & Frontier Hub"),
-                onClick = { onDismiss(); onOpenFrontierHub() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.GRID_LIBRARY,
-                label = solTr("报告与文档库", "Reports & Document Library"),
-                onClick = { onDismiss(); onOpenReportArchive() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.VIRTUAL_PHONE,
-                label = solTr("多虚拟屏并行矩阵（同时运行 2–4 屏 · 人工接管）", "Multi-Virtual-Screen Matrix (2–4 Parallel Screens)"),
-                onClick = { onDismiss(); onOpenMultiVirtualScreen() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.PHOTO,
-                label = solTr("生图与生视频模型配置（GPT-Image / Sora / Veo / 万相 / 发小红书抖音）", "Image & Video Generation Studio"),
-                onClick = { onDismiss(); onOpenMediaGenConfig() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.LAYERS,
-                label = solTr("CC-Switch 模型中枢与 JEV 浏览器（7 模块独立配置）", "CC-Switch Model Hub & JEV Browser"),
-                onClick = { onDismiss(); onOpenCcSwitchStudio() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.LAYERS,
-                label = solTr("连接飞书与微信", "Connect Feishu & WeChat"),
-                onClick = { onDismiss(); onOpenConnectors() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.FILE,
-                label = solTr("Sol 办公套件（表格 · 文档 · 演示 · 本地导出）", "Sol Office Suite (Docs · Sheets · Slides)"),
-                onClick = { onDismiss(); onOpenOfficeWps() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.MIC,
-                label = solTr("多协议车机投屏（Android Auto · 无线 · 双 Type-C）", "Car Projection (Android Auto · Wireless · USB-C)"),
-                onClick = { onDismiss(); onOpenCarDriving() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.SPEAKER,
-                label = solTr("蓝牙耳机中心（LDAC 高解析监测 · 调音 · 寻物）", "Bluetooth Headset Hub (LDAC · EQ · Finder)"),
-                onClick = { onDismiss(); onOpenBluetoothHeadset() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.BRAIN,
-                label = solTr("电池健康诊断（卡尔曼内阻 · 功率 · 延寿）", "Battery Health Diagnostics"),
-                onClick = { onDismiss(); onOpenBatteryHealth() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.PLAY,
-                label = solTr("Hi-Res 音乐与影音中心（Rust 64-bit DSP）", "Hi-Res Music & Media Center (Rust 64-bit DSP)"),
-                onClick = { onDismiss(); onOpenOpenMedia() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.SEARCH,
-                label = solTr("Sol 离线优先地图导航（原生矢量引擎）", "Sol Offline-First Maps & Navigation"),
-                onClick = { onDismiss(); onOpenOpenMap() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.PHONE_CALL,
-                label = solTr("电话拨号盘 · 计算器 · 日历 · 录音 · 轻浏览器", "Dialer · Calculator · Calendar · Recorder · Browser"),
-                onClick = { onDismiss(); onOpenEssentialApps() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.GEM,
-                label = solTr("美学与光学主题工坊（12 套 OKLCH 原创主题）", "Optical Theme Studio (12 OKLCH Themes)"),
-                onClick = { onDismiss(); onOpenThemeStudio() },
-            )
-            OrbitSheetListRow(
-                palette = palette,
-                icon = OrbitIconKind.TOOLS,
-                label = solTr("前沿工具箱", "Frontier Toolbox"),
-                onClick = { onDismiss(); onOpenToolbox() },
-            )
+            Spacer(Modifier.height(10.dp))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val columns = when {
+                    maxWidth >= 704.dp * scale -> 8
+                    maxWidth >= 304.dp * scale -> 4
+                    else -> 2
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    actions.chunked(columns).forEach { line ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            line.forEach { action ->
+                                val active = action.active
+                                Box(
+                                    Modifier.weight(1f).clip(RoundedCornerShape(15.dp))
+                                        .background(if (active) palette.blueContainer else palette.surfaceHigh)
+                                        .dawnPressable(onClick = { onDismiss(); action.open() }, label = action.label, pressedScale = .96f)
+                                        .padding(horizontal = 4.dp, vertical = 11.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            OrbitIcon(action.icon, if (active) palette.onBlueContainer else palette.blue, 23.dp)
+                                            if (active) Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(palette.green))
+                                        }
+                                        Spacer(Modifier.height(7.dp))
+                                        Text(action.label, fontSize = 13.sp, lineHeight = 17.sp, minLines = 2,
+                                            color = if (active) palette.onBlueContainer else palette.ink,
+                                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            sections.forEach { (heading, rows) ->
+                Text(heading, fontSize = 14.sp, lineHeight = 20.sp, color = palette.blue,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 23.dp, bottom = 7.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(palette.hairline))
+                rows.forEach { action ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(10.dp))
+                        .clickable { onDismiss(); action.open() }.padding(horizontal = 5.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        OrbitIcon(action.icon, palette.ink2, 21.dp)
+                        Text(action.label, fontSize = 15.5.sp, lineHeight = 21.sp, color = palette.ink, modifier = Modifier.weight(1f))
+                        OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.ink3, 15.dp)
+                    }
+                }
+            }
         }
     }
 }
 
-/**
- * Shared VisionOS Spatial 3D Liquid-Glass card container used across Settings, Account, and Model surfaces.
- */
+private data class OrbitSheetAction(
+    val icon: OrbitIconKind,
+    val label: String,
+    val open: () -> Unit,
+    val active: Boolean = false,
+)
+
 @Composable
 internal fun OrbitSettingsCard(
     palette: OrbitPalette,
@@ -1454,108 +1273,14 @@ internal fun OrbitSettingsCard(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Sol3DSpatialCard(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        containerColor = palette.surface,
-        borderColor = palette.border,
-        isDark = palette.isDark,
-        accentTint = accentTint,
-        elevation = if (palette.isDark) 5.dp else 8.dp,
-        contentPadding = contentPadding,
-        content = content,
-    )
-}
-
-@Composable
-private fun OrbitBigSheetTile(
-    palette: OrbitPalette,
-    icon: OrbitIconKind,
-    label: String,
-    highlighted: Boolean,
-    onClick: () -> Unit,
-) {
-    Sol3DSpatialCard(
-        onClick = onClick,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = if (highlighted) palette.blueContainer else palette.surface,
-        borderColor = if (highlighted) palette.blue.copy(alpha = 0.45f) else palette.border,
-        isDark = palette.isDark,
-        accentTint = if (highlighted) palette.blue else Color.Unspecified,
-        elevation = if (highlighted) 8.dp else 5.dp,
-        interactiveTilt = true,
-        maxTiltDeg = 6.5f,
-        modifier = Modifier.size(width = 108.dp, height = 104.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        contentColor = palette.ink,
+        border = BorderStroke(.8.dp, if (accentTint == Color.Unspecified) palette.border else accentTint.copy(alpha = .34f)),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(horizontal = 8.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Sol3DSculptedIconBadge(
-                size = 40.dp,
-                tint = if (highlighted) palette.blue else palette.ink2,
-                isDark = palette.isDark,
-                cornerRadius = 13.dp,
-            ) {
-                OrbitIcon(
-                    kind = icon,
-                    tint = if (highlighted) palette.onBlueContainer else palette.ink,
-                    size = 21.dp,
-                )
-            }
-            Spacer(Modifier.height(9.dp))
-            Text(
-                text = label,
-                style = SolType.Body.copy(
-                    fontSize = 13.sp,
-                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (highlighted) palette.onBlueContainer else palette.ink,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun OrbitSheetListRow(
-    palette: OrbitPalette,
-    icon: OrbitIconKind,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Sol3DSculptedIconBadge(
-            size = 36.dp,
-            tint = palette.blue,
-            isDark = palette.isDark,
-            cornerRadius = 11.dp,
-        ) {
-            OrbitIcon(icon, palette.ink, 18.dp)
-        }
-        Text(
-            text = label,
-            style = SolType.Body.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal),
-            color = palette.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.ink3.copy(alpha = 0.72f), 14.dp)
+        Column(Modifier.fillMaxWidth().padding(contentPadding), content = content)
     }
 }
 
@@ -1580,116 +1305,51 @@ internal fun OrbitSimultaneousVoiceBar(
     val caption = when {
         voiceState.partialUserText.isNotBlank() -> voiceState.partialUserText
         voiceState.liveAiText.isNotBlank() -> voiceState.liveAiText
-        micMuted -> solTr("麦克风已静音 · 点击恢复", "Mic muted · Tap to unmute")
-        isTaskRunning -> solTr("正在边语音边执行 · 随时说话调整任务", "Executing with live voice · Speak anytime to steer")
-        voiceState.phase == SolLiveVoiceEngine.VoicePhase.SPEAKING -> solTr("Sol Next 正在语音播报…", "Sol Next is speaking…")
-        voiceState.phase == SolLiveVoiceEngine.VoicePhase.CONNECTING -> solTr("正在启动端侧实时语音…", "Starting on-device live voice…")
-        else -> solTr("端侧实时语音已开启 · 随时开口", "Live voice active · Speak anytime")
+        micMuted -> dockText("麦克风已静音", "Mic muted", "Микрофон выключен")
+        voiceState.phase == SolLiveVoiceEngine.VoicePhase.SPEAKING -> dockText("正在播报", "Speaking", "Говорю")
+        voiceState.phase == SolLiveVoiceEngine.VoicePhase.CONNECTING -> dockText("正在连接", "Connecting", "Подключение")
+        isTaskRunning -> dockText("说话即可调整任务", "Speak to steer", "Уточните задачу")
+        else -> dockText("请说话", "Listening", "Слушаю")
     }
-
+    val micLabel = if (micMuted) dockText("取消麦克风静音", "Unmute microphone", "Включить микрофон")
+        else dockText("静音麦克风", "Mute microphone", "Выключить микрофон")
+    val expandLabel = dockText("展开全屏实时语音", "Expand live voice", "Развернуть голосовой режим")
+    val stopLabel = dockText("结束实时语音", "End live voice", "Завершить голосовой режим")
+    val compact = LocalConfiguration.current.screenHeightDp < 460
+    val shape = RoundedCornerShape(17.dp)
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                brush = Brush.horizontalGradient(
-                    colors = if (palette.isDark) {
-                        listOf(palette.surface, palette.surfaceHigh)
-                    } else {
-                        listOf(palette.menuBg, palette.blueContainer.copy(alpha = 0.45f))
-                    },
-                ),
-            )
-            .border(
-                width = 1.dp,
-                color = palette.blue.copy(alpha = if (palette.isDark) 0.45f else 0.28f),
-                shape = RoundedCornerShape(22.dp),
-            )
-            .clickable(onClick = onExpandFullScreenLive)
-            .padding(horizontal = 14.dp, vertical = 9.dp)
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+            .clip(shape).background(palette.surface).border(.8.dp, palette.border, shape)
+            .clickable(onClick = onExpandFullScreenLive).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
             .testTag("orbit-simultaneous-voice-bar"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SimultaneousVoiceWaveformBars(
-            micAmplitudeFlow = micAmplitudeFlow,
-            aiAmplitudeFlow = aiAmplitudeFlow,
-            micMuted = micMuted,
-        )
-
+        SimultaneousVoiceWaveformBars(micAmplitudeFlow, aiAmplitudeFlow, micMuted, palette)
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = solTr("端侧实时语音", "On-Device Live Voice"),
-                    style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                    color = palette.blue,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                if (isTaskRunning) {
-                    Text(
-                        text = solTr("· 边说边执行", "· Speak While Running"),
-                        style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
-                        color = palette.green,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-            Text(
-                text = caption,
-                style = SolType.Micro.copy(fontSize = 12.5.sp),
-                color = palette.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            if (!compact) Text(
+                if (isTaskRunning) dockText("语音执行中", "Voice task", "Задача голосом")
+                else dockText("实时语音", "Live voice", "Голосовой режим"),
+                fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+                color = palette.blue, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            Text(caption, fontSize = 14.sp, lineHeight = 19.sp, color = palette.ink,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        OrbitVoiceAction(if (micMuted) OrbitIconKind.MIC_OFF else OrbitIconKind.MIC,
+            micLabel, if (micMuted) palette.red else palette.ink, onToggleMute)
+        OrbitVoiceAction(OrbitIconKind.EXPAND, expandLabel, palette.ink2, onExpandFullScreenLive)
+        OrbitVoiceAction(OrbitIconKind.CLOSE, stopLabel, palette.red, onStopVoice, palette.redSoft)
+    }
+}
 
-        val micToggleDesc = if (micMuted) solTr("取消麦克风静音", "Unmute microphone") else solTr("静音麦克风", "Mute microphone")
-        val expandLiveDesc = solTr("展开全屏实时语音", "Expand full-screen live voice")
-        val stopVoiceDesc = solTr("结束实时语音", "End live voice")
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(if (micMuted) palette.redSoft else palette.surface)
-                .clickable(onClick = onToggleMute)
-                .semantics { contentDescription = micToggleDesc },
-            contentAlignment = Alignment.Center,
-        ) {
-            OrbitIcon(
-                kind = if (micMuted) OrbitIconKind.MIC_OFF else OrbitIconKind.MIC,
-                tint = if (micMuted) palette.red else palette.ink,
-                size = 16.dp,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(palette.surface)
-                .clickable(onClick = onExpandFullScreenLive)
-                .semantics { contentDescription = expandLiveDesc },
-            contentAlignment = Alignment.Center,
-        ) {
-            OrbitIcon(OrbitIconKind.EXPAND, palette.blue, 15.dp)
-        }
-
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(palette.redSoft)
-                .clickable(onClick = onStopVoice)
-                .semantics { contentDescription = stopVoiceDesc },
-            contentAlignment = Alignment.Center,
-        ) {
-            OrbitIcon(OrbitIconKind.CLOSE, palette.red, 15.dp)
+@Composable
+private fun OrbitVoiceAction(icon: OrbitIconKind, description: String, tint: Color,
+    action: () -> Unit, background: Color = Color.Transparent) {
+    Box(Modifier.size(44.dp).semantics { contentDescription = description }
+        .dawnPressable(onClick = action, label = description), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(34.dp).clip(CircleShape).background(background), contentAlignment = Alignment.Center) {
+            OrbitIcon(icon, tint, 20.dp)
         }
     }
 }
@@ -1699,23 +1359,26 @@ private fun SimultaneousVoiceWaveformBars(
     micAmplitudeFlow: StateFlow<Float>,
     aiAmplitudeFlow: StateFlow<Float>,
     micMuted: Boolean,
+    palette: OrbitPalette,
 ) {
     val micAmp by micAmplitudeFlow.collectAsState()
     val aiAmp by aiAmplitudeFlow.collectAsState()
-    val inf = rememberInfiniteTransition(label = "sim_voice_bars")
-    val wavePhase = inf.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
-        label = "sim_voice_phase",
-    )
-
-    Canvas(Modifier.size(width = 24.dp, height = 22.dp)) {
+    val motion = !ai.sol.next.ui.theme.SolTheme.reduceMotion
+    val wavePhase = if (motion && !micMuted) {
+        val transition = rememberInfiniteTransition(label = "sim_voice_bars")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+            label = "sim_voice_phase",
+        )
+    } else null
+    val colors = remember(palette) { listOf(palette.blue, palette.blue, OrbitBrandColors.Cyan, OrbitBrandColors.Coral) }
+    Canvas(Modifier.size(width = 24.dp, height = 26.dp)) {
         val level = maxOf(micAmp, aiAmp).coerceIn(0f, 1f)
-        val phase = wavePhase.value
+        val phase = wavePhase?.value ?: 0f
         val bars = 4
         val gap = size.width / (bars + 1)
-        val colors = listOf(Color(0xFF4285F4), Color(0xFF6B7CFF), Color(0xFF9B72CB), Color(0xFFD96570))
         for (i in 0 until bars) {
             val amp = if (micMuted) {
                 0.18f
@@ -1725,7 +1388,7 @@ private fun SimultaneousVoiceWaveformBars(
             val barH = size.height * amp
             val x = gap * (i + 1)
             drawLine(
-                color = colors[i % colors.size],
+                color = if (micMuted) palette.ink3 else colors[i % colors.size],
                 start = Offset(x, (size.height - barH) / 2f),
                 end = Offset(x, (size.height + barH) / 2f),
                 strokeWidth = 3.2.dp.toPx(),
@@ -1832,17 +1495,21 @@ internal fun OrbitBottomComposer(
     // Native Android EditText (`EditableInputConnection`) inside AndroidView:
     // Eliminates Compose 1.7 `BasicTextField(TextFieldState)` / `StatelessInputConnection` composing deadlocks
     // on Doubao IME (豆包输入法), Sogou, WeType, Baidu, iFlytek, Samsung Honeyboard, Gboard, Trime & Fcitx5!
-    var draftText by remember { mutableStateOf("") }
-    var draftCursor by remember { mutableStateOf(0) }
-    var editTextRef by remember { mutableStateOf<android.widget.EditText?>(null) }
+    val photoDraft=LocalPhotoDraft.current
+    val removeScreen=LocalScreenAttachment.current
+    var draftText by remember(photoDraft) { mutableStateOf(photoDraft?.text.orEmpty()) }
+    var draftCursor by remember(photoDraft) { mutableStateOf(0) }
+    var editTextRef by remember(photoDraft) { mutableStateOf<android.widget.EditText?>(null) }
     val hasText = draftText.isNotBlank()
     val hasAttachment = attachedImage != null || !attachedFileName.isNullOrBlank()
     val canSend = hasText || hasAttachment
 
     val currentOnSendText by rememberUpdatedState(onSendText)
     val currentHasAttachment by rememberUpdatedState(hasAttachment)
+    val blocked by rememberUpdatedState(attachedImageBusy || (removeScreen!=null && attachedImage!=null))
 
     fun dispatchSend() {
+        if(blocked || (photoDraft?.busy ?: 0)>0) return
         val liveRaw = editTextRef?.text?.toString() ?: draftText
         val clean = liveRaw.trim()
         if (clean.isNotEmpty() || currentHasAttachment) {
@@ -1856,6 +1523,12 @@ internal fun OrbitBottomComposer(
     }
 
     val currentDispatchSend by rememberUpdatedState(::dispatchSend)
+    LaunchedEffect(photoDraft?.restoreText,editTextRef,photoDraft) {
+        val restore=photoDraft?.restoreText ?: return@LaunchedEffect
+        val editor=editTextRef ?: return@LaunchedEffect
+        if(editor.text.isNullOrEmpty() && restore.isNotBlank()){editor.setText(restore);editor.setSelection(editor.text.length)}
+        photoDraft.restoreText=null
+    }
 
     val pendingPrefill by SolComposerPrefillBus.pending.collectAsState()
     LaunchedEffect(pendingPrefill, editTextRef) {
@@ -1875,7 +1548,17 @@ internal fun OrbitBottomComposer(
         SolComposerPrefillBus.consume(prefillId)
     }
 
-    val shape = RoundedCornerShape(28.dp)
+    var focused by remember { mutableStateOf(false) }
+    val compact = LocalConfiguration.current.screenHeightDp < 460
+    val shape = RoundedCornerShape(21.dp)
+    val duration = if (ai.sol.next.ui.theme.SolTheme.reduceMotion) 0 else 170
+    val outline by animateColorAsState(
+        when {
+            focused -> palette.blue.copy(alpha = .74f)
+            voiceActive -> palette.blue.copy(alpha = .51f)
+            else -> palette.border
+        }, tween(duration), label = "composerFocus",
+    )
     val attachedImgBitmap = remember(attachedImage) {
         attachedImage?.takeIf { !it.isRecycled }?.let { runCatching { it.asImageBitmap() }.getOrNull() }
     }
@@ -1886,6 +1569,44 @@ internal fun OrbitBottomComposer(
             .keepsKeyboard(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if(!hasAttachment && draftText.startsWith("/") && draftText.length<30 && draftText.none{it.isWhitespace()}) {
+            val options=listOf(
+                "/recall" to dockText("任务档案","Task archive","Архив задач"),
+                "/hub" to dockText("插件工作台","Plugin workspace","Плагины"),
+                "/handoff" to dockText("应用互联","App handoff","Передача"),
+                "/plan" to dockText("规划","Plan","План"),
+                "/resume" to dockText("继续会话","Resume","Продолжить"),
+                "/steps" to dockText("步骤","Steps","Шаги"),
+                "/review" to dockText("审阅变更","Review","Изменения"),
+                "/assist" to dockText("个人助理","Personal assistant","Помощник"),
+                "/brief" to dockText("今日简报","Daily brief","Сводка дня"),
+                "/circle" to dockText("即圈即搜","Circle search","Поиск по фото"),
+                "/screens" to dockText("虚拟屏","Screens","Экраны"),
+                "/skills" to dockText("技能","Skills","Навыки"),
+                "/plugins" to dockText("插件","Plugins","Плагины"),
+                "/projects" to dockText("项目","Projects","Проекты"),
+                "/results" to dockText("成果","Results","Результаты"),
+                "/status" to dockText("进度","Progress","Ход задачи"),
+                "/followups" to dockText("跟进","Follow-ups","Ожидание"),
+                "/memory" to dockText("记忆","Memory","Память"),
+                "/automate" to dockText("自动化","Automations","Автоматизация"),
+                "/duty" to dockText("值守","Inbox","Дежурство"),
+            ).filter{it.first.startsWith(draftText,true)}
+            if(options.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("sol-quick-commands"),
+                horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                options.forEach{(command,label)->
+                    Surface(onClick={
+                        editTextRef?.let { SolImeFocusHelper.clearEditTextSafely(it) }
+                        draftText="";draftCursor=0;currentOnSendText(command)
+                    },shape=RoundedCornerShape(14.dp),color=palette.blueContainer) {
+                        Column(Modifier.padding(horizontal=14.dp,vertical=7.dp)){
+                            Text(label,fontSize=13.sp,color=palette.ink,fontWeight=FontWeight.Medium)
+                            Text(command,fontSize=11.sp,color=palette.blue)
+                        }
+                    }
+                }
+            }
+        }
         // Isolated leaf composable for `@` / `＠` quick-mention strip -> zero parent recomposition while typing!
         if (agents.isNotEmpty()) {
             ComposerMentionStrip(
@@ -1912,6 +1633,12 @@ internal fun OrbitBottomComposer(
             )
         }
 
+        if(removeScreen!=null && attachedImage!=null) {
+            androidx.compose.material3.TextButton(onClick=removeScreen) {
+                Text(dockText("移除待处理截屏后发送所选图片","Remove the pending screenshot to send photos","Удалите ожидающий снимок, чтобы отправить фото"))
+            }
+        }
+        if(!photoDraft?.warning.isNullOrBlank()) Text(photoDraft?.warning.orEmpty(),color=palette.amber,fontSize=13.sp)
         // Inline attachment preview strip (photos & imported documents right above the composer)
         if (attachedImgBitmap != null || attachedImageBusy || !attachedFileName.isNullOrBlank()) {
             Row(
@@ -1922,7 +1649,9 @@ internal fun OrbitBottomComposer(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (attachedImgBitmap != null) {
+                if (photoDraft!=null && photoDraft.images.isNotEmpty()) {
+                    ComposerPhotoStrip(photoDraft)
+                } else if (attachedImgBitmap != null) {
                     val imgPreviewDesc = solTr("已选图片预览", "Selected image preview")
                     val removeImgDesc = solTr("移除已选图片", "Remove selected image")
                     Box(modifier = Modifier.size(64.dp)) {
@@ -1939,9 +1668,9 @@ internal fun OrbitBottomComposer(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(3.dp)
-                                .size(22.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xB8000000))
+                                .background(Color(0xC5182645))
                                 .clickable(onClick = onRemoveAttachedImage)
                                 .semantics { contentDescription = removeImgDesc },
                             contentAlignment = Alignment.Center,
@@ -1949,7 +1678,8 @@ internal fun OrbitBottomComposer(
                             OrbitIcon(OrbitIconKind.CLOSE, Color(0xFFFFFFFF), 11.dp)
                         }
                     }
-                } else if (attachedImageBusy) {
+                }
+                if (attachedImageBusy) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = palette.surface,
@@ -1975,7 +1705,7 @@ internal fun OrbitBottomComposer(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             OrbitIcon(OrbitIconKind.FILE, palette.blue, 16.dp)
-                            Column {
+                            Column(Modifier.widthIn(max = 206.dp)) {
                                 Text(
                                     text = attachedFileName,
                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
@@ -1994,7 +1724,7 @@ internal fun OrbitBottomComposer(
                             val removeFileDesc = solTr("移除已导入文件", "Remove imported file")
                             Box(
                                 modifier = Modifier
-                                    .size(24.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .clickable(onClick = onRemoveAttachedFile)
                                     .semantics { contentDescription = removeFileDesc },
@@ -2012,78 +1742,47 @@ internal fun OrbitBottomComposer(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = if (palette.isDark) 6.dp else 10.dp,
+                    elevation = if (palette.isDark) 2.dp else 5.dp,
                     shape = shape,
-                    ambientColor = if (palette.isDark) Color(0x99000000) else Color(0x1C1A73E8),
-                    spotColor = if (palette.isDark) Color(0xCC000000) else Color(0x221A73E8),
+                    ambientColor = Color(0x23172D60),
+                    spotColor = Color(0x30172D60),
                 )
                 .clip(shape)
                 .background(palette.composerBg)
-                .border(
-                    width = 1.dp,
-                    brush = sol3DFresnelRimBrush(isDark = palette.isDark, borderColor = palette.border),
-                    shape = shape,
-                )
-                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
+                .border(if (focused) 1.25.dp else 1.dp, outline, shape)
+                .padding(horizontal = 7.dp, vertical = if (compact) 4.dp else 7.dp)
                 .testTag("orbit-bottom-composer"),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            // Removable Active Agent chip inside top of composer card when a specialist agent is bound
             if (!activeAgentName.isNullOrBlank()) {
+                val clearAgent = dockText("退出当前智能体", "Clear active agent", "Отключить агента")
                 Row(
-                    modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Surface(
-                        shape = SolShapes.Pill,
-                        color = palette.blueContainer.copy(alpha = 0.78f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            OrbitIcon(OrbitIconKind.GEM, palette.onBlueContainer, 13.dp)
-                            Text(
-                                text = "${solTr("智能体：", "Agent: ")}$activeAgentName",
-                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = palette.onBlueContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val clearAgentDesc = solTr("退出当前智能体", "Clear active agent")
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onClearActiveAgent)
-                                    .semantics { contentDescription = clearAgentDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                OrbitIcon(OrbitIconKind.CLOSE, palette.onBlueContainer, 11.dp)
-                            }
-                        }
+                    OrbitIcon(OrbitIconKind.GEM, palette.blue, 17.dp)
+                    Text(activeAgentName, color = palette.blue, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onClearActiveAgent, modifier = Modifier.size(36.dp)
+                        .semantics { contentDescription = clearAgent }) {
+                        OrbitIcon(OrbitIconKind.CLOSE, palette.ink2, 16.dp)
                     }
                 }
+                Box(Modifier.fillMaxWidth().height(.8.dp).background(palette.hairline))
             }
-
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                // Left: `+` Attachments & Tools Bottom Sheet trigger
-                val plusAttachmentsDesc = solTr("添加附件与工具", "Add attachments & tools")
-                IconButton(
-                    onClick = onPlusClick,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .semantics { contentDescription = plusAttachmentsDesc }
-                        .testTag("orbit-composer-plus"),
+                val plusLabel = dockText("添加附件与工具", "Add attachments and tools", "Вложения и инструменты")
+                Box(
+                    Modifier.size(44.dp).semantics { contentDescription = plusLabel }
+                        .dawnPressable(onClick = onPlusClick, label = plusLabel).testTag("orbit-composer-plus"),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    OrbitIcon(OrbitIconKind.PLUS, palette.ink, 22.dp)
+                    OrbitIcon(OrbitIconKind.PLUS, palette.ink, 23.dp)
                 }
 
                 // Center: Native Android EditText (`EditableInputConnection`) -> 100% universal compatibility with
@@ -2095,13 +1794,14 @@ internal fun OrbitBottomComposer(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp, max = 124.dp)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        .heightIn(min = 44.dp, max = if (compact) 78.dp else 132.dp)
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
+                    androidx.compose.runtime.key(photoDraft) {
                     AndroidView(
                         factory = { ctx ->
-                            object : android.widget.EditText(ctx) {
+                            object : LongComposerEditText(ctx) {
                                 override fun onCreateInputConnection(
                                     outAttrs: android.view.inputmethod.EditorInfo,
                                 ): android.view.inputmethod.InputConnection? {
@@ -2148,9 +1848,11 @@ internal fun OrbitBottomComposer(
                                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                                     override fun afterTextChanged(s: android.text.Editable?) {
                                         // Pure read-only mirror (NEVER mutates Editable during IME composition!)
-                                        val txt = s?.toString().orEmpty()
-                                        if (draftText != txt) draftText = txt
-                                        draftCursor = selectionEnd.coerceAtLeast(0)
+                                        mirrorDraft { txt,cursor ->
+                                            photoDraft?.text=txt
+                                            if (draftText != txt) draftText = txt
+                                            draftCursor = cursor
+                                        }
                                     }
                                 })
                                 setOnEditorActionListener { _, actionId, _ ->
@@ -2177,6 +1879,7 @@ internal fun OrbitBottomComposer(
                                     }
                                 }
                                 setOnFocusChangeListener { v, hasFocus ->
+                                    focused = hasFocus
                                     if (hasFocus && v is android.widget.EditText) {
                                         SolImeFocusHelper.ensureDisplay0ImeReady(
                                             app = v.context.applicationContext as? ai.sol.next.SolNextApp,
@@ -2194,6 +1897,7 @@ internal fun OrbitBottomComposer(
                                         )
                                     }
                                 }
+                                if(draftText.isNotEmpty()) { setText(draftText);setSelection(text.length) }
                                 editTextRef = this
                             }
                         },
@@ -2211,78 +1915,55 @@ internal fun OrbitBottomComposer(
                             .fillMaxWidth()
                             .testTag("orbit-composer-input"),
                     )
+                    }
                 }
 
-                // Right 1: In-chat quick Mic toggle
+                val voiceLabel = dockText("实时语音", "Live voice", "Голосовой режим")
                 Box(
-                    modifier = Modifier
-                        .padding(bottom = 1.dp)
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (voiceActive) palette.blueContainer else Color.Transparent)
-                        .semantics { contentDescription = "Live Voice" }
-                        .dawnPressable(onClick = onMicToggleInChat, label = "Live Voice", pressedScale = 0.90f)
+                    Modifier.size(44.dp).semantics { contentDescription = voiceLabel }
+                        .dawnPressable(onClick = onMicToggleInChat, label = voiceLabel)
                         .testTag("orbit-composer-mic"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    OrbitIcon(
-                        kind = OrbitIconKind.MIC,
-                        tint = if (voiceActive) palette.blue else palette.ink,
-                        size = 21.dp,
-                    )
+                    OrbitIcon(OrbitIconKind.MIC, if (voiceActive) palette.blue else palette.ink2, 22.dp)
+                    if (voiceActive) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(6.dp)
+                        .clip(CircleShape).background(palette.green))
                 }
-
-                // Right 2: Send Accent `↑` OR Stop Task OR Live Waveform Circle (harmonized across all 12 OKLCH themes!)
-                when {
-                    canSend -> {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(palette.blue)
-                                .semantics { contentDescription = "Send" }
-                                .dawnPressable(onClick = ::dispatchSend, label = "Send", pressedScale = 0.90f)
-                                .testTag("orbit-composer-send"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            OrbitIcon(OrbitIconKind.SEND, palette.onBlue, 20.dp)
-                        }
-                    }
-                    isTaskRunning -> {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(palette.redSoft)
-                                .semantics { contentDescription = "Stop" }
-                                .dawnPressable(onClick = onStopTask, label = "Stop", pressedScale = 0.90f)
-                                .testTag("orbit-composer-stop"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            OrbitIcon(OrbitIconKind.STOP, palette.red, 16.dp)
-                        }
-                    }
-                    else -> {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    brush = if (voiceActive) {
-                                        Brush.linearGradient(listOf(palette.blue, palette.taskBottomGlow))
-                                    } else {
-                                        SolidColor(palette.liveBtnBg)
-                                    },
-                                )
-                                .semantics { contentDescription = "Full-Screen Live Voice" }
-                                .dawnPressable(onClick = onOpenOrbitVoice, label = "Full-Screen Live Voice", pressedScale = 0.90f)
-                                .testTag("orbit-composer-live"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            OrbitLiveGlyph(
-                                tint = if (voiceActive) palette.onBlue else palette.liveBtnIcon,
-                                size = 20.dp,
-                            )
+                val stop = isTaskRunning && !canSend
+                val actionLabel = when {
+                    canSend -> dockText("发送", "Send", "Отправить")
+                    stop -> dockText("停止", "Stop", "Остановить")
+                    else -> dockText("全屏实时语音", "Full-screen live voice", "Голосовой режим на весь экран")
+                }
+                val action: () -> Unit = when {
+                    canSend -> ::dispatchSend
+                    stop -> onStopTask
+                    else -> onOpenOrbitVoice
+                }
+                val actionColor by animateColorAsState(
+                    when {
+                        stop -> palette.redSoft
+                        canSend || voiceActive -> palette.blue
+                        else -> palette.liveBtnBg
+                    }, tween(duration), label = "composerAction",
+                )
+                val tag = when {
+                    canSend -> "orbit-composer-send"
+                    stop -> "orbit-composer-stop"
+                    else -> "orbit-composer-live"
+                }
+                Box(
+                    Modifier.size(44.dp).semantics { contentDescription = actionLabel }
+                        .dawnPressable(onClick = action, label = actionLabel, pressedScale = .91f)
+                        .testTag(tag),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(actionColor),
+                        contentAlignment = Alignment.Center) {
+                        when {
+                            canSend -> OrbitIcon(OrbitIconKind.SEND, palette.onBlue, 22.dp)
+                            stop -> OrbitIcon(OrbitIconKind.STOP, palette.red, 18.dp)
+                            else -> OrbitLiveGlyph(if (voiceActive) palette.onBlue else palette.liveBtnIcon, 24.dp)
                         }
                     }
                 }
@@ -2333,7 +2014,7 @@ private fun ComposerMentionStrip(
                     }
                     onSelectAgentByMention(ag.id)
                 },
-                shape = SolShapes.Pill,
+                shape = RoundedCornerShape(12.dp),
                 color = palette.blueContainer,
             ) {
                 Row(
@@ -2368,7 +2049,7 @@ internal fun OrbitObsidianSegmentBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = SolShapes.Pill,
+        shape = RoundedCornerShape(15.dp),
         color = palette.surfaceHigh,
         border = BorderStroke(0.5.dp, palette.border),
     ) {
@@ -2383,7 +2064,7 @@ internal fun OrbitObsidianSegmentBar(
                 val active = idx == selectedIndex
                 Surface(
                     onClick = { onSelect(idx) },
-                    shape = SolShapes.Pill,
+                    shape = RoundedCornerShape(12.dp),
                     color = if (active) palette.blue else Color.Transparent,
                     modifier = Modifier.weight(1f),
                 ) {

@@ -89,12 +89,13 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
                         }
                     if (out != null) {
                         val hasError = !out.error.isNullOrBlank()
-                        val status = if (!hasError && out.verified) {
+                        val status = if(out.partial) TwinTaskStatus.PARTIAL else if (!hasError && out.verified) {
                             TwinTaskStatus.COMPLETED
                         } else {
                             TwinTaskStatus.FAILED
                         }
                         val summary = when {
+                            out.partial -> out.reply.trim().take(240)
                             hasError -> out.error!!.trim()
                             !out.verified -> {
                                 val detail = out.reply.trim().take(200)
@@ -418,6 +419,7 @@ class SolPersonalTwinRuntime(private val app: SolNextApp) {
         callbackReply: String = "",
         callbackErr: String? = null,
     ): Pair<TwinTaskStatus, String> {
+        if(snap.partial) return TwinTaskStatus.PARTIAL to snap.streamedReply.take(240)
         val errMsg = callbackErr?.ifBlank { null } ?: snap.errorMsg?.ifBlank { null }
         if (errMsg != null) {
             return TwinTaskStatus.FAILED to errMsg.trim()

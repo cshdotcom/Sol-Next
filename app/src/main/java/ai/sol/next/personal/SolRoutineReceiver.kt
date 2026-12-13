@@ -11,6 +11,7 @@ import ai.sol.next.bg.SolBgTaskService
 import ai.sol.next.canvas.SolCanvasActivity
 import android.Manifest
 import android.app.KeyguardManager
+import ai.sol.next.core.graph.ExecutionPolicy
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -43,6 +44,15 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class SolRoutineReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        if(AssistantMemory.handles(intent)) {
+            val app=context.applicationContext as? SolNextApp ?: return
+            val pending=goAsync()
+            app.appScope.launch(Dispatchers.IO) {
+                try { runCatching { AssistantMemory.receive(app,checkNotNull(intent)) } }
+                finally { pending.finish() }
+            }
+            return
+        }
         if (intent?.action != SolRoutineScheduler.ACTION_RUN_ROUTINE) return
         val routineId = intent.getStringExtra(SolRoutineScheduler.EXTRA_ROUTINE_ID)?.trim().orEmpty()
         if (routineId.isEmpty()) return
@@ -55,7 +65,7 @@ class SolRoutineReceiver : BroadcastReceiver() {
         const val CHANNEL_ROUTINES = "sol_smart_routines"
 
         private val SCREEN_UI_REQUIRED_REGEX = Regex(
-            "(打开|点击|领取|滑动|刷视频|进应用|启动|点开|进入\\s*(?:小红书|抖音|微信|淘宝|京东|美团|金铲铲|快手|B站))",
+            "(游戏|遊戲|对局|打赢|通关|play game|play a game|ゲーム|게임|打开|点击|领取|滑动|刷视频|进应用|启动|点开|进入\\s*(?:小红书|抖音|微信|淘宝|京东|美团|金铲铲|快手|B站))",
             RegexOption.IGNORE_CASE,
         )
 
@@ -69,7 +79,7 @@ class SolRoutineReceiver : BroadcastReceiver() {
             routine: SolRoutine,
             triggeredByWatchdog: Boolean = false,
         ) {
-            if (!routine.enabled) return
+            val routine = app.routineStore.beginAttempt(routine.id, processOwner) ?: return
             if (SolRoutineStore.isHighRiskPrompt(routine.prompt)) {
                 app.routineStore.toggle(routine.id, false)
                 SolRoutineScheduler.cancel(app, routine.id)
@@ -96,21 +106,24 @@ class SolRoutineReceiver : BroadcastReceiver() {
             val isLocked = km?.isKeyguardLocked == true
             val vdReady = app.bgHelper.connected.value && app.settings.backgroundVirtualDisplay.value
 
-            if (!app.hasConfiguredModelApi()) {
+            val nativeRead=app.dualDriver.isNativeRead(routine.prompt)
+            val localPlan=ai.sol.next.core.agent.LocalScreenAgent.parse(routine.prompt)
+            if (!nativeRead && localPlan==null && !app.hasConfiguredModelApi()) {
                 postRoutineNotification(
                     app = app,
                     routine = routine,
                     body = "定时任务「${routine.title}」已到点，请先配置模型 API Key 后点击执行。",
                     openSettings = true,
                 )
-                app.routineStore.recordTransientFailure(routine.id, "待配置模型 API Key")
+                app.routineStore.recordTransientFailure(routine.id, "待配置模型 API Key", attemptId=routine.attemptId)
                 return
             }
 
-            val effectivePrompt = buildGoalEffectivePrompt(routine, triggeredByWatchdog)
+            val effectivePrompt = if (nativeRead || (localPlan!=null && !app.hasConfiguredModelApi()))
+                routine.prompt else buildGoalEffectivePrompt(routine, triggeredByWatchdog)
 
             // Scoped Doze keep-alive WakeLock + FGS token so screen-off headless & background routines never get frozen!
-            val routineKeepAliveToken = "rt_${routine.id}"
+            val routineKeepAliveToken = "rt_${routine.id}_${routine.attemptId}"
             val wakeLock = runCatching {
                 app.getSystemService(PowerManager::class.java)
                     ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolNext:Routine_${routine.id.take(12)}")
@@ -119,23 +132,28 @@ class SolRoutineReceiver : BroadcastReceiver() {
                         acquire(15L * 60_000L)
                     }
             }.getOrNull()
+            val released = java.util.concurrent.atomic.AtomicBoolean()
             fun releaseRoutineKeepAlive() {
+                if (!released.compareAndSet(false,true)) return
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 runCatching { SolBgTaskService.stop(app, routineKeepAliveToken) }
             }
-            fun handleTransientRetry(reason: String) {
-                val updated = app.routineStore.recordTransientFailure(routine.id, reason)
-                val retries = updated?.retryCount ?: (routine.retryCount + 1)
+            fun scheduleTransientRetry(updated: SolRoutine?) {
+                val retries = updated?.retryCount ?: return
                 if (retries in 1..MAX_TRANSIENT_RETRIES && updated?.enabled == true) {
                     val delayMs = RETRY_BACKOFF_MS.getOrElse(retries - 1) { RETRY_BACKOFF_MS.last() }
                     SolRoutineScheduler.scheduleRetry(app, updated, delayMs)
                 }
             }
 
+            fun handleTransientRetry(reason: String) {
+                scheduleTransientRetry(app.routineStore.recordTransientFailure(routine.id, reason, attemptId=routine.attemptId))
+            }
+
             // Multi-year lockscreen resilience: BOTH Goal Mode AND headless Schedule routines (research / summary /
             // creator planning / GitHub / PC-bridge) execute directly while the phone is locked!
-            val needsForegroundScreen = SCREEN_UI_REQUIRED_REGEX.containsMatchIn(routine.prompt)
-            if (isLocked && !vdReady) {
+            val needsForegroundScreen = localPlan!=null || SCREEN_UI_REQUIRED_REGEX.containsMatchIn(routine.prompt)
+            if (isLocked && !vdReady && !nativeRead) {
                 if (!needsForegroundScreen) {
                     SolBgTaskService.start(app, routineKeepAliveToken, routine.title, "正在锁屏后台稳定执行定时任务…")
                     app.parallelTasks.launchConcurrentTask(
@@ -145,7 +163,7 @@ class SolRoutineReceiver : BroadcastReceiver() {
                         try {
                             if (ok) {
                                 val brief = resultText.lineSequence().firstOrNull { it.isNotBlank() }?.take(120) ?: "后台自主推进完成"
-                                app.routineStore.markRan(routine.id, brief, disableIfOneShot = true)
+                                app.routineStore.markRan(routine.id, brief, disableIfOneShot = true, attemptId=routine.attemptId) ?: return@launchConcurrentTask
                                 // Crystallize recurring multi-year learning into zero-bloat compiled skill!
                                 if (resultText.length >= 40) {
                                     runCatching {
@@ -164,7 +182,12 @@ class SolRoutineReceiver : BroadcastReceiver() {
                                     autoLaunchPrompt = false,
                                 )
                             } else {
-                                handleTransientRetry(resultText.take(80))
+                                if (ExecutionPolicy.shouldRetryScheduled(resultText, routine.prompt, true)) {
+                                    handleTransientRetry(resultText.take(80))
+                                } else {
+                                    app.routineStore.recordTransientFailure(routine.id, "执行结果待核验",
+                                        attemptId=routine.attemptId, releaseAttempt=!ExecutionPolicy.risky(routine.prompt))
+                                }
                             }
                         } finally {
                             releaseRoutineKeepAlive()
@@ -206,6 +229,7 @@ class SolRoutineReceiver : BroadcastReceiver() {
                                 verified = out.verified && out.error == null,
                                 reply = out.reply,
                                 error = out.error,
+                                partial = out.partial,
                             ),
                         )
                     }
@@ -218,12 +242,12 @@ class SolRoutineReceiver : BroadcastReceiver() {
                         delay(600L)
                     }
                     if (!resolvedOutcome.isCompleted) {
-                        val ok = err == null && reply.isNotBlank()
+                        // A callback may contain just a queue or dispatch acknowledgement.
                         resolvedOutcome.complete(
                             RoutineResolvedOutcome(
-                                verified = ok,
+                                verified = false,
                                 reply = reply,
-                                error = err ?: if (!ok) "执行未返回有效结果" else null,
+                                error = err ?: "未收到本轮任务的核验结果",
                             ),
                         )
                     }
@@ -231,7 +255,10 @@ class SolRoutineReceiver : BroadcastReceiver() {
 
                 try {
                     // Wait until turnOutcomes collector is actually subscribed BEFORE submitting intent.
-                    withTimeoutOrNull(2_000L) { watcherReady.await() }
+                    if (withTimeoutOrNull(2_000L) { watcherReady.await() } == null) {
+                        handleTransientRetry("等待运行状态超时")
+                        return@launch
+                    }
 
                     try {
                         app.session.submitIntent(
@@ -246,7 +273,10 @@ class SolRoutineReceiver : BroadcastReceiver() {
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (err: Throwable) {
-                        handleTransientRetry("触发波动：${err.message?.take(48) ?: "已待自动重试"}")
+                        val reason = "触发波动：${err.message?.take(48) ?: "结果待核验"}"
+                        scheduleTransientRetry(recordSubmissionFailure(
+                            app.routineStore, routine, reason, assignedTurnId.get() != null,
+                        ))
                         return@launch
                     }
 
@@ -261,18 +291,27 @@ class SolRoutineReceiver : BroadcastReceiver() {
                         )
                     }
 
-                    val outcome = withTimeoutOrNull(14L * 60_000L) {
-                        resolvedOutcome.await()
+                    var outcome: RoutineResolvedOutcome? = null
+                    while (outcome == null) {
+                        outcome = withTimeoutOrNull(14L * 60_000L) { resolvedOutcome.await() }
+                        if (outcome != null) break
+                        val active = app.session.liveTurn.value
+                        if (active == null || active.id != assignedTurnId.get() || !active.active) break
+                        // Continue observing this turn through long games and research runs.
+                        // Renewal never submits the task again.
+                        wakeLock?.acquire(15L * 60_000L)
+                        SolBgTaskService.renewLocks(app, routineKeepAliveToken)
                     }
-                    if (outcome != null && outcome.verified && outcome.error == null) {
-                        val realBrief = outcome.reply.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
+                    val finalOutcome = outcome
+                    if (finalOutcome != null && ExecutionPolicy.taskVerified(finalOutcome.verified,finalOutcome.error,false,false)) {
+                        val realBrief = finalOutcome.reply.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
                             ?: if (triggeredByWatchdog) "自愈守护补跑完成" else "已按时高质量完成"
-                        app.routineStore.markRan(routine.id, realBrief, disableIfOneShot = true)
-                        if (outcome.reply.length >= 40) {
+                        app.routineStore.markRan(routine.id, realBrief, disableIfOneShot = true, attemptId=routine.attemptId) ?: return@launch
+                        if (finalOutcome.reply.length >= 40) {
                             runCatching {
                                 app.knowledgeCompiler.addAndCompileKnowledge(
                                     title = "定时自动化沉淀 · ${routine.title.take(18)}",
-                                    rawContent = outcome.reply.take(1_200),
+                                    rawContent = finalOutcome.reply.take(1_200),
                                     explicitTriggersCsv = routine.title.take(16),
                                 )
                             }
@@ -287,10 +326,19 @@ class SolRoutineReceiver : BroadcastReceiver() {
                             )
                         }
                     } else {
-                        val failReason = outcome?.error?.take(96)
-                            ?: outcome?.reply?.take(96)?.ifBlank { null }
+                        val failReason = finalOutcome?.error?.take(96)
+                            ?: finalOutcome?.reply?.take(96)?.ifBlank { null }
                             ?: "执行超时或未核验完成，已自动安排重试"
-                        handleTransientRetry(failReason)
+                        if (finalOutcome != null && !finalOutcome.partial && ExecutionPolicy.shouldRetryScheduled(
+                                failReason, routine.prompt, assignedTurnId.get() != null
+                            )) {
+                            handleTransientRetry(failReason)
+                        } else {
+                            val note = if (finalOutcome?.partial == true) "部分完成，已保留核验结果。仅需处理剩余项。"
+                                else finalOutcome?.error ?: "待核验，已停止自动重试"
+                            app.routineStore.recordTransientFailure(routine.id, note,
+                                attemptId=routine.attemptId, releaseAttempt=false)
+                        }
                     }
                 } catch (ce: CancellationException) {
                     throw ce
@@ -299,15 +347,26 @@ class SolRoutineReceiver : BroadcastReceiver() {
                     callbackBridgeJob.cancel()
                     releaseRoutineKeepAlive()
                 }
-            }
+            }.invokeOnCompletion { releaseRoutineKeepAlive() }
+        }
+
+        internal fun recordSubmissionFailure(
+            store: SolRoutineStore, routine: SolRoutine, reason: String, dispatched: Boolean,
+        ): SolRoutine? {
+            val retry = ExecutionPolicy.shouldRetryScheduled(reason, routine.prompt, dispatched)
+            val updated = store.recordTransientFailure(routine.id, reason,
+                attemptId=routine.attemptId, releaseAttempt=retry)
+            return updated?.takeIf { retry }
         }
 
         private data class RoutineResolvedOutcome(
             val verified: Boolean,
             val reply: String,
             val error: String?,
+            val partial: Boolean = false,
         )
 
+        private val processOwner = java.util.UUID.randomUUID().toString()
         private const val MAX_TRANSIENT_RETRIES = 3
         private val RETRY_BACKOFF_MS = longArrayOf(5L * 60_000L, 15L * 60_000L, 45L * 60_000L)
 
@@ -315,14 +374,14 @@ class SolRoutineReceiver : BroadcastReceiver() {
             if (!routine.isGoalMode) return routine.prompt
             return buildString {
                 append("[长期自主 Goal 模式 · 第 ${routine.completedRuns + 1} 轮")
-                if (routine.targetDays > 0) append(" / 共 ${routine.targetDays} 天") else append(" · 长期不间断")
+                if (routine.targetDays > 0) append(" / 已核验 ${routine.completedDays} 天，共 ${routine.targetDays} 天") else append(" · 长期不间断")
                 if (triggeredByWatchdog) append(" · 守护自愈补跑")
                 appendLine("]")
                 appendLine("目标任务：${routine.prompt}")
                 if (routine.checkpointMemory.isNotBlank()) {
                     appendLine("过往精炼里程碑记忆：\n${routine.checkpointMemory}")
                 }
-                append("请可按需无上限并发派生多个子智能体同时调研与执行，基于历史里程碑推进本轮高质量成果，输出清晰摘要与下轮建议，严格遵守平台合规规范，严禁支付、删改或任何违规刷量。")
+                append("先核对上轮进度与当前真实状态，仅推进未完成项。不要重复提交。历史记录只作参考，不能替代本轮证据。列出本轮新结果、阻碍和下一步。严格遵守平台规则，禁止支付、删改或刷量。")
             }
         }
 

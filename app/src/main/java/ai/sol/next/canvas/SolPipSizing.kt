@@ -5,6 +5,7 @@
 
 package ai.sol.next.canvas
 
+import ai.sol.next.bg.SolDisplayGeometry
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
@@ -18,6 +19,52 @@ import kotlin.math.min
  * virtual displays on both portrait and landscape host screens.
  */
 object SolPipSizing {
+    internal data class PreviewGeometry(
+        val width: Int,
+        val height: Int,
+        val inputWidth: Int,
+        val inputHeight: Int,
+        val rotation: Int,
+    )
+
+    /**
+     * Direct rendering may suppress CPU snapshots for the whole lifetime of the surface.
+     * The renderer already applied its rotation, so never swap the logical dimensions again.
+     * Some displays contain an upright letterbox inside the buffer. The input dimensions
+     * describe that inner content, while the layout still fits the whole visible buffer.
+     */
+    internal fun previewGeometry(
+        bitmapWidth: Int,
+        bitmapHeight: Int,
+        viewport: SolDisplayGeometry.RenderAndInputViewport?,
+        directActive: Boolean,
+        clear: Boolean,
+    ): PreviewGeometry? {
+        if (clear) return null
+        val vp = viewport?.takeIf { it.logicalWidth > 0 && it.logicalHeight > 0 }
+        val direct = directActive && vp != null
+        val width = if (direct) vp.logicalWidth else bitmapWidth
+        val height = if (direct) vp.logicalHeight else bitmapHeight
+        if (width <= 0 || height <= 0) return null
+        val letterbox = vp?.takeIf {
+            it.skipRotation && it.inputWidth > 0 && it.inputHeight > 0 &&
+                (it.logicalWidth != it.inputWidth || it.logicalHeight != it.inputHeight)
+        }
+        return PreviewGeometry(width, height, letterbox?.inputWidth ?: width,
+            letterbox?.inputHeight ?: height, vp?.rotation ?: 0)
+    }
+
+    /** EGL attachment alone is insufficient. A previous TextureView can deliver a late callback. */
+    internal fun directFrameVisible(active: Boolean, attached: Any?, painted: Any?): Boolean =
+        active && attached != null && attached === painted
+
+    /** Wait for all three morph tracks on entry. A mounted texture can resize in place. */
+    internal fun admitDirectPreview(
+        expanded: Boolean, mounted: Boolean, width: Dp, height: Dp, inset: Dp,
+        targetWidth: Dp, targetHeight: Dp, targetInset: Dp,
+    ): Boolean = expanded && (mounted ||
+        width == targetWidth && height == targetHeight && inset == targetInset)
+
     const val MIN_SCALE = 0.65f
     const val MAX_SCALE = 1.85f
     const val DEFAULT_ASPECT = 2.2f
@@ -95,6 +142,7 @@ object SolPipSizing {
         requireInside: Boolean,
     ): Pair<Float, Float>? {
         if (!x.isFinite() || !y.isFinite()) return null
+        if (!contentW.isFinite() || !contentH.isFinite() || contentW <= 0f || contentH <= 0f) return null
         if (!containerW.isFinite() || !containerH.isFinite() || containerW <= 0f || containerH <= 0f) return null
         val r = computeContentFitRect(contentW, contentH, containerW, containerH)
         if (requireInside) {

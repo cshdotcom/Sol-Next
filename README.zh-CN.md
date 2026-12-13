@@ -9,41 +9,39 @@
 
 # Sol Next
 
-**口袋里的生产力智能体。**
+**全世界人民口袋里的生产力手机智能体。**
 
-## 四部手机在后台替你干活，你的主屏一寸不让。
+> 帮我在淘宝和京东找一张 5090，只看全新单卡。把到手价、保修和商品链接列成表，整机和外接显卡坞单列。
 
-Sol Next 把你手里的安卓手机，变成另外四部手机。真实的应用，真实的游戏，真实的点击与输入——全部安安静静地跑在你正用的这块屏幕背后。刷视频、回消息、敲一封长邮件：不闪屏、不抢焦点、不偷键盘。
+Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再把结果带回同一段对话。查到一半，你可以说“只看自营”，也可以直接问“哪家还没查完”。如果一个平台要求登录，你接手那一屏，另一边可以继续查。
 
-你只说一句话，Sol 就自己找按钮、处理弹窗、读屏核对，最后把结果交回来。全程只有一个瞬间它会停下来问你——真正要动钱的那一刻。
+**[ARM64 安装包](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk)**（推荐）· **[通用安装包](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk)** · **[GitHub 下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk)** · **[正式版下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
 
-它不是给你写一份计划、然后祝你顺利的聊天框。它是那双手。
+<p align="center"><img src="docs/media/v035/home.png" width="29%" alt="Sol Next · home"> <img src="docs/media/v035/night.png" width="29%" alt="Sol Next · night"> <img src="docs/media/v035/workspace.png" width="29%" alt="Sol Next · workspace"></p>
 
-**[ARM64 安装包 · 166.8 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk)**（推荐）· **[通用安装包 · 189.8 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk)** · **[国内极速镜像](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** · **[v0.3.1 发布页](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1)** · **[交互官网](https://chongyangzhang92-hub.github.io/Sol-Next/?lang=zh)** · **[创作者主页](https://chongyangzhang92-hub.github.io/Sol-Next/creator.html)** · **[全球媒体资料包](https://chongyangzhang92-hub.github.io/Sol-Next/press.html)**
+<p align="center"><sub>日间、夜间与工作区 · Android 模拟器实测。可搜索工具、置顶会话、按项目整理工作。</sub></p>
 
-<a href="https://chongyangzhang92-hub.github.io/Sol-Next/?lang=zh">
+<a href="https://solnext.app/?lang=zh">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/hero-v030-zh-dark.png">
   <img src="docs/media/v030/hero-v030-zh-light.png" width="100%" alt="Sol Next v0.3.0 — 四部私有 1080p 虚拟手机，运行于 Android 10–17">
 </picture>
 </a>
 
-<sub>v0.3.1 · 支持 Android 10–17 · 已通过 Android 13 与 Android 17 双实机验证 · 591/591 自动化测试全部通过 · [看实机演示](#live-demos) · [四类方案对比](#why-sol-next) · [游戏与任务](#capabilities) · [实机界面](#screenshots) · [公益资助](#grants) · [校验和](SHA256SUMS.txt)</sub>
+<sub>支持 Android 10–17 · [看实机演示](#live-demos) · [四类方案对比](#why-sol-next) · [游戏与任务](#capabilities) · [实机界面](#screenshots) · [公益资助](#grants) · [校验和](SHA256SUMS.txt) · [Mac 镜像](#mac-mirror) · [使用指南](docs/guides/v037.md)</sub>
 
 ---
 
 <a name="why-sol-next"></a>
 
-## 别的助手，为什么像玩具
+## 一件事要跨好几个应用，Sol 怎么做？
 
-所有移动助手都许过同一个愿：把无聊的事交给它。结果你要么看它滔滔不绝地讲怎么做，要么眼看它霸占屏幕然后卡在半路，要么每月为数据中心里的一台手机付租金。随便挑一行横着读完，差距就摆在那儿。
-
-| 你在对比… | 它给你的替代品 | Sol Next 给你的 |
+| 使用场景 | 常见做法 | 交给 Sol Next |
 | --- | --- | --- |
-| **纯对话云端 AI** | 对话框里一段自信的回答。应用还得自己开，地址还得自己复制，地图还得自己点开、自己按导航。它在你的应用里既没有眼睛，也没有手。 | Sol 自己读屏，把地址从聊天里拎出来，打开地图，确认图钉钉对了楼，再把行程存好——然后不用你催，接着去下一个应用。 |
-| **单屏脚本与录制回放** | 一个绑架你屏幕的脚本。按钮挪了一格、页面加载了小程序、游戏换了个布局，录制就开始点空气，或者卡在十秒前的那一帧上。 | 四块互不干扰的后台屏。你的屏幕从头到尾没被碰过，键盘不掉线，卡住的画面会自己被发现、自己恢复——不管卡在游戏里、结账中，还是任何半路。 |
-| **租来的云手机** | 别人机房里的一台手机，月月计费，每一次触控都要多走一圈网络。你的微信、你的银行登录，会话留在别人的机器上。 | 每个应用、每次登录、每一下触控，全都留在你手里这台手机上。月租为零。远程模型只会收到你主动发出去的任务上下文。 |
-| **封闭的单厂商助手** | 模型、额度、价格，全由一家公司说了算。它一改条款，你的工作流当场停摆。 | 自带任意 API 密钥，或直连你自己的私有服务器。还有 54+ 项工具完全跑在手机上，不调用模型也能直接使用。 |
+| 从聊天里找地址，再查路线 | 让对话助手整理地址，自己复制到地图 | 授权后，Sol 可以读取当前页面，把地址带到地图里查。遇到同名地点，先核对再往下走。 |
+| 反复执行相同流程 | 用脚本重放一组点击 | Sol 会重新读页面。按钮被遮挡或已经失效时先核对，提交后还没收到回执时避免重复点击。 |
+| 同时查几个平台 | 来回切换应用，或另外租用云手机 | 兼容设备上可开最多四块本机虚拟屏。你可以选择单屏依次查，也可以让互不依赖的任务并行。 |
+| 想换模型，又要保留工作流 | 跟着单一服务商的工具和计费方式走 | 自选兼容服务或私有端点。文字模型也能使用本机提取的画面线索，执行时可以核对模型用量。 |
 
 <details>
 <summary>展开六大优势总览</summary>
@@ -59,93 +57,140 @@ Sol Next 把你手里的安卓手机，变成另外四部手机。真实的应�
 
 ## 真机上，眼见为实
 
+点击动图播放原片。录像来自不同版本，展示的是当时设备上的实际流程。[看全部六段录像](https://solnext.app/demo.html)
+
 > ### 🔥 真机原速王牌实录：语音指挥后台独立屏全自动玩 **《问道》手游**
 >
 > | 后台独立虚拟屏玩《问道》（画中画实时可接管） | 画面实录亮点（未加速、无剪辑真机录屏） |
 > | :---: | :--- |
-> | [<img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="240" alt="最新 2 分 21 秒原速真机实录：语音指挥《问道》清任务与竞技场实战">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4) | **最新 2 分 21 秒完整实录：一句语音「去把能做的任务都做了」→ 32+ 步连贯清日常与竞技场实战。**<br><br>• 角色已稳稳运行在右下角可拖拽横屏 `● 问道` 画中画，主屏完全不抢、照常操作<br>• 语音下达指令后自动执行 32+ 步：打开活动面板、接 NPC 对话、自动寻路、进入**竞技场**并连续挑战排名对手<br>• 内置游戏充值硬锁，全自动代玩零误充风险<br><br>**[▶ 播放 2 分 21 秒完整原片 MP4 (6.2 MB)](https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4)** · **[国内极速直链](https://webui.67-230-181-51.sslip.io/assets/sol-public/media/demo-v031-asktao-quests.mp4)** |
-> | [<img src="docs/media/v030/demo-v030-asktao-preview.gif" width="240" alt="真实用户录屏：三字「去做任务」后台玩《问道》跑剧情打怪">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4) | **三字指令「去做任务」→ 后台独立虚拟屏自动跑《问道》主线剧情与回合制战斗。**<br><br>**[▶ 播放《问道》实录 MP4 (849 KB)](https://chongyangzhang92-hub.github.io/Sol-Next/media/v030/demo-v030-asktao.mp4)** |
-
-
-没有影棚，没有剪辑，没有演员。两段录像，都拍自真实的手机。
+> | [<img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="240" alt="最新 2 分 21 秒原速真机实录：语音指挥《问道》清任务与竞技场实战">](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4) | **2 分 21 秒完整实录：一句语音「去把能做的任务都做了」→ 32+ 步连贯清日常与竞技场实战。**<br><br>• 角色已稳稳运行在右下角可拖拽横屏 `● 问道` 画中画，主屏完全不抢、照常操作<br>• 语音下达指令后自动执行 32+ 步：打开活动面板、接 NPC 对话、自动寻路、进入**竞技场**并连续挑战排名对手<br>• 内置游戏充值硬锁，全自动代玩零误充风险<br><br>**[▶ 播放 2 分 21 秒完整原片 MP4 (6.2 MB)](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4)** · **[国内极速直链](https://dl.solnext.app/media/demo-v031-asktao-quests.mp4)** |
+> | [<img src="docs/media/v030/demo-v030-asktao-preview.gif" width="240" alt="真实用户录屏：三字「去做任务」后台玩《问道》跑剧情打怪">](https://solnext.app/media/v030/demo-v030-asktao.mp4) | **简短指令「去做任务」→ 后台独立虚拟屏自动跑《问道》主线剧情与回合制战斗。**<br><br>**[▶ 播放《问道》实录 MP4 (849 KB)](https://solnext.app/media/v030/demo-v030-asktao.mp4)** |
 
 | 20 步，26.2 秒 | v0.3.0 × Android 17 全程实录 |
 | --- | --- |
-| [<img src="docs/media/demo/sol-next-demo-preview.gif" width="240" alt="真机实录：Sol 在淘宝筛选商家并拟好讲价消息">](https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4) | [<img src="docs/media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 实录：多屏矩阵、游戏画中画、闪应用工坊">](docs/media/v030/demo-v030-walkthrough.gif) |
-| 未加速的 v0.1.0 原始录像：Sol 打开淘宝，找到 5090 商家，拟好一段讲价消息——26.2 秒，其中包含两次人工确认，原片全长 27.36 秒。v0.3.0 在 460+ 条应用流程上又快了一大截。**[播放原始视频](https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4)** | Android 17 一镜到底：四块虚拟屏同时待命，横屏与竖屏 60 FPS 游戏放大画中画，在虚拟屏里直接操作系统设置而不丢自己的焦点，闪应用工坊，以及 36 语言选择器。**[打开完整实录](docs/media/v030/demo-v030-walkthrough.gif)** |
+| [<img src="docs/media/demo/sol-next-demo-preview.gif" width="240" alt="真机实录：Sol 在淘宝筛选商家并拟好讲价消息">](https://solnext.app/media/demo/sol-next-demo.mp4) | [<img src="docs/media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 实录：多屏矩阵、游戏画中画、闪应用工坊">](docs/media/v030/demo-v030-walkthrough.gif) |
+| 未加速的 v0.1.0 原始录像：Sol 打开淘宝，找到 5090 商家，拟好一段讲价消息——26.2 秒，其中包含两次人工确认，原片全长 27.36 秒。v0.3.0 在 460+ 条应用流程上又快了一大截。**[播放原始视频](https://solnext.app/media/demo/sol-next-demo.mp4)** | Android 17 一镜到底：四块虚拟屏同时待命，横屏与竖屏 60 FPS 游戏放大画中画，在虚拟屏里直接操作系统设置而不丢自己的焦点，闪应用工坊，以及 36 语言选择器。**[打开完整实录](docs/media/v030/demo-v030-walkthrough.gif)** |
+
+
+### 更多真机录像，保留原片
+
+以下是往期版本实录。
+
+[<img src="docs/media/v030/demo-v030-douyin-preview.gif" width="240" alt="抖音检索与播放">](https://solnext.app/media/v030/demo-v030-douyin.mp4)
+[抖音检索与播放](https://solnext.app/media/v030/demo-v030-douyin.mp4)
+
+[<img src="docs/media/v030/demo-v030-taobao-preview.gif" width="240" alt="淘宝显卡比价">](https://solnext.app/media/v030/demo-v030-taobao.mp4)
+[淘宝显卡比价](https://solnext.app/media/v030/demo-v030-taobao.mp4)
+
+[<img src="docs/media/v030/demo-v030-multiscreen-preview.gif" width="240" alt="多屏协作">](https://solnext.app/media/v030/demo-v030-multiscreen.mp4)
+[多屏协作](https://solnext.app/media/v030/demo-v030-multiscreen.mp4)
 
 <a name="capabilities"></a>
 
-## v0.3.0 到底能为你做什么
+## 从一句话到拿到结果
 
-### 什么游戏都能玩：双手一起上，或者干脆撒手
+### 把任务交给多屏，随时接手其中一块
 
-横屏、竖屏、打到一半转屏，甚至今天早上刚上线、谁也还没收录的新游戏——只要能在安卓上跑，Sol 就能玩。
+以开头的比价为例，Sol 会先说明哪些工作可以分开、每一屏负责什么。你可以选单屏、多屏或取消。30 秒内没有选择就按单屏处理，执行中的普通队列也可以切回单屏。
 
-- **一起玩。** 把画中画放大，和 Sol 同屏。左手拇指稳稳压住摇杆，右手同时瞄准、放技能。五指同时落点，120 Hz 转发，手感与画面之间没有那一下迟滞。
-- **或者交给它。** 一键交还，Sol 接着打，你回去过你的日子。虚拟摇杆一直按住，你的屏幕始终自由。
-- **绝不误充。** Sol 代玩期间，所有充值入口被硬性锁死。哪怕游戏贴着脸求你氪金，它也花不出去一分钱。
+- `/screens` 打开多屏工作台。放大一屏看细节，单独暂停、接管、交还，或重新连接这块屏的预览。
+- `/status` 查看已经核实的结果、待答问题和卡住的步骤。某项没查到时，保留其他结果，可以只补做符合条件的未完成查询。
+- 在悬浮窗里按屏补充要求，双击悬浮球用语音插话，拖入文字或图片先放进草稿。需要亲自登录时，你可以接手，完成后再交还。
 
-### 四部手机同时开工，没有一部是你的
+**每条消息都能自己决定。** 用「对话」先听建议，选「任务」让 Sol 调用工具、按需操作 App。遇到需要执行的请求，也可以只执行这一次。行程变更时，保留近期核验且条件未变的结果，接着查未完成的部分。
 
-两个购物应用并排打开，同一件商品挂在两边。一块屏查资料，一块屏整理文件，一块屏安静地打着一局——四部独立的手机，同时运转，全都在你的桌面背后。
+<!-- sol037-workflows -->
+通过 `/hub` 查看工作入口，`/handoff` 管理任务交接，`/recall` 核对可复用的记忆和来源。触控准备完成后，可以分别检查点击、保持、变向拖动与多指轨迹。校正需要独立样本和真实重放验证，保持原定的按住、移动时长；没有改善时沿用原坐标。
+<!-- /sol037-workflows -->
 
-- 交代四件事，就四件并排跑。每块屏有自己的记忆，谁都不会干到一半忘了自己在干什么。
-- 你照常刷视频、接电话、敲长消息。焦点、光标、键盘，一样都不动。
-- 每块屏都是完整的 1080p 手机画面，不是让你眯着眼看的缩略图。
+### 圈出照片里那棵树，接着问
 
-### 一句话，跨好几个应用
+在照片预览里点「圈搜」，或在悬浮窗长按「截屏」。在「搜索指令」中输入“右边那棵黄叶树”，点「重新定位」。如果两棵树很相似，点选目标或手动调框，确认后点「搜索选区」。
 
-*"把刚才聊天里那个地址拿出来，在地图上确认一下，再存进我的日程。"* 整条指令就这么多。
+`/circle` 先在本机提取线索。确认后，可用文字关键词检索，给纯文本模型提供选区证据，或把选定的裁片交给支持图片的模型。想把画面留在自己手机上，可以在指令中写“仅本机”。证据不足时，叶色只能作为线索。
 
-- **460+ 条应用流程**，预先打磨、逐条验证，覆盖购物、出行、办公到即时通讯。
-- **弹窗当场处理。** 权限框、突袭广告、页面跳转——Sol 当场察觉、当场绕开，绝不对着空气乱点。
-- **先看清，再开口。** 说"完成"之前，Sol 一定会回去看一眼真实画面。它说做完了，就是真做完了。
-- **只有一件事能打断它：钱。** 滑动确认只出现在真实付款、转账和结账那一刻，别的时候一次都不出现。
+<p align="center"><a href="docs/media/v036/circle.png"><img src="docs/media/v036/circle.png" width="29%" alt="在相似的树中圈选右侧目标"></a> <a href="docs/media/v036/assist.png"><img src="docs/media/v036/assist.png" width="29%" alt="个人助理工具"></a> <a href="docs/media/v036/wall.png"><img src="docs/media/v036/wall.png" width="29%" alt="查看四屏的独立进度"></a></p>
+
+<p align="center"><sub>模拟器实测 · 合成图片选区、助理工具和四屏任务。第四屏保留了未完成的状态。</sub></p>
+
+一条消息还能附 **1–6 张图片**。把几张订单截图按顺序放好，逐张裁切、遮盖姓名或标出差异，再让 Sol 核对型号、金额和日期。
+
+### 把行程、票据和文件连起来
+
+交代一次多城行程后，可以在任务中心只改一站的日期，沿用仍有效的查询结果。浏览器可逐页摘录正文和首张可见表格，确认公开页面后可一次对比最多 6 个标签页，逐页收集最多 12 页。用 `/ask` 带着来源追问。
+
+报销时，打开 `/results`，从你授予只读权限的文件夹里搜索子目录，只导入选中的文件。Sol 可以对图片和 PDF 前三页做本机票据识别、查重、匹配日历候选。核对后导出 CSV 和来源报告。要回看改过什么，可比较文件快照并恢复副本。
+
+### 一天里的 17 项助理工具
+
+点输入框旁的 **＋ → 个人助理**，或输入 `/assist`。问答、整理资料和本机工具都能从这里开始。
+
+| 什么时候用 | 可以怎么做 |
+| --- | --- |
+| 早晨出门前 | `/brief` 汇总今天的安排、待办和待核对事项。授权后纳入今明两天的系统日程。 |
+| 在外地接电话 | 用通话助手查看对方转写与译文。语音和旅行翻译可以听写、朗读，也能拍下菜单或路牌翻译。通话音轨取决于手机和系统支持。 |
+| 开会后 | 把录音交给转录助手，校对人名，提取要点，送到笔记。还可以导入演示截图翻译，再用写作助手起草跟进邮件。 |
+| 阅读和回复 | 用浏览助手听网页摘要，点选屏幕文字朗读，把剪贴板里的文字去重、脱敏或翻译。按亲身体验起草社交贴文或商品评价。 |
+| 整理照片和录音 | 在照片上框选要移动或擦除的内容，试试卡通和油画效果。把草图做成插画，创作壁纸，或给音视频降噪并导出。 |
+
+[17 项工具的用法与设备要求](docs/guides/assistant-036.md) · [今日简报和工作区指南](docs/guides/v037.md)
+
+### 需要等回复的事，也有人记着
+
+`/memory` 管理带期限的偏好和提醒。用 `/followups` 记下在等谁、等什么、什么时候到期。超过 48 小时没有登记回复，或已过截止时间，简报会标出。收到消息后可选取候选答复，核对后结案。
+
+`/duty` 可以在本机给最多 200 条消息样本试跑两套规则，查看哪些回复变了、哪些发生冲突、哪些应该转人工。试跑不发消息。值守默认关闭，指定会话的模板自动回复须明确限时开启，模型建议保留为草稿。
+
+### 教一次流程，下次只换参数
+
+想每周整理一次报价，可以说“教你一个流程”，也可以从 [12 个技能模板](https://solnext.app/recipes/) 开始。用 `/plan` 拆解目标，`/steps` 核对步骤和依赖，`/automate` 设置定时或事件触发。修改尚未执行的步骤时，已核验的结果会保留。
+
+在同一任务里，题目和选项一致的普通问题可以沿用你已选过的答案，改口后旧选择失效。涉及授权、登录、外发、删除或付款时仍需你核对。
+
+### 玩游戏时，让操作权在你和 Sol 之间切换
+
+把横屏游戏放在画中画里，放大窗口接手摇杆，或交还给 Sol 继续。支持分时五指轨迹、拖动、长按和旋转校准。指针显示动作落点，触控体检可以查看是否偏移。实际表现随游戏、设备和界面变化而不同，往期《问道》录像展示了具体操作过程。
 
 ### 口袋里的闪应用工坊
 
-描述一个专注计时器。一个记账本。一副记忆卡。一个离谱但好玩的小游戏。几秒钟后它就存在了，而且归你。
+想练单词、记开销或做一个专注计时器？描述你要的界面和规则，在手机上试用生成的小应用。可以固定到桌面，保留工程继续改，或分享给别人。只用本地数据的工具离线也能运行。
 
-- 生成即可离线运行，不需要网络。
-- 像其他应用一样固定到桌面。
-- 留着、分享工程、或者一键删掉——没有商店，没有安装，没有账号，不用等。
+<a name="mac-mirror"></a>
 
-### 一天里剩下的所有事，顺手就办了
+### 在 Mac 上操作手机，分窗看任务
 
-| 什么时候 | 你不看的时候，Sol 在做什么 |
-| --- | --- |
-| **清早** | 你说"找一趟九点半的车，放进日程"。Sol 打开购票应用，确认票价和余票，把行程写进日历，咖啡还没喝完，细节已经摆在你面前。 |
-| **中午** | 同一双鞋，两个店，开在两块虚拟屏上；你一边回消息，它一边把价格、优惠、到手价对齐。不切标签页，不截图，不用心算。 |
-| **下午** | 一边屏幕上，游戏的日常任务自己打完了；另一边屏幕上，你拖了三天的表格改完了。而你正在开的那通电话，一次都没被打断。 |
-| **傍晚** | 陌生号码打进来，Sol 先接，问清是谁，重要就把电话交给你。上车，导航投到车机；到家，无损音乐走 USB-C 解码器——后台那几块屏，照样在干活。 |
+用 **[Sol Next Mirror](mirror-macos/README.md)** 把已授权的 Android 主屏放到 Mac 上，用键盘和鼠标操作。多台手机可以分别开窗。虚拟屏可以并排观察和单独录制，需要接管时，从手机主屏的「多屏工作台」进入。
+
+1. 准备 Apple 芯片 Mac、macOS 14 或更高版本和 Swift 6。下载并解压仓库源码，在终端进入 `mirror-macos` 目录，执行 `./script/build_and_run.sh --verify`。
+2. 用 USB 数据线连接手机，开启 USB 调试，核对后在手机上允许这台 Mac。也可在同一可信网络里通过「无线连接」配对，再用连接端口连接。
+3. 左栏选中设备，点「打开镜像」。要检查操作结果，先「查看当前画面」并「标记这帧以便核对」，操作后点「与现在核对」。
+
+Mac 工作台提供源码和构建脚本，尚无经 Apple 公证的安装包。想从手机审阅电脑上的文件改动，可以另行配对桌面桥接工具，再打开 `/review`。
+
+### 选自己的模型，看懂每次消耗
+
+日间和夜间界面都能使用同一工作区。搜索工具、置顶会话、按项目整理历史。内置 Codex CLI，支持查看规划分支、撤回未开始的请求、通过 `/skills` 和 `/plugins` 管理技能与扩展。部分插件需要独立账号、Git 或电脑环境。
+
+对话里可以看**吞吐、缓存命中率、Token 用量和历史文本少发量**。传输中显示每秒收到的文字字节数，回执完整后才计算平均输出 Token/s。缓存复用与历史精简分开统计，缺失数据用破折号表示。[查看计算方法](docs/guides/meter-036.md) · [查看实测范围](docs/guides/v036-verification.md)
 
 <details>
-<summary>完整伙伴清单</summary>
+<summary>更多协作方式和常用指令</summary>
 
-| 用在哪 | 可以怎么用 |
+| 场景 | 从这里开始 |
 | --- | --- |
-| **实时语音 + 虚拟屏共驾** | 和 Sol 看同一块屏，随时开口改指令，伸手接管，再一键交还。 |
-| **AI 电话** | 拨打和接听真实电话。先替你接陌生来电，随时无缝接手；在设备与当地法规允许时支持录音回听。 |
-| **办公 + 浏览器** | 浏览器智能体替你查资料；在手机上直接编辑 Word、Excel、PowerPoint 与 PDF，受支持的文档元素往返后原样保留。 |
-| **地图 + 车机投屏** | 联网找地点、离线看矢量地图，把导航投到兼容的车载屏幕。 |
-| **高解析音频** | 本地无损播放，十段均衡器，兼容 USB-C 外置解码器；后台任务照跑不误。 |
-| **个人记忆 + 本地知识库** | 跨会话记住你的偏好和旧决定；把你自己的文档建成索引，下次任务随取随用。 |
-| **闪应用工坊 + 3D 星宠** | 一句话做出计时器、记忆卡或小游戏——离线即用、固定到桌面、可导出工程。还可以在桌面留一只 3D 星宠。 |
-| **桌面桥接 + 消息连接** | 加密配对电脑，互传文件、接着写代码；连接微信、飞书、Telegram 或 WhatsApp，人在外面也能发令收报告。 |
+| 接电话、翻译对话 | `/call`、`/speech`、`/travel`。先检查通话音轨，需要时下载语言包。 |
+| 会议、录音与笔记 | `/meeting`、`/transcript`、`/notes`。本机转录需要离线识别包。 |
+| 写作与阅读 | `/write`、`/browse`、`/read`、`/clipboard`、`/social`。发送或发布前先看草稿。 |
+| 图片与声音 | `/photo`、`/creative`、`/wallpaper`、`/clean`。可试听处理后的音轨再保存。 |
+| 地图与车机 | 查地点，浏览离线矢量地图，向兼容车机投送导航。 |
+| 音乐与随身伙伴 | 本地无损播放、均衡器和 USB-C 解码器。也可以在屏幕上放一只 3D 星宠。 |
+| 电脑和消息渠道 | 配对电脑传文件，或配置消息连接器接收指令和报告。 |
 
 </details>
 
-### 模型你选，密钥你拿，手机只归你
-
-- **一切都在机身上跑。** 没有云手机月租，没有广告，没有行为追踪。
-- **自带任意 API 密钥**接入兼容端点，或者直连你自己的私有服务器。远程模型只看得到你发过去的上下文。
-- **54+ 项工具根本不需要模型**——离线运行，零消耗。
-- **36 种语言**，完整支持从右向左排版，深色浅色俱全。
-
 <a name="screenshots"></a>
 
-## 走进 v0.3.0
+## 界面实录（录制于 v0.3.0）
 
 全部是 Android 17 真机实拍，所见即所得。
 
@@ -161,11 +206,9 @@ Sol Next 把你手里的安卓手机，变成另外四部手机。真实的应�
 
 **一句话做出来的。** 闪应用工坊；一个完全断网也能运行的小应用；以及支持完整从右向左排版的 36 语言搜索选择器。
 
-## 钱、隐私，和账号到底在谁手里
+## 钱、隐私和账号
 
-普通任务一路直行——开个应用不需要你点头三次。v0.3.0 的付款守卫，把滑动确认留给唯一值得它出现的时刻：真实付款、转账、结账。碰上人机验证，直接把控制权交还给你。Sol 代玩时，充值入口锁死在门口。
-
-你的应用、你的登录、你的触控，一步都不离开这台手机。没有数据中心里那台租来的机器替你保管微信会话，没有广告标识符跟着你，没有行为数据在背后悄悄上传。即使你选择远程模型，它收到的也只是你发出去的任务上下文——仅此而已。54+ 项端侧工具，不消耗任何模型额度。
+虚拟屏运行在你的手机上。选择在线模型时，相关任务文字和图片可能交给你配置的服务，具体计费由服务商决定。导入成果中心的文件副本可由同机其他 Sol 账号查看。开启通话、读屏、值守或 Mac 剪贴板同步前，请先核对权限和内容。[隐私说明](PRIVACY_POLICY.md)
 
 <a name="grants"></a>
 
@@ -175,17 +218,18 @@ Sol Next 把你手里的安卓手机，变成另外四部手机。真实的应�
 
 <a name="release"></a>
 
-## 下载 Sol Next v0.3.1
+## 下载 Sol Next 安卓版
 
-| 版本 | 大小 | 适合谁 | 下载 |
+想先听建议就选「对话」，要操作 App 就选「任务」。也可以只执行这一次，保留原来的选择。
+
+| 版本 | 包大小 | 适用设备 | 下载 |
 | --- | --- | --- | --- |
-| **ARM64** | 166.8 MB | 近几年的 64 位安卓手机——大概率就是你 | **[下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** |
-| **通用包** | 189.8 MB | 不确定手机该用哪个版本 | **[下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk)** |
-| **国内极速镜像** | 166.8 MB | 在中国大陆下载，想要更快 | **[下载](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** |
+| **ARM64** | 200.8 MiB | 多数 64 位安卓手机 | [官网直连](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) |
+| **通用包** | 353.6 MiB | ARM64 和 x86_64 基础支持 | [官网直连](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) |
 
-已经在用 **v0.2.0**？打开 **设置 → 检查更新** 即可。同一把签名密钥，原地升级，设置、登录和存下的任务一样不少，全在原位。
+已安装正式版？打开 **设置 → 检查更新**，可以原地升级，无需先卸载。部分设备需要按安卓系统提示确认安装。
 
-**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1)。
+**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038)。
 
 <details>
 <summary>v0.3.0 版本横幅</summary>
@@ -199,6 +243,6 @@ Sol Next 把你手里的安卓手机，变成另外四部手机。真实的应�
 
 ## 许可与研究
 
-© 2026 重阳（Chongyang）。依据 Sol Next Source-Available License v1.0，个人非商业使用、安装官方版本、学习，以及隐私与安全审计均免费。修改、衍生开发、再分发、集成与商业使用，须事先取得作者书面同意。[许可协议](LICENSE) · [版权声明](NOTICE)
+© 2026 重阳（Chongyang）。Sol Next 采用 Apache License 2.0 开源，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。 [许可协议](LICENSE) · [版权声明](NOTICE)
 
-技术原理与学术问题，请联系作者申请阅读 AES-256-GCM 加密论文。[加密阅读页](https://chongyangzhang92-hub.github.io/Sol-Next/paper.html) · [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
+技术原理与学术问题，请联系作者申请阅读 AES-256-GCM 加密论文。[加密阅读页](https://solnext.app/paper.html) · [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)

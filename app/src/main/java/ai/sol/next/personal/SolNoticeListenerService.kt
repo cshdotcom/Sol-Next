@@ -39,6 +39,7 @@ class SolNoticeListenerService : NotificationListenerService() {
         super.onListenerConnected()
         _connected.value = true
         val app = application as? SolNextApp ?: return
+        SolDutyDesk.get(app).bind(this)
         runCatching {
             // Include BOTH primary user AND Android App Clone / Dual Messenger / Work Profile notifications!
             activeNotifications?.take(24)?.forEach { sbn ->
@@ -50,6 +51,7 @@ class SolNoticeListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         _connected.value = false
+        (application as? SolNextApp)?.let { SolDutyDesk.get(it).bind(null) }
         super.onListenerDisconnected()
     }
 
@@ -61,6 +63,12 @@ class SolNoticeListenerService : NotificationListenerService() {
         val app = application as? SolNextApp ?: return
         app.personalPerception.onNotificationPosted(sbn)
         runCatching { app.notificationReader.onNotificationPosted(sbn) }
+        SolDutyDesk.get(app).onPosted(this,sbn)
+    }
+
+    override fun onNotificationRemoved(sbn:StatusBarNotification?) {
+        if(sbn!=null) (application as? SolNextApp)?.let { SolDutyDesk.get(it).onRemoved(sbn.key) }
+        super.onNotificationRemoved(sbn)
     }
 
     private fun captureReplyAndOtp(sbn: StatusBarNotification) {

@@ -584,7 +584,7 @@ private fun EssentialDialerPanel(
                     color = palette.blueContainer.copy(alpha = 0.7f),
                 ) {
                     Text(
-                        text = "+ 国际区号",
+                        text = ai.sol.next.i18n.SolLabels.show("+ 国际区号"),
                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.onBlueContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -601,7 +601,7 @@ private fun EssentialDialerPanel(
                             color = palette.surfaceHigh,
                         ) {
                             Text(
-                                text = "清空",
+                                text = ai.sol.next.i18n.SolLabels.show("清空"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink2,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -616,7 +616,7 @@ private fun EssentialDialerPanel(
                             color = palette.surfaceHigh,
                         ) {
                             Text(
-                                text = "⌫ 退格",
+                                text = ai.sol.next.i18n.SolLabels.show("⌫ 退格"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.ink,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -726,7 +726,7 @@ private fun EssentialDialerPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 UtilityGlyphIcon(UtilityGlyphKind.DIALER, tint = Color.White, size = 18.dp)
-                Text("直接拨号", style = SolType.BodyStrong.copy(fontSize = 15.sp), maxLines = 1, softWrap = false)
+                Text(ai.sol.next.i18n.SolLabels.show("直接拨号"), style = SolType.BodyStrong.copy(fontSize = 15.sp), maxLines = 1, softWrap = false)
             }
         }
         Button(
@@ -747,7 +747,7 @@ private fun EssentialDialerPanel(
                 .weight(1f)
                 .height(54.dp),
         ) {
-            Text("AI 代打", style = SolType.BodyStrong.copy(fontSize = 15.sp), maxLines = 1, softWrap = false)
+            Text(ai.sol.next.i18n.SolLabels.show("AI 代打"), style = SolType.BodyStrong.copy(fontSize = 15.sp), maxLines = 1, softWrap = false)
         }
     }
 
@@ -1057,12 +1057,12 @@ private fun EssentialCalculatorPanel(palette: OrbitPalette) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "历史记录",
+                        text = ai.sol.next.i18n.SolLabels.show("历史记录"),
                         style = SolType.Caption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink3,
                     )
                     Text(
-                        text = "清空",
+                        text = ai.sol.next.i18n.SolLabels.show("清空"),
                         style = SolType.Caption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.blue,
                         modifier = Modifier.clickable { history = emptyList() },
@@ -1414,7 +1414,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "倒计时时间到了",
+                    text = ai.sol.next.i18n.SolLabels.show("倒计时时间到了"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp),
                     color = palette.amber,
                 )
@@ -1422,7 +1422,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                     onClick = { SolCountdownTimerStore.dismissFinishedBanner() },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("知道了", fontWeight = FontWeight.SemiBold, color = palette.ink)
+                    Text(ai.sol.next.i18n.SolLabels.show("知道了"), fontWeight = FontWeight.SemiBold, color = palette.ink)
                 }
             }
         }
@@ -1596,7 +1596,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp),
-                        ) { Text("计次", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                        ) { Text(ai.sol.next.i18n.SolLabels.show("计次"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
                         OutlinedButton(
                             enabled = !swRunning && (swDisplayMs > 0L || swLaps.isNotEmpty()),
                             onClick = { SolStopwatchStore.reset() },
@@ -1604,7 +1604,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp),
-                        ) { Text("复位", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                        ) { Text(ai.sol.next.i18n.SolLabels.show("复位"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }
@@ -1711,12 +1711,12 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                                 onClick = { SolCountdownTimerStore.adjustBy(-30_000L) },
                                 shape = SolShapes.Pill,
                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-                            ) { Text("-30秒", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                            ) { Text(ai.sol.next.i18n.SolLabels.show("-30秒"), fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                             OutlinedButton(
                                 onClick = { SolCountdownTimerStore.adjustBy(30_000L) },
                                 shape = SolShapes.Pill,
                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-                            ) { Text("+30秒", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                            ) { Text(ai.sol.next.i18n.SolLabels.show("+30秒"), fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                         }
                     }
                     Row(
@@ -1742,7 +1742,7 @@ private fun EssentialClockPanel(app: SolNextApp, palette: OrbitPalette) {
                             modifier = Modifier
                                 .weight(1f)
                                 .height(52.dp),
-                        ) { Text("复位", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                        ) { Text(ai.sol.next.i18n.SolLabels.show("复位"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
                     }
                 }
             }
@@ -2127,7 +2127,7 @@ private fun EssentialCalendarPanel(app: SolNextApp, palette: OrbitPalette) {
                             color = palette.blueContainer,
                         ) {
                             Text(
-                                text = "今天",
+                                text = ai.sol.next.i18n.SolLabels.show("今天"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.onBlueContainer,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
@@ -2258,8 +2258,8 @@ private fun EssentialCalendarPanel(app: SolNextApp, palette: OrbitPalette) {
                 OutlinedTextField(
                     value = draftTitle,
                     onValueChange = { draftTitle = it },
-                    label = { Text("日程内容") },
-                    placeholder = { Text("例如：团队周会、体检预约") },
+                    label = { Text(ai.sol.next.i18n.SolLabels.show("日程内容")) },
+                    placeholder = { Text(ai.sol.next.i18n.SolLabels.show("例如：团队周会、体检预约")) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -2284,7 +2284,7 @@ private fun EssentialCalendarPanel(app: SolNextApp, palette: OrbitPalette) {
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TextButton(onClick = { showAddForm = false; draftTitle = "" }) {
-                        Text("取消", color = palette.ink3)
+                        Text(ai.sol.next.i18n.SolLabels.show("取消"), color = palette.ink3)
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -2306,7 +2306,7 @@ private fun EssentialCalendarPanel(app: SolNextApp, palette: OrbitPalette) {
                         },
                         shape = SolShapes.Pill,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
-                    ) { Text("保存日程", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                    ) { Text(ai.sol.next.i18n.SolLabels.show("保存日程"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
                 }
             }
         }
@@ -2321,7 +2321,7 @@ private fun EssentialCalendarPanel(app: SolNextApp, palette: OrbitPalette) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "当天暂无日程，点击右上角「+ 添加日程」记录本地提醒。",
+                text = ai.sol.next.i18n.SolLabels.show("当天暂无日程，点击右上角「+ 添加日程」记录本地提醒。"),
                 style = SolType.Caption.copy(fontSize = 13.sp),
                 color = palette.ink3,
             )
@@ -2367,7 +2367,7 @@ private fun EssentialCalendarPanel(app: SolNextApp, palette: OrbitPalette) {
                                 saveLocalCalendarEvents(app, next)
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) { Text("删除", fontSize = 12.5.sp, color = palette.red) }
+                        ) { Text(ai.sol.next.i18n.SolLabels.show("删除"), fontSize = 12.5.sp, color = palette.red) }
                     }
                 }
             }
@@ -2555,12 +2555,12 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "需要麦克风权限",
+                    text = ai.sol.next.i18n.SolLabels.show("需要麦克风权限"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp),
                     color = palette.ink,
                 )
                 Text(
-                    text = "录音文件仅保存在本机应用私有目录，不会上传云端。",
+                    text = ai.sol.next.i18n.SolLabels.show("录音文件仅保存在本机应用私有目录，不会上传云端。"),
                     style = SolType.Caption.copy(fontSize = 12.5.sp),
                     color = palette.ink2,
                 )
@@ -2571,7 +2571,7 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
                     },
                     shape = SolShapes.Pill,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
-                ) { Text("授予麦克风权限", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold) }
+                ) { Text(ai.sol.next.i18n.SolLabels.show("授予麦克风权限"), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
     }
@@ -2668,7 +2668,7 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "暂无本地录音文件，点击上方红色圆钮即可开始高清录音。",
+                text = ai.sol.next.i18n.SolLabels.show("暂无本地录音文件，点击上方红色圆钮即可开始高清录音。"),
                 style = SolType.Caption.copy(fontSize = 13.sp),
                 color = palette.ink3,
             )
@@ -2719,7 +2719,7 @@ private fun EssentialRecorderPanel(app: SolNextApp, palette: OrbitPalette) {
                                 statusTip = "已删除 ${f.name}"
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) { Text("删除", fontSize = 12.5.sp, color = palette.red) }
+                        ) { Text(ai.sol.next.i18n.SolLabels.show("删除"), fontSize = 12.5.sp, color = palette.red) }
                     }
                 }
             }
@@ -2983,7 +2983,7 @@ private fun EssentialSensorsTorchPanel(palette: OrbitPalette) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "电子指南针",
+                    text = ai.sol.next.i18n.SolLabels.show("电子指南针"),
                     style = SolType.Caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink2,
                 )
@@ -3047,7 +3047,7 @@ private fun EssentialSensorsTorchPanel(palette: OrbitPalette) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "电子水平仪",
+                    text = ai.sol.next.i18n.SolLabels.show("电子水平仪"),
                     style = SolType.Caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink2,
                 )
@@ -3172,7 +3172,7 @@ private fun EssentialBrowserPanel(
             OutlinedTextField(
                 value = addressInput,
                 onValueChange = { addressInput = it },
-                placeholder = { Text("输入网址或搜索关键词…", fontSize = 13.sp) },
+                placeholder = { Text(ai.sol.next.i18n.SolLabels.show("输入网址或搜索关键词…"), fontSize = 13.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { navigateTo(addressInput) }),
@@ -3184,7 +3184,7 @@ private fun EssentialBrowserPanel(
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            ) { Text("前往", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            ) { Text(ai.sol.next.i18n.SolLabels.show("前往"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
         }
 
         Row(
@@ -3240,13 +3240,13 @@ private fun EssentialBrowserPanel(
                 colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f),
-            ) { Text("AI 总结本页", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            ) { Text(ai.sol.next.i18n.SolLabels.show("AI 总结本页"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
             OutlinedButton(
                 onClick = { onCrawlUrlMedia(currentUrl) },
                 shape = SolShapes.Pill,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f),
-            ) { Text("提取本页音视频", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+            ) { Text(ai.sol.next.i18n.SolLabels.show("提取本页音视频"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
         }
 
         if (progress in 1..99) {
@@ -3370,6 +3370,16 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
     var busyEntryId by remember { mutableStateOf<String?>(null) }
     var entries by remember { mutableStateOf<List<ManagedFileEntry>>(emptyList()) }
     var safPickedEntries by remember { mutableStateOf<List<ManagedFileEntry>>(emptyList()) }
+    var linkedFolders by remember { mutableStateOf(false) }
+    val folderLabel=when(ai.sol.next.i18n.LocalSolLanguage.current.code.substringBefore('-')) {
+        "en"->"Linked folders"
+        "ru"->"Доступ к папкам"
+        else->"授权文件夹"
+    }
+    if(linkedFolders)ai.sol.next.superapp.SolFolderSheet(app) { count->
+        linkedFolders=false
+        if(count>0){activeTab=FileCategoryTab.DOCS;refreshNonce++}
+    }
 
     val safFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -3428,6 +3438,9 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
         },
     )
 
+    androidx.compose.material3.OutlinedButton(onClick={linkedFolders=true},modifier=Modifier.fillMaxWidth()) {
+        Text(folderLabel,color=palette.blue)
+    }
     val totalBytes = remember(displayedEntries) { displayedEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -3450,14 +3463,14 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
                     safFilePicker.launch(mimeFilter)
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) { Text("系统文件", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.ink2) }
+            ) { Text(ai.sol.next.i18n.SolLabels.show("系统文件"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = palette.ink2) }
             TextButton(
                 onClick = {
                     refreshNonce++
                     statusTip = "已刷新文件列表"
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) { Text("刷新", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.blue) }
+            ) { Text(ai.sol.next.i18n.SolLabels.show("刷新"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.blue) }
         }
     }
 
@@ -3571,7 +3584,7 @@ private fun EssentialFilesPanel(app: SolNextApp, palette: OrbitPalette) {
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            ) { Text("删除", fontSize = 12.5.sp, color = palette.red) }
+                            ) { Text(ai.sol.next.i18n.SolLabels.show("删除"), fontSize = 12.5.sp, color = palette.red) }
                         }
                     }
                 }

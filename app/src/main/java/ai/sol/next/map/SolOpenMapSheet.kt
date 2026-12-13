@@ -1201,7 +1201,7 @@ fun SolOpenMapSheet(
                                         color = palette.blueContainer,
                                     ) {
                                         Text(
-                                            text = "路线",
+                                            text = ai.sol.next.i18n.SolLabels.show("路线"),
                                             style = SolType.Label.copy(
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
@@ -1376,7 +1376,7 @@ fun SolOpenMapSheet(
                                     color = palette.onBlue,
                                 )
                                 Text(
-                                    text = "路线规划中",
+                                    text = ai.sol.next.i18n.SolLabels.show("路线规划中"),
                                     style = SolType.Label.copy(fontSize = 13.sp),
                                     color = palette.onBlue,
                                 )
@@ -1672,7 +1672,7 @@ private fun SelectedPlaceBottomCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "清除",
+                            text = ai.sol.next.i18n.SolLabels.show("清除"),
                             style = SolType.Micro.copy(fontSize = 12.sp),
                             color = palette.ink3,
                             modifier = Modifier.clickable { onClearOrigin() },
@@ -1680,7 +1680,7 @@ private fun SelectedPlaceBottomCard(
                     }
                 } else if (!state.hasGpsFix) {
                     Text(
-                        text = "尚未获取 GPS 定位，请先定位或将某地点设为起点后再规划路线",
+                        text = ai.sol.next.i18n.SolLabels.show("尚未获取 GPS 定位，请先定位或将某地点设为起点后再规划路线"),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = Color(0xFFD97706),
                         maxLines = 2,
@@ -1720,7 +1720,7 @@ private fun SelectedPlaceBottomCard(
                 modifier = Modifier.height(48.dp),
             ) {
                 Text(
-                    text = "设为起点",
+                    text = ai.sol.next.i18n.SolLabels.show("设为起点"),
                     style = SolType.Label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
@@ -1809,7 +1809,7 @@ private fun ActiveRouteBottomCard(
                             color = palette.amberSoft,
                         ) {
                             Text(
-                                text = "离线估算",
+                                text = ai.sol.next.i18n.SolLabels.show("离线估算"),
                                 style = SolType.Label.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.amber,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1891,7 +1891,7 @@ private fun ActiveRouteBottomCard(
                         .height(48.dp),
                 ) {
                     Text(
-                        text = "开始导航",
+                        text = ai.sol.next.i18n.SolLabels.show("开始导航"),
                         style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
                     )
                 }
@@ -1968,7 +1968,7 @@ private fun ActiveRouteBottomCard(
                         .height(46.dp),
                 ) {
                     Text(
-                        text = "下一步",
+                        text = ai.sol.next.i18n.SolLabels.show("下一步"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp),
                     )
                 }
@@ -1980,7 +1980,7 @@ private fun ActiveRouteBottomCard(
                     modifier = Modifier.height(46.dp),
                 ) {
                     Text(
-                        text = "重播",
+                        text = ai.sol.next.i18n.SolLabels.show("重播"),
                         style = SolType.Label.copy(fontSize = 14.sp),
                         color = palette.ink,
                     )
@@ -2006,7 +2006,7 @@ private fun ActiveRouteBottomCard(
                     modifier = Modifier.height(46.dp),
                 ) {
                     Text(
-                        text = "结束",
+                        text = ai.sol.next.i18n.SolLabels.show("结束"),
                         style = SolType.Label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.red,
                     )
@@ -2181,7 +2181,7 @@ private fun MapSettingsPopoverCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "图层与离线缓存",
+                    text = ai.sol.next.i18n.SolLabels.show("图层与离线缓存"),
                     style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                     color = palette.ink,
                 )
@@ -2332,7 +2332,7 @@ private fun MapSettingsPopoverCard(
                         color = if (state.cachedTileCount > 0) palette.redSoft else palette.border.copy(alpha = 0.4f),
                     ) {
                         Text(
-                            text = "清空",
+                            text = ai.sol.next.i18n.SolLabels.show("清空"),
                             style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                             color = if (state.cachedTileCount > 0) palette.red else palette.ink3,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),

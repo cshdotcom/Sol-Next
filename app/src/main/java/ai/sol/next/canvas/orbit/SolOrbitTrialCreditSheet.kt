@@ -199,12 +199,12 @@ internal fun OrbitTrialCreditSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = "¥5.00 公益体验额度",
+                        text = ai.sol.next.i18n.SolLabels.show("¥5.00 公益体验额度"),
                         style = SolType.Title.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "显式按需启用 ¥5.00 公益体验额度，也可随时自由切换自有 API Key / 本地模型",
+                        text = ai.sol.next.i18n.SolLabels.show("显式按需启用 ¥5.00 公益体验额度，也可随时自由切换自有 API Key / 本地模型"),
                         style = SolType.Micro.copy(fontSize = 12.5.sp),
                         color = palette.ink3,
                     )
@@ -335,7 +335,7 @@ internal fun OrbitTrialCreditSheet(
                                     .fillMaxWidth()
                                     .testTag("orbit-trial-switch-byok-btn"),
                             ) {
-                                Text("切换到自有模型", fontSize = 13.sp, maxLines = 1)
+                                Text(ai.sol.next.i18n.SolLabels.show("切换到自有模型"), fontSize = 13.sp, maxLines = 1)
                             }
                         }
                         canDirectActivate -> {
@@ -443,7 +443,7 @@ internal fun OrbitTrialCreditSheet(
                                     .testTag("orbit-trial-switch-byok-btn"),
                             ) {
                                 Text(
-                                    text = "切换到自有模型",
+                                    text = ai.sol.next.i18n.SolLabels.show("切换到自有模型"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                 )
                             }
@@ -471,7 +471,7 @@ internal fun OrbitTrialCreditSheet(
                                     .testTag("orbit-trial-claim-btn"),
                             ) {
                                 Text(
-                                    text = "通过公益网关领取 ¥5.00 公益体验额度",
+                                    text = ai.sol.next.i18n.SolLabels.show("通过公益网关领取 ¥5.00 公益体验额度"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                 )
                             }
@@ -501,7 +501,7 @@ internal fun OrbitTrialCreditSheet(
                                 border = BorderStroke(0.8.dp, palette.border),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("刷新余额", fontSize = 13.sp, color = palette.ink)
+                                Text(ai.sol.next.i18n.SolLabels.show("刷新余额"), fontSize = 13.sp, color = palette.ink)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -513,7 +513,7 @@ internal fun OrbitTrialCreditSheet(
                                 border = BorderStroke(0.8.dp, palette.border),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("切换/退出", fontSize = 13.sp, color = palette.ink2)
+                                Text(ai.sol.next.i18n.SolLabels.show("切换/退出"), fontSize = 13.sp, color = palette.ink2)
                             }
                         }
                     }
@@ -656,12 +656,12 @@ internal fun OrbitTrialCreditSheet(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = "公益网关账号同步 / 自建网关",
+                                text = ai.sol.next.i18n.SolLabels.show("公益网关账号同步 / 自建网关"),
                                 style = SolType.BodyStrong.copy(fontSize = 14.sp),
                                 color = palette.ink,
                             )
                             Text(
-                                text = "支持通过 sol-trial-gateway 手机号/邮箱防刷注册与多设备同步额度",
+                                text = ai.sol.next.i18n.SolLabels.show("支持通过 sol-trial-gateway 手机号/邮箱防刷注册与多设备同步额度"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp),
                                 color = palette.ink3,
                             )
@@ -683,7 +683,7 @@ internal fun OrbitTrialCreditSheet(
                         OutlinedTextField(
                             value = gatewayDraft,
                             onValueChange = { gatewayDraft = it },
-                            label = { Text("体验网关地址", fontSize = 12.sp) },
+                            label = { Text(ai.sol.next.i18n.SolLabels.show("体验网关地址"), fontSize = 12.sp) },
                             placeholder = { Text(SolTrialGatewayClient.DEFAULT_TRIAL_GATEWAY_URL, fontSize = 12.sp) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -691,7 +691,7 @@ internal fun OrbitTrialCreditSheet(
                         OutlinedTextField(
                             value = identifierDraft,
                             onValueChange = { identifierDraft = it },
-                            label = { Text("手机号或邮箱", fontSize = 12.sp) },
+                            label = { Text(ai.sol.next.i18n.SolLabels.show("手机号或邮箱"), fontSize = 12.sp) },
                             placeholder = {
                                 Text(
                                     text = account?.phoneMasked?.takeIf { it.isNotBlank() }
@@ -708,7 +708,7 @@ internal fun OrbitTrialCreditSheet(
                         OutlinedTextField(
                             value = passwordDraft,
                             onValueChange = { passwordDraft = it },
-                            label = { Text("密码（至少 6 位）", fontSize = 12.sp) },
+                            label = { Text(ai.sol.next.i18n.SolLabels.show("密码（至少 6 位）"), fontSize = 12.sp) },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -717,7 +717,7 @@ internal fun OrbitTrialCreditSheet(
                             OutlinedTextField(
                                 value = inviteDraft,
                                 onValueChange = { inviteDraft = it },
-                                label = { Text("邀请码（选填）", fontSize = 12.sp) },
+                                label = { Text(ai.sol.next.i18n.SolLabels.show("邀请码（选填）"), fontSize = 12.sp) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -779,7 +779,7 @@ internal fun OrbitTrialCreditSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "已有自己的 API Key？",
+                    text = ai.sol.next.i18n.SolLabels.show("已有自己的 API Key？"),
                     style = SolType.Micro.copy(fontSize = 12.5.sp),
                     color = palette.ink3,
                 )
@@ -789,7 +789,7 @@ internal fun OrbitTrialCreditSheet(
                         onOpenByokModels()
                     },
                 ) {
-                    Text("配置自有模型线路 ›", fontSize = 13.sp, color = palette.blue)
+                    Text(ai.sol.next.i18n.SolLabels.show("配置自有模型线路 ›"), fontSize = 13.sp, color = palette.blue)
                 }
             }
         }

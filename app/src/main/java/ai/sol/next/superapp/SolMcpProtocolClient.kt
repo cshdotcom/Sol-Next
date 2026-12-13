@@ -5,6 +5,8 @@
 
 package ai.sol.next.superapp
 
+import ai.sol.next.BuildConfig
+
 import ai.sol.next.SolNextApp
 import ai.sol.next.bridge.SolExternalApiBridge
 import ai.sol.next.core.net.SolSharedHttp
@@ -135,7 +137,7 @@ class SolMcpProtocolClient(private val app: SolNextApp) {
                 put("capabilities", buildJsonObject {})
                 put("clientInfo", buildJsonObject {
                     put("name", "Sol-Next-Android")
-                    put("version", "0.3.0")
+                    put("version", BuildConfig.VERSION_NAME)
                 })
             })
         }

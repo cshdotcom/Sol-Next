@@ -116,12 +116,12 @@ fun SolExternalApiSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "外部软件调用接口",
+                        text = ai.sol.next.i18n.SolLabels.show("外部软件调用接口"),
                         style = SolType.LargeTitle.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "供手机本机与电脑其他软件（gsh / Go / 微信语音脚本 / OpenAI 工具）直接指挥 Sol",
+                        text = ai.sol.next.i18n.SolLabels.show("供手机本机与电脑其他软件（gsh / Go / 微信语音脚本 / OpenAI 工具）直接指挥 Sol"),
                         style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
                         color = palette.ink2,
                     )
@@ -155,8 +155,8 @@ fun SolExternalApiSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("开启外部接口服务", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
-                            Text("支持 HTTP REST、OpenAI 通用协议、广播与 URL 深链", fontSize = 12.sp, color = palette.ink3)
+                            Text(ai.sol.next.i18n.SolLabels.show("开启外部接口服务"), fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                            Text(ai.sol.next.i18n.SolLabels.show("支持 MCP、OpenAPI、HTTP REST、OpenAI 通用协议和 URL 深链"), fontSize = 12.sp, color = palette.ink3)
                         }
                         Switch(
                             checked = state.enabled,
@@ -177,8 +177,8 @@ fun SolExternalApiSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("允许同局域网电脑调用", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = palette.ink)
-                            Text("电脑端 Go / Python / curl / OpenAI 客户端用令牌即可直连", fontSize = 12.sp, color = palette.ink3)
+                            Text(ai.sol.next.i18n.SolLabels.show("允许同局域网电脑调用"), fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = palette.ink)
+                            Text(ai.sol.next.i18n.SolLabels.show("电脑端 Go / Python / curl / OpenAI 客户端用令牌即可直连"), fontSize = 12.sp, color = palette.ink3)
                         }
                         Switch(
                             checked = state.allowLan,
@@ -199,8 +199,8 @@ fun SolExternalApiSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("本机 127.0.0.1 免密直调", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = palette.ink)
-                            Text("手机本地脚本、gsh、快捷指令无需填令牌即可直接调用（电脑端仍强制校验令牌）", fontSize = 12.sp, color = palette.ink3)
+                            Text(ai.sol.next.i18n.SolLabels.show("本机 127.0.0.1 免密直调"), fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = palette.ink)
+                            Text(ai.sol.next.i18n.SolLabels.show("手机本地脚本、gsh、快捷指令无需填令牌即可直接调用（电脑端仍强制校验令牌）"), fontSize = 12.sp, color = palette.ink3)
                         }
                         Switch(
                             checked = state.allowLocalNoAuth,
@@ -218,7 +218,7 @@ fun SolExternalApiSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("连接地址与简易令牌", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                    Text(ai.sol.next.i18n.SolLabels.show("连接地址与简易令牌"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
 
                     ApiCopyRow(
                         label = "本机地址",
@@ -238,6 +238,23 @@ fun SolExternalApiSheet(
                             onCopy = { copyText("电脑局域网地址", state.lanUrls.first()) },
                         )
                     }
+                    ApiCopyRow(
+                        label = "MCP 工具地址",
+                        value = state.localUrl+"/mcp",
+                        paletteInk = palette.ink,
+                        paletteSub = palette.ink3,
+                        paletteBlue = palette.blue,
+                        onCopy = { copyText("MCP 地址",state.localUrl+"/mcp") },
+                    )
+                    ApiCopyRow(
+                        label = "OpenAPI 描述",
+                        value = state.localUrl+"/openapi.json",
+                        paletteInk = palette.ink,
+                        paletteSub = palette.ink3,
+                        paletteBlue = palette.blue,
+                        onCopy = { copyText("OpenAPI 地址",state.localUrl+"/openapi.json") },
+                    )
+                    Text("其他 AI 可通过 MCP 发现并提交任务、查询执行结果。MCP 与能力描述始终需要令牌，手机上的权限与确认流程继续生效。",fontSize=12.sp,color=palette.ink3)
                     ApiCopyRow(
                         label = "简易令牌",
                         value = state.apiToken,
@@ -259,7 +276,7 @@ fun SolExternalApiSheet(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("刷新令牌", fontSize = 13.sp)
+                            Text(ai.sol.next.i18n.SolLabels.show("刷新令牌"), fontSize = 13.sp)
                         }
                         Button(
                             onClick = {
@@ -272,7 +289,7 @@ fun SolExternalApiSheet(
                             colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = Color.White),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("⚡ 一键自测", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ai.sol.next.i18n.SolLabels.show("⚡ 一键自测"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -299,7 +316,7 @@ fun SolExternalApiSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("即复制即用示例", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
+                        Text(ai.sol.next.i18n.SolLabels.show("即复制即用示例"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink)
                         val snippet = remember(selectedSnippet, state.localUrl, state.primaryPcUrl, state.apiToken) {
                             SolExternalApiBridge.buildSnippet(
                                 kind = selectedSnippet,
@@ -312,7 +329,7 @@ fun SolExternalApiSheet(
                             onClick = { copyText("调用代码", snippet) },
                             shape = RoundedCornerShape(10.dp),
                         ) {
-                            Text("一键复制", fontSize = 12.sp)
+                            Text(ai.sol.next.i18n.SolLabels.show("一键复制"), fontSize = 12.sp)
                         }
                     }
 
@@ -326,6 +343,8 @@ fun SolExternalApiSheet(
                             "curl" to "cURL / Shell",
                             "go_gsh" to "Go / gsh",
                             "openai" to "OpenAI 通用",
+                            "mcp" to "MCP 连接",
+                            "openapi" to "OpenAPI",
                             "android" to "Intent / 车机",
                         ).forEach { (id, label) ->
                             FilterChip(
@@ -457,7 +476,7 @@ private fun ApiCopyRow(
             color = paletteBlue.copy(alpha = 0.12f),
         ) {
             Text(
-                text = "复制",
+                text = ai.sol.next.i18n.SolLabels.show("复制"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = paletteBlue,

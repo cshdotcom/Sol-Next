@@ -69,10 +69,12 @@ class SolMcpA2aStore(context: Context) {
         name: String,
         endpointUrl: String,
         bearerToken: String = "",
+        persistFailure:Boolean=true,
     ): Pair<Boolean, String> {
         val cleanUrl = endpointUrl.trim()
         val cleanToken = bearerToken.trim()
         val res = SolMcpA2aClient.mcpListTools(cleanUrl, cleanToken)
+        if(!persistFailure && !res.ok) return false to "MCP 连接未通过，原配置已保留。"+res.message.take(180)
         val finalName = name.trim().ifBlank {
             runCatching { java.net.URI(cleanUrl).host.orEmpty() }.getOrDefault("").ifBlank { "MCP Server" }
         }.take(32)

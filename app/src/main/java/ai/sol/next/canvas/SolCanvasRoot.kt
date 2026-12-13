@@ -5,6 +5,9 @@
 
 package ai.sol.next.canvas
 
+import ai.sol.next.core.net.SolInputImage
+import kotlinx.coroutines.sync.withLock
+
 import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.canvas.v8.DawnTokens
@@ -20,6 +23,11 @@ import ai.sol.next.canvas.v8.SolVirtualScreenStatus
 import ai.sol.next.canvas.v8.localizeAppLabel
 import ai.sol.next.canvas.orbit.SolOrbitLiveVoiceScreen
 import ai.sol.next.canvas.orbit.SolOrbitMainScreen
+import ai.sol.next.core.graph.ExplicitSubmission
+import ai.sol.next.core.graph.SemanticIntent
+import ai.sol.next.canvas.orbit.ExtensionRequest
+import ai.sol.next.canvas.orbit.SolExtensionHub
+import ai.sol.next.core.graph.UnifiedInput
 import ai.sol.next.canvas.orbit.SolOrbitMode
 import ai.sol.next.canvas.orbit.SolOrbitNavDrawer
 import ai.sol.next.core.chat.SolConversationStore
@@ -38,16 +46,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -61,6 +64,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -142,7 +147,8 @@ private fun SolTab.depth(): Int = when (this) {
 
 private enum class UriImportOutcome {
     RETAINED,
-    SKIPPED_EXTRA_IMAGE_NO_OCR,
+    FULL,
+    CONFLICT,
     FAILED,
 }
 
@@ -159,6 +165,8 @@ fun SolCanvasRoot(
     onConsumeOpenCalls: () -> Unit = {},
     openStarPetInitially: Boolean = false,
     onConsumeOpenStarPet: () -> Unit = {},
+    mirrorPanel: String = "",
+    onConsumeMirrorPanel: () -> Unit = {},
     openDesktopCliInitially: Boolean = false,
     onConsumeOpenDesktopCli: () -> Unit = {},
     openPluginPlazaInitially: Boolean = false,
@@ -295,7 +303,7 @@ fun SolCanvasRoot(
                 onManualRefresh = { gatePollTick += 1 },
                 onSwitchAccount = {
                     app.auth.signOut()
-                    android.widget.Toast.makeText(app, "已切换账号，请重新登录", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("已切换账号，请重新登录"), android.widget.Toast.LENGTH_SHORT).show()
                 },
                 onEnterWorkspace = {
                     if (corePermsReady) {
@@ -326,6 +334,11 @@ fun SolCanvasRoot(
             }
         }
         ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.READY -> {
+            if(isSignedIn && corePermsReady && osConnected && onboardingCompletedOnce &&
+                incomingIntent.isNullOrBlank() && pendingDeepLinkConfirm==null &&
+                !pendingScreenRadarConfirm && !app.session.isActiveTaskRunning()) {
+                ai.sol.next.os.AutomaticTouchCheck(app,afterPermissions=true)
+            }
             SolCanvasWorkspaceRoot(
                 app = app,
                 incomingIntent = incomingIntent,
@@ -338,6 +351,8 @@ fun SolCanvasRoot(
                 onConsumeOpenCalls = onConsumeOpenCalls,
                 openStarPetInitially = openStarPetInitially,
                 onConsumeOpenStarPet = onConsumeOpenStarPet,
+                mirrorPanel = mirrorPanel,
+                onConsumeMirrorPanel = onConsumeMirrorPanel,
                 openDesktopCliInitially = openDesktopCliInitially,
                 onConsumeOpenDesktopCli = onConsumeOpenDesktopCli,
                 openPluginPlazaInitially = openPluginPlazaInitially,
@@ -378,6 +393,8 @@ private fun SolCanvasWorkspaceRoot(
     onConsumeOpenCalls: () -> Unit = {},
     openStarPetInitially: Boolean = false,
     onConsumeOpenStarPet: () -> Unit = {},
+    mirrorPanel: String = "",
+    onConsumeMirrorPanel: () -> Unit = {},
     openDesktopCliInitially: Boolean = false,
     onConsumeOpenDesktopCli: () -> Unit = {},
     openPluginPlazaInitially: Boolean = false,
@@ -408,7 +425,6 @@ private fun SolCanvasWorkspaceRoot(
     val rootHostView = androidx.compose.ui.platform.LocalView.current
 
     var activeTab by rememberSaveable { mutableStateOf(SolTab.CHAT) }
-    var orbitMode by rememberSaveable { mutableStateOf(SolOrbitMode.CHAT) }
     var initialAgentId by remember { mutableStateOf<String?>(null) }
     var addCustomModelDialogOpen by remember { mutableStateOf(false) }
     var editingCustomProfile by remember { mutableStateOf<ai.sol.next.settings.SolSettingsStore.CustomModelProfile?>(null) }
@@ -421,6 +437,13 @@ private fun SolCanvasWorkspaceRoot(
     var frontierHubSheetOpen by remember { mutableStateOf(false) }
     var starPetSheetOpen by remember { mutableStateOf(false) }
     var superHubSheetOpen by remember { mutableStateOf(false) }
+    var centerPanel by remember { mutableStateOf("") }
+    var desktopDraft by remember { mutableStateOf("") }
+    val centerAccount by app.auth.account.collectAsState()
+    LaunchedEffect(centerAccount?.uid) {
+        centerPanel=""
+        desktopDraft=""
+    }
     var desktopCliSheetOpen by remember { mutableStateOf(false) }
     var githubSheetOpen by remember { mutableStateOf(false) }
     var knowledgeVaultSheetOpen by remember { mutableStateOf(false) }
@@ -455,6 +478,160 @@ private fun SolCanvasWorkspaceRoot(
 
     val threads by app.conversations.threads.collectAsState()
     val activeThreadId by app.conversations.activeThreadId.collectAsState()
+    val codexHub=remember(activeThreadId,centerAccount?.uid) { ai.sol.next.superapp.SolCodexHub(app) }
+    var planDraft by remember(codexHub) { mutableStateOf("") }
+    var planSteps by remember(codexHub) { mutableStateOf(emptyList<String>()) }
+    var planning by remember(codexHub) { mutableStateOf(true) }
+    androidx.compose.runtime.DisposableEffect(codexHub) {
+        onDispose { codexHub.cancel(true) }
+    }
+    fun openAssistantPanel(panel:String) {
+        planDraft=""
+        planSteps=emptyList()
+        planning=true
+        centerPanel=panel
+    }
+    fun openAssist(id:String,initial:String="") {
+        ai.sol.next.assist.AssistBridge.attach(centerAccount?.uid,app.conversations.activeThread().id)
+        ai.sol.next.assist.AssistBridge.clear()
+        if(initial.isNotBlank())ai.sol.next.assist.AssistBridge.put(initial)
+        centerPanel="assist/"+id
+    }
+    fun navigateWorkspace(target:String) {
+        centerPanel=""
+        if(target=="assist" || target.startsWith("assist/")) {
+            openAssist(target.substringAfter("/"));return
+        }
+        when(target) {
+            "screens" -> multiVScreenWallOpen=true
+            "automation" -> activeTab=SolTab.TASK_CENTER
+            "library" -> reportArchiveSheetOpen=true
+            "desktop" -> {desktopDraft="";centerPanel="workbench"}
+            "github" -> githubSheetOpen=true
+            "browser" -> app.interactiveBrowser.open()
+            "mini" -> flashMiniAppSheetOpen=true
+            "agents" -> activeTab=SolTab.AGENTS
+            "pet" -> starPetSheetOpen=true
+            "super" -> superHubSheetOpen=true
+            "models" -> {settingsInitialSheet="model";activeTab=SolTab.SETTINGS}
+            "plugins" -> connectorPluginsSheetOpen=true
+            "settings" -> activeTab=SolTab.SETTINGS
+            else -> openAssistantPanel(target)
+        }
+    }
+    var extensionRequest by remember { mutableStateOf<ExtensionRequest?>(null) }
+    fun openCodexMessage(text:String):Boolean {
+        val command=text.trim()
+        if(command.startsWith("/")) {
+            val verb=command.takeWhile { !it.isWhitespace() }.lowercase()
+            val extra=command.drop(verb.length).trimStart()
+            if(verb=="/hub" || verb=="/handoff" || verb=="/plugin") {
+                extensionRequest=when {
+                    verb=="/handoff" -> ExtensionRequest(argument=extra,tab=2)
+                    extra.startsWith("https://") -> ExtensionRequest(argument=extra,tab=1)
+                    else -> ExtensionRequest(extra.substringBefore(' '),extra.substringAfter(' ',""))
+                }
+                return true
+            }
+        }
+        if(command.startsWith("/plan ",true) || command.startsWith("/resume ",true)){
+            val query=command.substringAfter(' ').trim()
+            openAssistantPanel("codex")
+            planning=command.startsWith("/plan ",true)
+            if(!codexHub.submit(query,planning))planDraft=query
+            return true
+        }
+        ai.sol.next.core.graph.LocalTeaching.parse("draft",centerAccount?.uid.orEmpty()+"/"+activeThreadId,text)?.let { lesson ->
+            openAssistantPanel("steps")
+            planDraft=lesson.name
+            planSteps=lesson.instructions
+            return true
+        }
+        val namedPanel=when(text.trim().lowercase()) {
+            "成果中心","成果与版本","票据核对","报销核对","图片票据核对","results center","expense review","центр результатов","проверка расходов" -> "results"
+            "行程改期","改行程","reschedule trip","изменить даты поездки" -> "trip"
+            "个人记忆与提醒","记忆管理","memory and reminders","личная память и напоминания" -> "memory"
+            "技能检查","技能模板","skill templates","шаблоны навыков" -> "skills"
+            "事件待办","event tasks","задачи по событиям" -> "events"
+            "/history" -> "library"
+            "/recall","任务回忆","任务档案" -> {reportArchiveSheetOpen=true;return true}
+            "项目与会话","projects and chats","проекты и диалоги","/projects" -> "projects"
+            "/workspace" -> "workspace"
+            "/results" -> "results"
+            "/duty" -> "duty"
+            "/skills" -> "skills"
+            "/status" -> "desk"
+            "/memory" -> "memory"
+            "/followups", "等待跟进", "等待回复", "跟进清单", "follow-ups", "ожидаю ответа" -> "followups"
+            "/review" -> "workbench"
+            "/screens" -> "screens"
+            "/automate" -> "automation"
+            else -> null
+        }
+        if(namedPanel!=null){navigateWorkspace(namedPanel);return true}
+        if(text.lowercase().trim() in setOf("sol next","solnext","sol next 助手","/plan","/resume","任务规划","codex","/codex","codex cli","codex 助手")) {
+            openAssistantPanel("codex")
+            planning=command.lowercase()!="/resume"
+            return true
+        }
+        if(text.lowercase().trim() in setOf("逐步执行","执行与教学","/steps","step by step","пошаговое выполнение")) {
+            openAssistantPanel("steps")
+            return true
+        }
+        if(text.trim().lowercase() in setOf("工作区","打开工作区","workspace","рабочая область")) {
+            openAssistantPanel("workspace")
+            return true
+        }
+        if(text.trim().lowercase() in setOf("消息值守","脚本值守","客服值守","值守模式","开启值守","智能客服","inbox duty","дежурство")) {
+            openAssistantPanel("duty")
+            return true
+        }
+        val toolRequest=ai.sol.next.core.graph.CodexCapability.explicit(text)
+        if (toolRequest!=null || text.lowercase().trim() in setOf("/plugins","/tools","插件中心","帮我完成","инструменты","codex tools")) {
+            openAssistantPanel("capabilities")
+            planDraft=toolRequest.orEmpty()
+            return true
+        }
+        if (text.trim().lowercase() in setOf("任务中心","task center","центр задач","任务进度")) {
+            openAssistantPanel("desk")
+            return true
+        }
+        if(command.startsWith("/")) {
+            val verb=command.takeWhile{!it.isWhitespace()}
+            val host=app.universalPlugins
+            val matched=host.installedPlazaPlugins().filter { item ->
+                item.slashCommands.any{it.equals(verb,true)} && host.isPluginEnabled(item.id)
+            }
+            if(matched.isNotEmpty()) {
+                extensionRequest=ExtensionRequest(matched.singleOrNull()?.id.orEmpty(),command.drop(verb.length).trimStart())
+                return true
+            }
+        }
+        val request=ai.sol.next.core.graph.SolPlanText.request(text)
+        if(request==null) {
+            if(app.session.isActiveTaskRunning()) return false
+            when(ai.sol.next.core.graph.CodexCapability.route(text)) {
+                ai.sol.next.core.graph.CodexCapability.Lane.EXTENSION -> {
+                    openAssistantPanel("capabilities");planDraft=text
+                }
+                ai.sol.next.core.graph.CodexCapability.Lane.PLAN -> {
+                    openAssistantPanel("codex")
+                    if(!codexHub.submit(text,true))planDraft=text
+                }
+                ai.sol.next.core.graph.CodexCapability.Lane.CODE -> {
+                    // Plain coding requests stay inline. The native execution workspace requires an explicit project or tool.
+                    if(!Regex("""(?i)仓库|代码库|本机项目|本地项目|在电脑|repository|local project|репозитор""").containsMatchIn(text)) return false
+                    openAssistantPanel("capabilities");planDraft=text
+                }
+                else -> return false
+            }
+            return true
+        }
+        planDraft=request.second
+        planning=request.first
+        centerPanel="codex"
+        return true
+    }
     // Root collects ONLY coarse boolean/id lifecycle flags from liveTurn so 30Hz streamed tokens & logs
     // NEVER recompose the 3,700-line SolCanvasRoot shell (active tabs receive full liveTurn via SolLiveTurnScope!).
     val rootTurnSummary by remember(app, activeThreadId) {
@@ -526,7 +703,7 @@ private fun SolCanvasWorkspaceRoot(
         app.session.turnOutcomes.collect { outcome ->
             app.starPet.onTaskCompleted(
                 success = outcome.verified,
-                summary = if (outcome.verified) "刚刚完成：${outcome.intent.take(18)}" else "刚刚遇到点小状况，随时再试",
+                summary = if(outcome.partial) "部分完成，已保留结果" else if (outcome.verified) "刚刚完成：${outcome.intent.take(18)}" else "刚刚遇到点小状况，随时再试",
             )
         }
     }
@@ -541,94 +718,19 @@ private fun SolCanvasWorkspaceRoot(
         }
     }
 
-    // Attached photo (with ML Kit OCR + JPEG Base64) and text/code file state for the composer
-    var attachedImageBmp by remember { mutableStateOf<Bitmap?>(null) }
-    var attachedImageBase64 by remember { mutableStateOf<String?>(null) }
-    var attachedImageOcr by remember { mutableStateOf("") }
-    var attachedImageBusy by remember { mutableStateOf(false) }
-    var attachedFileName by remember { mutableStateOf<String?>(null) }
-    var attachedFileSizeLabel by remember { mutableStateOf<String?>(null) }
-    var attachedFileContent by remember { mutableStateOf<String?>(null) }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        attachedImageBusy = true
-        scope.launch {
-            val mimeType = withContext(Dispatchers.IO) {
-                runCatching { app.contentResolver.getType(uri).orEmpty().lowercase() }.getOrDefault("")
-            }
-            if (mimeType.startsWith("video/")) {
-                android.widget.Toast.makeText(app, "🎬 正在提取视频关键帧、音轨语音与画面字幕…", android.widget.Toast.LENGTH_SHORT).show()
-                val analyzed = withContext(Dispatchers.IO) {
-                    var name = "video.mp4"
-                    runCatching {
-                        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() }?.let { name = it }
-                        }
-                    }
-                    runCatching { app.omniBridge.analyzeVideoUri(uri, displayName = name) }.getOrNull()
-                }
-                attachedImageBusy = false
-                if (analyzed != null) {
-                    attachedImageBmp = analyzed.thumbnail
-                    attachedImageBase64 = analyzed.contactSheetBase64
-                    attachedImageOcr = analyzed.audioTranscript
-                    attachedFileName = "🎬 ${analyzed.displayName}"
-                    attachedFileSizeLabel = "${analyzed.keyframeCount}帧 · ${analyzed.durationMs / 1000L}s"
-                    attachedFileContent = analyzed.visualDossier
-                    android.widget.Toast.makeText(
-                        app,
-                        "✓ 视频解析就绪（${analyzed.keyframeCount}帧${if (analyzed.audioTranscript.isNotBlank()) " + 音轨转写" else ""}），任意文本/视觉模型都可直接看懂",
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                } else {
-                    android.widget.Toast.makeText(app, "无法解析所选视频文件", android.widget.Toast.LENGTH_SHORT).show()
-                }
-                return@launch
-            }
-            val parsed = withContext(Dispatchers.IO) {
-                runCatching {
-                    val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, optsBounds) }
-                    val maxDim = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
-                    var sample = 1
-                    while (maxDim / sample > 1280) sample *= 2
-                    val optsDecode = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val bmp = app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, optsDecode) }
-                        ?: return@runCatching null
-                    val baos = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos)
-                    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                    val ocrText = runCatching {
-                        val rec = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-                        try {
-                            suspendCancellableCoroutine<String> { cont ->
-                                rec.process(InputImage.fromBitmap(bmp, 0))
-                                    .addOnSuccessListener { res -> if (cont.isActive) cont.resume(res.text.orEmpty()) }
-                                    .addOnFailureListener { if (cont.isActive) cont.resume("") }
-                            }
-                        } finally {
-                            runCatching { rec.close() }
-                        }
-                    }.getOrDefault("")
-                    Triple(bmp, b64, ocrText)
-                }.getOrNull()
-            }
-            attachedImageBusy = false
-            if (parsed != null) {
-                attachedImageBmp = parsed.first
-                attachedImageBase64 = parsed.second
-                attachedImageOcr = parsed.third
-                android.widget.Toast.makeText(
-                    app,
-                    if (parsed.third.isNotBlank()) "✓ 已附带图片并完成端侧文字识别（纯文本模型亦可识图）" else "✓ 已附带图片，任意模型发送即可识图分析",
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            } else {
-                android.widget.Toast.makeText(app, "无法读取所选图片", android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }
+    // Keep the native editor and attachment list in the same local account/thread draft.
+    val drafts=remember(centerAccount?.uid) { mutableMapOf<String,ComposerPhotoDraft>() }
+    val mediaDraft=remember(drafts,activeThreadId,centerAccount?.uid) {
+        drafts.getOrPut(activeThreadId){ ComposerPhotoDraft() }
     }
+    var orbitMode by rememberSaveable(activeThreadId,centerAccount?.uid) { mutableStateOf(SolOrbitMode.CHAT) }
+    val attachedImageBmp = mediaDraft.images.firstOrNull()?.bitmap
+    val attachedImageBase64 = mediaDraft.images.firstOrNull()?.input?.base64
+    val attachedImageOcr = mediaDraft.images.firstOrNull()?.input?.localText.orEmpty()
+    val attachedImageBusy = mediaDraft.busy > 0
+    var attachedFileName by mediaDraft::fileName
+    var attachedFileSizeLabel by mediaDraft::fileSize
+    var attachedFileContent by mediaDraft::fileText
 
     suspend fun importUriIntoComposer(uri: android.net.Uri, appendTextMode: Boolean = false): UriImportOutcome {
         val meta = withContext(Dispatchers.IO) {
@@ -653,47 +755,33 @@ private fun SolCanvasWorkspaceRoot(
         val isImage = mime.startsWith("image/") || ext in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "heif")
 
         if (isVideo) {
-            attachedImageBusy = true
-            android.widget.Toast.makeText(app, "🎬 正在解析视频关键帧、音轨语音与画面字幕…", android.widget.Toast.LENGTH_SHORT).show()
+            if(mediaDraft.images.isNotEmpty() || attachedFileContent!=null) return UriImportOutcome.CONFLICT
+            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("🎬 正在解析视频关键帧、音轨语音与画面字幕…"), android.widget.Toast.LENGTH_SHORT).show()
             val analyzed = withContext(Dispatchers.IO) {
                 runCatching { app.omniBridge.analyzeVideoUri(uri, displayName = displayName) }.getOrNull()
             }
-            attachedImageBusy = false
             if (analyzed != null) {
-                attachedImageBmp = analyzed.thumbnail
-                attachedImageBase64 = analyzed.contactSheetBase64
-                attachedImageOcr = analyzed.audioTranscript
+                val sheet=analyzed.contactSheetBase64
+                val preview=analyzed.thumbnail ?: sheet?.let { encoded->withContext(Dispatchers.IO) {
+                    runCatching {val bytes=Base64.decode(encoded,Base64.DEFAULT);BitmapFactory.decodeByteArray(bytes,0,bytes.size)}.getOrNull()
+                }}
+                if(preview!=null && !sheet.isNullOrBlank()) mediaDraft.images=listOf(ComposerPhoto(preview,SolInputImage(sheet,localText=analyzed.audioTranscript),video=true))
                 attachedFileName = "🎬 ${analyzed.displayName}"
                 attachedFileSizeLabel = "${analyzed.keyframeCount}帧 · ${analyzed.durationMs / 1000L}s"
                 attachedFileContent = analyzed.visualDossier
-                android.widget.Toast.makeText(app, "✓ 视频解析就绪，纯文本/视觉模型都可直接理解", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("✓ 视频解析就绪，纯文本/视觉模型都可直接理解"), android.widget.Toast.LENGTH_LONG).show()
                 return UriImportOutcome.RETAINED
             }
-            android.widget.Toast.makeText(app, "无法解析该视频文件", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("无法解析该视频文件"), android.widget.Toast.LENGTH_SHORT).show()
             return UriImportOutcome.FAILED
         }
 
         if (isImage) {
-            attachedImageBusy = true
-            val parsed = withContext(Dispatchers.IO) { decodeImageWithOcr(app, uri) }
-            attachedImageBusy = false
-            if (parsed != null) {
-                if (!appendTextMode || attachedImageBase64 == null) {
-                    attachedImageBmp = parsed.first
-                    attachedImageBase64 = parsed.second
-                    attachedImageOcr = parsed.third
-                    return UriImportOutcome.RETAINED
-                } else if (parsed.third.isNotBlank()) {
-                    val prev = attachedFileContent.orEmpty()
-                    attachedFileName = attachedFileName ?: "多图共享 ($displayName)"
-                    attachedFileContent = (prev + "\n\n【附加图片：$displayName】\n" + parsed.third).trim().take(12_000)
-                    return UriImportOutcome.RETAINED
-                } else {
-                    // Single-image preview limit: extra image yielded no extractable OCR text and was not retained.
-                    return UriImportOutcome.SKIPPED_EXTRA_IMAGE_NO_OCR
-                }
-            }
-            return UriImportOutcome.FAILED
+            if(mediaDraft.images.any {it.video}) return UriImportOutcome.CONFLICT
+            if(mediaDraft.images.size>=SolInputImage.MAX_COUNT) return UriImportOutcome.FULL
+            val parsed=withContext(Dispatchers.IO) { decodeImageWithOcr(app,uri) } ?: return UriImportOutcome.FAILED
+            mediaDraft.images=mediaDraft.images+ComposerPhoto(parsed.first,SolInputImage(parsed.second,localText=parsed.third))
+            return UriImportOutcome.RETAINED
         }
 
         val extracted = withContext(Dispatchers.IO) {
@@ -714,59 +802,107 @@ private fun SolCanvasWorkspaceRoot(
         return UriImportOutcome.FAILED
     }
 
-    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val outcome = importUriIntoComposer(uri, appendTextMode = false)
-            if (outcome == UriImportOutcome.RETAINED) {
-                val label = attachedFileName ?: "所选内容"
-                if (!label.startsWith("🎬")) {
-                    android.widget.Toast.makeText(app, "✓ 已导入「$label」", android.widget.Toast.LENGTH_SHORT).show()
+    suspend fun importSharedBatch(uris: List<android.net.Uri>) {
+        if(uris.isEmpty())return
+        activeTab=SolTab.CHAT
+        mediaDraft.busy++
+        try {
+            mediaDraft.lock.withLock {
+                val failed=mutableListOf<Int>()
+                val excess=mutableListOf<Int>()
+                val conflict=mutableListOf<Int>()
+                uris.forEachIndexed { index,uri ->
+                    val outcome=try { importUriIntoComposer(uri,appendTextMode=mediaDraft.fileText!=null) }
+                        catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                        catch(_:Exception){UriImportOutcome.FAILED}
+                    when(outcome) {
+                        UriImportOutcome.FAILED -> failed+=index+1
+                        UriImportOutcome.FULL -> excess+=index+1
+                        UriImportOutcome.CONFLICT -> conflict+=index+1
+                        UriImportOutcome.RETAINED -> Unit
+                    }
                 }
-            } else {
-                android.widget.Toast.makeText(app, "未能从该文件提取可读内容（支持图片 / 视频 / PDF / Word / Excel / PPT / EPUB / 纯文本）", android.widget.Toast.LENGTH_LONG).show()
+                val lang=ai.sol.next.i18n.SolI18n.resolveForContext(app,app.settings.appLanguage.value).code.substringBefore('-')
+                fun tr(zh:String,en:String,ru:String)=when(lang){"zh"->zh;"ru"->ru;else->en}
+                mediaDraft.warning=buildList {
+                    if(failed.isNotEmpty())add(tr("无法读取第","Unreadable items","Не читаются файлы")+" "+failed.joinToString())
+                    if(excess.isNotEmpty())add(tr("最多 6 张，未加入第","6-image limit. Not added","Лимит 6 фото. Не добавлены")+" "+excess.joinToString())
+                    if(conflict.isNotEmpty())add(tr("视频需单独发送，未加入第","Send video separately. Not added","Видео отправляется отдельно. Не добавлены")+" "+conflict.joinToString())
+                }.joinToString(" · ")
+                if(mediaDraft.warning.isNotBlank())android.widget.Toast.makeText(app,mediaDraft.warning,android.widget.Toast.LENGTH_LONG).show()
             }
-        }
+        } finally {mediaDraft.busy--}
     }
 
-    suspend fun importSharedBatch(uris: List<android.net.Uri>) {
-        if (uris.isEmpty()) return
-        activeTab = SolTab.CHAT
-        var retainedCount = 0
-        var skippedExtraImages = 0
-        uris.forEachIndexed { idx, uri ->
-            when (importUriIntoComposer(uri, appendTextMode = idx > 0)) {
-                UriImportOutcome.RETAINED -> retainedCount += 1
-                UriImportOutcome.SKIPPED_EXTRA_IMAGE_NO_OCR -> skippedExtraImages += 1
-                UriImportOutcome.FAILED -> Unit
+    var circlePick by remember {mutableStateOf<Pair<CircleFlow.Owner,String>?>(null)}
+    val circlePicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val target=circlePick
+        circlePick=null
+        if(uri!=null && target!=null && target.first==CircleFlow.owner(app)) scope.launch {
+            val photo=withContext(Dispatchers.IO) {
+                runCatching {
+                    val decoder=android.graphics.ImageDecoder.createSource(app.contentResolver,uri)
+                    android.graphics.ImageDecoder.decodeBitmap(decoder){d,info,_->
+                        d.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                        val max=maxOf(info.size.width,info.size.height)
+                        if(max>2400)d.setTargetSize((info.size.width*2400L/max).toInt().coerceAtLeast(1),
+                            (info.size.height*2400L/max).toInt().coerceAtLeast(1))
+                    }
+                }.getOrNull()
             }
+            if(photo==null || !CircleFlow.publish(app,target.first,photo,target.second))circleError(app)
         }
-        when {
-            retainedCount > 0 && skippedExtraImages > 0 -> {
-                android.widget.Toast.makeText(
-                    app,
-                    "✓ 已附带 $retainedCount 项内容（仅支持预览 1 张图片，已跳过 $skippedExtraImages 张无文字附加图），请确认后发送",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
+    }
+    fun startCircle(raw:String) {
+        val selected=CircleFlow.owner(app)
+        val current=mediaDraft.images.toList()
+        val snap=app.session.pendingSnapshot.value
+        val query=CircleIntent.subject(raw)
+        if(current.size>1 || current.firstOrNull()?.video==true || (current.isNotEmpty() && snap!=null)) {
+            mediaDraft.restoreText=raw
+            val msg=when(app.settings.appLanguage.value.substringBefore('-')) {
+                "ru"->"Откройте нужное фото и выберите поиск по выделению."
+                "en"->"Open the photo you want and choose Circle search."
+                else->"请选择一张图片，点开缩略图后选择「圈搜」。"
             }
-            retainedCount == 1 -> {
-                android.widget.Toast.makeText(
-                    app,
-                    "✓ 已将分享内容附带到输入框，请确认后发送",
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            }
-            retainedCount > 1 -> {
-                android.widget.Toast.makeText(
-                    app,
-                    "✓ 已附带 $retainedCount 项分享内容到输入框，请确认后发送",
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            }
-            else -> {
-                android.widget.Toast.makeText(app, "暂无法读取该分享文件格式", android.widget.Toast.LENGTH_SHORT).show()
-            }
+            android.widget.Toast.makeText(app,msg,android.widget.Toast.LENGTH_LONG).show()
+            return
         }
+        if(current.size==1) {
+            if(!CircleFlow.publish(app,selected,current.first().bitmap,query))circleError(app)
+            return
+        }
+        val virtual=raw.contains("虚拟屏")||raw.contains("virtual screen",true)||raw.contains("виртуальн",true)
+        val underlying=raw.contains("屏幕")||raw.contains("画面")||raw.contains("screen",true)||raw.contains("экране",true)
+        if(snap==null && !virtual && !underlying) {
+            circlePick=selected to query
+            runCatching {circlePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))}
+                .onFailure {circlePick=null;circleError(app)}
+            return
+        }
+        scope.launch {
+            val frame=when{
+                virtual -> {
+                    val focused=app.vscreenPool.snapshot.value.focusedSlotId
+                    val slots=app.vscreenPool.snapshot.value.slots
+                    val slot=focused ?: slots.singleOrNull()?.id
+                    if(slot==null && slots.isNotEmpty()) {multiVScreenWallOpen=true;null}
+                    else CircleFlow.activeScreen(app,slot,slot?.let{app.vscreenPool.controlKey(it)})
+                }
+                snap!=null -> CircleFlow.decode(snap.imageBase64.orEmpty())
+                else -> CircleFlow.externalScreen(app)
+            }
+            if(frame==null || !CircleFlow.publish(app,selected,frame,query)) {
+                mediaDraft.restoreText=raw
+                circleError(app)
+            } else if(!virtual && app.session.pendingSnapshot.value===snap)app.session.setPendingSnapshot(null)
+        }
+    }
+    val photoPickerLauncher=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(SolInputImage.MAX_COUNT)) { uris ->
+        if(uris.isNotEmpty())scope.launch { importSharedBatch(uris) }
+    }
+    val filePickerLauncher=rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if(uris.isNotEmpty())scope.launch { importSharedBatch(uris) }
     }
 
     // Versioned share event: acknowledge ONLY AFTER import finishes so Compose never self-cancels file I/O (Codex #2 P1 #5).
@@ -869,14 +1005,11 @@ private fun SolCanvasWorkspaceRoot(
         )
     }
 
-    // Strictly synchronize voice engine routing with explicit Chat Mode vs Task Mode!
-    // Chat Mode = pure conversational voice chat; Task Mode = full phone automation + simultaneous voice steering!
-    LaunchedEffect(activeTab, orbitMode, vDisplayActive, rootTurnSummary.liveTaskActive) {
-        val inTaskContext = orbitMode == SolOrbitMode.TASK || vDisplayActive || rootTurnSummary.liveTaskActive
+    // The presence of a live display cannot opt a conversation into device execution.
+    LaunchedEffect(orbitMode) {
         app.liveVoice.setChatOnlyMode(orbitMode == SolOrbitMode.CHAT)
-        app.liveVoice.setTaskScreenActive(inTaskContext)
+        app.liveVoice.setTaskScreenActive(orbitMode == SolOrbitMode.TASK)
     }
-
     // Cleanly dismiss soft keyboard whenever opening Drawer, `+` sheet, or switching away from the main canvas.
     // Keep soft keyboard undisturbed when the virtual screen PiP is visible/expanded so users can type follow-up
     // tasks directly without the virtual screen collapsing or fighting keyboard focus!
@@ -886,7 +1019,7 @@ private fun SolCanvasWorkspaceRoot(
         connectorPluginsSheetOpen ||
         frontierHubSheetOpen ||
         starPetSheetOpen ||
-        superHubSheetOpen ||
+        centerPanel.isNotEmpty() || superHubSheetOpen ||
         desktopCliSheetOpen ||
         githubSheetOpen ||
         knowledgeVaultSheetOpen ||
@@ -951,20 +1084,49 @@ private fun SolCanvasWorkspaceRoot(
         activeAgentId?.let { id -> agents.firstOrNull { it.id == id } }
     }
 
-    fun sendOrSteer(text: String) {
+    // A multi-image question always stays a single conversational request. Never hand a
+    // collection of private reference photos to the autonomous live-screen driver.
+    fun submitPhotoQuestion(text:String):Boolean {
+        if(mediaDraft.busy>0 || (pendingSnap!=null && mediaDraft.images.isNotEmpty())) return true
+        val photos=mediaDraft.images
+        if(photos.size<2)return false
+        val batch=photos.map {it.input}
+        val name=mediaDraft.fileName
+        val body=mediaDraft.fileText
+        val size=mediaDraft.fileSize
+        val subject=app.auth.account.value?.uid
+        dismissedChatTurnId=null
+        orbitMode=SolOrbitMode.CHAT
+        activeTab=SolTab.CHAT
+        mediaDraft.clearAttachments()
+        app.session.converse(
+            text=text,chatOnlyMode=true,attachedImageBase64=batch.first().base64,
+            attachedImageMime=batch.first().mime,attachedImageBatch=batch,
+            attachedFileName=name,attachedFileContent=body,
+            onFinished={_,error->
+                if(error!=null) scope.launch(Dispatchers.Main) {
+                    if(app.auth.account.value?.uid==subject && mediaDraft.images.isEmpty() &&
+                        mediaDraft.fileText==null && mediaDraft.busy==0) {
+                        mediaDraft.images=photos;mediaDraft.fileName=name;mediaDraft.fileText=body;mediaDraft.fileSize=size
+                        mediaDraft.restoreText=text
+                    }
+                }
+            }
+        )
+        return true
+    }
+
+    fun sendOrSteer(text: String, oneShot:Boolean=false) {
         val clean = text.trim()
+        if(submitPhotoQuestion(clean)) return
+        if(clean.startsWith("/") && attachedImageBase64==null && attachedFileContent==null && pendingSnap==null && openCodexMessage(clean)) return
         val imgB64 = attachedImageBase64
         val imgBmp = attachedImageBmp
         val imgOcr = attachedImageOcr
         val fileName = attachedFileName
         val fileContent = attachedFileContent
         if (clean.isEmpty() && pendingSnap == null && imgB64 == null && fileContent == null) return
-        attachedImageBmp = null
-        attachedImageBase64 = null
-        attachedImageOcr = ""
-        attachedFileName = null
-        attachedFileSizeLabel = null
-        attachedFileContent = null
+        mediaDraft.clearAttachments()
 
         val enrichedTask = buildString {
             append(clean.ifBlank { if (fileName != null) "请结合文件「$fileName」完成处理" else "分析附带图片并协助完成任务" })
@@ -987,34 +1149,34 @@ private fun SolCanvasWorkspaceRoot(
             )
         } else null
 
-        orbitMode = SolOrbitMode.TASK
+        if (!oneShot) orbitMode = SolOrbitMode.TASK
         activeTab = SolTab.CHAT
-        if (isRunning && clean.isNotEmpty() && explicitSnap == null) {
+        if (app.session.isActiveTaskRunning() && app.session.liveTurn.value?.threadId==app.conversations.activeThread().id && clean.isNotEmpty() && explicitSnap == null) {
             app.session.steerCurrent(enrichedTask, laneAlias = SolMeshClient.DEFAULT_MODEL)
         } else {
-            app.session.submitIntent(enrichedTask, laneAlias = SolMeshClient.DEFAULT_MODEL, explicitSnap = explicitSnap)
+            app.session.submitIntent(enrichedTask, laneAlias = SolMeshClient.DEFAULT_MODEL, explicitSnap = explicitSnap, cancelRunning = false)
         }
     }
 
-    fun submitChatOnlyText(text: String) {
+    fun submitChatOnlyText(text: String, forceReply:Boolean=false, reuseTurnId:String?=null) {
         val clean = text.trim()
-        val imgB64 = attachedImageBase64
-        val imgOcr = attachedImageOcr
+        if(submitPhotoQuestion(clean)) return
+        if(!forceReply && attachedImageBase64==null && attachedFileContent==null && pendingSnap==null &&
+            !UnifiedInput.explanation(clean) && openCodexMessage(clean)) return
+        val screen = pendingSnap
+        val imgB64 = attachedImageBase64 ?: screen?.imageBase64
+        val imgOcr = attachedImageOcr.ifBlank { screen?.ocrText.orEmpty() }
+        val imageMime = screen?.imageMime ?: mediaDraft.images.firstOrNull()?.input?.mime ?: "image/jpeg"
         val fileName = attachedFileName
         val fileContent = attachedFileContent
         if (clean.isEmpty() && imgB64.isNullOrBlank() && fileContent.isNullOrBlank()) return
-        attachedImageBmp = null
-        attachedImageBase64 = null
-        attachedImageOcr = ""
-        attachedFileName = null
-        attachedFileSizeLabel = null
-        attachedFileContent = null
+        mediaDraft.clearAttachments()
 
         dismissedChatTurnId = null
         orbitMode = SolOrbitMode.CHAT
         activeTab = SolTab.CHAT
         // Zero-token in-chat Starling Pet companion commands ("摸摸阿比比" / "喝水打卡" / "开启25分钟专注")
-        if (imgB64 == null && fileContent == null) {
+        if (!forceReply && imgB64 == null && fileContent == null) {
             val petReply = runCatching { app.starPet.tryHandleCommand(clean) }.getOrNull()
             if (!petReply.isNullOrBlank()) {
                 app.tokenSaver.recordExternalZeroTokenSave(700L)
@@ -1124,8 +1286,13 @@ private fun SolCanvasWorkspaceRoot(
                 return
             }
         }
+        if(screen!=null) app.session.setPendingSnapshot(null)
         app.session.converse(
             text = clean,
+            chatOnlyMode = true,
+            textReplyOnly = forceReply,
+            reuseTurnId = reuseTurnId,
+            attachedImageMime = imageMime,
             speakReply = voiceState.active || app.settings.voiceAutoSpeak.value,
             attachedImageBase64 = imgB64,
             attachedImageOcr = imgOcr,
@@ -1141,17 +1308,143 @@ private fun SolCanvasWorkspaceRoot(
         )
     }
 
+    // The composer owns the decision. Classification may offer a switch, never authorize one.
+    var modeChoice by remember(mediaDraft) { mutableStateOf<TaskModeChoice?>(null) }
+    val inputGeneration = remember(mediaDraft) { java.util.concurrent.atomic.AtomicLong() }
+    fun changeMode(target:SolOrbitMode) {
+        if (target == orbitMode) return
+        modeChoice?.choose?.invoke(null)
+        inputGeneration.incrementAndGet()
+        orbitMode = target
+        app.liveVoice.setChatOnlyMode(target == SolOrbitMode.CHAT)
+        app.liveVoice.setTaskScreenActive(target == SolOrbitMode.TASK)
+    }
+
     fun submitHomeText(text: String) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
-        dismissedChatTurnId = null
-        activeTab = SolTab.CHAT
-        if (orbitMode == SolOrbitMode.TASK || isRunning) {
-            sendOrSteer(clean)
-        } else {
-            submitChatOnlyText(clean)
+        val clean=text.trim()
+        val snapshot=pendingSnap
+        val withAttachment=attachedImageBase64!=null || attachedFileContent!=null || snapshot!=null
+        if(clean.isEmpty() && !withAttachment)return
+        if(attachedImageBusy || modeChoice!=null) {
+            mediaDraft.restoreText=clean
+            return
+        }
+        val generation=inputGeneration.incrementAndGet()
+        val taskMode=orbitMode==SolOrbitMode.TASK
+        val session=app.session
+        val live=session.liveTurn.value
+        val running=live?.active==true && !live.conversational
+        val thread=app.conversations.activeThread().id
+        val account=app.auth.account.value?.uid
+        val sameThread=running && live?.threadId==thread
+        val sourceId=if(running)live?.id else null
+        val photos=mediaDraft.images
+        val file=mediaDraft.fileText
+        val fileName=mediaDraft.fileName
+        val prompt=ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.value
+        fun restore() {
+            if(clean.isNotEmpty() && mediaDraft.text.isBlank()) mediaDraft.restoreText=clean
+        }
+        fun stillCurrent():Boolean {
+            val current=session.liveTurn.value?.takeIf { it.active && !it.conversational }
+            return generation==inputGeneration.get() && (orbitMode==SolOrbitMode.TASK)==taskMode &&
+                thread==app.conversations.activeThread().id && account==app.auth.account.value?.uid &&
+                sourceId==current?.id && session.pendingSnapshot.value===snapshot &&
+                mediaDraft.busy==0 && mediaDraft.images===photos &&
+                mediaDraft.fileText===file && mediaDraft.fileName==fileName
+        }
+        if (!withAttachment) {
+            val control=ExplicitSubmission.control(clean,sameThread,session.paused.value)
+            when(control) {
+                ExplicitSubmission.Action.STOP -> { session.stopCurrent();return }
+                ExplicitSubmission.Action.PAUSE -> { session.pauseExecution();return }
+                ExplicitSubmission.Action.RESUME -> { session.resumeExecution();return }
+                ExplicitSubmission.Action.STEER -> { session.steerCurrent(clean);return }
+                else -> Unit
+            }
+            if(sameThread && prompt!=null && prompt.turnId==live?.id && prompt.allowFreeText &&
+                !prompt.needManualAction && !UnifiedInput.independent(clean) &&
+                ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(clean,prompt.id,source="composer"))return
+            if (clean.startsWith("/") && openCodexMessage(clean))return
+            ai.sol.next.assist.AssistCatalog.match(clean)?.let { request->
+                openAssist(request.id,request.text)
+                return
+            }
+        }
+        if(CircleIntent.requested(clean,attachedImageBase64!=null || snapshot!=null)) {
+            startCircle(clean)
+            return
+        }
+        dismissedChatTurnId=null
+        activeTab=SolTab.CHAT
+        // Multiple reference images belong to a single comparison, never to a live device driver.
+        if(submitPhotoQuestion(clean)) return
+        val prior=persistedTurns.lastOrNull()?.takeIf { it.errorMsg.isNullOrBlank() &&
+            it.replyText.isNotBlank() && it.replyText!="已停止本次执行。" && it.mediaAttachments.isEmpty() }
+        val followUp=!running && !withAttachment && prior!=null && !taskMode &&
+            ai.sol.next.core.graph.ShortTaskContext.deviceFollowUp(clean,prior.intentText,
+                System.currentTimeMillis()-prior.createdAtMs)
+        val local=when {
+            taskMode && !sameThread -> UnifiedInput.Route.TASK
+            snapshot!=null -> UnifiedInput.Route.TASK
+            else -> ExplicitSubmission.classify(clean,sameThread,session.deviceLabels(),followUp)
+        }
+        fun execute(route:UnifiedInput.Route) {
+            if (running && withAttachment) {
+                restore()
+                android.widget.Toast.makeText(app,ai.sol.next.i18n.SolLabels.show(
+                    "当前任务进行中，附件和草稿已保留"),android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            when (ExplicitSubmission.decide(true,running,sameThread,route)) {
+                ExplicitSubmission.Action.ADD -> session.submitIntent(clean,cancelRunning=false)
+                ExplicitSubmission.Action.STEER -> session.steerCurrent(clean)
+                else -> sendOrSteer(clean, oneShot=!taskMode)
+            }
+        }
+        fun deliver(route:UnifiedInput.Route,decisionId:String?=null) {
+            if(!stillCurrent()) { restore();return }
+            if(taskMode) { execute(route);return }
+            if(ExplicitSubmission.decide(false,running,sameThread,route,
+                    explicitCorrection=UnifiedInput.control(clean))!=ExplicitSubmission.Action.OFFER_TASK) {
+                submitChatOnlyText(clean,reuseTurnId=decisionId)
+                return
+            }
+            var consumed=false
+            modeChoice=TaskModeChoice(clean,withAttachment,running) choose@ { decision ->
+                if(consumed)return@choose
+                consumed=true
+                modeChoice=null
+                if(decision==null || !stillCurrent()) { restore();return@choose }
+                if(decision)execute(route) else submitChatOnlyText(clean,forceReply=true,reuseTurnId=decisionId)
+            }
+        }
+        if(!taskMode && local==UnifiedInput.Route.CHAT && !withAttachment &&
+            !UnifiedInput.explanation(clean) && !UnifiedInput.social(clean) && session.suggestsDeviceTask(clean)) {
+            deliver(if(sameThread) UnifiedInput.Route.ADD else UnifiedInput.Route.TASK)
+            return
+        }
+        if(!taskMode && !withAttachment && local==UnifiedInput.Route.CHAT && !running &&
+            app.hasConfiguredModelApi() && !clean.startsWith("/")) {
+            val input=session.semanticContext(clean,false)
+            if(SemanticIntent.needsModel(input,local)) {
+                val decisionId="intent_"+android.os.SystemClock.elapsedRealtimeNanos()
+                scope.launch(ai.sol.next.core.net.LiveUsage.scope(decisionId)) {
+                    deliver(session.resolveIntent(input,local),decisionId)
+                }
+                return
+            }
+        }
+        deliver(local)
+    }
+
+    modeChoice?.let { choice ->
+        TaskModeChoiceDialog(choice)
+        androidx.compose.runtime.DisposableEffect(choice) {
+            onDispose { choice.choose(null) }
         }
     }
+
 
     fun openVoiceLiveScreen() {
         activeTab = SolTab.VOICE_LIVE
@@ -1168,10 +1461,9 @@ private fun SolCanvasWorkspaceRoot(
         }
     }
 
-    // Auto-switch to Task Mode when a real phone task starts (keep VOICE_LIVE untouched if user is in Live voice!)
+    // Keep the user-selected input mode when a background job starts or finishes.
     LaunchedEffect(rootTurnSummary.liveTaskId) {
         if (rootTurnSummary.liveTaskActive) {
-            orbitMode = SolOrbitMode.TASK
             if (activeTab != SolTab.CHAT && activeTab != SolTab.TASKS && activeTab != SolTab.VOICE_LIVE) {
                 activeTab = SolTab.CHAT
             }
@@ -1225,7 +1517,7 @@ private fun SolCanvasWorkspaceRoot(
             runCatching {
                 android.widget.Toast.makeText(
                     app,
-                    if (wantsTaskMode) "已切换至任务模式并填入指令，请核对后点击发送" else "已将外部内容填入输入框，请核对后点击发送",
+                    "已将外部内容填入输入框，请核对后点击发送",
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -1245,6 +1537,13 @@ private fun SolCanvasWorkspaceRoot(
         if (openStarPetInitially) {
             starPetSheetOpen = true
             onConsumeOpenStarPet()
+        }
+    }
+    LaunchedEffect(mirrorPanel) {
+        if (mirrorPanel.isNotEmpty()) {
+            if (mirrorPanel != "screens") multiVScreenWallOpen=false
+            navigateWorkspace(mirrorPanel)
+            onConsumeMirrorPanel()
         }
     }
     LaunchedEffect(openDesktopCliInitially) {
@@ -1295,19 +1594,19 @@ private fun SolCanvasWorkspaceRoot(
         app.settings.setNotificationVoiceReadout(next)
         if (next) {
             if (!app.notificationReader.isNotificationAccessEnabled()) {
-                showToast("已开启通知语音朗读 · 请勾选 Sol Next 的通知读取权限")
+                showToast(ai.sol.next.i18n.SolLabels.show("已开启通知语音朗读 · 请勾选 Sol Next 的通知读取权限"))
                 app.notificationReader.openNotificationAccessSettings()
             } else {
-                showToast("✓ 通知语音朗读已开启（开车 / 休息自动播报）")
+                showToast(ai.sol.next.i18n.SolLabels.show("✓ 通知语音朗读已开启（开车 / 休息自动播报）"))
                 app.notificationReader.speakTestSample()
             }
         } else {
             app.notificationReader.stop()
-            showToast("已关闭通知语音朗读")
+            showToast(ai.sol.next.i18n.SolLabels.show("已关闭通知语音朗读"))
         }
     }
 
-    fun selectGeminiMode(target: SolOrbitMode) {
+    fun openVirtualWorkspace(target: SolOrbitMode) {
         orbitMode = target
         activeTab = SolTab.CHAT
         if (target == SolOrbitMode.TASK) {
@@ -1342,7 +1641,7 @@ private fun SolCanvasWorkspaceRoot(
             app.session.setVirtualPhoneExpanded(true)
         } else {
             preparingVirtualDisplay = true
-            showToast("正在启动后台独立虚拟屏…")
+            showToast(ai.sol.next.i18n.SolLabels.show("正在启动后台独立虚拟屏…"))
             app.session.prepareTaskVirtualDisplay(expandWhenReady = true) { msg ->
                 preparingVirtualDisplay = false
                 explicitFloatingPip = app.session.virtualDisplayActive.value
@@ -1388,12 +1687,13 @@ private fun SolCanvasWorkspaceRoot(
             openMapSheetOpen -> openMapSheetOpen = false
             openMediaSheetOpen -> openMediaSheetOpen = false
             themeStudioSheetOpen -> themeStudioSheetOpen = false
-            desktopCliSheetOpen -> desktopCliSheetOpen = false
+            desktopCliSheetOpen -> {desktopCliSheetOpen = false;desktopDraft=""}
             githubSheetOpen -> githubSheetOpen = false
             knowledgeVaultSheetOpen -> knowledgeVaultSheetOpen = false
             parallelTasksSheetOpen -> parallelTasksSheetOpen = false
             frontierHubSheetOpen -> frontierHubSheetOpen = false
             starPetSheetOpen -> starPetSheetOpen = false
+            centerPanel.isNotEmpty() -> centerPanel=""
             superHubSheetOpen -> superHubSheetOpen = false
             reportArchiveSheetOpen -> reportArchiveSheetOpen = false
             connectorPluginsSheetOpen -> connectorPluginsSheetOpen = false
@@ -1409,10 +1709,10 @@ private fun SolCanvasWorkspaceRoot(
     fun handlePushToFeishu(title: String, reportText: String) {
         if (!connectorCfg.feishuConnected) {
             connectorPluginsSheetOpen = true
-            showToast("请先配置飞书群机器人 Webhook 或自建应用")
+            showToast(ai.sol.next.i18n.SolLabels.show("请先配置飞书群机器人 Webhook 或自建应用"))
             return
         }
-        showToast("正在推送至飞书…")
+        showToast(ai.sol.next.i18n.SolLabels.show("正在推送至飞书…"))
         app.session.pushReportToFeishu(title, reportText) { res ->
             showToast(res.message)
         }
@@ -1435,13 +1735,7 @@ private fun SolCanvasWorkspaceRoot(
 
     fun startFreshChat(closeDrawer: Boolean = false) {
         if (pipExpanded) app.session.setVirtualPhoneExpanded(false)
-        attachedImageBmp = null
-        attachedImageBase64 = null
-        attachedImageOcr = ""
-        attachedImageBusy = false
-        attachedFileName = null
-        attachedFileSizeLabel = null
-        attachedFileContent = null
+        // The preceding thread keeps its unsent draft when opening another conversation.
         app.session.setActiveAgent(null)
         orbitMode = SolOrbitMode.CHAT
         app.conversations.createNewThread()
@@ -1458,6 +1752,7 @@ private fun SolCanvasWorkspaceRoot(
         scrimColor = DawnTokens.Scrim,
         drawerContent = {
             SolOrbitNavDrawer(
+                onOpenProjects = { scope.launch { drawerState.close() }; openAssistantPanel("projects") },
                 isDark = isThemeDark,
                 mode = orbitMode,
                 activeTab = activeTab,
@@ -1478,7 +1773,8 @@ private fun SolCanvasWorkspaceRoot(
                 },
                 onSelectMode = { m ->
                     scope.launch { drawerState.close() }
-                    selectGeminiMode(m)
+                    changeMode(m)
+                    activeTab = SolTab.CHAT
                 },
                 onNewChat = {
                     startFreshChat(closeDrawer = true)
@@ -1550,7 +1846,7 @@ private fun SolCanvasWorkspaceRoot(
                 },
                 onRequestDeleteThread = { th ->
                     app.conversations.deleteThread(th.id)
-                    showToast("已删除对话")
+                    showToast(ai.sol.next.i18n.SolLabels.show("已删除对话"))
                 },
             )
         },
@@ -1583,13 +1879,21 @@ private fun SolCanvasWorkspaceRoot(
                     // --- Unified Sol Next Workspace (`对话 | 任务` + Top-Left Model Dropdown + Virtual Screen + On-Device Realtime Voice) ---
                     SolTab.CHAT, SolTab.TASKS -> SolLiveTurnScope(
                         liveTurnFlow = app.session.liveTurn,
+                        replyFlow = app.session.accompanyingReply,
                         activeThreadId = activeThreadId,
                         dismissedTaskPillId = dismissedTaskPillId,
                     ) { liveTurn, chatTurn, taskPill ->
+                        val clearScreen: (() -> Unit)? = if(pendingSnap==null)null else ({ app.session.setPendingSnapshot(null) })
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            LocalPhotoDraft provides mediaDraft, LocalScreenAttachment provides clearScreen
+                        ) {
                         SolOrbitMainScreen(
+                            mode = orbitMode,
+                            onModeChange = ::changeMode,
+                        onOpenWorkspace = { openAssistantPanel("workspace") },
+                        onOpenMission = { openAssistantPanel("desk") },
+                        onOpenResults = { openAssistantPanel("results") },
                             isDark = isThemeDark,
-                        mode = orbitMode,
-                        onSelectMode = ::selectGeminiMode,
                         activeModelName = activeModelName,
                         activeProfileId = activeModelProfileId,
                         customProfiles = customModelProfiles,
@@ -1610,7 +1914,7 @@ private fun SolCanvasWorkspaceRoot(
                         onSelectAgent = { agId ->
                             app.session.setActiveAgent(agId)
                             if (agId == null) {
-                                showToast("已退出专属智能体")
+                                showToast(ai.sol.next.i18n.SolLabels.show("已退出专属智能体"))
                             } else {
                                 val nm = agents.firstOrNull { it.id == agId }?.name.orEmpty()
                                 if (nm.isNotBlank()) showToast("✓ 已切换智能体「$nm」")
@@ -1621,9 +1925,7 @@ private fun SolCanvasWorkspaceRoot(
                         attachedFileName = attachedFileName,
                         attachedFileSizeLabel = attachedFileSizeLabel,
                         onRemoveAttachedImage = {
-                            attachedImageBmp = null
-                            attachedImageBase64 = null
-                            attachedImageOcr = ""
+                            mediaDraft.images=emptyList()
                         },
                         onRemoveAttachedFile = {
                             attachedFileName = null
@@ -1649,7 +1951,7 @@ private fun SolCanvasWorkspaceRoot(
                             ) {
                                 editingCustomProfile = null
                                 addCustomModelDialogOpen = true
-                                showToast("请配置自有模型 API Key 或本地模型")
+                                showToast(ai.sol.next.i18n.SolLabels.show("请配置自有模型 API Key 或本地模型"))
                             } else {
                                 app.settings.selectModelProfile(id)
                                 // Pre-warm DNS + TLS 1.3 + HTTP/2 immediately for ANY newly selected custom/BYOK model!
@@ -1661,7 +1963,7 @@ private fun SolCanvasWorkspaceRoot(
                         onDeleteCustomProfile = { id ->
                             app.settings.deleteCustomModelProfile(id)
                             runCatching { app.ccSwitch.deleteProfile("settings_$id") }
-                            showToast("已删除自定义模型")
+                            showToast(ai.sol.next.i18n.SolLabels.show("已删除自定义模型"))
                         },
                         onRequestAddCustomModel = {
                             editingCustomProfile = null
@@ -1695,9 +1997,8 @@ private fun SolCanvasWorkspaceRoot(
                         onOpenPlusMenu = { capabilitySheetOpen = true },
                         onTriggerOtaUpgrade = { app.otaManager.reopenUpdatePopup() },
                         onDismissOtaBanner = { app.otaManager.dismissBannerForCurrentUpdate() },
-                        onSubmitChat = ::submitChatOnlyText,
-                        onSubmitTask = ::sendOrSteer,
-                        onStopCurrent = { app.session.stopCurrent() },
+                        onSubmitMessage = ::submitHomeText,
+                        onStopCurrent = { app.session.stopComposerReply() },
                         onOpenVirtualPhoneOverlay = {
                             orbitMode = SolOrbitMode.TASK
                             openFullVirtualOverlay()
@@ -1772,8 +2073,10 @@ private fun SolCanvasWorkspaceRoot(
                         onSpeakReply = { txt -> app.voiceSpeaker.speak(txt, force = true) },
                         onCopyText = { txt ->
                             val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("sol_reply", txt))
-                            showToast("已复制到剪贴板")
+                            val copied=cm!=null && txt.length<=320_000 && runCatching {
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("sol_reply",txt))
+                            }.isSuccess
+                            showToast(ai.sol.next.i18n.SolLabels.show(if(copied)"已复制到剪贴板" else "复制未完成，请在阅读全文中分段选择复制"))
                         },
                         onFeedback = { intent, positive ->
                             if (positive) {
@@ -1787,11 +2090,39 @@ private fun SolCanvasWorkspaceRoot(
                             }
                             showToast(if (positive) "感谢认可，已记住你的偏好" else "已记录反馈，可点击刷新重试")
                         },
-                        onRegenerate = { prompt, isTask ->
-                            if (isTask) sendOrSteer(prompt) else submitChatOnlyText(prompt)
+                        onRegenerate = { prompt, _ ->
+                            submitHomeText(prompt)
                         },
                         onEditAndResendUserMessage = { turnId, editedText ->
-                            app.session.editAndResendUserMessage(turnId, editedText)
+                            val live = app.session.liveTurn.value
+                            val running = live?.active == true && !live.conversational
+                            if (running) {
+                                // Keep the existing operation and its checkpoints intact.
+                                submitHomeText(editedText)
+                            } else if (orbitMode == SolOrbitMode.TASK) {
+                                app.session.editAndResendUserMessage(turnId, editedText, asChat = false)
+                            } else {
+                                val thread = app.conversations.activeThread().id
+                                val owner = app.auth.account.value?.uid
+                                val action = ExplicitSubmission.decide(false, false, false,
+                                    ExplicitSubmission.classify(editedText, false, app.session.deviceLabels()))
+                                fun resend(asChat: Boolean) {
+                                    if (thread == app.conversations.activeThread().id && owner == app.auth.account.value?.uid &&
+                                        !app.session.isActiveTaskRunning())
+                                        app.session.editAndResendUserMessage(turnId, editedText, asChat)
+                                }
+                                if (action == ExplicitSubmission.Action.OFFER_TASK || app.session.suggestsDeviceTask(editedText)) {
+                                    var resolved = false
+                                    modeChoice = TaskModeChoice(editedText, false, false) { choice ->
+                                        if (!resolved) {
+                                            resolved = true
+                                            modeChoice = null
+                                            if (choice != null) resend(!choice)
+                                            else if (mediaDraft.text.isBlank()) mediaDraft.restoreText = editedText
+                                        }
+                                    }
+                                } else resend(true)
+                            }
                         },
                         onPushToFeishu = ::handlePushToFeishu,
                         onPushToWechat = ::handlePushToWechat,
@@ -1819,14 +2150,14 @@ private fun SolCanvasWorkspaceRoot(
                             when (res) {
                                 is ai.sol.next.personal.SolRoutineStore.UpsertResult.Saved -> {
                                     ai.sol.next.personal.SolRoutineScheduler.schedule(app, res.routine)
-                                    showToast("✓ 已设为每天 09:00 定时任务")
+                                    showToast(ai.sol.next.i18n.SolLabels.show("✓ 已设为每天 09:00 定时任务"))
                                 }
                                 is ai.sol.next.personal.SolRoutineStore.UpsertResult.Rejected -> showToast(res.reason)
                             }
                         },
                         onSaveSkill = { title, intent, logs ->
                             app.teachRepeat.captureFromCompletedTask(title = title, intent = intent, stepLogs = logs)
-                            showToast("✓ 已沉淀为可复用自动化技能")
+                            showToast(ai.sol.next.i18n.SolLabels.show("✓ 已沉淀为可复用自动化技能"))
                         },
                         onPublishMediaToPlatform = { att, platform ->
                             val label = ai.sol.next.superapp.SolSocialMediaPublishEngine.platformLabel(platform)
@@ -1850,15 +2181,17 @@ private fun SolCanvasWorkspaceRoot(
                     )
                     }
 
+                    }
                     // --- Sol Next Full-Screen Realtime Voice (with Chat/Task Mode Toggle + Simultaneous Task & Virtual Screen Preview) ---
                     SolTab.VOICE_LIVE -> SolLiveTurnScope(
                         liveTurnFlow = app.session.liveTurn,
+                        replyFlow = app.session.accompanyingReply,
                         activeThreadId = activeThreadId,
                         dismissedTaskPillId = dismissedTaskPillId,
                     ) { liveTurn, _, _ ->
                         SolOrbitLiveVoiceScreen(
                             mode = orbitMode,
-                        onSelectMode = { orbitMode = it },
+                        onSelectMode = ::changeMode,
                         voiceState = voiceState,
                         micAmplitudeFlow = app.liveVoice.micAmplitudeFlow,
                         aiAmplitudeFlow = app.liveVoice.aiAmplitudeFlow,
@@ -1896,7 +2229,7 @@ private fun SolCanvasWorkspaceRoot(
                             } else {
                                 preparingVirtualDisplay = true
                                 explicitFloatingPip = true
-                                showToast("正在开启实时语音虚拟屏共驾…")
+                                showToast(ai.sol.next.i18n.SolLabels.show("正在开启实时语音虚拟屏共驾…"))
                                 app.session.prepareTaskVirtualDisplay(expandWhenReady = true) { msg ->
                                     preparingVirtualDisplay = false
                                     explicitFloatingPip = app.session.virtualDisplayActive.value
@@ -1909,7 +2242,7 @@ private fun SolCanvasWorkspaceRoot(
                         },
                         onStopCurrentTask = {
                             app.session.stopCurrent()
-                            showToast("已停止当前任务")
+                            showToast(ai.sol.next.i18n.SolLabels.show("已停止当前任务"))
                         },
                         onSteerVoiceTask = { steer ->
                             val clean = steer.trim()
@@ -1938,6 +2271,7 @@ private fun SolCanvasWorkspaceRoot(
                     // --- Native Material 3: 已安排 & 任务中心 ---
                     SolTab.TASK_CENTER -> SolLiveTurnScope(
                         liveTurnFlow = app.session.liveTurn,
+                        replyFlow = app.session.accompanyingReply,
                         activeThreadId = activeThreadId,
                         dismissedTaskPillId = dismissedTaskPillId,
                     ) { liveTurn, _, _ ->
@@ -1959,7 +2293,7 @@ private fun SolCanvasWorkspaceRoot(
                             if (runNow) {
                                 sendOrSteer(created.prompt)
                             } else {
-                                showToast("✓ 已加入待执行任务队列")
+                                showToast(ai.sol.next.i18n.SolLabels.show("✓ 已加入待执行任务队列"))
                             }
                         },
                         onCreateRoutine = { title, prompt, hour, minute, repeatDaily ->
@@ -2018,7 +2352,7 @@ private fun SolCanvasWorkspaceRoot(
                         onDeleteRoutine = { id ->
                             ai.sol.next.personal.SolRoutineScheduler.cancel(app, id)
                             app.routineStore.delete(id)
-                            showToast("已删除定时任务")
+                            showToast(ai.sol.next.i18n.SolLabels.show("已删除定时任务"))
                         },
                         onRunTaskNow = { centerId, prompt ->
                             if (centerId != null) {
@@ -2058,7 +2392,7 @@ private fun SolCanvasWorkspaceRoot(
                         onDeleteAgent = { id ->
                             if (activeAgentId == id) app.session.setActiveAgent(null)
                             app.agentPersonaStore.deleteCustomAgent(id)
-                            showToast("已删除自定义智能体")
+                            showToast(ai.sol.next.i18n.SolLabels.show("已删除自定义智能体"))
                         },
                         onLaunchAgent = { ag, userInput ->
                             app.session.setActiveAgent(ag.id)
@@ -2083,7 +2417,7 @@ private fun SolCanvasWorkspaceRoot(
                         braveSearchReady = ai.sol.next.settings.SolModelCredentials.hasBraveSearchKey(),
                         archivedReportCount = archivedReports.size,
                         onBack = { activeTab = SolTab.CHAT },
-                        onOpenVirtualScreen = { selectGeminiMode(SolOrbitMode.TASK) },
+                        onOpenVirtualScreen = { openVirtualWorkspace(SolOrbitMode.TASK) },
                         onOpenPhoneCall = { activeTab = SolTab.CALL },
                         onToggleNotificationReadout = ::toggleNotificationReadout,
                         onQuickWebSearch = {
@@ -2335,6 +2669,12 @@ private fun SolCanvasWorkspaceRoot(
                 )
             }
 
+            CircleHost(app,activeThreadId,centerAccount?.uid,committed={ used->
+                mediaDraft.images=mediaDraft.images.filterNot { it.bitmap===used }
+            }) { original->
+                if(mediaDraft.text.isBlank()) mediaDraft.restoreText=original
+            }
+
             // Native Material 3 Free Login & Account Sheet (Phone SMS OTP · Email · Google · WeChat · QQ · Apple · GitHub · Huawei/Feishu)
             if (loginSheetOpen) {
                 ai.sol.next.canvas.orbit.OrbitLoginBottomSheet(
@@ -2427,16 +2767,18 @@ private fun SolCanvasWorkspaceRoot(
                     virtualScreenActive = virtualScreen.active,
                     notificationReadoutEnabled = notificationReadoutEnabled,
                     onDismiss = { capabilitySheetOpen = false },
+                    onCircleSearch = { capabilitySheetOpen=false;startCircle("/circle") },
+                    onAssist = { capabilitySheetOpen=false;openAssist("assist") },
                     onPickPhoto = {
                         runCatching {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
                             )
-                        }.onFailure { showToast("无法打开系统相册与视频库") }
+                        }.onFailure { showToast(ai.sol.next.i18n.SolLabels.show("无法打开系统相册与视频库")) }
                     },
                     onPickFile = {
                         runCatching { filePickerLauncher.launch("*/*") }
-                            .onFailure { showToast("无法打开系统文件选择器") }
+                            .onFailure { showToast(ai.sol.next.i18n.SolLabels.show("无法打开系统文件选择器")) }
                     },
                     onOpenVirtualScreen = {
                         orbitMode = SolOrbitMode.TASK
@@ -2493,6 +2835,16 @@ private fun SolCanvasWorkspaceRoot(
                 onOpenTaskScreen = { activeTab = SolTab.TASKS },
             )
 
+            extensionRequest?.let { request->
+                SolExtensionHub(app,request,isThemeDark,
+                    onClose={extensionRequest=null},
+                    onDraft={value->
+                        extensionRequest=null
+                        activeTab=SolTab.CHAT
+                        ai.sol.next.canvas.orbit.SolComposerPrefillBus.requestPrefill(value)
+                    },
+                    onPlaza={extensionRequest=null;settingsInitialSheet="plugin_plaza";activeTab=SolTab.SETTINGS})
+            }
             if (starPetSheetOpen) {
                 ai.sol.next.pet.SolStarPetSheet(
                     app = app,
@@ -2507,6 +2859,87 @@ private fun SolCanvasWorkspaceRoot(
                 )
             }
 
+            if (centerPanel.isNotEmpty()) {
+                val closeCenter:()->Unit={centerPanel=""}
+                val runCenter:(String)->Unit={ text ->
+                    centerPanel=""
+                    activeTab=SolTab.CHAT
+                    app.session.submitIntent(text,cancelRunning=false)
+                }
+                ai.sol.next.canvas.orbit.OrbitWorkspaceTheme(orbitPalette) {
+                if(centerPanel.startsWith("assist/")) {
+                    ai.sol.next.assist.AssistHub(app,centerPanel.substringAfter("/"),closeCenter) { destination ->
+                        val text=ai.sol.next.assist.AssistBridge.take()
+                        closeCenter()
+                        when(destination) {
+                            "chat" -> {
+                                activeTab=SolTab.CHAT
+                                if(!text.isNullOrBlank()) {
+                                    ai.sol.next.canvas.orbit.SolComposerPrefillBus.requestPrefill(
+                                        listOf(mediaDraft.text,text).filter(String::isNotBlank).joinToString("\n")
+                                    )
+                                }
+                            }
+                            "voice" -> activeTab=SolTab.VOICE_LIVE
+                            "calls" -> activeTab=SolTab.CALL
+                            "browser" -> app.interactiveBrowser.open(text.orEmpty())
+                            "circle" -> startCircle("/circle")
+                            "media" -> {ccSwitchInitialTab=2;ccSwitchStudioOpen=true}
+                            "calendar" -> {
+                                val uri=android.net.Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}")
+                                runCatching { app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,uri)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { openAssistantPanel("memory") }
+                            }
+                            else -> navigateWorkspace(destination)
+                        }
+                    }
+                } else when(centerPanel) {
+                    "workbench" -> ai.sol.next.bridge.SolDesktopWorkbench(
+                        app,isThemeDark,{desktopDraft="";closeCenter()},
+                        {desktopDraft="";closeCenter();githubSheetOpen=true},
+                        {desktopDraft="";closeCenter();activeTab=SolTab.VOICE_LIVE},desktopDraft)
+                    "projects" -> ai.sol.next.superapp.SolProjectLibrary(app,closeCenter) { id->
+                        closeCenter()
+                        app.conversations.selectThread(id)
+                        activeTab=SolTab.CHAT
+                    }
+                    "events" -> ai.sol.next.personal.SolEventRulesSheet(app,closeCenter)
+                    "followups" -> ai.sol.next.personal.SolFollowUpSheet(app,closeCenter)
+                    "duty" -> ai.sol.next.personal.SolDutySheet(app,closeCenter)
+                    "workspace" -> ai.sol.next.canvas.orbit.SolOrbitWorkspace(app,isThemeDark,closeCenter,::navigateWorkspace)
+                    "language" -> ai.sol.next.canvas.orbit.OrbitGlobalLanguagePickerDialog(
+                        palette=orbitPalette,savedLanguageCode=appLanguageCode,
+                        onSelectLanguage={code->app.settings.setAppLanguage(code)},onDismiss=closeCenter)
+                    "capabilities" -> ai.sol.next.superapp.SolCapabilitySheet(app,planDraft,closeCenter,
+                        onPlan={planDraft=it;planning=true;centerPanel="codex"},
+                        onDevice=runCenter,
+                        onDesktop={desktopDraft=it;centerPanel="workbench"})
+                    "codex" -> ai.sol.next.superapp.SolCodexSheet(app,codexHub,planDraft,planning,closeCenter) { goal,steps ->
+                        planDraft=goal
+                        planSteps=steps
+                        centerPanel="steps"
+                    }
+                    "steps" -> ai.sol.next.superapp.SolStepStudioSheet(app,planDraft,planSteps,closeCenter)
+                    "results" -> ai.sol.next.superapp.SolResultsCenterSheet(app,closeCenter)
+                    "trip" -> ai.sol.next.superapp.SolTripRevisionSheet(app,closeCenter,runCenter)
+                    "notice" -> ai.sol.next.personal.SolNoticeReviewSheet(app,closeCenter)
+                    else -> ai.sol.next.superapp.SolMissionSheet(app,centerPanel,closeCenter,runCenter,
+                        onNavigate={ target ->
+                            centerPanel=""
+                            when(target) {
+                                "screens" -> multiVScreenWallOpen=true
+                                "plugins" -> connectorPluginsSheetOpen=true
+                                "browser" -> app.interactiveBrowser.open()
+                                else -> openAssistantPanel(target)
+                            }
+                        },onDesktop={ draft ->
+                            centerPanel=""
+                            desktopDraft=draft
+                            centerPanel="workbench"
+                        })
+                }
+                }
+            }
             if (superHubSheetOpen) {
                 ai.sol.next.canvas.v8.SolSuperHubSheet(
                     app = app,
@@ -2518,6 +2951,8 @@ private fun SolCanvasWorkspaceRoot(
                     },
                     onExecuteWorkflow = { wf ->
                         when (wf.routeKind) {
+                            "workspace" -> openAssistantPanel("workspace")
+                            "sol_steps" -> openAssistantPanel("steps")
                             "screen_summary" -> {
                                 orbitMode = SolOrbitMode.TASK
                                 activeTab = SolTab.CHAT
@@ -2546,7 +2981,7 @@ private fun SolCanvasWorkspaceRoot(
                 ai.sol.next.bridge.SolDesktopCodingSheet(
                     app = app,
                     isDark = isThemeDark,
-                    onDismiss = { desktopCliSheetOpen = false },
+                    onDismiss = { desktopCliSheetOpen = false;desktopDraft="" },
                 )
             }
 
@@ -2570,7 +3005,7 @@ private fun SolCanvasWorkspaceRoot(
                                 )
                             }
                         }
-                        showToast("✓ 已通过加密通道转交电脑端修复")
+                        showToast(ai.sol.next.i18n.SolLabels.show("✓ 已通过加密通道转交电脑端修复"))
                     },
                 )
             }
@@ -2727,7 +3162,7 @@ private fun SolCanvasWorkspaceRoot(
                         app.appScope.launch(Dispatchers.IO) {
                             runCatching { app.openMedia.crawlPageForMedia(url) }
                         }
-                        showToast("🕷 正在爬取该网页里的开放音视频…")
+                        showToast(ai.sol.next.i18n.SolLabels.show("🕷 正在爬取该网页里的开放音视频…"))
                     },
                     onPlaceAiCall = { num ->
                         essentialAppsSheetOpen = false
@@ -2742,16 +3177,42 @@ private fun SolCanvasWorkspaceRoot(
             }
 
             // Permanent Searchable Multi-Round Task Report Archive Sheet
+            val reportOwner=remember(userAccount?.uid){app.archiveOwnerKey()}
+            val unlinked=if(reportArchiveSheetOpen)app.reportArchive.legacyCount(activeThreadId) else 0
+            var claimEarlier by remember(reportOwner,activeThreadId){mutableStateOf(false)}
+            if(claimEarlier && reportArchiveSheetOpen) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest={claimEarlier=false},
+                    title={androidx.compose.material3.Text(ai.sol.next.i18n.solTr("确认旧报告归属","Confirm ownership"))},
+                    text={androidx.compose.material3.Text(ai.sol.next.i18n.solTr(
+                        "仅在这些旧报告属于你时关联。只处理本会话，保留来源和内容，历史状态标为待核验。",
+                        "Link only your own reports in this chat. Original content is preserved and marked unverified."))},
+                    confirmButton={androidx.compose.material3.TextButton(onClick={
+                        claimEarlier=false
+                        scope.launch {
+                            val n=withContext(Dispatchers.IO){app.reportArchive.claimLegacy(activeThreadId,reportOwner)}
+                            showToast("已关联 $n 份报告 / Linked $n reports")
+                        }
+                    }){androidx.compose.material3.Text(ai.sol.next.i18n.solTr("关联","Link"))}},
+                    dismissButton={androidx.compose.material3.TextButton(onClick={claimEarlier=false}){
+                        androidx.compose.material3.Text(ai.sol.next.i18n.solTr("取消","Cancel"))
+                    }}
+                )
+            }
             SolTaskReportArchiveSheet(
                 visible = reportArchiveSheetOpen,
+                legacyCount=unlinked,
+                onClaimLegacy={claimEarlier=true},
                 activeThreadId = activeThreadId,
                 reports = archivedReports,
                 isDark = isThemeDark,
                 onDismiss = { reportArchiveSheetOpen = false },
                 onCopyReport = { txt ->
                     val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("sol_report", txt))
-                    showToast("已复制完整报告到剪贴板")
+                    val copied=cm!=null && txt.length<=320000 && runCatching {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("sol_report",txt))
+                    }.isSuccess
+                    showToast(ai.sol.next.i18n.SolLabels.show(if(copied)"已复制完整报告到剪贴板" else "报告较长，请使用导出"))
                 },
                 onSpeakReport = { txt -> app.voiceSpeaker.speak(txt, force = true) },
                 onMergeThreadReports = {
@@ -2850,7 +3311,7 @@ private fun SolCanvasWorkspaceRoot(
                                 ai.sol.next.personal.SolReportExporter.shareAsFile(app, name, "text/markdown", content, rec.title)
                             }
                             if (!shared) {
-                                showToast("分享文件失败")
+                                showToast(ai.sol.next.i18n.SolLabels.show("分享文件失败"))
                             }
                         }
                     },
@@ -2865,7 +3326,7 @@ private fun SolCanvasWorkspaceRoot(
                     containerColor = if (m3Pal.isDark) m3Pal.surface else Color.White,
                     title = {
                         Text(
-                            text = "删除历史报告文档",
+                            text = ai.sol.next.i18n.SolLabels.show("删除历史报告文档"),
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium),
                             color = m3Pal.ink,
                         )
@@ -2873,7 +3334,7 @@ private fun SolCanvasWorkspaceRoot(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "删除后无法恢复，是否确认移除？",
+                                text = ai.sol.next.i18n.SolLabels.show("删除后无法恢复，是否确认移除？"),
                                 style = SolType.Micro.copy(fontSize = 13.sp),
                                 color = m3Pal.ink3,
                             )
@@ -2888,7 +3349,7 @@ private fun SolCanvasWorkspaceRoot(
                     },
                     dismissButton = {
                         androidx.compose.material3.TextButton(onClick = { pendingDeleteReport = null }) {
-                            Text("保留")
+                            Text(ai.sol.next.i18n.SolLabels.show("保留"))
                         }
                     },
                     confirmButton = {
@@ -2899,7 +3360,7 @@ private fun SolCanvasWorkspaceRoot(
                                 showToast(if (deleted) "已删除该历史报告文档" else "该报告未在档案中或已移除")
                             },
                         ) {
-                            Text("确认删除", color = m3Pal.red, fontWeight = FontWeight.SemiBold)
+                            Text(ai.sol.next.i18n.SolLabels.show("确认删除"), color = m3Pal.red, fontWeight = FontWeight.SemiBold)
                         }
                     },
                 )
@@ -2992,7 +3453,7 @@ private fun SolCanvasWorkspaceRoot(
                             color = Color(0x33EF4444),
                         ) {
                             Text(
-                                text = "停止",
+                                text = ai.sol.next.i18n.SolLabels.show("停止"),
                                 style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                                 color = Color(0xFFFCA5A5),
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -3118,7 +3579,7 @@ private fun SolCanvasWorkspaceRoot(
                     containerColor = if (radarPal.isDark) radarPal.surface else Color.White,
                     title = {
                         Text(
-                            text = "确认启动读屏分析？",
+                            text = ai.sol.next.i18n.SolLabels.show("确认启动读屏分析？"),
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
                             color = radarPal.ink,
                         )
@@ -3126,12 +3587,12 @@ private fun SolCanvasWorkspaceRoot(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "检测到外部应用或未签名来源请求触发「读屏总结」。",
+                                text = ai.sol.next.i18n.SolLabels.show("检测到外部应用或未签名来源请求触发「读屏总结」。"),
                                 style = SolType.Body.copy(fontSize = 14.sp),
                                 color = radarPal.ink,
                             )
                             Text(
-                                text = "确认后，Sol Next 将读取当前屏幕内容并提交给已配置的 AI 模型进行分析。如非本人主动发起，请点击取消拦截。",
+                                text = ai.sol.next.i18n.SolLabels.show("确认后，Sol Next 将读取当前屏幕内容并提交给已配置的 AI 模型进行分析。如非本人主动发起，请点击取消拦截。"),
                                 style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                                 color = radarPal.ink2,
                             )
@@ -3139,7 +3600,7 @@ private fun SolCanvasWorkspaceRoot(
                     },
                     dismissButton = {
                         androidx.compose.material3.TextButton(onClick = onConsumePendingScreenRadar) {
-                            Text("取消拦截", color = radarPal.ink2)
+                            Text(ai.sol.next.i18n.SolLabels.show("取消拦截"), color = radarPal.ink2)
                         }
                     },
                     confirmButton = {
@@ -3150,7 +3611,7 @@ private fun SolCanvasWorkspaceRoot(
                                 app.session.runScreenTranslateOrSummary(translate = false)
                             },
                         ) {
-                            Text("确认读屏分析", color = radarPal.blue, fontWeight = FontWeight.SemiBold)
+                            Text(ai.sol.next.i18n.SolLabels.show("确认读屏分析"), color = radarPal.blue, fontWeight = FontWeight.SemiBold)
                         }
                     },
                 )
@@ -3231,7 +3692,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                                     color = m3Pal.blue,
                                 )
                                 Text(
-                                    text = "将同步开启设置中的付款允许开关，随时可重新关闭",
+                                    text = ai.sol.next.i18n.SolLabels.show("将同步开启设置中的付款允许开关，随时可重新关闭"),
                                     style = SolType.Micro.copy(fontSize = 11.sp),
                                     color = m3Pal.ink3,
                                 )
@@ -3244,30 +3705,42 @@ private fun SolCanvasConfirmationAndAskDialogs(
                 androidx.compose.material3.TextButton(
                     onClick = { app.session.respondConfirmation(approved = false, promptId = confirm.id) },
                 ) {
-                    Text("拒绝拦截", color = m3Pal.ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("拒绝拦截"), color = m3Pal.ink2)
                 }
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(
                     onClick = { app.session.respondConfirmation(approved = true, promptId = confirm.id) },
                 ) {
-                    Text("本次允许", color = m3Pal.blue, fontWeight = FontWeight.SemiBold)
+                    Text(ai.sol.next.i18n.SolLabels.show("本次允许"), color = m3Pal.blue, fontWeight = FontWeight.SemiBold)
                 }
             },
         )
     }
 
     val activeAsk by ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.collectAsState()
-    val askNow = activeAsk
+    // Keep the same question pending while the user signs in on its own screen.
+    val manualSlot = activeAsk?.takeIf { it.needManualAction && it.turnId.startsWith("slot_") }
+        ?.turnId?.removePrefix("slot_")
+    val manualKey = remember(activeAsk?.id, manualSlot) { manualSlot?.let { app.vscreenPool.controlKey(it) } }
+    var handlingSlot by remember(activeAsk?.id) { mutableStateOf(false) }
+    val wallShown = if (manualSlot == null) false else remember(app) {
+        app.vscreenPool.snapshot.map { it.visible }.distinctUntilChanged()
+    }.collectAsState(initial = app.vscreenPool.snapshot.value.visible).value
+    LaunchedEffect(wallShown) { if (!wallShown) handlingSlot = false }
+    val askNow = activeAsk?.takeUnless { handlingSlot && wallShown }
     if (askNow != null && pendingConfirm == null) {
         var askReplyDraft by remember(askNow.id) { mutableStateOf("") }
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { },
+            onDismissRequest = {
+                if (askNow.immediateChoice) ai.sol.next.interaction.SolTaskInteractionHub.cancelPrompt(
+                    promptId=askNow.id, reason="choice_back")
+            },
             containerColor = if (m3Pal.isDark) m3Pal.surface else Color.White,
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (askNow.needManualAction) {
+                        text = if (askNow.immediateChoice) ai.sol.next.i18n.solUi(askNow.taskTitle) else if (askNow.needManualAction) {
                             ai.sol.next.i18n.solTr("需要你配合操作 · 任务已安全暂停", "Action needed · Task safely paused")
                         } else {
                             ai.sol.next.i18n.solTr("Sol 需要你的回复", "Sol needs your reply")
@@ -3275,7 +3748,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                         style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                         color = m3Pal.ink,
                     )
-                    Text(
+                    if (!askNow.immediateChoice) Text(
                         text = "${askNow.taskTitle} · ${ai.sol.next.i18n.solTr("未回复时会自动在通知栏提醒", "Notification reminder if unanswered")}",
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = m3Pal.ink3,
@@ -3283,12 +3756,24 @@ private fun SolCanvasConfirmationAndAskDialogs(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = askNow.question,
+                        text = ai.sol.next.i18n.solUi(askNow.question),
                         style = SolType.Body.copy(fontSize = 14.5.sp, lineHeight = 21.sp),
                         color = m3Pal.ink,
                     )
+                    if (manualSlot != null && manualKey != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.value?.id == askNow.id &&
+                                    app.vscreenPool.controlTakeover(manualSlot, manualKey, true)) {
+                                    handlingSlot = true
+                                    app.vscreenPool.focusSlot(manualSlot)
+                                }
+                            },
+                        ) { Text(ai.sol.next.i18n.solTr("接管对应虚拟屏", "Take over this screen")) }
+                    }
                     if (askNow.options.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             askNow.options.forEachIndexed { idx, opt ->
@@ -3318,14 +3803,17 @@ private fun SolCanvasConfirmationAndAskDialogs(
                                             RoundedCornerShape(12.dp),
                                         )
                                         .clickable {
+                                            if (manualSlot != null && manualKey != null &&
+                                                app.vscreenPool.snapshot.value.slots.any { it.id == manualSlot && it.humanTakeover }) {
+                                                if (ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.value?.id != askNow.id ||
+                                                    !app.vscreenPool.controlTakeover(manualSlot, manualKey, false)) return@clickable
+                                            }
                                             if (isStopOption) {
-                                                ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(
-                                                    text = "",
+                                                ai.sol.next.interaction.SolTaskInteractionHub.cancelPrompt(
                                                     promptId = askNow.id,
-                                                    cancelled = true,
-                                                    source = "app_stop",
+                                                    reason = "app_stop",
+                                                    text = opt,
                                                 )
-                                                app.session.stopCurrent()
                                             } else {
                                                 ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(
                                                     text = opt,
@@ -3337,7 +3825,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                                         .padding(horizontal = 14.dp, vertical = 11.dp),
                                 ) {
                                     Text(
-                                        text = opt,
+                                        text = ai.sol.next.i18n.solUi(opt),
                                         style = SolType.BodyStrong.copy(fontSize = 14.sp),
                                         color = when {
                                             isStopOption -> m3Pal.red
@@ -3362,7 +3850,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                 }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(
+                if (!askNow.immediateChoice) androidx.compose.material3.TextButton(
                     onClick = {
                         ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(
                             text = "",
@@ -3615,31 +4103,22 @@ private suspend fun decodeImageWithOcr(
 ): Triple<Bitmap, String, String>? = runCatching {
     val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, optsBounds) }
-    val maxDim = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
+    if(optsBounds.outWidth<=0 || optsBounds.outHeight<=0) return@runCatching null
+    val maxDim = maxOf(optsBounds.outWidth, optsBounds.outHeight)
     var sample = 1
     while (maxDim / sample > 1280) sample *= 2
     val optsDecode = BitmapFactory.Options().apply { inSampleSize = sample }
     val bmp = app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, optsDecode) }
         ?: return@runCatching null
     val baos = ByteArrayOutputStream()
-    bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+    check(bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos) && baos.size()>0)
     val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     val ocrText = runBitmapOcr(bmp)
     Triple(bmp, b64, ocrText)
 }.getOrNull()
 
-private suspend fun runBitmapOcr(bmp: Bitmap): String = runCatching {
-    val rec = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-    try {
-        suspendCancellableCoroutine<String> { cont ->
-            rec.process(InputImage.fromBitmap(bmp, 0))
-                .addOnSuccessListener { res -> if (cont.isActive) cont.resume(res.text.orEmpty()) }
-                .addOnFailureListener { if (cont.isActive) cont.resume("") }
-        }
-    } finally {
-        runCatching { rec.close() }
-    }
-}.getOrDefault("")
+internal suspend fun runBitmapOcr(bmp: Bitmap): String =
+    ai.sol.next.vision.SolVisionEngine.attachmentText(bmp)
 
 private suspend fun extractDocumentPayloadFromUri(
     app: SolNextApp,
@@ -4036,6 +4515,7 @@ private data class SolRootVScreenPoolSummary(
  */
 @Composable
 private fun SolLiveTurnScope(
+    replyFlow: kotlinx.coroutines.flow.StateFlow<ai.sol.next.session.SolSessionHub.LiveTurn?>,
     liveTurnFlow: kotlinx.coroutines.flow.StateFlow<ai.sol.next.session.SolSessionHub.LiveTurn?>,
     activeThreadId: String,
     dismissedTaskPillId: String?,
@@ -4047,7 +4527,8 @@ private fun SolLiveTurnScope(
 ) {
     val anyTurn by liveTurnFlow.collectAsState()
     val sessionTurn = anyTurn?.takeUnless { it.conversational }
-    val chatTurn = anyTurn?.takeIf { it.conversational }
+    val accompanying by replyFlow.collectAsState()
+    val chatTurn = accompanying?.takeIf{it.active && it.threadId==activeThreadId} ?: anyTurn?.takeIf { it.conversational && it.threadId==activeThreadId }
     val liveTurn = sessionTurn?.takeIf { it.threadId == activeThreadId }
     val taskPill = remember(sessionTurn, dismissedTaskPillId) {
         sessionTurn?.let { t ->

@@ -7,9 +7,11 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolMultiVirtualScreenPool
-import ai.sol.next.bg.SolVirtualDisplay
+import ai.sol.next.bg.SlotPreviewPolicy
 import ai.sol.next.canvas.SolCyanTouchFeedbackCanvas
 import ai.sol.next.canvas.SolMultiTouchFeedbackState
+import ai.sol.next.canvas.SolPipSizing
+import ai.sol.next.canvas.SolFittedActionPointer
 import ai.sol.next.canvas.runUniversalLiveMultiTouch
 import ai.sol.next.core.graph.SolMultiTaskSplitter
 import ai.sol.next.i18n.LocalSolLanguage
@@ -56,6 +58,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -91,8 +94,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -104,7 +111,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -234,6 +241,7 @@ internal fun SolMultiVirtualScreenWallSheet(
     ) {
         val hostLandscape = maxWidth > maxHeight
         val focusedSlot = poolState.slots.firstOrNull { it.id == focusedSlotId }
+        val focusPreview = rememberWallControl(focusedSlot, hostLandscape)
 
         // Subtle editorial top sky halo
         if (!palette.isDark) {
@@ -356,6 +364,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         LiveSlotTouchCanvas(
+                            control = focusPreview,
                             app = app,
                             slot = focusedSlot,
                             helperConnected = helperConnected,
@@ -520,6 +529,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         },
                     )
                     if (focusedSlot.backendMode == "shell_vd") {
+                        WallPreviewMenuButton(app, focusedSlot, focusPreview, palette, Modifier.size(40.dp))
                         EditorialRailAction(
                             label = if (focusedSlot.muted) solTr("有声", "Unmute") else solTr("静音", "Mute"),
                             bg = if (focusedSlot.muted) palette.blueContainer else ed.segmentTrack,
@@ -861,6 +871,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     LiveSlotTouchCanvas(
+                        control = focusPreview,
                         app = app,
                         slot = focusedSlot,
                         helperConnected = helperConnected,
@@ -995,6 +1006,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                         },
                     )
                     if (focusedSlot.backendMode == "shell_vd") {
+                        WallPreviewMenuButton(app, focusedSlot, focusPreview, palette, Modifier, showMode = true)
                         EditorialChipAction(
                             label = if (focusedSlot.muted) solTr("已静音", "Muted") else solTr("静音", "Mute"),
                             bg = if (focusedSlot.muted) palette.blueContainer else ed.segmentTrack,
@@ -1467,15 +1479,20 @@ internal fun SolMultiVirtualScreenWallSheet(
                         else -> 2
                     }
                     val visibleSlots = if (wallLayoutMode == "dual") poolState.slots.take(2) else poolState.slots
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(gridColumns),
-                        contentPadding = PaddingValues(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
+                    // The wall shares the space left by controls and the keyboard, not the whole device.
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        val rows = (visibleSlots.size + gridColumns - 1) / gridColumns
+                        val tileHeight = ((maxHeight - (8 * (rows + 1)).dp) / rows.coerceAtLeast(1).toFloat()).coerceAtLeast(138.dp)
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(gridColumns),
+                            contentPadding = PaddingValues(horizontal=12.dp, vertical=8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
                         items(visibleSlots, key = { it.id }) { slot ->
                             VirtualScreenGridCard(
+                                cellHeight = tileHeight,
                                 app = app,
                                 slot = slot,
                                 helperConnected = helperConnected,
@@ -1513,6 +1530,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                     app.vscreenPool.closeSlot(targetId)
                                 },
                             )
+                        }
                         }
                     }
                 }
@@ -1716,49 +1734,344 @@ internal fun SolMultiVirtualScreenWallSheet(
     }
 }
 
+/** Keep frame-rate recompositions in this leaf, away from controls and the input dispatcher. */
 @Composable
 private fun SlotLiveBitmapLeaf(
     app: SolNextApp,
     slot: SolMultiVirtualScreenPool.SlotView,
     modifier: Modifier = Modifier,
-) {
-    val emptyLiveFlow = remember { kotlinx.coroutines.flow.MutableStateFlow<android.graphics.Bitmap?>(null) }
-    val liveFramesFlow = remember(slot.id, slot.displayId, slot.backendMode) {
-        app.vscreenPool.slotLiveFramesFlow(slot.id) ?: emptyLiveFlow
-    }
-    val rawLiveBmp by liveFramesFlow.collectAsState()
-    val liveImageBmp = remember(rawLiveBmp) {
-        rawLiveBmp
-            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-            ?.let { runCatching { it.asImageBitmap() }.getOrNull() }
-    }
-    val needFallbackCopy = slot.isSecureProtected || slot.backendMode != "shell_vd" || liveImageBmp == null
-    val fallbackBmp by produceState<ImageBitmap?>(initialValue = null, slot.id, slot.frameVersion, needFallbackCopy) {
-        if (!needFallbackCopy) return@produceState
-        value = withContext(Dispatchers.IO) {
-            runCatching { app.vscreenPool.latestSlotBitmapCopy(slot.id)?.asImageBitmap() }.getOrNull()
+    onLiveImage: (Boolean) -> Unit = {},
+): Unit = key(slot.id, slot.displayId, slot.backendMode, slot.previewEpoch, slot.isSecureProtected) {
+    val physical = slot.backendMode == "shell_vd"
+    val currentCallback by rememberUpdatedState(onLiveImage)
+    if (slot.isSecureProtected || (physical && !slot.contentReady)) {
+        // Do not let a pooled bitmap from the preceding app show through a protected or empty screen.
+        if (!slot.isSecureProtected) Text(
+            text = solTr(slot.statusBanner.ifBlank { slot.lastStep }.ifBlank { slotStatusLabel(slot) }),
+            style = SolType.Micro.copy(fontSize = 11.5.sp), color = Color(0xFFCBD5E1),
+            modifier = Modifier.padding(12.dp), textAlign = TextAlign.Center, maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Unit
+    } else {
+        val source = remember { if (physical) app.vscreenPool.slotLiveFramesFlow(slot.id) else null }
+        val raw = source?.collectAsState()?.value
+        val live = remember(raw, slot.frameWidth, slot.frameHeight) {
+            raw?.takeIf { !it.isRecycled && SlotPreviewPolicy.matches(it.width, it.height, slot.frameWidth, slot.frameHeight) }
+                ?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+        }
+        // Give the fast path a frame before requesting a copy. Copies can be status pages, never touch targets.
+        val copy by produceState<ImageBitmap?>(null, slot.frameVersion, live == null) {
+            value = null
+            if (live != null) return@produceState
+            if (physical) delay(100)
+            val image = withContext(Dispatchers.IO) {
+                runCatching { app.vscreenPool.latestSlotBitmapCopy(slot.id)?.asImageBitmap() }.getOrNull()
+            }
+            if (app.vscreenPool.snapshot.value.slots.any { it.sameWallPreview(slot) }) value = image
+        }
+        val frame = live ?: copy
+        if (frame != null) {
+            Image(bitmap = frame, contentDescription = slot.title, contentScale = ContentScale.Fit,
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.Low, modifier = modifier)
+        } else {
+            Text(solTr(slotStatusLabel(slot)), style = SolType.Micro.copy(fontSize = 11.5.sp), color = Color(0xFFCBD5E1))
+        }
+        if (live != null) {
+            LaunchedEffect(Unit) {
+                androidx.compose.runtime.withFrameNanos { }
+                currentCallback(true)
+            }
+            DisposableEffect(Unit) { onDispose { currentCallback(false) } }
         }
     }
-    val frameBmp = if (slot.isSecureProtected) fallbackBmp else (liveImageBmp ?: fallbackBmp)
-    if (frameBmp != null) {
-        Image(
-            bitmap = frameBmp,
-            contentDescription = slot.title,
-            contentScale = ContentScale.Fit,
-            filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
-            modifier = modifier,
-        )
+}
+
+private fun SolMultiVirtualScreenPool.SlotView.sameWallPreview(other: SolMultiVirtualScreenPool.SlotView) =
+    id == other.id && displayId == other.displayId && backendMode == other.backendMode &&
+        previewEpoch == other.previewEpoch && isSecureProtected == other.isSecureProtected &&
+        contentReady == other.contentReady
+
+/** A reconnect replaces this rendering subtree only. It never restarts the display or its worker. */
+private class WallPreviewControl(initial: WallPreviewTicket) {
+    var ticket by mutableStateOf(initial)
+        private set
+    var mode by mutableStateOf(WallPreviewMode.WAITING)
+        private set
+    var disposed = false
+
+    fun owns(target: WallPreviewTicket, slot: SolMultiVirtualScreenPool.SlotView): Boolean =
+        !disposed && target.accepts(ticket, slot.id, slot.displayId, slot.previewEpoch)
+
+    fun present(target: WallPreviewTicket, value: WallPreviewMode) {
+        if (!disposed && target === ticket && value != mode) mode = value
+    }
+
+    fun reconnect(app: SolNextApp, target: WallPreviewTicket) {
+        if (disposed) return
+        val current = app.vscreenPool.snapshot.value.slots.firstOrNull { it.id == target.slotId } ?: return
+        val next = target.reconnect(ticket, current.id, current.displayId, current.previewEpoch,
+            current.isSecureProtected, current.backendMode == "shell_vd") ?: return
+        mode = WallPreviewMode.WAITING
+        ticket = next
+        Log.i("SolWallPreview", "reconnect slot=${next.slotId} display=${next.displayId} epoch=${next.epoch} generation=${next.generation}")
+    }
+}
+
+@Composable
+private fun rememberWallControl(slot: SolMultiVirtualScreenPool.SlotView?, layout: Boolean): WallPreviewControl {
+    val control = remember(slot?.id, slot?.displayId, slot?.previewEpoch, slot?.backendMode,
+        slot?.isSecureProtected, layout) {
+        WallPreviewControl(WallPreviewTicket(slot?.id.orEmpty(), slot?.displayId ?: -1, slot?.previewEpoch ?: -1L))
+    }
+    DisposableEffect(control) {
+        onDispose { control.disposed = true }
+    }
+    return control
+}
+
+@Composable
+private fun wallPreviewText(zh: String, en: String, ru: String): String =
+    if (LocalSolLanguage.current.code.substringBefore('-') == "ru") ru else solTr(zh, en)
+
+@Composable
+private fun wallPreviewMode(slot: SolMultiVirtualScreenPool.SlotView, control: WallPreviewControl): String = when {
+    slot.isSecureProtected -> wallPreviewText("受保护", "Protected", "Защищено")
+    control.mode == WallPreviewMode.GPU -> "GPU"
+    control.mode == WallPreviewMode.BITMAP -> wallPreviewText("位图", "Bitmap", "Растр")
+    else -> wallPreviewText("等待画面", "Waiting for frame", "Ожидание кадра")
+}
+
+@Composable
+private fun WallPreviewMenuItems(
+    app: SolNextApp,
+    slot: SolMultiVirtualScreenPool.SlotView,
+    control: WallPreviewControl,
+    palette: OrbitPalette,
+    onDismiss: () -> Unit,
+) {
+    val target = control.ticket
+    val pkg = slot.appPkg.trim()
+    val unknown = wallPreviewText("暂无应用信息", "App unavailable", "Нет данных о приложении")
+    val appName by produceState<String?>(null, pkg) {
+        value = null
+        if (pkg.isNotBlank()) value = withContext(Dispatchers.IO) {
+            runCatching {
+                val pm = app.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString().trim()
+            }.getOrNull()
+        }
+    }
+    val name = appName?.takeIf { it.isNotBlank() } ?: pkg.ifBlank { unknown }
+    val mode = wallPreviewMode(slot, control)
+    val retry = wallPreviewText("重新连接预览", "Reconnect preview", "Переподключить просмотр")
+    Column(Modifier.widthIn(max = 280.dp).padding(horizontal = 16.dp, vertical = 10.dp)
+        .testTag("wall-preview-info-${slot.id}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(name, color = palette.ink, style = SolType.BodyStrong.copy(fontSize = 14.sp),
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("#${slot.displayId}  ·  ${slot.frameWidth} × ${slot.frameHeight}  ·  $mode",
+            color = palette.ink2, style = SolType.Micro.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            modifier = Modifier.testTag("wall-frame-${target.slotId}-${target.displayId}-${target.epoch}-${target.generation}-${control.mode.name}"))
+    }
+    HorizontalDivider(color = palette.border)
+    androidx.compose.material3.DropdownMenuItem(
+        text = { Text(retry, color = if (slot.isSecureProtected) palette.ink2 else palette.blue) },
+        leadingIcon = { OrbitIcon(OrbitIconKind.REFRESH,
+            if (slot.isSecureProtected) palette.ink2 else palette.blue, 18.dp) },
+        enabled = !slot.isSecureProtected && slot.backendMode == "shell_vd",
+        modifier = Modifier.testTag("wall-preview-reconnect-${slot.id}"),
+        onClick = { onDismiss(); control.reconnect(app, target) },
+    )
+}
+
+/** No preview or touch surface is covered by the diagnostics menu trigger. */
+@Composable
+private fun WallPreviewMenuButton(
+    app: SolNextApp,
+    slot: SolMultiVirtualScreenPool.SlotView,
+    control: WallPreviewControl,
+    palette: OrbitPalette,
+    modifier: Modifier,
+    showMode: Boolean = false,
+) {
+    var expanded by remember(control) { mutableStateOf(false) }
+    val label = wallPreviewText("预览与重连", "Preview and reconnect", "Просмотр и подключение")
+    val mode = wallPreviewMode(slot, control)
+    Box {
+        Surface(
+            onClick = { expanded = true }, shape = RoundedCornerShape(12.dp),
+            color = palette.blueContainer,
+            modifier = modifier.testTag("wall-preview-menu-${slot.id}").semantics { contentDescription = label },
+        ) {
+            Row(
+                if (showMode) Modifier.padding(horizontal = 12.dp, vertical = 7.dp) else Modifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            ) {
+                OrbitIcon(OrbitIconKind.REFRESH, palette.onBlueContainer, if (showMode) 14.dp else 17.dp)
+                if (showMode) Text(mode, color = palette.onBlueContainer,
+                    style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), maxLines = 1)
+            }
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = expanded, onDismissRequest = { expanded = false }, containerColor = palette.menuBg
+        ) {
+            WallPreviewMenuItems(app, slot, control, palette) { expanded = false }
+        }
+    }
+}
+
+/**
+ * A display-wide EGL signal says nothing about which TextureView actually painted the first frame.
+ * Keep the opaque bitmap/status layer ABOVE the live texture until this particular view presents.
+ * Returns whether it is safe to forward touches to this preview. Neither recovery nor repaint changes
+ * who owns the task, pauses execution, or recreates the virtual display.
+ */
+@Composable
+private fun SlotPreview(
+    app: SolNextApp,
+    slot: SolMultiVirtualScreenPool.SlotView,
+    textureModifier: Modifier,
+    control: WallPreviewControl,
+    target: WallPreviewTicket,
+): Boolean = key(target) {
+    if (slot.backendMode != "shell_vd" || slot.isSecureProtected) {
+        SlotLiveBitmapLeaf(app, slot, Modifier.fillMaxSize())
+        false
     } else {
-        Text(
-            text = solTr(slotStatusLabel(slot)),
-            style = SolType.Micro.copy(fontSize = 11.5.sp),
-            color = Color(0xFFCBD5E1),
-        )
+        val pool = app.vscreenPool
+        val binding = remember { pool.slotDirectGpuActiveFlow(slot.id) }
+        val active = binding?.collectAsState()?.value
+        var gate by remember { mutableStateOf(WallFrameGate()) }
+        var bitmapPresented by remember { mutableStateOf(false) }
+        var retryAvailable by remember { mutableStateOf(false) }
+        var lastPresentedSurface by remember { mutableStateOf<Any?>(null) }
+        val showTexture = gate.showTexture(active, slot.contentReady)
+        val presentation = gate.presentationMode(active, slot.contentReady, bitmapPresented)
+        androidx.compose.runtime.SideEffect { control.present(target, presentation) }
+        if (!gate.bitmapOnly) {
+            AndroidView(
+                modifier = textureModifier,
+                factory = { context ->
+                    TextureView(context).apply {
+                        isOpaque = false
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            private var texture: SurfaceTexture? = null
+                            private var surface: Surface? = null
+                            private var awaitingPaint = true
+
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                if (width <= 0 || height <= 0 || gate.bitmapOnly || !control.owns(target, slot)) return
+                                if (pool.snapshot.value.slots.none { it.sameWallPreview(slot) }) return
+                                surface?.let { old ->
+                                    gate = gate.detached(old)
+                                    pool.detachSlotDirectSurface(slot.id, surface = old, releaseSurfaceAfterDetach = true)
+                                }
+                                texture = st
+                                awaitingPaint = true
+                                surface = null
+                                val next = runCatching { Surface(st) }.getOrNull()
+                                if (next != null && pool.attachSlotDirectSurface(slot.id, next, width, height,
+                                        expectedDisplayId = slot.displayId)) {
+                                    surface = next
+                                    gate = gate.attached(next)
+                                } else {
+                                    next?.release()
+                                    gate = gate.fallback()
+                                }
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                if (width <= 0 || height <= 0 || gate.bitmapOnly || !control.owns(target, slot)) return
+                                if (pool.snapshot.value.slots.none { it.sameWallPreview(slot) }) return
+                                val owned = surface
+                                if (owned == null) {
+                                    onSurfaceTextureAvailable(st, width, height)
+                                } else if (texture === st && owned === gate.owner) {
+                                    awaitingPaint = true
+                                    gate = gate.resized(owned)
+                                    pool.resizeSlotDirectSurface(slot.id, width, height, expected = owned)
+                                }
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                if (!awaitingPaint || texture !== st || !control.owns(target, slot)) return
+                                val owned = surface ?: return
+                                if (owned !== gate.owner || pool.snapshot.value.slots.none { it.sameWallPreview(slot) }) return
+                                awaitingPaint = false
+                                gate = gate.updated(owned)
+                            }
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                if (texture !== st) return true
+                                texture = null
+                                val owned = surface ?: return true
+                                surface = null
+                                gate = gate.detached(owned)
+                                // Let the GL thread release EGL and the owned Surface before releasing the queue.
+                                val released = AtomicBoolean(false)
+                                pool.detachSlotDirectSurface(slot.id, surface = owned, releaseSurfaceAfterDetach = true,
+                                    onReleased = {
+                                        Handler(Looper.getMainLooper()).postDelayed({
+                                            if (released.compareAndSet(false, true)) runCatching { st.release() }
+                                        }, 32L)
+                                    })
+                                return false
+                            }
+                        }
+                    }
+                },
+            )
+        }
+        if (showTexture) {
+            androidx.compose.runtime.SideEffect { lastPresentedSurface = gate.owner }
+        } else {
+            Box(textureModifier.background(Color(0xFF0A0C10)), contentAlignment = Alignment.Center) {
+                SlotLiveBitmapLeaf(app, slot, Modifier.fillMaxSize()) { bitmapPresented = it }
+                if (retryAvailable && !bitmapPresented && slot.contentReady) {
+                    Surface(onClick = { control.reconnect(app, target) },
+                        color = Color(0xF222365D), shape = CircleShape) {
+                        val retry = when (LocalSolLanguage.current.code.substringBefore('-')) {
+                            "ru" -> "Обновить экран"
+                            else -> solTr("重新连接预览", "Reconnect preview")
+                        }
+                        Text(retry, Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            style = SolType.Micro.copy(fontSize = 12.sp), color = Color.White)
+                    }
+                }
+            }
+            LaunchedEffect(gate, slot.contentReady) {
+                if (!slot.contentReady) return@LaunchedEffect
+                if (lastPresentedSurface != null && lastPresentedSurface === gate.owner && binding?.value == false) {
+                    // The display lost a previously presented binding. A different view may claim the
+                    // same display, so a future true signal cannot revive this view's frozen texture.
+                    lastPresentedSurface = null
+                    gate = gate.fallback()
+                    return@LaunchedEffect
+                }
+                delay(WallFrameGate.FIRST_PAINT_TIMEOUT_MS)
+                if (control.owns(target, slot) && !gate.showTexture(binding?.value, slot.contentReady)) {
+                    // Removing this AndroidView releases only its own Surface. The existing display and
+                    // the other slots stay alive. No timer or periodic check remains on a healthy GPU path.
+                    gate = gate.fallback()
+                    retryAvailable = true
+                }
+            }
+        }
+        // This subtree is keyed by the current display, preview epoch and surface generation.
+        // Only a presented GPU frame or a live CPU bitmap qualifies. Status copies never do.
+        val presented = control.owns(target, slot) && gate.allowInput(active, slot.contentReady, bitmapPresented)
+        if (presented) {
+            SolFittedActionPointer(slot.displayId, slot.frameWidth, slot.frameHeight,
+                slot.inputWidth, slot.inputHeight, textureModifier)
+        }
+        presented
     }
 }
 
 @Composable
 private fun VirtualScreenGridCard(
+    cellHeight: androidx.compose.ui.unit.Dp,
     app: SolNextApp,
     slot: SolMultiVirtualScreenPool.SlotView,
     helperConnected: Boolean,
@@ -1774,17 +2087,6 @@ private fun VirtualScreenGridCard(
     onBack: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val useGpuDirect = !slot.isSecureProtected && slot.backendMode == "shell_vd"
-    val (hasDirectGpuFlow, directGpuActive) = rememberSlotDirectGpuActive(app, slot.id, slot.displayId, slot.backendMode)
-    var gpuDirectFramePainted by remember(slot.id, slot.displayId) { mutableStateOf(false) }
-    val isGpuDirectLive = useGpuDirect && if (hasDirectGpuFlow) directGpuActive else gpuDirectFramePainted
-
-    LaunchedEffect(slot.id, slot.displayId, useGpuDirect) {
-        if (!useGpuDirect) {
-            gpuDirectFramePainted = false
-        }
-    }
-
     val isUnconnectedPlaceholder = slot.backendMode != "shell_vd" && !helperConnected && slot.resultSummary.isBlank()
     val displayAspect = remember(slot.frameWidth, slot.frameHeight) {
         val fw = slot.frameWidth.coerceAtLeast(1).toFloat()
@@ -1793,6 +2095,69 @@ private fun VirtualScreenGridCard(
         (fw / fh).coerceIn(0.44f, 2.28f)
     }
 
+    val compact = slot.backendMode=="shell_vd" && (cellHeight<556.dp || displayAspect<.8f)
+    val control = rememberWallControl(slot, compact)
+    if (compact) {
+        var menu by remember(control){mutableStateOf(false)}
+        val open = if(isUnconnectedPlaceholder) onOpenConnectionSetup else onFocus
+        val stateColor=slotStatusColor(slot,palette.isDark)
+        Surface(Modifier.fillMaxWidth().height(cellHeight).clickable(onClick=open),
+            shape=RoundedCornerShape(17.dp),color=palette.surface,
+            border=BorderStroke(if(slot.humanTakeover)1.4.dp else .8.dp,if(slot.humanTakeover)palette.amber else palette.border)) {
+            Column {
+                Row(Modifier.fillMaxWidth().height(44.dp).padding(start=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(stateColor))
+                    Spacer(Modifier.width(6.dp))
+                    Text(slot.title,Modifier.weight(1f),color=palette.ink,style=SolType.Label,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Box {
+                        val actionsLabel = wallPreviewText("此屏操作", "Screen actions", "Действия экрана")
+                        androidx.compose.material3.IconButton(onClick={menu=true},modifier=Modifier.size(44.dp)
+                            .testTag("wall-preview-menu-${slot.id}").semantics { contentDescription = actionsLabel }){
+                            OrbitIcon(OrbitIconKind.MORE_HORIZ,palette.ink2,21.dp)
+                        }
+                        androidx.compose.material3.DropdownMenu(expanded=menu,onDismissRequest={menu=false},containerColor=palette.menuBg){
+                            WallPreviewMenuItems(app, slot, control, palette) { menu = false }
+                            @Composable fun option(label:String,action:()->Unit) {
+                                androidx.compose.material3.DropdownMenuItem(text={Text(label, color = palette.ink)},onClick={menu=false;action()})
+                            }
+                            option(solTr("查看画面","View screen"),open)
+                            option(if(slot.humanTakeover)solTr("交还","Hand back") else solTr("接管","Take over"),onToggleTakeover)
+                            option(if(slot.muted)solTr("取消静音","Unmute") else solTr("静音","Mute"),onToggleMute)
+                            option(solTr("返回","Back"),onBack)
+                            option(solTr("置顶","Pin first"),onPinFirst)
+                            option(solTr("关闭此屏","Close display"),onClose)
+                        }
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(start=6.dp,end=6.dp,bottom=7.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(palette.surfaceHigh),contentAlignment=Alignment.Center) {
+                    val (w,h)=SolPipSizing.fittedFrameSize(slot.frameWidth.coerceAtLeast(1),slot.frameHeight.coerceAtLeast(1),maxWidth,maxHeight)
+                    val side=maxWidth-w
+                    val showSide=side>=56.dp && maxHeight>=116.dp
+                    Box(Modifier.align(if(showSide)Alignment.CenterStart else Alignment.Center)
+                        .size(w,h).clip(RoundedCornerShape(7.dp)),contentAlignment=Alignment.Center){
+                        SlotPreview(app,slot,Modifier.fillMaxSize(),control,control.ticket)
+                    }
+                    if(showSide) Column(Modifier.align(Alignment.CenterEnd).width(side).padding(horizontal=2.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp)){
+                        Text(solTr(slotStatusLabel(slot)),color=palette.ink2,style=SolType.Micro,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        androidx.compose.material3.IconButton(onClick=open,modifier=Modifier.size(42.dp)){
+                            OrbitIcon(OrbitIconKind.EXPAND,palette.blue,19.dp)
+                        }
+                        Surface(onClick=onToggleTakeover,shape=RoundedCornerShape(12.dp),
+                            color=if(slot.humanTakeover)palette.amberSoft else palette.blueContainer){
+                            Box(Modifier.heightIn(min=40.dp).padding(horizontal=5.dp,vertical=4.dp),contentAlignment=Alignment.Center){
+                                Text(if(slot.humanTakeover)solTr("交还","Hand back") else solTr("接管","Take over"),
+                                    color=if(slot.humanTakeover)palette.amber else palette.onBlueContainer,
+                                    style=SolType.Micro,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = cardBg,
@@ -1831,6 +2196,7 @@ private fun VirtualScreenGridCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (slot.backendMode == "shell_vd") {
+                    WallPreviewMenuButton(app, slot, control, palette, Modifier.size(24.dp))
                     Surface(
                         onClick = onToggleMute,
                         shape = CircleShape,
@@ -1873,95 +2239,7 @@ private fun VirtualScreenGridCard(
                     .background(Color(0xFF0A0C10)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!isGpuDirectLive) {
-                    SlotLiveBitmapLeaf(
-                        app = app,
-                        slot = slot,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                if (useGpuDirect) {
-                    key(slot.id, slot.displayId) {
-                        AndroidView(
-                            factory = { ctx ->
-                                TextureView(ctx).apply {
-                                    isOpaque = false
-                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                        private var ownedSurface: Surface? = null
-                                        private val mainHandler = Handler(Looper.getMainLooper())
-
-                                        private fun attachTextureSurface(st: SurfaceTexture, width: Int, height: Int) {
-                                            if (width <= 0 || height <= 0) return
-                                            val old = ownedSurface
-                                            if (old != null) {
-                                                ownedSurface = null
-                                                app.vscreenPool.detachSlotDirectSurface(slot.id, surface = old, releaseSurfaceAfterDetach = true)
-                                            }
-                                            gpuDirectFramePainted = false
-                                            val surf = runCatching { Surface(st) }.getOrNull() ?: return
-                                            val attached = app.vscreenPool.attachSlotDirectSurface(slot.id, surf, width, height)
-                                            if (attached) {
-                                                ownedSurface = surf
-                                            } else {
-                                                runCatching { surf.release() }
-                                                ownedSurface = null
-                                            }
-                                        }
-
-                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                            if (width <= 0 || height <= 0) return
-                                            attachTextureSurface(st, width, height)
-                                        }
-
-                                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                            if (width <= 0 || height <= 0) return
-                                            if (ownedSurface == null) {
-                                                attachTextureSurface(st, width, height)
-                                            } else {
-                                                app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
-                                            }
-                                        }
-
-                                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                            val surf = ownedSurface
-                                            ownedSurface = null
-                                            gpuDirectFramePainted = false
-                                            if (surf == null) {
-                                                // Never created/attached: let Android release st cleanly without
-                                                // passing surface=null (which would cross-clobber Focus Mode's live surface).
-                                                return true
-                                            }
-                                            val stReleased = AtomicBoolean(false)
-                                            // Return false so Android does not abandon the BufferQueue before glThread detaches EGLSurface,
-                                            // then defer st.release() onto Main thread (+32ms) so it NEVER runs on glThread!
-                                            app.vscreenPool.detachSlotDirectSurface(
-                                                slotId = slot.id,
-                                                surface = surf,
-                                                releaseSurfaceAfterDetach = true,
-                                                onReleased = {
-                                                    mainHandler.postDelayed(
-                                                        {
-                                                            if (stReleased.compareAndSet(false, true)) {
-                                                                runCatching { st.release() }
-                                                            }
-                                                        },
-                                                        32L,
-                                                    )
-                                                },
-                                            )
-                                            return false
-                                        }
-
-                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                                            if (!gpuDirectFramePainted) gpuDirectFramePainted = true
-                                        }
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
+                SlotPreview(app, slot, Modifier.fillMaxSize(), control, control.ticket)
                 // Status Pill Overlay
                 Surface(
                     shape = CircleShape,
@@ -2092,6 +2370,7 @@ private fun VirtualScreenGridCard(
 
 @Composable
 private fun LiveSlotTouchCanvas(
+    control: WallPreviewControl,
     app: SolNextApp,
     slot: SolMultiVirtualScreenPool.SlotView,
     helperConnected: Boolean,
@@ -2105,170 +2384,61 @@ private fun LiveSlotTouchCanvas(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val multiTouchFeedback = remember(slot.id) { SolMultiTouchFeedbackState() }
-    val useGpuDirect = !slot.isSecureProtected && slot.backendMode == "shell_vd"
-    val (hasDirectGpuFlow, directGpuActive) = rememberSlotDirectGpuActive(app, slot.id, slot.displayId, slot.backendMode)
-    var gpuDirectFramePainted by remember(slot.id, slot.displayId) { mutableStateOf(false) }
-    val isGpuDirectLive = useGpuDirect && if (hasDirectGpuFlow) directGpuActive else gpuDirectFramePainted
-
-    // Always release any held live touches cleanly on slot switch, secure transition, or Focus Mode exit.
-    DisposableEffect(slot.id) {
-        onDispose {
-            multiTouchFeedback.clearAll()
-            app.vscreenPool.releaseSlotLiveTouch(slot.id)
-        }
-    }
-
-    LaunchedEffect(slot.id, slot.displayId, useGpuDirect) {
-        if (!useGpuDirect) {
-            gpuDirectFramePainted = false
-        }
-    }
-
+    val personalTouch = ai.sol.next.os.rememberPersonalTouchCoordinates(app)
+    val inputTicket = control.ticket
+    val multiTouchFeedback = remember(inputTicket) { SolMultiTouchFeedbackState() }
     val contentW = slot.frameWidth.coerceAtLeast(1)
     val contentH = slot.frameHeight.coerceAtLeast(1)
 
     BoxWithConstraints(
-        modifier = modifier.background(Color(0xFF0A0C10)),
+        modifier = modifier.background(palette.surfaceHigh),
         contentAlignment = Alignment.Center,
     ) {
-        val fitScale = minOf(maxWidth.value / contentW.toFloat(), maxHeight.value / contentH.toFloat())
-        val fitW = (contentW * fitScale).coerceAtLeast(1f).dp
-        val fitH = (contentH * fitScale).coerceAtLeast(1f).dp
-
-        // 1. Crisp 60 FPS native-1080p ImageReader bitmap leaf (automatically restored whenever GPU Tee is inactive!)
-        if (!isGpuDirectLive) {
-            SlotLiveBitmapLeaf(
-                app = app,
-                slot = slot,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        // 2. Native 60–120 FPS Zero-Copy EGL GPU Tee TextureView slot
-        if (useGpuDirect) {
-            key(slot.id, slot.displayId) {
-                Box(
-                    modifier = Modifier
-                        .width(fitW)
-                        .height(fitH),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).apply {
-                                isOpaque = false
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    private var ownedSurface: Surface? = null
-                                    private val mainHandler = Handler(Looper.getMainLooper())
-
-                                    private fun attachTextureSurface(st: SurfaceTexture, width: Int, height: Int) {
-                                        if (width <= 0 || height <= 0) return
-                                        val old = ownedSurface
-                                        if (old != null) {
-                                            ownedSurface = null
-                                            app.vscreenPool.detachSlotDirectSurface(slot.id, surface = old, releaseSurfaceAfterDetach = true)
-                                        }
-                                        gpuDirectFramePainted = false
-                                        val surf = runCatching { Surface(st) }.getOrNull() ?: return
-                                        val attached = app.vscreenPool.attachSlotDirectSurface(slot.id, surf, width, height)
-                                        if (attached) {
-                                            ownedSurface = surf
-                                        } else {
-                                            runCatching { surf.release() }
-                                            ownedSurface = null
-                                        }
-                                    }
-
-                                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                        if (width <= 0 || height <= 0) return
-                                        attachTextureSurface(st, width, height)
-                                    }
-
-                                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                        if (width <= 0 || height <= 0) return
-                                        if (ownedSurface == null) {
-                                            attachTextureSurface(st, width, height)
-                                        } else {
-                                            app.vscreenPool.resizeSlotDirectSurface(slot.id, width, height)
-                                        }
-                                    }
-
-                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                        val surf = ownedSurface
-                                        ownedSurface = null
-                                        gpuDirectFramePainted = false
-                                        if (surf == null) {
-                                            // Never created/attached: let Android release st cleanly without
-                                            // passing surface=null (which would cross-clobber Grid/Focus live surface).
-                                            return true
-                                        }
-                                        val stReleased = AtomicBoolean(false)
-                                        // Return false so Android defers SurfaceTexture release until glThread detaches EGLSurface,
-                                        // then defer st.release() onto Main thread (+32ms) so it NEVER runs on glThread!
-                                        app.vscreenPool.detachSlotDirectSurface(
-                                            slotId = slot.id,
-                                            surface = surf,
-                                            releaseSurfaceAfterDetach = true,
-                                            onReleased = {
-                                                mainHandler.postDelayed(
-                                                    {
-                                                        if (stReleased.compareAndSet(false, true)) {
-                                                            runCatching { st.release() }
-                                                        }
-                                                    },
-                                                    32L,
-                                                )
-                                            },
-                                        )
-                                        return false
-                                    }
-
-                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                                        if (!gpuDirectFramePainted) gpuDirectFramePainted = true
-                                    }
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+        val (fitW, fitH) = SolPipSizing.fittedFrameSize(contentW, contentH, maxWidth, maxHeight)
+        val frameBounds = Modifier.size(fitW, fitH)
+        val presented = SlotPreview(app, slot, frameBounds, control, inputTicket)
+        val latestOpenSetup by rememberUpdatedState(onOpenConnectionSetup)
+        val isInteractiveShellVd = presented && helperConnected && slot.contentReady &&
+            !slot.isSecureProtected && slot.backendMode == "shell_vd"
+        // Freeze the originating identity for callbacks, including cancellation on focus changes.
+        // A delayed UP from a destroyed view must never be routed to the newly selected display.
+        fun releaseTouches() {
+            multiTouchFeedback.clearAll()
+            if (app.vscreenPool.snapshot.value.slots.any { it.id == slot.id && it.displayId == slot.displayId }) {
+                app.vscreenPool.releaseSlotLiveTouch(slot.id)
             }
         }
-
-        // 2.2. Full-size 0ms 5-Finger 120Hz Live Multi-Touch Receiver strictly UNDERNEATH all overlay banners:
-        //      maps exact ContentScale.Fit content pixels (ignoring letterbox DOWN while clamping held joystick MOVE!)
-        val latestSlot by rememberUpdatedState(slot)
-        val latestContentW by rememberUpdatedState(contentW)
-        val latestContentH by rememberUpdatedState(contentH)
-        val latestOpenSetup by rememberUpdatedState(onOpenConnectionSetup)
-        val isInteractiveShellVd = !slot.isSecureProtected && slot.backendMode == "shell_vd"
+        if (isInteractiveShellVd) DisposableEffect(inputTicket) {
+            onDispose { releaseTouches() }
+        }
+        // First fit the entire upright buffer. The input viewport can be letterboxed inside it
+        // on rotated displays, so map touches a second time using the actual input dimensions.
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
+            modifier = frameBounds.onGloballyPositioned { personalTouch.layout = it }.then(
                     when {
                         isInteractiveShellVd -> {
-                            Modifier.pointerInput(slot.id, slot.isSecureProtected, slot.backendMode) {
+                            Modifier.pointerInput(inputTicket, personalTouch.key) {
                                 runUniversalLiveMultiTouch(
                                     coroutineScope = scope,
-                                    imageWidth = { latestContentW },
-                                    imageHeight = { latestContentH },
+                                    imageWidth = { slot.inputWidth },
+                                    imageHeight = { slot.inputHeight },
                                     feedbackState = multiTouchFeedback,
                                     onCommitMultiTouch = { ids, xs, ys, states, count ->
-                                        app.vscreenPool.commitSlotMultiTouch(
-                                            slotId = latestSlot.id,
-                                            pointerIds = ids,
-                                            normXs = xs,
-                                            normYs = ys,
-                                            states = states,
-                                            count = count,
-                                        )
+                                        val snapshot = app.vscreenPool.snapshot.value
+                                        if (control.owns(inputTicket, slot) && snapshot.focusedSlotId == slot.id &&
+                                            snapshot.slots.any { it.sameWallPreview(slot) }) {
+                                            app.vscreenPool.commitSlotMultiTouch(
+                                                slotId = slot.id,
+                                                pointerIds = ids,
+                                                normXs = xs,
+                                                normYs = ys,
+                                                states = states,
+                                                count = count,
+                                            )
+                                        }
                                     },
-                                    onReleaseAll = {
-                                        // Release live virtual-display touch without auto-popping Display-0 IME on every tap/scroll!
-                                        app.vscreenPool.releaseSlotLiveTouch(latestSlot.id)
-                                    },
+                                    onReleaseAll = { releaseTouches() },
+                                    correctDown = personalTouch::correctDown,
                                 )
                             }
                         }
@@ -2284,7 +2454,7 @@ private fun LiveSlotTouchCanvas(
         if (isInteractiveShellVd) {
             SolCyanTouchFeedbackCanvas(
                 state = multiTouchFeedback,
-                modifier = Modifier.fillMaxSize(),
+                modifier = frameBounds,
             )
         }
 
@@ -2492,23 +2662,4 @@ private fun slotStatusLabel(slot: SolMultiVirtualScreenPool.SlotView): String = 
     slot.status == "cancelled" -> "已停止"
     slot.status == "error" -> "异常"
     else -> "待命"
-}
-
-/**
- * Collects a slot's live direct GPU Tee [StateFlow] directly from [SolMultiVirtualScreenPool.slotDirectGpuActiveFlow]
- * (100% R8-safe, zero reflection) so `SlotLiveBitmapLeaf` stays visible whenever EGL GPU Tee fails, detaches,
- * or hasn't started rendering yet.
- */
-@Composable
-private fun rememberSlotDirectGpuActive(
-    app: SolNextApp,
-    slotId: String,
-    displayId: Int,
-    backendMode: String,
-): Pair<Boolean, Boolean> {
-    val flow = remember(slotId, displayId, backendMode) {
-        if (backendMode == "shell_vd") app.vscreenPool.slotDirectGpuActiveFlow(slotId) else null
-    }
-    val active by (flow?.collectAsState() ?: remember { mutableStateOf(false) })
-    return (flow != null) to active
 }

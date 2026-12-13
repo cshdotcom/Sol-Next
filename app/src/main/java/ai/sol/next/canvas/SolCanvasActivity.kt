@@ -231,6 +231,7 @@ class SolCanvasActivity : ComponentActivity() {
     private val requestedTab = mutableStateOf<SolTab?>(null)
     private val openCallsTrigger = mutableStateOf(false)
     private val openStarPetTrigger = mutableStateOf(false)
+    private val mirrorPanelRequest = mutableStateOf("")
     private val openDesktopCliTrigger = mutableStateOf(false)
     private val openPluginPlazaTrigger = mutableStateOf(false)
     private val permissionRefreshTick = mutableIntStateOf(0)
@@ -491,6 +492,8 @@ class SolCanvasActivity : ComponentActivity() {
                             openStarPetInitially = openStarPetTrigger.value,
                             onConsumeOpenStarPet = { openStarPetTrigger.value = false },
                             openDesktopCliInitially = openDesktopCliTrigger.value,
+                            mirrorPanel = mirrorPanelRequest.value,
+                            onConsumeMirrorPanel = { mirrorPanelRequest.value = "" },
                             onConsumeOpenDesktopCli = { openDesktopCliTrigger.value = false },
                             openPluginPlazaInitially = openPluginPlazaTrigger.value,
                             onConsumeOpenPluginPlaza = { openPluginPlazaTrigger.value = false },
@@ -625,7 +628,7 @@ class SolCanvasActivity : ComponentActivity() {
         runCatching {
             android.widget.Toast.makeText(
                 applicationContext,
-                "权限弹窗已被系统限制，请在「应用信息 › 权限」中开启",
+                ai.sol.next.i18n.SolLabels.show("权限弹窗已被系统限制，请在「应用信息 › 权限」中开启"),
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
         }
@@ -714,14 +717,14 @@ class SolCanvasActivity : ComponentActivity() {
                     } else {
                         mainUiHandler.post {
                             runCatching {
-                                android.widget.Toast.makeText(app, "好友名片链接格式无效", android.widget.Toast.LENGTH_LONG).show()
+                                android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("好友名片链接格式无效"), android.widget.Toast.LENGTH_LONG).show()
                             }
                         }
                     }
                 } else {
                     mainUiHandler.post {
                         runCatching {
-                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("请先完成账号登录与必要权限设置"), android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -752,7 +755,7 @@ class SolCanvasActivity : ComponentActivity() {
                 } else {
                     mainUiHandler.post {
                         runCatching {
-                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("请先完成账号登录与必要权限设置"), android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -783,7 +786,7 @@ class SolCanvasActivity : ComponentActivity() {
                 } else {
                     mainUiHandler.post {
                         runCatching {
-                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("请先完成账号登录与必要权限设置"), android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -807,7 +810,7 @@ class SolCanvasActivity : ComponentActivity() {
                 } else {
                     mainUiHandler.post {
                         runCatching {
-                            android.widget.Toast.makeText(app, "模型导入深链格式无效，已拦截", android.widget.Toast.LENGTH_LONG).show()
+                            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("模型导入深链格式无效，已拦截"), android.widget.Toast.LENGTH_LONG).show()
                         }
                     }
                 }
@@ -832,14 +835,14 @@ class SolCanvasActivity : ComponentActivity() {
                     } else {
                         mainUiHandler.post {
                             runCatching {
-                                android.widget.Toast.makeText(app, "技能配方深链缺少 title 或 prompt 参数", android.widget.Toast.LENGTH_LONG).show()
+                                android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("技能配方深链缺少 title 或 prompt 参数"), android.widget.Toast.LENGTH_LONG).show()
                             }
                         }
                     }
                 } else {
                     mainUiHandler.post {
                         runCatching {
-                            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("请先完成账号登录与必要权限设置"), android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -1043,6 +1046,17 @@ class SolCanvasActivity : ComponentActivity() {
                 intent.removeExtra(EXTRA_OPEN_STAR_PET)
                 consumed = true
             }
+            // Explicit navigation from Sol Next Mirror. A panel name never starts a task
+            // and can carry no prompt, attachment, approval, account or device selection.
+            if (intent.hasExtra("sol_mirror_panel")) {
+                val target = intent.getStringExtra("sol_mirror_panel")
+                if (target != null && (target in setOf("desk", "screens", "results", "followups", "codex", "duty") ||
+                    (verifiedInternal && target.startsWith("assist/") && target.substringAfter('/') in ai.sol.next.assist.AssistCatalog.byId))) {
+                    mirrorPanelRequest.value = target
+                }
+                intent.removeExtra("sol_mirror_panel")
+                consumed = true
+            }
             if (intent.getBooleanExtra(EXTRA_OPEN_DESKTOP_CLI, false)) {
                 openDesktopCliTrigger.value = true
                 intent.removeExtra(EXTRA_OPEN_DESKTOP_CLI)
@@ -1155,7 +1169,7 @@ class SolCanvasActivity : ComponentActivity() {
                     if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
                         toggleVoice()
                     } else {
-                        android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("请先完成账号登录与必要权限设置"), android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
                 intent.removeExtra(EXTRA_VOICE_TRIGGER)
@@ -1198,13 +1212,16 @@ class SolCanvasActivity : ComponentActivity() {
                 clip.getItemAt(i)?.uri?.let { found.add(it) }
             }
         }
+        if(found.size>8) android.widget.Toast.makeText(this,
+            ai.sol.next.i18n.SolLabels.show("一次共享最多读取 8 项，另有 ${found.size-8} 项未加入，请分批共享"),
+            android.widget.Toast.LENGTH_LONG).show()
         return found.take(8).toList()
     }
 
     private fun toggleVoice() {
         val app = (application as? SolNextApp) ?: return
         if (!SolPermissionBootstrap.isStartupGatePassed(this, app)) {
-            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("请先完成账号登录与必要权限设置"), android.widget.Toast.LENGTH_SHORT).show()
             return
         }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -1225,7 +1242,7 @@ class SolCanvasActivity : ComponentActivity() {
     private fun toggleContinuousDuplex() {
         val app = (application as? SolNextApp) ?: return
         if (!SolPermissionBootstrap.isStartupGatePassed(this, app)) {
-            android.widget.Toast.makeText(app, "请先完成账号登录与必要权限设置", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("请先完成账号登录与必要权限设置"), android.widget.Toast.LENGTH_SHORT).show()
             return
         }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

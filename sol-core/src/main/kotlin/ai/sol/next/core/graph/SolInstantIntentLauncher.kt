@@ -15,6 +15,20 @@ import ai.sol.next.core.rsi.JccSkillPack
  */
 object SolInstantIntentLauncher {
 
+    data class GameRequest(val appQuery:String,val rounds:String,val originalTask:String)
+    private val gamePlay=Regex("""^(?:(?:你|请|帮我|给我|麻烦|帮忙|现在|直接|先|去|我让你|我让他|我让它)\s*+){0,8}(?:玩|打|来)\s*((?:[一二两三四五六七八九十百0-9]+)(?:局|把|轮|次))\s*(?:游戏)?\s*(.+)$""")
+    private val gameQuestion=Regex("""^(?:(?:请|请问|帮我|给我)\s*+){0,8}(?:怎么|如何|怎样|教我|介绍|解释|写.*攻略)|(?:攻略|玩法|怎么玩|操作教程)[？?。.!！]*$""")
+    fun gameRequest(text:String):GameRequest? {
+        val clean=text.trim()
+        if(clean.length !in 4..300 || Regex("""不要操作|不要执行|只解释|^(?:别|不要|请勿|不用)""").containsMatchIn(clean))return null
+        val match=gamePlay.matchEntire(clean) ?: return null
+        val target=match.groupValues[2].split(Regex("""[，,。；;!！?？\n]|然后|接着|并且|并完成|直到|帮我|给我""")).first()
+            .trim().trim('「','」','《','》','“','”','"').trim()
+        if(target.length !in 2..60 || target in setOf("游戏","小游戏","手机游戏") || gameQuestion.containsMatchIn(target))return null
+        return GameRequest(target,match.groupValues[1],clean)
+    }
+    fun isGameExplanation(text:String):Boolean = gameQuestion.containsMatchIn(text.trim()) && gameRequest(text)==null
+
     sealed interface InstantPlan {
         val label: String
 
@@ -57,7 +71,7 @@ object SolInstantIntentLauncher {
         """[1１]\s*[.)、在]|2\s*[.)、在]|(?:然后|并且|再|顺便|和|与|及)\s*(?:打开|启动|进入|切到)|\band\s+(?:open|launch|start)\b""",
         RegexOption.IGNORE_CASE,
     )
-    private val MODIFIERS = """(?:(?:请|帮我|给我|麻烦|直接|先|立刻|马上|please\b)\s*)*"""
+    private val MODIFIERS = """(?:(?:你|请|帮我|给我|麻烦|直接|先|立刻|马上|please\b)\s*+){0,8}"""
     private val APP_PREFIX = Regex("""^$MODIFIERS(打开|启动|进入|切到|切换到|开一下|用|在|去|\b(?:open|launch|start)\b)?\s*""", RegexOption.IGNORE_CASE)
     private val OPEN_VERBS = setOf("打开", "启动", "进入", "切到", "切换到", "开一下", "open", "launch", "start")
     private val SEARCH = Regex(
@@ -381,6 +395,7 @@ object SolInstantIntentLauncher {
 
     internal fun leadingApp(clause: String, requireVerb: Boolean): AppEntry? {
         val clean = clause.trim()
+        gameRequest(clean)?.let {return exactApp(it.appQuery)}
         if (WECHAT_SEND_SHORTCUT.containsMatchIn(clean)) {
             return exactApp("微信")
         }
@@ -407,6 +422,19 @@ object SolInstantIntentLauncher {
         if (HIGH_RISK_GUARD_REGEX.containsMatchIn(raw)) return null
         if (currentForegroundPkg.isNotEmpty() && JccSkillPack.isJccContext(raw, currentForegroundPkg)) return null
         if (MULTI_APP_OR_NUMBERED.containsMatchIn(raw) || ZERO_GUI_BYPASS_GUARD.containsMatchIn(raw)) return null
+
+        // A game requested inside WeChat stays in that host. Opening it never completes the match.
+        ai.sol.next.core.agent.HostedGameEntry.parse(raw)?.let { game ->
+            return if(currentForegroundPkg.equals(game.packageName,true)) null
+                else InstantPlan.PrelaunchForLlm(game.host,"","打开「${game.host}」继续小游戏任务")
+        }
+        gameRequest(raw)?.let { game ->
+            val known=exactApp(game.appQuery)
+            if(known!=null && currentForegroundPkg.equals(known.pkg,true))return null
+            // openApp resolves this explicit label against installed applications. No package is guessed.
+            val app=known?.canonical ?: game.appQuery
+            return InstantPlan.PrelaunchForLlm(app,"","打开「$app」继续${game.rounds}游戏任务")
+        }
 
         if (WECHAT_SEND_SHORTCUT.containsMatchIn(raw) && !currentForegroundPkg.equals("com.tencent.mm", ignoreCase = true)) {
             return InstantPlan.PrelaunchForLlm("微信", "", "预先打开「微信」")

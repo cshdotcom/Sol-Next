@@ -1,0 +1,27 @@
+# Copy to .github/workflows/sol-plugin.yml in your own repository.
+name: Check Sol plugins
+on:
+  push:
+    paths: ["plugins/**"]
+  pull_request:
+    paths: ["plugins/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test plugins/sdk/sol.test.mjs
+      - run: node plugins/sdk/sol.mjs validate plugins/sdk/examples
+      - run: node plugins/sdk/sol.mjs registry plugins/sdk/examples --out plugins/sdk/dist/registry.json
+      - run: node plugins/sdk/sol.mjs build plugins/sdk/examples/public-get/sol-plugin.json --out plugins/sdk/dist/public-get
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sol-plugin-manifests
+          path: plugins/sdk/dist/
+          if-no-files-found: error

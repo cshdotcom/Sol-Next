@@ -709,7 +709,7 @@ private fun CollapsedStrollingIslandContent(
                 hasApproval -> {
                     PulsingStatusDot(color = ISLAND_AMBER, clockState = ambientClockState, reduceMotion = reduceMotion)
                     Text(
-                        text = "待你确认",
+                        text = ai.sol.next.i18n.SolLabels.show("待你确认"),
                         color = ISLAND_AMBER,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -720,7 +720,7 @@ private fun CollapsedStrollingIslandContent(
                 isTaskRunning -> {
                     PulsingStatusDot(color = ISLAND_CYAN, clockState = ambientClockState, reduceMotion = reduceMotion)
                     Text(
-                        text = "执行中",
+                        text = ai.sol.next.i18n.SolLabels.show("执行中"),
                         color = ISLAND_INK,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -742,7 +742,7 @@ private fun CollapsedStrollingIslandContent(
                 isListening -> {
                     PulsingStatusDot(color = ISLAND_CYAN, clockState = ambientClockState, reduceMotion = reduceMotion)
                     Text(
-                        text = "倾听中",
+                        text = ai.sol.next.i18n.SolLabels.show("倾听中"),
                         color = ISLAND_INK,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,

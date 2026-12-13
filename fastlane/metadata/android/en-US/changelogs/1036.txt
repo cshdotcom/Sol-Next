@@ -1,0 +1,5 @@
+Sol Next 0.3.7 · Build 1036
+Improved task routing, app search, vertical video browsing and game controls. Repeated OCR no longer counts as progress. Long text stays intact.
+/recall retrieves past results and sources. /hub imports reviewed tools and skills, and /handoff exchanges text with phone apps.
+Input checks follow permissions. Finger, injected and virtual-screen input are calibrated separately. Only measured improvements apply.
+Existing Mac mirror source remains available.

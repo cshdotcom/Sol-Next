@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -11,17 +13,21 @@ val solKeystorePath: String? = providers.gradleProperty("solKeystore")
 val solPublicEdition: Boolean = providers.gradleProperty("solPublicEdition")
     .orElse("false").get().trim().equals("true", ignoreCase = true)
 
+val ocrDir = providers.gradleProperty("solOcrDir").orNull?.let { rootProject.file(it) }
+val solLab = providers.gradleProperty("solLab").orNull == "true"
+require(!solLab || !solPublicEdition)
 android {
     namespace = "ai.sol.next"
     compileSdk = 36
     ndkVersion = "29.0.13846066"
 
     defaultConfig {
-        applicationId = if (solPublicEdition) "ai.sol.next" else "ai.sol.next.dev"
+        applicationId = if (solLab) "ai.sol.next.coretest" else if (solPublicEdition) "ai.sol.next" else "ai.sol.next.dev"
+        testInstrumentationRunner = "ai.sol.next.KernelProbe"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1014
-        versionName = "0.3.3"
+        versionCode = 1038
+        versionName = "0.3.7"
 
         val deepseekUrl = providers.gradleProperty("solDeepseekUrl")
             .orElse("https://api.deepseek.com/v1").get().trim()
@@ -45,6 +51,7 @@ android {
             "https://dl.solnext.app/"
         } else ""
 
+        buildConfigField("boolean", "SOL_TINY_OCR", (ocrDir != null).toString())
         buildConfigField("boolean", "SOL_PUBLIC_EDITION", solPublicEdition.toString())
         buildConfigField("String", "SOL_EDITION", "\"android\"")
         buildConfigField("String", "SOL_DEEPSEEK_URL", "\"$deepseekUrl\"")
@@ -59,7 +66,7 @@ android {
         buildConfigField("String", "SOL_UPDATE_VPS_MIRROR", "\"$updateVpsMirror\"")
         buildConfigField("String", "SOL_UPDATE_FALLBACK_JSON", "\"$updateFallbackJson\"")
         buildConfigField("String", "SOL_PUBLIC_DIRECT_MIRROR", "\"$publicDirectMirror\"")
-        manifestPlaceholders["appName"] = "Sol Next"
+        manifestPlaceholders["appName"] = if (solLab) "Sol Next Beta" else "Sol Next"
     }
 
     val solKeystorePassword: String = providers.gradleProperty("solKeystorePassword")
@@ -137,6 +144,7 @@ android {
 
     packaging {
         jniLibs {
+            keepDebugSymbols += "**/libsol_agent_rt.so"
             // Legacy extraction guarantees executable nativeLibraryDir binaries across Android 10-17 W^X
             // while keeping 64KB/16KB-aligned ELF LOAD segments and compact Deflate APK size.
             useLegacyPackaging = true
@@ -174,6 +182,25 @@ android {
     }
 }
 
+if (ocrDir != null) {
+    val stageTiny by tasks.registering(Copy::class) {
+        from(ocrDir) { include("det.onnx", "rec.onnx") }
+        into(layout.buildDirectory.dir("generated/tinyAssets/ppocr6"))
+        doFirst {
+            mapOf(
+                "det" to "f42c0fbd294d95eac1a550e131b277dac97462c8025fa4b6c3cec1b7894bd3d5",
+                "rec" to "e16e242de5937ad92609223f19bc2aff3727ee40b095f996907c24749bad251b",
+            ).forEach { (name, hash) ->
+                val bytes = checkNotNull(ocrDir).resolve("$name.onnx").readBytes()
+                val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+                require(digest.joinToString("") { "%02x".format(it) } == hash) { "Invalid PP-OCRv6 $name" }
+            }
+        }
+    }
+    android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/tinyAssets"))
+    tasks.named("preBuild").configure { dependsOn(stageTiny) }
+}
+
 val solDistributionAssetsDir = providers.gradleProperty("solDistributionAssets").orNull?.trim()?.takeIf { it.isNotEmpty() }
 val solVaultFile: String? = providers.gradleProperty("solVaultFile")
     .orElse(providers.environmentVariable("SOL_VAULT_FILE"))
@@ -205,6 +232,8 @@ kotlin {
 
 dependencies {
     implementation(project(":sol-core"))
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:genai-image-description:1.0.0-beta2")
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
@@ -223,9 +252,10 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("androidx.car.app:app:1.7.0")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     testImplementation(libs.junit)
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
 }
@@ -280,11 +310,11 @@ val solAgentRtCacheDir: File = providers.gradleProperty("solAgentRtDir")
     .orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { file(it) }
     ?: File(System.getProperty("user.home"), ".cache/sol-agent-rt")
 val generatedSolAgentRtJniDir = layout.buildDirectory.dir("generated/solAgentRtJni")
-val stageSolAgentRuntime by tasks.registering(Copy::class) {
+val stageSolAgentRuntime by tasks.registering(Sync::class) {
     into(generatedSolAgentRtJniDir)
     if (solAgentRtCacheDir.isDirectory) {
         from(solAgentRtCacheDir) {
-            include("arm64-v8a/libsol_agent_rt.so")
+            include("arm64-v8a/libsol_agent_rt.so","x86_64/libsol_agent_rt.so")
         }
     }
 }

@@ -202,7 +202,7 @@ private fun BatterySheetHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = "电池健康",
+            text = ai.sol.next.i18n.SolLabels.show("电池健康"),
             style = SolType.LargeTitle.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),
             color = palette.ink,
             maxLines = 1,
@@ -514,7 +514,7 @@ private fun LivePowerSparklineCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "实时功率波动",
+                    text = ai.sol.next.i18n.SolLabels.show("实时功率波动"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
@@ -533,7 +533,7 @@ private fun LivePowerSparklineCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "正在采集实时功耗采样，数秒后自动绘制曲线",
+                        text = ai.sol.next.i18n.SolLabels.show("正在采集实时功耗采样，数秒后自动绘制曲线"),
                         style = SolType.Caption.copy(fontSize = 13.sp),
                         color = palette.ink3,
                         textAlign = TextAlign.Center,
@@ -836,7 +836,7 @@ private fun HealthAndProtectionTab(
                 ),
             ) {
                 Text(
-                    text = "让 Sol AI 诊断电池",
+                    text = ai.sol.next.i18n.SolLabels.show("让 Sol AI 诊断电池"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                 )
@@ -844,7 +844,7 @@ private fun HealthAndProtectionTab(
 
             TextButton(onClick = onOpenSystemBattery) {
                 Text(
-                    text = "查看系统耗电排行",
+                    text = ai.sol.next.i18n.SolLabels.show("查看系统耗电排行"),
                     style = SolType.Caption.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
                     color = palette.ink2,
                 )
@@ -881,12 +881,12 @@ private fun ProtectionSettingsCard(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = "充电上限提醒",
+                        text = ai.sol.next.i18n.SolLabels.show("充电上限提醒"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink,
                     )
                     Text(
-                        text = "充至设定电量时轻柔提醒拔电，减少高压满充损耗",
+                        text = ai.sol.next.i18n.SolLabels.show("充至设定电量时轻柔提醒拔电，减少高压满充损耗"),
                         style = SolType.Caption.copy(fontSize = 13.sp),
                         color = palette.ink3,
                     )
@@ -940,12 +940,12 @@ private fun ProtectionSettingsCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = "高温保护预警",
+                        text = ai.sol.next.i18n.SolLabels.show("高温保护预警"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink,
                     )
                     Text(
-                        text = "电池温度达到 42°C 及以上时提醒降温",
+                        text = ai.sol.next.i18n.SolLabels.show("电池温度达到 42°C 及以上时提醒降温"),
                         style = SolType.Caption.copy(fontSize = 13.sp),
                         color = palette.ink3,
                     )
@@ -979,7 +979,7 @@ private fun ProtectionSettingsCard(
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = "容量保持与循环",
+                            text = ai.sol.next.i18n.SolLabels.show("容量保持与循环"),
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                         )
@@ -1068,7 +1068,7 @@ private fun ThirtyDayHealthTrendCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "30 天健康趋势",
+                    text = ai.sol.next.i18n.SolLabels.show("30 天健康趋势"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
@@ -1081,7 +1081,7 @@ private fun ThirtyDayHealthTrendCard(
 
             if (dailyTrend.isEmpty()) {
                 Text(
-                    text = "首次采样后将按日自动记录近 30 天健康评分与峰值温度。",
+                    text = ai.sol.next.i18n.SolLabels.show("首次采样后将按日自动记录近 30 天健康评分与峰值温度。"),
                     style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
                     color = palette.ink3,
                 )

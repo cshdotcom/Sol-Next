@@ -5,6 +5,8 @@
 
 package ai.sol.next.core.plugins
 
+import ai.sol.next.core.SolProductIdentity
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -781,7 +783,7 @@ class SolConnectorPluginClient(
                                 add(
                                     buildJsonObject {
                                         put("tag", "plain_text")
-                                        put("content", "Sol Next 9.0.5 · 本机加密直连 · ${formatNow()}")
+                                        put("content", "Sol Next ${SolProductIdentity.versionName} · 本机加密直连 · ${formatNow()}")
                                     },
                                 )
                             },

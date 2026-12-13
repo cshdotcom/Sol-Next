@@ -283,7 +283,13 @@ class SolBgShellService(
         return super.onTransact(code, data, reply, flags)
     }
 
-    override fun createDisplay(surface: Surface, width: Int, height: Int, dpi: Int): Int {
+    override fun createDisplay(surface: Surface, width: Int, height: Int, dpi: Int): Int =
+        allocateDisplay(surface,width,height,dpi,false)
+
+    override fun createCalibrationDisplay(surface: Surface, width: Int, height: Int, dpi: Int): Int =
+        allocateDisplay(surface,width,height,dpi,true)
+
+    private fun allocateDisplay(surface:Surface,width:Int,height:Int,dpi:Int,measurementOnly:Boolean):Int {
         // True 1:1 native physical screen support (supports 2K/4K/Foldables/Xiaomi HyperOS 3/HarmonyOS)
         val safeW = width.coerceIn(320, 4096)
         val safeH = height.coerceIn(320, 4096)
@@ -292,7 +298,7 @@ class SolBgShellService(
         val ladder = selectDisplayFlagLadder(isHyperOsShellDevice() || isHarmonyOsShellDevice())
         for (tier in ladder) {
             try {
-                val id = createVirtualDisplayInternal(surface, safeW, safeH, safeDpi, tier)
+                val id = createVirtualDisplayInternal(surface, safeW, safeH, safeDpi, tier,measurementOnly)
                 if (id > 0) return id
             } catch (se: SecurityException) {
                 Log.w(TAG, "VirtualDisplay tier=$tier denied by OEM SecurityException, stepping down", se)
@@ -312,8 +318,12 @@ class SolBgShellService(
         height: Int,
         dpi: Int,
         tier: DisplayFlagTier,
+        measurementOnly:Boolean,
     ): Int {
-        val flags = buildDisplayFlagsForTier(Build.VERSION.SDK_INT, tier)
+        // The test pad uses Presentation. Android rejects it unless this specific display
+        // advertises presentation capability. Normal task displays retain their original flags.
+        val flags = buildDisplayFlagsForTier(Build.VERSION.SDK_INT, tier) or
+            (if(measurementOnly) DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION else 0)
         // Drive VirtualDisplay at native 60–144Hz fluidity (preventing LTPO 1Hz VSYNC starvation while
         // letting 90/120/144Hz panels render smoothly!).
         val nativeRefreshHz = readNativeRefreshRateHz().coerceIn(60f, 144f)
@@ -694,7 +704,15 @@ class SolBgShellService(
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val mime = extras?.getString("__sol_mime_type__")?.takeIf { it.isNotBlank() }
-        val cleanExtras = extras?.let { Bundle(it).apply { remove("__sol_mime_type__") } }
+        val searchPackage=extras?.getString(SolSearchLaunch.PACKAGE_EXTRA)
+        if(searchPackage!=null) {
+            if(act!=Intent.ACTION_VIEW || uri.isNullOrBlank() || !searchPackage.matches(Regex("[a-zA-Z0-9_.]+")))return false
+            intent.setPackage(searchPackage)
+        }
+        val cleanExtras = extras?.let { Bundle(it).apply {
+            remove("__sol_mime_type__")
+            remove(SolSearchLaunch.PACKAGE_EXTRA)
+        } }
         when {
             !uri.isNullOrBlank() && mime != null -> intent.setDataAndType(Uri.parse(uri.trim()), mime)
             !uri.isNullOrBlank() -> intent.data = Uri.parse(uri.trim())
@@ -706,6 +724,7 @@ class SolBgShellService(
         val resolvedPkg = resolveTargetPackageForIntent(intent)
         if (startActivityAsShell(displayId, intent, explicitTargetPkg = resolvedPkg)) return true
         val args = mutableListOf("am", "start", "--user", "$myUser", "--display", "$displayId", "-a", act)
+        if(searchPackage!=null) args+=listOf("-p", searchPackage)
         if (!uri.isNullOrBlank()) {
             args += listOf("-d", uri.trim())
         }
@@ -827,92 +846,8 @@ class SolBgShellService(
     }
 
     override fun injectStroke(displayId: Int, xs: IntArray, ys: IntArray, times: LongArray): Boolean {
-        if (!ownDisplay(displayId)) return false
-        pulseDisplayAwake(displayId, wakeIfAsleep = true)
-        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val n = times.size
-        if (n < 2 || n > MAX_STROKE_POINTS || xs.size != n || ys.size != n || times[0] != 0L ||
-            times.last() > MAX_STROKE_MS || (1 until n).any { times[it] < times[it - 1] }
-        ) {
-            return false
-        }
-        val downTime = SystemClock.uptimeMillis()
-        var lastEventTime = downTime
-        fun makeEvent(i: Int, action: Int, eventTime: Long): MotionEvent {
-            val props = MotionEvent.PointerProperties().apply {
-                id = 0
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            }
-            val coords = MotionEvent.PointerCoords().apply {
-                x = xs[i].toFloat()
-                y = ys[i].toFloat()
-                pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1f
-                size = 0.12f
-                touchMajor = 18f
-                touchMinor = 18f
-            }
-            return MotionEvent.obtain(
-                downTime,
-                eventTime,
-                action,
-                1,
-                arrayOf(props),
-                arrayOf(coords),
-                0,
-                0,
-                1f,
-                1f,
-                0,
-                0,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                0,
-            )
-        }
-        fun send(i: Int, action: Int, waitResult: Boolean): Boolean {
-            val targetTime = downTime + times[i]
-            val wait = targetTime - SystemClock.uptimeMillis()
-            if (wait > 0L) SystemClock.sleep(wait)
-            val nowMs = SystemClock.uptimeMillis()
-            val evTime = maxOf(targetTime, nowMs, lastEventTime)
-            lastEventTime = evTime
-            val ev = makeEvent(i, action, evTime)
-            return try {
-                injectInput(ev, displayId, waitForResult = waitResult)
-            } finally {
-                ev.recycle()
-            }
-        }
-        // Guaranteed ordered ACTION_DOWN (waitForResult=true) so long-press & drag start on the exact pixel & ms
-        if (!send(0, MotionEvent.ACTION_DOWN, waitResult = true)) {
-            val fbOk = exec(
-                "input", "-d", "$displayId", "swipe",
-                "${xs.first()}", "${ys.first()}", "${xs.last()}", "${ys.last()}",
-                "${times.last().coerceIn(80L, 4_000L)}",
-            ) == 0
-            if (fbOk) restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 10L)
-            return fbOk
-        }
-        var released = false
-        val ok = try {
-            // Stream intermediate points strictly up to n - 2 (no duplicate MOVE at ACTION_UP timestamp!)
-            for (i in 1 until (n - 1)) {
-                send(i, MotionEvent.ACTION_MOVE, waitResult = false)
-            }
-            // If only 2 points were passed (start & end), sleep cleanly until times[n-1] before ACTION_UP
-            val upOk = send(n - 1, MotionEvent.ACTION_UP, waitResult = true) ||
-                send(n - 1, MotionEvent.ACTION_UP, waitResult = true)
-            released = upOk
-            upOk
-        } finally {
-            // Safety invariant: NEVER leave a ghost finger stuck down on the VirtualDisplay!
-            if (!released) {
-                runCatching { send(n - 1, MotionEvent.ACTION_CANCEL, waitResult = false) }
-            }
-        }
-        if (ok) {
-            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 10L)
-        }
-        return ok
+        val plan = SolTouchTimeline.stroke(xs, ys, times) ?: return false
+        return playTimedTouch(displayId, plan)
     }
 
     override fun injectKey(displayId: Int, keyCode: Int): Boolean {
@@ -1136,197 +1071,112 @@ class SolBgShellService(
         }
     }
 
-    /**
-     * Real-Time 60Hz Multi-Touch Concurrent Gesture Engine (up to 4 simultaneous fingers!).
-     *
-     * `tracksFlat` packs 6 ints per pointer track: `[x1, y1, x2, y2, startMs, endMs]`.
-     * Runs a true 60Hz (`16ms`) multi-pointer state machine emitting strictly valid Android
-     * `ACTION_DOWN` / `ACTION_POINTER_DOWN` / simultaneous `ACTION_MOVE` / `ACTION_POINTER_UP` / `ACTION_UP`
-     * events so virtual joystick + camera pan + jump/action buttons can fire concurrently with zero ghost fingers!
-     */
+    private class TimedOwner {
+        @Volatile var cancelled = false
+        var cancelPointers: (() -> Unit)? = null
+    }
+    private val timedOwners = ConcurrentHashMap<Int, TimedOwner>()
+
+    /** A manual stream has priority. End its predecessor before the first live DOWN is sent. */
+    private fun interruptTimedTouch(displayId: Int) {
+        val owner = timedOwners[displayId] ?: return
+        synchronized(owner) {
+            owner.cancelled = true
+            owner.cancelPointers?.invoke()
+            owner.cancelPointers = null
+        }
+    }
+
+    /** Retain the six-int track ABI. A one-int capability query produces no input on any helper. */
     override fun injectMultiTouch(displayId: Int, tracksFlat: IntArray, totalDurationMs: Long): Boolean {
-        if (!ownDisplay(displayId) || tracksFlat.size < 6) return false
-        pulseDisplayAwake(displayId, wakeIfAsleep = false)
-        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val trackCount = (tracksFlat.size / 6).coerceAtMost(4)
-        data class Track(
-            val id: Int,
-            val x1: Float,
-            val y1: Float,
-            val x2: Float,
-            val y2: Float,
-            val startMs: Long,
-            val endMs: Long,
-        ) {
-            fun posAt(tMs: Long): Pair<Float, Float> {
-                val span = (endMs - startMs).coerceAtLeast(1L)
-                val u = ((tMs - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                val smooth = u * u * u * (10f + u * (-15f + 6f * u))
-                return (x1 + (x2 - x1) * smooth) to (y1 + (y2 - y1) * smooth)
-            }
-        }
+        if (!ownDisplay(displayId)) return false
+        if (tracksFlat.size == 1 && tracksFlat[0] == SolTouchTimeline.MAGIC && totalDurationMs == 0L) return true
+        val plan = SolTouchTimeline.decode(tracksFlat) ?: return false
+        return playTimedTouch(displayId, plan)
+    }
 
-        val tracks = (0 until trackCount).map { i ->
-            val b = i * 6
-            val s = tracksFlat[b + 4].toLong().coerceIn(0L, 4_500L)
-            val e = tracksFlat[b + 5].toLong().coerceIn(s + 16L, 5_000L)
-            Track(
-                id = i,
-                x1 = tracksFlat[b].coerceAtLeast(1).toFloat(),
-                y1 = tracksFlat[b + 1].coerceAtLeast(1).toFloat(),
-                x2 = tracksFlat[b + 2].coerceAtLeast(1).toFloat(),
-                y2 = tracksFlat[b + 3].coerceAtLeast(1).toFloat(),
-                startMs = s,
-                endMs = e,
-            )
-        }
-        val maxEndMs = maxOf(totalDurationMs.coerceIn(32L, 5_000L), tracks.maxOf { it.endMs })
-        // Track index -> assigned hardware pointer slot (reuses lowest freed pointer ID 0..3 like real digitizers!)
-        val activeTrackIndices = mutableListOf<Int>()
-        val pointerSlotByTrack = IntArray(trackCount) { -1 }
-        val slotUsed = BooleanArray(4)
-        val started = BooleanArray(trackCount)
-        val finished = BooleanArray(trackCount)
-        val scheduleStartMs = SystemClock.uptimeMillis()
-        var currentDownTime = scheduleStartMs
-        var lastEventTime = scheduleStartMs
-        fun nextMultiTouchTime(refreshDown: Boolean = false): Long {
-            val now = SystemClock.uptimeMillis()
-            return if (refreshDown) {
-                val t = maxOf(now, lastEventTime)
-                currentDownTime = t
-                lastEventTime = t
-                t
-            } else {
-                val t = maxOf(now, currentDownTime, lastEventTime)
-                lastEventTime = t
-                t
+    /** One input owner per display; full trajectories never fall back to a shortened swipe. */
+    private fun playTimedTouch(displayId: Int, plan: SolTouchTimeline.Plan): Boolean {
+        if (!ownDisplay(displayId)) return false
+        val display = synchronized(displays) { displays[displayId] } ?: return false
+        val rotation = display.display.rotation
+        if (plan.rotation >= 0 && plan.rotation != rotation) return false
+        val owner = TimedOwner()
+        if (timedOwners.putIfAbsent(displayId, owner) != null) return false
+        fun bound() = synchronized(displays) { displays[displayId] === display }
+        fun owns() = !owner.cancelled && bound() && display.display.isValid && display.display.rotation == rotation
+        var downTime = 0L
+        var lastEventTime = 0L
+        fun send(frame: SolTouchTimeline.Event): Boolean {
+            val count = frame.fingers.size
+            val index = frame.index
+            val action = when (frame.kind) {
+                SolTouchTimeline.Kind.DOWN -> if (count == 1) MotionEvent.ACTION_DOWN else
+                    MotionEvent.ACTION_POINTER_DOWN or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                SolTouchTimeline.Kind.UP -> if (count == 1) MotionEvent.ACTION_UP else
+                    MotionEvent.ACTION_POINTER_UP or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                SolTouchTimeline.Kind.MOVE -> MotionEvent.ACTION_MOVE
+                SolTouchTimeline.Kind.CANCEL -> MotionEvent.ACTION_CANCEL
             }
+            val props = Array(count) { i -> MotionEvent.PointerProperties().apply {
+                id = frame.fingers[i].id
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            } }
+            val coords = Array(count) { i -> MotionEvent.PointerCoords().apply {
+                x = frame.fingers[i].point.x
+                y = frame.fingers[i].point.y
+                pressure = if (action == MotionEvent.ACTION_CANCEL ||
+                    (frame.kind == SolTouchTimeline.Kind.UP && i == index)) 0f else 1f
+                size = .12f
+                touchMajor = 18f
+                touchMinor = 18f
+            } }
+            lastEventTime = maxOf(lastEventTime, SystemClock.uptimeMillis())
+            if (action == MotionEvent.ACTION_DOWN) downTime = lastEventTime
+            val event = MotionEvent.obtain(downTime, lastEventTime, action, count, props, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            return try {
+                bound() && injectInput(event, displayId, waitForResult = action != MotionEvent.ACTION_MOVE)
+            } finally { event.recycle() }
         }
-
-        fun allocPointerSlot(): Int {
-            for (s in 0 until 4) {
-                if (!slotUsed[s]) {
-                    slotUsed[s] = true
-                    return s
-                }
-            }
-            return 0
-        }
-
-        fun buildEvent(eventTime: Long, action: Int, tMs: Long, releasingTrackIdx: Int = -1): MotionEvent {
-            val count = activeTrackIndices.size
-            val props = Array(count) { idx ->
-                val trIdx = activeTrackIndices[idx]
-                MotionEvent.PointerProperties().apply {
-                    id = pointerSlotByTrack[trIdx].coerceAtLeast(0)
-                    toolType = MotionEvent.TOOL_TYPE_FINGER
-                }
-            }
-            val coords = Array(count) { idx ->
-                val trIdx = activeTrackIndices[idx]
-                val tr = tracks[trIdx]
-                val (px, py) = tr.posAt(tMs)
-                MotionEvent.PointerCoords().apply {
-                    x = px
-                    y = py
-                    pressure = if (trIdx == releasingTrackIdx) 0f else 1f
-                    size = 0.12f
-                    touchMajor = 18f
-                    touchMinor = 18f
-                }
-            }
-            return MotionEvent.obtain(
-                currentDownTime,
-                eventTime,
-                action,
-                count,
-                props,
-                coords,
-                0,
-                0,
-                1f,
-                1f,
-                0,
-                0,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                0,
-            )
-        }
-
-        fun dispatch(ev: MotionEvent, wait: Boolean): Boolean = try {
-            injectInput(ev, displayId, waitForResult = wait)
-        } finally {
-            ev.recycle()
-        }
-
-        var anySent = false
+        var focus: Pair<Int?, Boolean>? = null
         return try {
-            var tMs = 0L
-            while (tMs <= maxEndMs + 16L) {
-                val nowTarget = scheduleStartMs + tMs
-                val sleep = nowTarget - SystemClock.uptimeMillis()
-                if (sleep > 1L) SystemClock.sleep(sleep)
-
-                // 1. Release pointers reaching endMs BEFORE activating overlapping tracks so pointer IDs reuse cleanly!
-                for (tr in tracks) {
-                    if (started[tr.id] && !finished[tr.id] && tMs >= tr.endMs) {
-                        finished[tr.id] = true
-                        val idx = activeTrackIndices.indexOf(tr.id)
-                        if (idx >= 0) {
-                            val act = if (activeTrackIndices.size == 1) {
-                                MotionEvent.ACTION_UP
-                            } else {
-                                MotionEvent.ACTION_POINTER_UP or (idx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+            val live = directTouchSessions[displayId]
+            if (liveTouchSessions[displayId]?.running == true ||
+                (live != null && synchronized(live.lock) { live.active.isNotEmpty() })) return false
+            pulseDisplayAwake(displayId, wakeIfAsleep = false)
+            focus = captureLegacyDisplay0FocusGuard()
+            SolTouchTimeline.play(plan, SystemClock::uptimeMillis, SystemClock::sleep, ::owns) { frame ->
+                synchronized(owner) {
+                    if (frame.kind == SolTouchTimeline.Kind.CANCEL) {
+                        owner.cancelPointers?.invoke()
+                        owner.cancelPointers = null
+                        true
+                    } else if (!owns()) false
+                    else {
+                        // A DOWN may reach InputDispatcher even when its acknowledgement fails.
+                        // Arm cancellation before dispatch so an uncertain result cannot strand it.
+                        if (frame.kind == SolTouchTimeline.Kind.DOWN) {
+                            owner.cancelPointers = {
+                                if (bound()) send(SolTouchTimeline.Event(SolTouchTimeline.Kind.CANCEL, -1, frame.fingers, frame.at))
+                                Unit
                             }
-                            dispatch(buildEvent(nextMultiTouchTime(), act, tMs, releasingTrackIdx = tr.id), wait = true)
-                            activeTrackIndices.removeAt(idx)
-                            val slot = pointerSlotByTrack[tr.id]
-                            if (slot in 0 until 4) slotUsed[slot] = false
-                            pointerSlotByTrack[tr.id] = -1
                         }
+                        if (!send(frame)) return@synchronized false
+                        val fingers = if (frame.kind == SolTouchTimeline.Kind.UP)
+                            frame.fingers.filterIndexed { i, _ -> i != frame.index } else frame.fingers
+                        owner.cancelPointers = if (fingers.isEmpty()) null else ({
+                            if (bound()) send(SolTouchTimeline.Event(SolTouchTimeline.Kind.CANCEL, -1, fingers, frame.at))
+                            Unit
+                        })
+                        true
                     }
                 }
-
-                // 2. Activate newly starting pointers (refreshes currentDownTime whenever finger count goes 0 -> 1!)
-                for (tr in tracks) {
-                    if (!started[tr.id] && tMs >= tr.startMs) {
-                        started[tr.id] = true
-                        val slot = allocPointerSlot()
-                        pointerSlotByTrack[tr.id] = slot
-                        activeTrackIndices += tr.id
-                        val idx = activeTrackIndices.lastIndex
-                        val isFirstDown = activeTrackIndices.size == 1
-                        val evTime = nextMultiTouchTime(refreshDown = isFirstDown)
-                        val act = if (isFirstDown) {
-                            MotionEvent.ACTION_DOWN
-                        } else {
-                            MotionEvent.ACTION_POINTER_DOWN or (idx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-                        }
-                        if (dispatch(buildEvent(evTime, act, tMs), wait = true)) {
-                            anySent = true
-                        }
-                    }
-                }
-
-                // 3. Emit 144Hz simultaneous ACTION_MOVE for all active pointers
-                if (activeTrackIndices.isNotEmpty()) {
-                    dispatch(buildEvent(nextMultiTouchTime(), MotionEvent.ACTION_MOVE, tMs), wait = false)
-                }
-
-                if (finished.all { it }) break
-                tMs += 7L // True 144Hz multi-touch control tick
             }
-            anySent
-        } finally {
-            // Guaranteed cleanup: NEVER leave any pointer stuck down on the VirtualDisplay!
-            if (activeTrackIndices.isNotEmpty()) {
-                runCatching {
-                    dispatch(buildEvent(nextMultiTouchTime(), MotionEvent.ACTION_CANCEL, maxEndMs), wait = false)
-                }
-                activeTrackIndices.clear()
-            }
-            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 12L)
+        } catch (_: Exception) { false }
+        finally {
+            try { interruptTimedTouch(displayId) } finally { timedOwners.remove(displayId, owner) }
+            focus?.let { restoreDefaultDisplayFocusIfLegacy(displayId, it.first, it.second, settleMs = 0L) }
         }
     }
 
@@ -1396,6 +1246,7 @@ class SolBgShellService(
     ): Boolean {
         if (!ownDisplay(displayId)) return false
         stopLiveTouch(displayId)
+        interruptTimedTouch(displayId)
         val minX = aimMinX.coerceAtLeast(10).toFloat()
         val maxX = aimMaxX.coerceAtLeast(aimMinX + 80).toFloat()
         val minY = aimMinY.coerceAtLeast(10).toFloat()
@@ -1906,6 +1757,7 @@ class SolBgShellService(
         p2y: Int,
     ) {
         if (!ownDisplay(displayId)) return
+        interruptTimedTouch(displayId)
         val s = directTouchSessions.computeIfAbsent(displayId) { DirectTouchSession(it) }
         val tx = floatArrayOf(p0x.coerceAtLeast(1).toFloat(), p1x.coerceAtLeast(1).toFloat(), p2x.coerceAtLeast(1).toFloat())
         val ty = floatArrayOf(p0y.coerceAtLeast(1).toFloat(), p1y.coerceAtLeast(1).toFloat(), p2y.coerceAtLeast(1).toFloat())
@@ -1919,6 +1771,13 @@ class SolBgShellService(
             if (activeMask != 0 && (s.active.isEmpty() || now - s.lastWakePulseMs >= 1_000L)) {
                 s.lastWakePulseMs = now
                 shouldPulseAwake = true
+            }
+
+            // The final sample belongs to the release too. Apply it before POINTER_UP,
+            // including pointers whose active bit just became zero.
+            for (pointer in s.active) if (pointer.id in 0..2) {
+                pointer.x = tx[pointer.id]
+                pointer.y = ty[pointer.id]
             }
 
             // 1. Release pointers whose bit flipped 1 -> 0 FIRST (strict Android multi-touch order!)
@@ -1998,6 +1857,7 @@ class SolBgShellService(
         seq: Long,
     ) {
         if (!ownDisplay(displayId)) return
+        interruptTimedTouch(displayId)
         val s = directTouchSessions.computeIfAbsent(displayId) { DirectTouchSession(it) }
         val safeN = minOf(
             count.coerceIn(0, MAX_DIRECT_POINTERS),
@@ -2185,6 +2045,7 @@ class SolBgShellService(
     }
 
     override fun releaseTouchFrame(displayId: Int) {
+        interruptTimedTouch(displayId)
         val s = directTouchSessions.remove(displayId) ?: return
         synchronized(s.lock) {
             s.watchdogFuture?.cancel(false)
@@ -4244,8 +4105,6 @@ class SolBgShellService(
         private const val TAP_DURATION_MS = 28L
         private const val TAP_MID_MOVE_DELAY_MS = 14L
         private const val TAP_RELEASE_DELAY_MS = TAP_DURATION_MS - TAP_MID_MOVE_DELAY_MS
-        private const val MAX_STROKE_POINTS = 1_024
-        private const val MAX_STROKE_MS = 10_000L
         private const val CMD_TIMEOUT_SEC = 4L
         private const val KEEP_AWAKE_PERIOD_MS = 4_000L
         private const val USER_ACTIVITY_EVENT_OTHER = 0

@@ -130,6 +130,9 @@ object SolOnDeviceVisionCortex {
         }
     }
 
+    // These two detectors share the native vision pipeline. Face detection,
+    // barcodes, OCR, accessibility and the model continue on independent paths.
+    private val visualPipeline = NativeInferenceSlot()
     private val imageLabeler by lazy {
         ImageLabeling.getClient(
             ImageLabelerOptions.Builder()
@@ -183,6 +186,9 @@ object SolOnDeviceVisionCortex {
      * Lean subject-crop path running ONLY face + object detection (skips unused image labeling
      * and barcode scanning) while preserving partial completed results at the deadline.
      */
+    internal suspend fun candidateTags(source:Bitmap,timeoutMs:Long):List<SceneTag> =
+        runDetectorsBounded(source,true,false,false,false,timeoutMs).sceneTags
+
     suspend fun analyzeForSubjectCrop(
         source: Bitmap,
         timeoutMs: Long = 1_100L,
@@ -312,80 +318,66 @@ object SolOnDeviceVisionCortex {
     }.getOrNull()
 
     private suspend fun runImageLabeling(lease: RefCountedBitmap): List<SceneTag> {
-        if (!lease.retain()) return emptyList()
-        return suspendCancellableCoroutine { cont ->
-            runCatching {
-                val img = InputImage.fromBitmap(lease.bitmap, 0)
-                imageLabeler.process(img)
-                    .addOnSuccessListener { labels ->
-                        val out = labels.sortedByDescending { it.confidence }.take(12).map { l ->
-                            val en = l.text.trim()
-                            SceneTag(
-                                labelEn = en,
-                                labelZh = translateLabelZh(en),
-                                confidencePct = (l.confidence * 100f).roundToInt().coerceIn(1, 100),
-                            )
-                        }
-                        if (cont.isActive) cont.resume(out)
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume(emptyList())
-                    }
-                    .addOnCompleteListener { lease.release() }
-            }.onFailure {
-                lease.release()
-                if (cont.isActive) cont.resume(emptyList())
+        val labels = try {
+            visualPipeline.run<List<com.google.mlkit.vision.label.ImageLabel>>(lease::retain, lease::release) { finish ->
+                val image = InputImage.fromBitmap(lease.bitmap, 0)
+                imageLabeler.process(image).addOnCompleteListener { task ->
+                    finish(if (task.isSuccessful) task.result else null)
+                }
             }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) { null } ?: return emptyList()
+        return labels.sortedByDescending { it.confidence }.take(12).map { l ->
+            val en = l.text.trim()
+            SceneTag(
+                labelEn = en,
+                labelZh = translateLabelZh(en),
+                confidencePct = (l.confidence * 100f).roundToInt().coerceIn(1, 100),
+            )
         }
     }
 
     private suspend fun runObjectDetection(lease: RefCountedBitmap, w: Int, h: Int): List<DetectedVisualObject> {
-        if (!lease.retain()) return emptyList()
-        return suspendCancellableCoroutine { cont ->
-            runCatching {
-                val img = InputImage.fromBitmap(lease.bitmap, 0)
-                objectDetector.process(img)
-                    .addOnSuccessListener { objs ->
-                        val out = objs.mapNotNull { obj ->
-                            val b = obj.boundingBox
-                            if (b.right <= 0 || b.bottom <= 0 || b.left >= w || b.top >= h ||
-                                b.right <= b.left || b.bottom <= b.top
-                            ) {
-                                return@mapNotNull null
-                            }
-                            val spanW = (w - 1).coerceAtLeast(1).toFloat()
-                            val spanH = (h - 1).coerceAtLeast(1).toFloat()
-                            val l = (b.left * 999f / spanW).roundToInt().coerceIn(0, 998)
-                            val t = (b.top * 999f / spanH).roundToInt().coerceIn(0, 998)
-                            val r = (b.right * 999f / spanW).roundToInt().coerceIn(l + 1, 999)
-                            val bot = (b.bottom * 999f / spanH).roundToInt().coerceIn(t + 1, 999)
-                            if (r - l < 25 || bot - t < 25) return@mapNotNull null
-                            val topLabel = obj.labels.maxByOrNull { it.confidence }
-                            val rawCat = topLabel?.text?.trim().orEmpty().ifBlank { "前景主体" }
-                            val catZh = translateLabelZh(rawCat).ifBlank { rawCat }
-                            val conf = ((topLabel?.confidence ?: 0.72f) * 100f).roundToInt().coerceIn(1, 100)
-                            DetectedVisualObject(
-                                category = catZh,
-                                confidencePct = conf,
-                                cx = (l + r) / 2,
-                                cy = (t + bot) / 2,
-                                left = l,
-                                top = t,
-                                right = r,
-                                bottom = bot,
-                            )
-                        }.sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }.take(6)
-                        if (cont.isActive) cont.resume(out)
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume(emptyList())
-                    }
-                    .addOnCompleteListener { lease.release() }
-            }.onFailure {
-                lease.release()
-                if (cont.isActive) cont.resume(emptyList())
+        val objs = try {
+            visualPipeline.run<List<com.google.mlkit.vision.objects.DetectedObject>>(lease::retain, lease::release) { finish ->
+                val image = InputImage.fromBitmap(lease.bitmap, 0)
+                objectDetector.process(image).addOnCompleteListener { task ->
+                    finish(if (task.isSuccessful) task.result else null)
+                }
             }
-        }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) { null } ?: return emptyList()
+        return objs.mapNotNull { obj ->
+            val b = obj.boundingBox
+            if (b.right <= 0 || b.bottom <= 0 || b.left >= w || b.top >= h ||
+                b.right <= b.left || b.bottom <= b.top
+            ) {
+                return@mapNotNull null
+            }
+            val spanW = (w - 1).coerceAtLeast(1).toFloat()
+            val spanH = (h - 1).coerceAtLeast(1).toFloat()
+            val l = (b.left * 999f / spanW).roundToInt().coerceIn(0, 998)
+            val t = (b.top * 999f / spanH).roundToInt().coerceIn(0, 998)
+            val r = (b.right * 999f / spanW).roundToInt().coerceIn(l + 1, 999)
+            val bot = (b.bottom * 999f / spanH).roundToInt().coerceIn(t + 1, 999)
+            if (r - l < 25 || bot - t < 25) return@mapNotNull null
+            val topLabel = obj.labels.maxByOrNull { it.confidence }
+            val rawCat = topLabel?.text?.trim().orEmpty().ifBlank { "前景主体" }
+            val catZh = translateLabelZh(rawCat).ifBlank { rawCat }
+            val conf = ((topLabel?.confidence ?: 0.72f) * 100f).roundToInt().coerceIn(1, 100)
+            DetectedVisualObject(
+                category = catZh,
+                confidencePct = conf,
+                cx = (l + r) / 2,
+                cy = (t + bot) / 2,
+                left = l,
+                top = t,
+                right = r,
+                bottom = bot,
+            )
+        }.sortedByDescending { (it.right - it.left) * (it.bottom - it.top) }.take(6)
     }
 
     private suspend fun runFaceDetection(lease: RefCountedBitmap, w: Int, h: Int): List<DetectedPortraitFace> {

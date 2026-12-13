@@ -426,7 +426,7 @@ fun SolDawnTaskExecutionScreen(
                     ) {
                         if (isRunning) {
                             DropdownMenuItem(
-                                text = { Text("停止当前任务", style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnTokens.Red) },
+                                text = { Text(ai.sol.next.i18n.SolLabels.show("停止当前任务"), style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnTokens.Red) },
                                 onClick = {
                                     menuExpanded = false
                                     onStopTask()
@@ -457,7 +457,7 @@ fun SolDawnTaskExecutionScreen(
                         )
                         if (persistedTurns.size >= 2) {
                             DropdownMenuItem(
-                                text = { Text("汇总本会话全部轮次报告", style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnInk) },
+                                text = { Text(ai.sol.next.i18n.SolLabels.show("汇总本会话全部轮次报告"), style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnInk) },
                                 onClick = {
                                     menuExpanded = false
                                     onMergeThreadReports()
@@ -466,7 +466,7 @@ fun SolDawnTaskExecutionScreen(
                         }
                         if (vDisplayActive || virtualScreen.active) {
                             DropdownMenuItem(
-                                text = { Text("打开悬浮操控窗", style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnInk) },
+                                text = { Text(ai.sol.next.i18n.SolLabels.show("打开悬浮操控窗"), style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnInk) },
                                 onClick = {
                                     menuExpanded = false
                                     onExpandVirtualPhone()
@@ -500,7 +500,7 @@ fun SolDawnTaskExecutionScreen(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("返回首页", style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnInk) },
+                            text = { Text(ai.sol.next.i18n.SolLabels.show("返回首页"), style = SolType.Body.copy(fontSize = 14.5.sp), color = DawnInk) },
                             onClick = {
                                 menuExpanded = false
                                 onBackToHome()
@@ -784,7 +784,7 @@ fun SolDawnTaskExecutionScreen(
                                             color = DawnAmber,
                                         )
                                         Text(
-                                            text = "支持通知栏直回",
+                                            text = ai.sol.next.i18n.SolLabels.show("支持通知栏直回"),
                                             style = SolType.Micro.copy(fontSize = 10.5.sp),
                                             color = DawnInk3,
                                         )
@@ -848,7 +848,7 @@ fun SolDawnTaskExecutionScreen(
                                                 singleLine = true,
                                                 placeholder = {
                                                     Text(
-                                                        "输入补充说明或指定要求…",
+                                                        ai.sol.next.i18n.SolLabels.show("输入补充说明或指定要求…"),
                                                         style = SolType.Caption.copy(fontSize = 13.sp),
                                                         color = DawnInk3,
                                                     )
@@ -876,7 +876,7 @@ fun SolDawnTaskExecutionScreen(
                                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                             ) {
                                                 Text(
-                                                    "回复",
+                                                    ai.sol.next.i18n.SolLabels.show("回复"),
                                                     style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                                     color = Color.White,
                                                 )
@@ -1041,7 +1041,7 @@ fun SolDawnTaskExecutionScreen(
                                     }
                                     isStopped -> {
                                         Text(
-                                            text = "本次任务已手动停止。",
+                                            text = ai.sol.next.i18n.SolLabels.show("本次任务已手动停止。"),
                                             style = SolType.Body.copy(fontSize = 14.sp),
                                             color = DawnInk2,
                                         )
@@ -1058,7 +1058,7 @@ fun SolDawnTaskExecutionScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                "重新执行",
+                                                ai.sol.next.i18n.SolLabels.show("重新执行"),
                                                 style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                                 color = Color.White,
                                             )
@@ -1123,7 +1123,7 @@ fun SolDawnTaskExecutionScreen(
                                             ) {
                                                 if (isPartialReport && displayIntent.isNotBlank()) {
                                                     Text(
-                                                        "继续执行",
+                                                        ai.sol.next.i18n.SolLabels.show("继续执行"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = Color.White,
                                                         modifier = Modifier
@@ -1138,7 +1138,7 @@ fun SolDawnTaskExecutionScreen(
                                                 }
                                                 if (onEditCurrentReport != null && displayTurnId.isNotBlank()) {
                                                     Text(
-                                                        "编辑 / AI改写",
+                                                        ai.sol.next.i18n.SolLabels.show("编辑 / AI改写"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = DawnRoyalBlue,
                                                         modifier = Modifier
@@ -1153,7 +1153,7 @@ fun SolDawnTaskExecutionScreen(
                                                 }
                                                 if (onExportCurrentReport != null) {
                                                     Text(
-                                                        "导出 / 分享",
+                                                        ai.sol.next.i18n.SolLabels.show("导出 / 分享"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = DawnEmerald,
                                                         modifier = Modifier
@@ -1175,7 +1175,7 @@ fun SolDawnTaskExecutionScreen(
                                                 }
                                                 if (onSaveAsTeachRepeatMacro != null && displayIntent.isNotBlank()) {
                                                     Text(
-                                                        "存为技能",
+                                                        ai.sol.next.i18n.SolLabels.show("存为技能"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = DawnRoyalBlue,
                                                         modifier = Modifier
@@ -1196,7 +1196,7 @@ fun SolDawnTaskExecutionScreen(
                                                 }
                                                 if (onScheduleTaskAsRoutine != null && displayIntent.isNotBlank()) {
                                                     Text(
-                                                        "设为定时",
+                                                        ai.sol.next.i18n.SolLabels.show("设为定时"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = DawnAmber,
                                                         modifier = Modifier
@@ -1216,7 +1216,7 @@ fun SolDawnTaskExecutionScreen(
                                                 }
                                                 if (persistedTurns.size >= 2) {
                                                     Text(
-                                                        "汇总全部轮次",
+                                                        ai.sol.next.i18n.SolLabels.show("汇总全部轮次"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = Color.White,
                                                         modifier = Modifier
@@ -1230,7 +1230,7 @@ fun SolDawnTaskExecutionScreen(
                                                     )
                                                 }
                                                 Text(
-                                                    "复制报告",
+                                                    ai.sol.next.i18n.SolLabels.show("复制报告"),
                                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                                     color = DawnInk2,
                                                     modifier = Modifier
@@ -1243,7 +1243,7 @@ fun SolDawnTaskExecutionScreen(
                                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                                 )
                                                 Text(
-                                                    "语音朗读",
+                                                    ai.sol.next.i18n.SolLabels.show("语音朗读"),
                                                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                                     color = DawnRoyalBlue,
                                                     modifier = Modifier
@@ -1257,7 +1257,7 @@ fun SolDawnTaskExecutionScreen(
                                                 )
                                                 if (onPushToFeishu != null) {
                                                     Text(
-                                                        "推到飞书",
+                                                        ai.sol.next.i18n.SolLabels.show("推到飞书"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = Color(0xFF1F5BD8),
                                                         modifier = Modifier
@@ -1272,7 +1272,7 @@ fun SolDawnTaskExecutionScreen(
                                                 }
                                                 if (onPushToWechat != null) {
                                                     Text(
-                                                        "发到微信",
+                                                        ai.sol.next.i18n.SolLabels.show("发到微信"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = DawnEmerald,
                                                         modifier = Modifier
@@ -1302,7 +1302,7 @@ fun SolDawnTaskExecutionScreen(
                                                 }
                                                 if (onDeleteCurrentReport != null && displayTurnId.isNotBlank()) {
                                                     Text(
-                                                        "删除档案",
+                                                        ai.sol.next.i18n.SolLabels.show("删除档案"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                                         color = DawnTokens.Red,
                                                         modifier = Modifier
@@ -1461,7 +1461,7 @@ fun SolDawnTaskExecutionScreen(
                     item(key = "timeline_section") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "执行时间线",
+                                text = ai.sol.next.i18n.SolLabels.show("执行时间线"),
                                 style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                                 color = DawnInk,
                                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -1713,7 +1713,7 @@ fun SolDawnTaskExecutionScreen(
                                     .padding(horizontal = 16.dp, vertical = 11.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("停止", style = SolType.BodyStrong.copy(fontSize = 13.5.sp), color = DawnTokens.Red)
+                                Text(ai.sol.next.i18n.SolLabels.show("停止"), style = SolType.BodyStrong.copy(fontSize = 13.5.sp), color = DawnTokens.Red)
                             }
                         }
                     }
@@ -1846,7 +1846,7 @@ private fun DawnInlineVirtualScreenCard(
                     if (frame != null) {
                         Image(
                             bitmap = frame,
-                            contentDescription = "后台独立虚拟屏实时画面",
+                            contentDescription = ai.sol.next.i18n.SolLabels.show("后台独立虚拟屏实时画面"),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1854,7 +1854,7 @@ private fun DawnInlineVirtualScreenCard(
                         )
                     } else {
                         Text(
-                            text = "正在同步虚拟屏实时画面…",
+                            text = ai.sol.next.i18n.SolLabels.show("正在同步虚拟屏实时画面…"),
                             style = SolType.Micro.copy(fontSize = 12.sp),
                             color = DawnInk3,
                         )
@@ -1874,7 +1874,7 @@ private fun DawnInlineVirtualScreenCard(
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("展开全屏操控", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                        Text(ai.sol.next.i18n.SolLabels.show("展开全屏操控"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                     }
                     Box(
                         Modifier
@@ -1886,7 +1886,7 @@ private fun DawnInlineVirtualScreenCard(
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("切到主屏", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnInk)
+                        Text(ai.sol.next.i18n.SolLabels.show("切到主屏"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnInk)
                     }
                 }
             }

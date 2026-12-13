@@ -37,6 +37,7 @@ object SolRoutineScheduler {
      */
     fun isMissed(routine: SolRoutine, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!routine.enabled) return false
+        if (routine.nextTriggerAtMs > nowMs) return false
         val expectedPeriodMs = when {
             routine.intervalMinutes > 0 -> routine.intervalMinutes.coerceIn(15, 1440) * 60_000L
             routine.repeatDaily || routine.isGoalMode -> 24L * 60L * 60L * 1000L
@@ -76,7 +77,6 @@ object SolRoutineScheduler {
         )
             .setPeriodic(WATCHDOG_PERIOD_MS)
             .setPersisted(true)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .build()
         runCatching { js.schedule(job) }
     }
@@ -91,19 +91,28 @@ object SolRoutineScheduler {
         nowMs: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault(),
     ): Long {
-        val h = hour.coerceIn(0, 23)
-        val m = minute.coerceIn(0, 59)
-        val cal = Calendar.getInstance(timeZone).apply {
-            timeInMillis = nowMs
-            set(Calendar.HOUR_OF_DAY, h)
-            set(Calendar.MINUTE, m)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        if (cal.timeInMillis <= nowMs) {
-            cal.add(Calendar.DAY_OF_YEAR, 1)
-        }
-        return cal.timeInMillis
+        val zone = timeZone.toZoneId()
+        val now = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+        val time = java.time.LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        val today = now.toLocalDate().atTime(time).atZone(zone)
+        return (if (today.toInstant().toEpochMilli() > nowMs) today
+            else now.toLocalDate().plusDays(1).atTime(time).atZone(zone)).toInstant().toEpochMilli()
+    }
+
+    fun computeRoutineTriggerAtMs(
+        routine: SolRoutine,
+        nowMs: Long,
+        preserveFutureTrigger: Boolean,
+        zone: TimeZone = TimeZone.getDefault(),
+    ): Long {
+        val sameZone = routine.intervalMinutes > 0 || routine.scheduleZoneId == zone.id
+        if (preserveFutureTrigger && sameZone && routine.nextTriggerAtMs > nowMs) return routine.nextTriggerAtMs
+        if (preserveFutureTrigger && routine.nextTriggerAtMs in 1..nowMs &&
+            routine.lastSuccessMs < routine.nextTriggerAtMs) return nowMs + 1_000L
+        if (routine.intervalMinutes <= 0) return computeNextTriggerAtMs(routine.hour, routine.minute, nowMs, zone)
+        val period = routine.intervalMinutes.coerceIn(15, 1440) * 60_000L
+        val anchor = routine.nextTriggerAtMs.takeIf { it > 0L } ?: nowMs
+        return if (anchor > nowMs) anchor else anchor + ((nowMs - anchor) / period + 1L) * period
     }
 
     fun requestCodeFor(routineId: String): Int =
@@ -121,14 +130,7 @@ object SolRoutineScheduler {
             return null
         }
         val am = appCtx.getSystemService(AlarmManager::class.java) ?: return null
-        val triggerAtMs = if (preserveFutureTrigger && routine.nextTriggerAtMs > nowMs + 60_000L) {
-            // Preserve existing future countdown so the 6h watchdog NEVER starves >=6h interval routines!
-            routine.nextTriggerAtMs
-        } else if (routine.intervalMinutes > 0) {
-            nowMs + routine.intervalMinutes.coerceIn(15, 1440) * 60_000L
-        } else {
-            computeNextTriggerAtMs(routine.hour, routine.minute, nowMs)
-        }
+        val triggerAtMs = computeRoutineTriggerAtMs(routine, nowMs, preserveFutureTrigger)
         armAlarmAt(am, appCtx, routine.id, triggerAtMs)
         (appCtx as? ai.sol.next.SolNextApp)?.let { solApp ->
             runCatching { solApp.routineStore.updateNextTriggerAt(routine.id, triggerAtMs) }
@@ -157,6 +159,7 @@ object SolRoutineScheduler {
     }
 
     private fun armAlarmAt(am: AlarmManager, appCtx: Context, routineId: String, triggerAtMs: Long) {
+        cancelLegacyAlarm(am, appCtx, routineId)
         val pending = buildPendingIntent(appCtx, routineId)
         val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
@@ -178,8 +181,10 @@ object SolRoutineScheduler {
     fun cancel(context: Context, routineId: String) {
         val appCtx = context.applicationContext
         val am = appCtx.getSystemService(AlarmManager::class.java) ?: return
+        cancelLegacyAlarm(am, appCtx, routineId)
         val intent = Intent(appCtx, SolRoutineReceiver::class.java).apply {
             action = ACTION_RUN_ROUTINE
+            data = android.net.Uri.parse("sol-routine://" + android.net.Uri.encode(routineId))
             putExtra(EXTRA_ROUTINE_ID, routineId)
         }
         val existing = PendingIntent.getBroadcast(
@@ -208,9 +213,19 @@ object SolRoutineScheduler {
         ensureWatchdogScheduled(appCtx, anyEnabled = enabledCount > 0)
     }
 
+    /** Remove the pre-upgrade intent without a URI before creating the collision-free identity. */
+    private fun cancelLegacyAlarm(am: AlarmManager, context: Context, id: String) {
+        val intent=Intent(context, SolRoutineReceiver::class.java).apply { action=ACTION_RUN_ROUTINE }
+        val old=PendingIntent.getBroadcast(context,requestCodeFor(id),intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE) ?: return
+        am.cancel(old)
+        old.cancel()
+    }
+
     private fun buildPendingIntent(context: Context, routineId: String): PendingIntent {
         val intent = Intent(context, SolRoutineReceiver::class.java).apply {
             action = ACTION_RUN_ROUTINE
+            data = android.net.Uri.parse("sol-routine://" + android.net.Uri.encode(routineId))
             putExtra(EXTRA_ROUTINE_ID, routineId)
         }
         return PendingIntent.getBroadcast(

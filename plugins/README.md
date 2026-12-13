@@ -2,6 +2,8 @@
 
 Welcome developers! **Sol Next** is built around an open, Apache-2.0 **Everything-is-a-Plugin** ecosystem. With a single JSON manifest (`sol-plugin.json`), your plugin integrates directly into Sol Next's autonomous agent, slash commands, multi-screen parallel engine, and remote MCP tool host — and becomes 1-tap installable in the in-app **Plugin Plaza (`开源插件广场`)**.
 
+The [offline Node SDK](sdk/README.md) provides scaffolding, validation, credential checks, importable builds, registry generation and CI examples without external dependencies. [中文开发指南](sdk/README.zh-CN.md)说明了 `/hub` 导入、HTTP 工具和实际托管方式。The existing example and registry below are retained.
+
 ## Quick Start (3 Steps)
 
 1. Copy [`example-plugin/sol-plugin.json`](./example-plugin/sol-plugin.json) into a new folder `plugins/<your-plugin-id>/sol-plugin.json`.

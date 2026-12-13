@@ -1,0 +1,2 @@
+Sol Next 0.3.5 · Build 1026
+Workspace, Codex CLI, reusable workflows, receipt review and optional inbox duty. Project code is now Apache-2.0. Choose one or multiple screens before execution. Retain verified results when another step is blocked. Control individual screens from the floating panel. New tools cover reminders, scoped memories, trip dates, file snapshots, CSV checks and web exports. Some new tools currently use Chinese.

@@ -250,7 +250,7 @@ fun SolOpenMediaSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Hi-Res 影音中心",
+                    text = ai.sol.next.i18n.SolLabels.show("Hi-Res 影音中心"),
                     style = SolType.Title.copy(
                         fontSize = 22.sp,
                         lineHeight = 28.sp,
@@ -533,12 +533,12 @@ fun SolOpenMediaSheet(
                         val ok = magnetEngine.openInExternalDownloader(app, magnetUri)
                         if (!ok) {
                             copyClipboardText(app, magnetUri)
-                            android.widget.Toast.makeText(app, "未检测到外部磁力下载器，已自动复制磁力链接", android.widget.Toast.LENGTH_SHORT).show()
+                            android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("未检测到外部磁力下载器，已自动复制磁力链接"), android.widget.Toast.LENGTH_SHORT).show()
                         }
                     },
                     onCopyMagnet = { magnetUri ->
                         copyClipboardText(app, magnetUri)
-                        android.widget.Toast.makeText(app, "✓ 已复制优化后的磁力链接", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show("✓ 已复制优化后的磁力链接"), android.widget.Toast.LENGTH_SHORT).show()
                     },
                     onDirectPlayMedia = { item ->
                         val mediaUrl = item.playableMediaUrl ?: return@MagnetTorrentHubTab
@@ -915,7 +915,7 @@ private fun NowPlayingStageTab(
                             modifier = Modifier.weight(0.9f),
                         ) {
                             Text(
-                                text = "关闭",
+                                text = ai.sol.next.i18n.SolLabels.show("关闭"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.red,
                                 textAlign = TextAlign.Center,
@@ -1242,7 +1242,7 @@ private fun MasteringConsoleTab(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "智能自适应母带与扬声器声学引擎",
+                    text = ai.sol.next.i18n.SolLabels.show("智能自适应母带与扬声器声学引擎"),
                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                     color = palette.ink,
                 )
@@ -1309,7 +1309,7 @@ private fun MasteringConsoleTab(
                 color = palette.ink,
             )
             Text(
-                text = "重置参考",
+                text = ai.sol.next.i18n.SolLabels.show("重置参考"),
                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                 color = palette.blue,
                 modifier = Modifier
@@ -1487,7 +1487,7 @@ private fun MasteringConsoleTab(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "USB-C DAC 硬件状态",
+                        text = ai.sol.next.i18n.SolLabels.show("USB-C DAC 硬件状态"),
                         style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink,
                     )
@@ -1507,7 +1507,7 @@ private fun MasteringConsoleTab(
                     )
                 }
                 Text(
-                    text = "重新探测",
+                    text = ai.sol.next.i18n.SolLabels.show("重新探测"),
                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                     color = palette.ink3,
                 )
@@ -2113,7 +2113,7 @@ private fun LibraryAndDiscoveryTab(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                Text("+ 导入无损音频", fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
+                Text(ai.sol.next.i18n.SolLabels.show("+ 导入无损音频"), fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = onToggleAddAudioUrl,
@@ -2214,7 +2214,7 @@ private fun LibraryAndDiscoveryTab(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                Text("+ 导入本地视频", fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
+                Text(ai.sol.next.i18n.SolLabels.show("+ 导入本地视频"), fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = onToggleAddVideoUrl,
@@ -2287,14 +2287,14 @@ private fun LibraryAndDiscoveryTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "公开电台检索与网页媒体提取",
+                    text = ai.sol.next.i18n.SolLabels.show("公开电台检索与网页媒体提取"),
                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                     color = palette.ink,
                 )
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { onSearchQueryChange(it.take(80)) },
-                    placeholder = { Text("输入流派或主题，如 lofi / piano / jazz…", fontSize = 12.5.sp) },
+                    placeholder = { Text(ai.sol.next.i18n.SolLabels.show("输入流派或主题，如 lofi / piano / jazz…"), fontSize = 12.5.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2338,7 +2338,7 @@ private fun LibraryAndDiscoveryTab(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("检索音频", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                        Text(ai.sol.next.i18n.SolLabels.show("检索音频"), fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         enabled = !state.crawling,
@@ -2348,7 +2348,7 @@ private fun LibraryAndDiscoveryTab(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("检索视频", fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
+                        Text(ai.sol.next.i18n.SolLabels.show("检索视频"), fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -2365,12 +2365,12 @@ private fun LibraryAndDiscoveryTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "网页 / RSS / M3U8 媒体直链提取",
+                        text = ai.sol.next.i18n.SolLabels.show("网页 / RSS / M3U8 媒体直链提取"),
                         style = SolType.Label.copy(fontSize = 12.5.sp),
                         color = palette.ink2,
                     )
                     Text(
-                        text = "粘贴",
+                        text = ai.sol.next.i18n.SolLabels.show("粘贴"),
                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                         color = palette.blue,
                         modifier = Modifier
@@ -2382,7 +2382,7 @@ private fun LibraryAndDiscoveryTab(
                 OutlinedTextField(
                     value = crawlUrlDraft,
                     onValueChange = { onCrawlUrlChange(it.take(1024)) },
-                    placeholder = { Text("粘贴公开网页、播客 RSS 或 M3U8 地址…", fontSize = 12.5.sp) },
+                    placeholder = { Text(ai.sol.next.i18n.SolLabels.show("粘贴公开网页、播客 RSS 或 M3U8 地址…"), fontSize = 12.5.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2444,7 +2444,7 @@ private fun LibraryAndDiscoveryTab(
                                 palette = palette,
                             )
                             Text(
-                                text = "收藏",
+                                text = ai.sol.next.i18n.SolLabels.show("收藏"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                 color = palette.blue,
                                 modifier = Modifier
@@ -2586,10 +2586,10 @@ private fun FullscreenVideoActiveBanner(
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = onReturnFullscreen, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                Text("全屏", fontSize = 12.sp, color = palette.blue)
+                Text(ai.sol.next.i18n.SolLabels.show("全屏"), fontSize = 12.sp, color = palette.blue)
             }
             TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                Text("关闭", fontSize = 12.sp, color = palette.ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("关闭"), fontSize = 12.sp, color = palette.ink3)
             }
         }
     }
@@ -2840,7 +2840,7 @@ private fun InlineAddUrlCard(
                     onClick = onPaste,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    Text("粘贴", fontSize = 12.sp, color = palette.blue)
+                    Text(ai.sol.next.i18n.SolLabels.show("粘贴"), fontSize = 12.sp, color = palette.blue)
                 }
             }
             OutlinedTextField(
@@ -2866,13 +2866,13 @@ private fun InlineAddUrlCard(
                     onClick = onAddOnly,
                     shape = SolShapes.Pill,
                     modifier = Modifier.weight(1f),
-                ) { Text("加入列表", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                ) { Text(ai.sol.next.i18n.SolLabels.show("加入列表"), fontSize = 12.sp, maxLines = 1, softWrap = false) }
                 Button(
                     enabled = urlDraft.isNotBlank(),
                     onClick = onAddAndPlay,
                     shape = SolShapes.Pill,
                     modifier = Modifier.weight(1f),
-                ) { Text("加入并播放", fontSize = 12.sp, maxLines = 1, softWrap = false) }
+                ) { Text(ai.sol.next.i18n.SolLabels.show("加入并播放"), fontSize = 12.sp, maxLines = 1, softWrap = false) }
             }
         }
     }

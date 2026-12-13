@@ -5,6 +5,8 @@
 
 package ai.sol.next.auth
 
+import ai.sol.next.BuildConfig
+
 import ai.sol.next.core.net.SolSharedHttp
 import ai.sol.next.core.net.withAnonymousRegionHeader
 import ai.sol.next.personal.SolLocalCipher
@@ -597,7 +599,7 @@ class SolAccountAuthManager internal constructor(
             .url("https://api.github.com/user")
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", "Bearer $tok")
-            .header("User-Agent", "SolNext-Android/9.5.0")
+            .header("User-Agent", "SolNext-Android/${BuildConfig.VERSION_NAME}")
             .get()
             .build()
         val ghObj = runCatching {

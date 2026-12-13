@@ -1,5 +1,243 @@
 # Changelog
 
+## 0.3.7 (Build 1038) — 2026-12-13
+
+[Android 发布页 / Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038) · [使用指南](docs/guides/v037.md) · [English guide](docs/guides/v037-en.md)
+
+### 中文
+
+- **对话和任务分开。** 在对话模式里，遇到需要操作手机的请求，可以只执行这一次、只看回答或取消并保留草稿。一次选择不会改变默认模式。选择对话不会打断正在执行的任务。
+- **语音按本次请求确认。** 可以选「本次执行任务」「本次只对话」或取消。下一条语音仍用原来的模式。
+- **行程保留每段往返和每晚住宿。** 改进对口语、标点和重复到访的识别。出发日、住宿晚数或指定 App 有歧义时先提示补充。只用 App 规划时，逐项核对票面日期、完整站名、换乘时间、酒店、路线城市和用餐时段。
+- **多屏中途可切回单屏。** 当前步骤核对后，剩余查询可转到一块虚拟屏。某个 App 无法继续时，其他独立查询仍可执行。上次操作结果不明确时保留待核验状态。
+- **在原会话发送“继续未完成的行程”。** 条件和前置结果未变时，可沿用近 5 分钟内仍有效的核验结果。换乘时间不足时重查后程班次和相关接驳。行程查询不会下单或付款。
+- **补充俄语触控校准提示。** 个人 20 点校准、系统触点检查和虚拟屏手势检查增加俄语说明与按钮。
+
+### English
+
+- **Choose Chat or Task per request.** When Chat detects a phone action, run it once in Task mode, get a reply or cancel and keep the draft. The choice leaves your default mode unchanged. Chatting keeps an active task running.
+- **Confirm a spoken action once.** Choose to run the current voice request, get a chat reply or cancel. The next request keeps your selected mode.
+- **Keep return legs and overnight stays.** Improved handling of spoken phrasing, punctuation and repeat visits. Ambiguous dates, nights or app choices prompt a clarification. App-only plans check travel dates, full station names, connection times, hotels, local routes and meal times.
+- **Switch to one screen during a trip check.** Remaining work can move to a single virtual screen after the current steps finish. Independent checks can continue when an app is unavailable. Uncertain actions remain pending review.
+- **Send “resume itinerary” in the original chat.** Valid results from the last five minutes can be reused when requirements and earlier results still match. If a connection is too tight, Sol checks another onward service and the affected routes. Trip planning does not book or pay.
+- **Russian touch calibration labels.** Added instructions and controls for 20-point personal calibration, system input and virtual-screen gestures.
+
+## 0.3.7 (Build 1037) — 2026-12-13
+
+[Android 发布页 / Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1037)
+
+- 虚拟屏保留鼠标指针。点按、拖动与多指路径按最终派发坐标显示，减少触控校正后箭头与目标之间的偏差。
+- 只给可见的预览准备特效。长拖动与多指操作复用已有轨迹，快速连续操作时优先显示最新动作，不等待上一个动画结束。
+- 根据可见屏幕数、手指数、刷新率、帧间隔和系统温度调整拖尾与波纹。负载较高时可只显示指针，保留实际触控时序。
+- 新增 Token 命中率和请求命中率。前者按已回报的输入 Token 加权，后者反映有缓存复用的请求占比。部分回报显示覆盖数。
+- 分开展示未缓存输入加输出、本轮总量、缓存复用和压缩少发。未知分词器的参考值标明估算，缓存命中仍可能计费。
+- 改善 CLI 用量回执，编辑重发单独统计。相同读屏调用连续返回完全相同的长文本时，只发送一次全文，保留后续工具回执。
+- 可从正式版 0.3.7 Build 1036 和更早版本覆盖升级。版本名仍为 0.3.7。请先保存草稿并结束当前任务，无需卸载。
+
+- Virtual screen pointers follow dispatched touch coordinates, including calibrated taps and multi-finger paths.
+- Visible previews reuse touch paths and skip outdated effects during rapid input.
+- Trails and ripples adapt to display load, frame timing and thermal status. Touch timing stays intact.
+- See token cache hit rate and the share of requests with cache hits, including coverage when only some requests report usage.
+- Uncached input plus output, full usage and context savings are separate. Estimates are labeled. Cached tokens may still incur charges.
+- Corrected CLI usage receipts and reset counts on edited replies. Identical consecutive long screen reads retain a single full copy and separate tool receipts.
+- Install over the previous official version, including build 1036. Save drafts and finish active tasks first.
+
+## v0.3.7 (Build 1036) — 2026-12-13
+
+[Android 发布页 / Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7) · [使用指南](docs/guides/v037.md) · [English guide](docs/guides/v037-en.md)
+
+### 中文
+
+- **一句话交代手机任务。** 对话、语音和任务入口区分知识提问、执行指令、途中纠偏和另起任务。说“玩一把问道”会保留对局目标。
+- **刷视频按内容翻页。** 修复“打开抖音，然后随机刷三条”等说法绕过正确执行路径的问题。手势从内容区竖向发出，核对新视频后计数，减少误拉侧栏。
+- **搜索少绕路。** 可以利用目标应用已有的搜索入口，等待真正的结果页。输入与提交分别核对，加载较慢时不会反复输入、重复提交。
+- **微信小游戏从当前页面接着做。** 优先使用已显示的最近使用入口或小程序搜索。保留游戏名称和次数，不把“打开微信”当成“玩完一局”。
+- **几秒钟的操作窗口优先处理。** 识别明确倒计时，减少额外等待。决定回传后复核回合和目标，过期动作不补点，下一步重新看画面。
+- **复杂触控保留完整轨迹。** 改进长按、拖动、摇杆和多指操作。支持的路径最多保留每指 1024 个锚点、12 秒时间线，按设备能力验证，保持指定的按住与停留时间。
+- **重复读屏不再冒充进展。** 相同 OCR 内容不会反复刷新进度。纯文本模型取得的新快照及时进入执行状态，同页无新证据时检查现成控件和剩余目标。
+- **长指令可以完整保留。** 改进粘贴、编辑和发送。长消息先显示预览，点“阅读全文”按块查看和复制，切换会话时草稿各自保留。
+- **用成功经验熟悉应用。** 已核验的入口在本机加密保存。只有应用版本、布局和目标匹配且达到置信条件才复用，失败或换版后重新核对。
+- **做过的任务可跨会话找回。** 输入 `/recall` 查看报告，也可问“昨天查的显卡多少钱”。保留时间、来源和核验状态，旧版未归属报告需在原会话确认认领，账号之间隔离。
+- **插件工作台 `/hub`。** 预览 GitHub、清单、技能、MCP 和 OpenAPI 来源，核对权限后安装。可导入的 HTTP 工具支持 GET、POST、JSON-RPC，未适配项目列出所需条件。
+- **与其他手机应用协作。** `/handoff` 把确认过的文字交给选定应用。可回传的结果先预览，再带回原对话草稿，普通分享会明确说明需要手动带回。
+- **其他 AI 也能调用 Sol。** 外部接口增加 MCP 与 OpenAPI 能力描述，复用令牌认证和现有执行确认。开发者有离线插件 SDK、示例与 CI 模板。
+- **升级后按权限做输入自适应。** 手指、系统触点和虚拟屏独立校准。虚拟屏在空白测试屏检查点按、路径和多指，只应用对照中确有改善的校正，其余保留原配置。
+- **校准过程看得见。** 显示预期与实收触点、真实步骤、本步耗时和像素偏差。没有回执时保持空白，不推算精度。
+- **用量和 Mac 协作。** 改进用量回执与未报告状态的显示，保留实际 Token、缓存和节省量口径。继续支持现有 Mac 镜像源码工作台，附连接方法。
+
+Android 10 及以上。已有正式版请保存草稿、结束当前任务，再原地覆盖安装，无需卸载。多数手机选 ARM64，实际包体积与校验值以附件为准。独立 Beta 应用保留自己的数据。
+
+验证包含单元测试、离线协议与模拟器检查。尚未完成所有真机、ROM、第三方 App、游戏、长期温升和多年持续任务的全量验证，不承诺所有操作 100% 成功。校准只应用实测对照中有改善的配置。
+
+### 在 Mac 上用手机
+
+现有 Sol Next Mirror 源码工作台继续可用。本次发布是 Android 0.3.7，没有承诺新的 Mac 安装包。
+
+1. 准备 Apple 芯片 Mac、macOS 14 或以上与 Swift 6。[下载现有 Mac 工作台源码](https://github.com/chongyangzhang92-hub/Sol-Next/archive/refs/tags/v0.3.6.zip)，在项目根目录运行以下命令。
+
+   ```sh
+   cd mirror-macos
+   ./script/build_and_run.sh --verify
+   ```
+
+2. 手机启用 USB 调试，接线后核对并允许这台 Mac。无线调试先配对，再使用无线调试主页的连接端口连接。
+3. 选择手机，点「打开镜像」，用键鼠操作主屏。选择「并排观察」查看已运行的虚拟屏，也可以录制或核对前后两帧。独立观察窗口只读，接管任务需从手机或主屏镜像进入「多屏工作台」。
+
+Mac 按源码和本地构建脚本提供，暂无新发布的 Apple 公证安装包。附件若包含 `sol-bridge`，它用于手机连接电脑命令行，与镜像工作台分别配置。
+
+[Mac 完整使用方法](mirror-macos/README.md)
+
+### English
+
+- **Give phone instructions naturally.** Conversation, voice and task routing distinguish questions, device commands, corrections and additional work. A request to play a round keeps the game objective throughout execution.
+- **Browse the next video deliberately.** Natural requests such as opening a short-video app and browsing three recommendations use a vertical gesture inside the content area. A newly observed video is checked before counting it, reducing accidental sidebar gestures.
+- **Search with fewer detours.** Use the selected app's available search entry, wait for a real result page, and verify typing and submission separately. A slow page does not justify repeatedly submitting the same query.
+- **Continue a mini-game from the current screen.** Reuse a visible recent mini-program or search within the mini-program category. Preserve the requested game and number of rounds. Opening the host app does not complete the game objective.
+- **Prioritize short decision windows.** Explicit countdowns reduce extra review and waiting. Before a returned decision is executed, check the current phase and target. Expired decisions are discarded and the current screen is observed again.
+- **Preserve complex gestures.** Holds, drags, joystick contact and multi-touch retain their intended timing and complete paths within the supported limits. The supported timeline allows up to 1024 anchors per finger and 12 seconds, subject to the device's actual input capabilities.
+- **Count new evidence as progress.** Repeating the same OCR does not continually reset the progress counter. Fresh snapshots also update the execution state for text-only models. When a page yields no new evidence, inspect the available controls and unfinished goals.
+- **Keep long instructions intact.** Improve pasting, editing and sending long text. Long messages use a compact preview and a lazily loaded full-text reader. Drafts remain associated with their own conversations.
+- **Learn from verified entrances.** Successful app entrances are stored locally in the account's encrypted profile. Reuse requires a matching app version, layout, target and confidence level. Failures and version changes invalidate associations.
+- **Recall work across conversations.** Open `/recall` or ask about a previous result. Stored reports preserve dates, sources and verification state across restarts. Older reports without an owner can be claimed from their original conversation after local confirmation. Accounts remain isolated.
+- **Use the plugin workspace.** `/hub` previews GitHub sources, manifests, skills, MCP and OpenAPI documents. Review permissions before installing. Adapted HTTP tools support GET, POST and JSON-RPC. Unsupported dependencies remain visible in the preview.
+- **Work with other phone apps.** `/handoff` passes reviewed text to the selected application. Supported returned results are previewed before entering the original conversation draft. Ordinary sharing explains when the result needs to be brought back manually.
+- **Let another AI call Sol.** The external API adds MCP tools and an OpenAPI description using the existing token and execution checks. Developers also receive an offline, dependency-free Node plugin SDK with examples and a CI template.
+- **Check input adaptation after an upgrade.** Available permissions determine which checks can run. Personal finger input, system-injected input and virtual displays use separate calibration. Virtual-display checks use a disposable empty display. Only corrections that improve measured comparison results are applied.
+- **See calibration as it happens.** The panel displays expected and received samples, actual step progress, measured time for the current step, and pixel error. Missing receipts remain blank. It does not estimate an accuracy percentage.
+- **Inspect usage and keep Mac collaboration.** Usage receipts and unknown values are handled more accurately, preserving the distinctions between tokens, cache reuse and measured reductions. The existing Mac mirror source workbench remains available with setup instructions below.
+
+### Use the existing Mac mirror
+
+The existing Sol Next Mirror source workbench remains available. Android 0.3.7 does not imply a new Mac installer.
+
+1. Prepare an Apple silicon Mac with macOS 14+ and Swift 6. Download the existing mirror source, open the project root in Terminal and run `cd mirror-macos`, followed by `./script/build_and_run.sh --verify`.
+2. Enable USB debugging, connect a data cable and authorize the Mac. For wireless debugging, pair first and then connect with the port on the main wireless debugging page.
+3. Choose the phone and click **打开镜像** (Open mirror). Control the main display, watch or record virtual screens, and compare two frames. Independent virtual-screen viewers are read-only. Use **多屏工作台** on the phone or its mirrored main display to take over a task.
+
+The mirror is supplied as source and a local build script. This release does not promise a newly Apple-notarized package. The separate `sol-bridge` tools connect a phone to a computer's command-line workspace.
+
+[Full Mac guide](mirror-macos/README.en.md)
+
+
+## v0.3.6 (Build 1035) — 2026-12-13
+
+[Android 发布页 / Android release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.6) · [SHA-256](SHA256SUMS.txt) · [User guide](docs/guides/v036-en.md) · [使用手册](docs/guides/v036.md) · [实测记录](docs/guides/v036-verification.md)
+
+### 中文
+
+- **提问和执行任务共用一个对话框。** 例如先说“去淘宝和京东查 5090”，再补一句“只看全新单卡，整机单列”。执行时也能查进度、用语音改条件或追加独立工作。输入 `/` 可以直接找常用工具。
+- **个人助理集中到一个入口。** 点「＋ → 个人助理」或输入 `/assist`，可以使用 17 项工具。`/brief` 今日简报优先列出待核对、需跟进和正在执行的事项。授权后还能看到今天剩余和明天的日程，点卡片就能去处理。
+- **手机画面可以放到 Mac 上。** Sol Next Mirror 支持键鼠操作 Android 主屏、多台手机分别开窗、虚拟屏并排观察和录制。先标记一帧，操作后再点「与现在核对」，可以看清前后变化并导出对照图。虚拟屏观察窗口只供查看和录制，要接手某一屏，请从手机或主屏镜像进入「多屏工作台」。
+- **即圈即搜。** 点加号选「即圈即搜」，在图片预览点「圈搜」，或长按悬浮窗的「截屏」。在「搜索指令」里输入“右边那棵黄叶树”，点「重新定位」。可以点候选、画圈或拖框，检查矩形边角也在范围内，再点「搜索选区」。检索用文字线索，纯文本模型能读取选区证据，视觉模型可接收确认后的裁片。输入“仅本机”可跳过联网和模型请求。
+- **一条消息可以带 1–6 张图片。** 逐张预览、裁切、实色遮盖和画箭头，确认后重新识别文字。可把不同店铺的截图放在一起核对型号、优惠和保修。你选的图片随提问显示，与模型生成的图片分开。
+- **通话、语音和旅行翻译。** 在兼容的 Android 12 及以上手机上，配置电话权限和无线调试助手后，可接听来电、转写对方的话并查看译文。外出时可以输入文字、说话、拍菜单或选取路牌照片，再朗读译文。通话转写取决于系统能否提供对方音轨，本机听写和离线翻译需分别准备相应模型包。
+- **会议、转录和笔记可以接着做。** 现场听写、导入已有音视频，或选择演示截图翻译。核对原文后点「提取摘要」，在本机摘出原句。点「送到笔记」带入原文、摘要和已有译文，整理后点「保存笔记」。复制要点到写作助手即可起草会后邮件或建议回复。
+- **浏览、追问与触控阅读。** 浏览助手可以摘录、翻译和朗读网页。`/ask` 列出搜索来源，后续问题可以沿用同一组资料。触控助手支持屏幕取词与分段点读。在前台点「读取剪贴板」后，可在本机去重、脱敏，或让模型帮你摘要、拟回复和翻译。
+- **相片、创作和声音处理。** 框选主体后可以移动或擦除，给人物、宠物照片试用卡通或油画效果。创意工作室支持草图转绘和文字生图，也能创作壁纸。音频消除器可先试听降噪结果，再保存 WAV，或给兼容视频保留画面并导出 MP4。社交编辑器能把图文、视频线索或实际使用体验整理成待审阅的草稿。
+- **等回复的事可以持续跟进。** 在 `/followups` 记下联系人、事项和期限。超过 48 小时没登记答复或过期时会标出。收到回复后可以手动登记，或从值守记录选择候选，核对后再结案。`/duty` 能用最多 200 条本机样本对照新旧规则，提前发现回复变化、冲突和需转人工的情况。试跑不会发送消息。
+- **多屏分工与悬浮窗控制。** 优化四屏预览、单屏放大、切换和收起后的恢复。建议并行时先展示分工，30 秒未选择默认单屏。`/screens` 查看多屏，`/status` 查询进度。悬浮窗可以看进度和待答数量，按屏补充要求、暂停、接管和交还。有一项需要登录或暂时没有结果时，其他独立项可继续，最后逐项核对，不必把整批重做。
+- **复杂任务按依赖推进。** 用 `/plan` 拆解目标，`/steps` 审阅和调整步骤，已核验的前置结果才交给后续步骤。可从历史计划分支继续，也能撤回还未开始的请求。相同的普通问题可沿用本轮已选答案，修改要求后旧选择失效。登录、授权、外发、删除和付款保留确认。
+- **点击、拖动与网页操作。** 操作前核对应用、屏幕、控件文字和周边线索。网页滚动后重新检查遮挡与实际落点。点击已受理但页面还没更新时先等回执，减少重复点击和无依据返回。支持分时五指曲线、缩放、旋转和指针落点提示。
+- **文件导入与成果核对。** 在 `/results` 授权只读目录，按名称、路径或类型检索子文件夹，勾选后才复制。可以预览文档和表格、对比版本、恢复副本，核对票据与日历候选，导出 CSV 和来源报告。同一设备上的其他 Sol 账号也能看到导入的副本，移除目录授权不会删除副本。
+- **用量直接显示在对话里。** 运行中看每秒收到的字节数，回执完整后可看平均输出 Token/s。点开可核对输入、输出、总量、缓存命中量和比例，以及按同一分词表核算的历史文本节省量和比例。缓存命中仍可能计费，与节省量分开计算。服务未上报的数据不当作零。
+- **引擎和稳定性。** 内置 Codex CLI 更新到 0.177.4，ONNX Runtime 更新到 1.32.0。优化本机视觉识别的任务调度与取消，减少重复处理。手动接管宠物目标后，旧的后台结果不能覆盖刚勾选的步骤。配对电脑后可用 `/review` 分段审阅文件变更。
+
+### 在 Mac 上用手机
+
+1. 准备 Apple 芯片 Mac、macOS 14 或更新版本与 Swift 6。把仓库源码下载并解压，在终端进入 `mirror-macos`，运行 `./script/build_and_run.sh --verify`。第一次构建会下载并校验镜像引擎。
+2. 用 USB 数据线连接，打开手机上的 USB 调试，核对并授权这台 Mac。无线连接需要在同一可信网络下先输配对地址、端口和配对码，再用无线调试主页显示的连接端口连接。
+3. 左栏选手机，点「打开镜像」，用键鼠操作手机主屏。选「并排观察」查看已运行的虚拟屏，也可以单独录制。观察窗口只读。要接管某一屏，请在手机或主屏镜像里进入「多屏工作台」。
+
+[Mac 镜像详细步骤与排错](mirror-macos/README.md) · [构建脚本](mirror-macos/script/build_and_run.sh)
+
+Mac 镜像只提供源码和本机构建脚本，暂无 Apple 公证安装包。`sol-bridge` 是另一款可选命令行工具，用于从手机连接电脑。
+
+已有正式版请先保存草稿、结束正在进行的工作，再原地覆盖安装，无需卸载。多数手机选 ARM64，通用包也包含 x86_64。Beta 测试版单独保留自己的数据。部分工具需要权限、语言包、服务账号或兼容的模型。
+
+### English
+
+- **Ask, act and change direction in one conversation.** Start a price check across two apps, ask how far it has got, then narrow the search to new cards with a warranty. Add instructions by voice or text. Type `/` for shortcuts.
+- **Find 17 tools under ＋ → Personal assistant or `/assist`.** Open `/brief` to review reminders, pending replies and work in progress. With calendar access, include the rest of today and tomorrow. Tap a card to act on it.
+- **Use your Android phone from a Mac.** Sol Next Mirror lets you control the main screen with a mouse and keyboard, view multiple phones in separate windows, watch or record virtual displays and compare before-and-after frames.
+- **Select what to look up.** Use `/circle`, open a photo preview or long-press 截屏 on the floating panel. Type a description, tap 重新定位, check the suggested rectangle or draw your own, then tap 搜索选区. Search uses text clues. Text models can use local observations and vision models can receive the approved crop. Ask for local-only processing to skip external lookup and model requests.
+- **Compare one to six images in a single turn.** Preview, crop, cover private details and add arrows. Sol extracts text again after you apply an edit. Your attachments stay with the question, separate from generated images.
+- **Follow calls and translate on the go.** On compatible Android 12+ phones, set up phone permissions and the wireless debugging assistant to answer calls and follow a transcript and translation. Type, speak, photograph a menu or choose an image, then listen to the translation. Call audio access varies by device. Local transcription and offline translation use separate downloads.
+- **Turn a meeting into notes.** Dictate live, import audio or video, or translate a slide from a screenshot. Review the text, extract the main points and send them to Notes for editing, formatting and saving. Save the note and copy the relevant passage into the writing assistant to draft a follow-up message.
+- **Read, listen and follow sources.** Summarise or translate a web page, hear it read aloud and use `/ask` for follow-up questions against the same sources. Read selected screen passages or request editing suggestions for clipboard text while the app is in front.
+- **Edit media on the phone.** Move or erase a subject, try cartoon and oil-paint effects, draw a sketch or create a wallpaper. Use a configured provider for image generation. Preview noise reduction before exporting WAV or a compatible MP4 with its video track. Draft a social post or review from media and your own experience.
+- **Track replies and test inbox rules.** `/followups` highlights overdue items and items without a recorded reply after 48 hours. Review a reply before closing the item. In `/duty`, compare two sets of rules on up to 200 local samples to find changed replies, conflicts and handoffs. Testing sends nothing.
+- **Manage work across screens.** Review the proposed split before starting. Sol defaults to one screen after 30 seconds. Use `/screens` to switch between up to four previews on compatible devices and `/status` to check progress. Use the floating panel to answer questions, pause a task or take over one screen. Independent steps can continue while another needs attention. Review partial results and retry eligible unfinished checks.
+- **Review dependencies before acting.** Use `/plan` and `/steps` to revise the sequence and pass verified results to the steps that depend on them. Branch from an earlier plan or withdraw queued work. Sol can reuse an ordinary choice in the same task until you change the instructions. Sensitive actions still require review.
+- **Check the target and the outcome.** Sol checks the app, display and surrounding labels, tests for overlays after scrolling a web page and waits for a receipt when an action is pending. Timed paths support up to five fingers, zoom, rotation and pointer feedback.
+- **Review files and receipts.** Grant read access to a folder in `/results`, search subfolders and import only selected files. Compare versions, restore copies, reconcile receipt dates with calendar entries and export a CSV with sources. Imported copies are shared locally across Sol accounts and survive removal of the folder grant.
+- **See usage during a task.** Inspect streaming bytes per second, average output tokens per second after complete receipts, reported input and output, cache reuse, and measured reductions in history text. Cache hits may be billed. Missing values remain unknown.
+- **Under the hood.** Codex CLI 0.177.4 and ONNX Runtime 1.32.0 are bundled. Local vision work is scheduled and cancelled more carefully. A late background reply cannot undo a checklist step you completed manually. Review file changes from a paired computer with `/review`.
+
+### Connect from a Mac
+
+1. Use an Apple silicon Mac with macOS 14 or later and Swift 6. Download the source, open `mirror-macos` in Terminal and run `./script/build_and_run.sh --verify`. The first build downloads and verifies the mirror engine.
+2. Enable USB debugging on Android, connect a data cable and authorize this Mac. For wireless debugging on a trusted network, use the pairing address and six-digit code first, then the connection port on the main wireless debugging page.
+3. Choose your phone and click **打开镜像** (Open mirror). Control the main display with the keyboard and mouse. Choose **并排观察** to watch virtual displays side by side. To take over a task, use the multi-screen workspace on the phone or its mirrored main display.
+
+[Mac setup and troubleshooting](mirror-macos/README.en.md) · [Build script](mirror-macos/script/build_and_run.sh)
+
+The Mac mirror is distributed as source with a local build script. There is no Apple-notarized installer. The separate `sol-bridge` command-line tools connect in the other direction, from your phone to a computer.
+
+Save drafts and finish active tasks, then install over your previous public build. Choose ARM64 for most phones or Universal for ARM64 and x86_64. The Beta app stores data separately. Some tools need permissions, downloaded language packs, an account or a compatible provider.
+
+## v0.3.5 (Build 1026) — 2026-12-13
+
+- 巴黎蓝调新界面，重做首页、登录引导、侧栏、设置、输入区和悬浮窗。从首页进入工作区，集中打开任务规划、执行与教学、虚拟屏、自动化、成果中心和电脑工作台。可以搜索工具、置顶会话和按项目整理对话。
+- Sol Next 支持规划、对话、逐行审核和复用流程。底层集成 Codex CLI 0.173.0。官方目录收录 65 项，按需准备选中插件。部分扩展需要单独登录、外部程序、Git 或电脑环境。
+- 沿用常用模型设置。补充本机空间关系、连续画面和图像语义线索。视觉推断不单独作为操作完成的凭据。
+- 消息值守默认关闭。可在本机试跑规则，选定会话后准备草稿。需要明确确认才能开启 30 分钟模板自动回复。模型建议稿需要人工确认。
+- Sol Next 的自有源代码从本版起按 Apache-2.0 开源。第三方组件遵循各自许可。
+- Sol 建议多屏时会先说明原因、屏数和分工。可以单屏依次做、多屏并行或取消。30 秒未选择时使用单屏。普通队列可在执行中切回单屏。
+- 一项遇到问题时，其他独立项继续。任务中心区分已核验和待处理的结果，支持补做符合条件的独立查询。悬浮窗可以按屏补充指令、接管、交还或结束，并分别回复多个问题。
+- 在首页打开任务中心，管理限期记忆、提醒与待办，粘贴通知并确认改期。可逐站修改行程，沿用同一会话近期仍有效的查询结果。
+- 成果中心支持文件快照、来源备注、校验和恢复副本。支持图片和 PDF 前三页的本地票据 OCR、纠错、去重、日历候选匹配、CSV 与来源报告。内置浏览器可保存正文摘录和首张可见表格，用户确认公开页面后可批量对比最多 6 个标签页，也可逐个收集最多 12 页。
+- 内置 12 个技能模板。可用“教你一个流程”编写有参数的步骤，修改未执行步骤时保留已核验结果。拖入悬浮窗的文字或可读取图片先进入草稿。双击悬浮球改为语音，支持避让键盘与前台焦点。
+- 增加事件待办、技能运行条件检查、电脑交接记录和手动触控体检。修复后台服务连续启停时可能崩溃的问题。页面加载较慢或控件失效时会重新核对，减少重复操作。
+
+实际结果取决于设备、权限、应用状态和模型配置。部分新增界面及指令目前以中文为主。系统可能要求确认安装。
+
+### English
+
+- The redesigned home, sign-in, navigation and composer share a new light and dark palette. Open the workspace from home for planning, step-by-step workflows, virtual screens, automations, files and the paired desktop. Search tools and organize conversations into projects.
+- Includes Codex CLI 0.173.0, a catalog of 65 entries, the existing model settings and local visual cues. Some plugins require accounts, Git, a desktop or additional software.
+- Test reply rules locally. Inbox duty is off by default. Template replies require an explicit, time-limited opt-in. Model suggestions stay in drafts until reviewed.
+- Sol Next project code is now available under Apache-2.0. Third-party software retains its licenses.
+- Sol explains the proposed screen assignments before starting. Choose one screen, opt into parallel work or cancel. No reply in 30 seconds defaults to one screen.
+- Independent steps continue when one step is blocked. Review individual results, retry eligible unfinished queries, and control individual screens from the floating panel.
+- Task Center adds scoped memories, reminders, notification review and itinerary date comparisons. Some new screens and commands are currently in Chinese.
+- Use 12 built-in skill templates, editable steps and local OCR for images or the first three pages of each PDF. Check amounts, correct duplicates and export reviewed expenses with a source report.
+- Compare public tabs, match receipts to calendar dates, export tables and excerpts, review file versions, track a desktop handoff or measure manual tap accuracy. Drag text or a readable image to the floating panel for review. Double-tap the companion for voice input.
+
+## v0.3.4 (Build 1024) — 2026-12-13
+
+本次更新围绕复杂任务完整性与执行期间的交互。
+
+- 多应用计划保留步骤顺序、往返、过夜和指定 App 等要求。
+- 某一步需要你回复时，无依赖的步骤可以继续。回答回到对应任务。
+- 改进长任务中断恢复，区分已经完成与仍待处理的工作。
+- 支持日程简报与偏好记录，减少重复说明。
+- 改进游戏画面变化下的输入处理、多虚拟屏协作和人工接管。
+
+实际结果取决于设备、应用、权限及模型配置。本版不承诺任意任务全部成功或连续多年游戏运行。
+
+### English
+
+This update focuses on completing longer tasks and keeping your instructions together.
+
+- Multi-app plans retain ordered steps, return journeys, overnight stays and the apps you specify.
+- When a step needs your reply, independent steps can continue. Your answer returns to the relevant task.
+- Long-running tasks improve recovery after interruption and keep completed work separate from unfinished work.
+- Daily briefings and saved preferences help with recurring requests.
+- Game input and multiple virtual screens improve handling of changing frames and manual takeover.
+
+Available results depend on the device, app, permissions and configured model. This release does not claim universal task completion or years of uninterrupted gameplay.
+
+
 ## v0.3.3 (Build 1014) — 2026-12-04
 
 - **正式全球域名上线 (`solnext.app`)**：启用全球 8 语言官网（`https://solnext.app`）、云端接口（`https://api.solnext.app`）与高速下载镜像（`https://dl.solnext.app`），老地址继续永久兼容。
@@ -87,7 +325,7 @@
 - **跨应用办事更快、更稳、更少打扰**：说一句话就能自动跨多个软件查信息、填内容、保存结果，遇到广告或弹窗会自动处理，做完还会帮你检查有没有真正办妥。平时干活不再频繁弹窗要你点头，只有真正涉及付款、转账、结账时才会停下来让你滑动确认。
 - **新增闪应用工坊，一句话做自己的小工具**：想要专注计时器、记账本、背单词卡片或小游戏，用大白话说一遍就能立刻生成，离线就能用，还能固定到手机桌面。
 - **语音指挥、AI 电话、消息遥控和办公更顺手**：可以边看后台画面边开口改指令；支持 AI 帮接陌生来电或代打电话；新增微信、飞书、Telegram、WhatsApp 远程发消息指挥手机并回传结果；支持车机投屏导航、本机直接改 Word / Excel / PPT 和连接电脑传文件继续干活。
-- **支持 36 种语言与免费体验额度**：界面支持 36 种语言随时搜索切换；新增独立计费的 `¥5.00` 公益体验额度，装好就能直接体验，也可以随时换成你自己的模型账号。全球 16 岁以下困境儿童、教师与学生可联系 [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com) 申请公益算力资助。
+- **支持 36 种语言与免费体验额度**：界面支持 36 种语言随时搜索切换；新增独立计费的 `¥5.00` 公益体验额度，装好就能直接体验，也可以随时换成你自己的模型账号。全球 16 岁以下困境儿童、教师与学生可联系 [项目维护者](https://solnext.app/creator.html) 申请公益算力资助。
 - **新机适配与一键升级**：支持最新安卓手机，已安装 v0.2.0 的用户在 App 内「设置 → 检查更新」即可直接升级，聊天记录与设置完整保留。
 
 [ARM64 安装包（82.3 MB）](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk) · [通用安装包（142.9 MB）](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk) · [v0.3.0 发布页](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)

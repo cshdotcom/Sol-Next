@@ -283,7 +283,7 @@ fun SolKnowledgeVaultSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "知识库与专业模板",
+                        text = ai.sol.next.i18n.SolLabels.show("知识库与专业模板"),
                         style = SolType.Title.copy(
                             fontSize = 22.sp,
                             lineHeight = 28.sp,
@@ -583,7 +583,7 @@ fun SolKnowledgeVaultSheet(
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                text = "粘贴",
+                                text = ai.sol.next.i18n.SolLabels.show("粘贴"),
                                 style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.blue,
                                 modifier = Modifier
@@ -637,7 +637,7 @@ fun SolKnowledgeVaultSheet(
                                             horizontalArrangement = Arrangement.End,
                                         ) {
                                             Text(
-                                                text = "清空素材",
+                                                text = ai.sol.next.i18n.SolLabels.show("清空素材"),
                                                 style = SolType.Caption.copy(fontSize = 13.sp),
                                                 color = palette.ink3,
                                                 modifier = Modifier
@@ -1003,7 +1003,7 @@ private fun CompiledSkillCard(
                 )
 
                 Text(
-                    text = "删除",
+                    text = ai.sol.next.i18n.SolLabels.show("删除"),
                     style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                     color = palette.red,
                     modifier = Modifier
@@ -1052,12 +1052,12 @@ private fun KnowledgeCaptureCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "收录新知识",
+                    text = ai.sol.next.i18n.SolLabels.show("收录新知识"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
                 Text(
-                    text = "粘贴剪贴板",
+                    text = ai.sol.next.i18n.SolLabels.show("粘贴剪贴板"),
                     style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.blue,
                     modifier = Modifier
@@ -1132,7 +1132,7 @@ private fun KnowledgeCaptureCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "提炼并收录",
+                    text = ai.sol.next.i18n.SolLabels.show("提炼并收录"),
                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.onBlue,
                     maxLines = 1,

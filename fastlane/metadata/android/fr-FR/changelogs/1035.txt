@@ -1,0 +1,4 @@
+Sol Next 0.3.6 · Build 1035
+Questions et tâches dans un même fil. /assist ouvre 17 outils pour transcrire, traduire et rédiger. Avec /circle, sélectionnez la zone à rechercher. Retouchez jusqu’à 6 photos.
+
+Sur Mac à puce Apple (macOS 14+), compilez Sol Next Mirror depuis les sources avec Swift 6. Voir mirror-macos/README.md. Activez le débogage USB, branchez le téléphone et autorisez le Mac. Sélectionnez le téléphone pour piloter son écran principal et voir les écrans virtuels.

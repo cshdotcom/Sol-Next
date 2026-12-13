@@ -761,11 +761,15 @@ class SolStarPetStore internal constructor(
         )
     }
 
+    @Synchronized
     fun toggleGoalStep(goalId: String, stepId: String): PetGoal? {
         val nowMs = System.currentTimeMillis()
         rolloverDayAndEnergyIfNeeded(nowMs)
         val cur = _state.value
         val target = cur.goals.firstOrNull { it.id == goalId } ?: return null
+        if (target.steps.none { it.id == stepId }) return null
+        // The user has taken over this goal. A late reply belongs to the old checklist.
+        activeGoalJobs.remove(goalId)?.cancel()
         val updatedSteps = target.steps.map { step ->
             if (step.id == stepId) step.copy(done = !step.done) else step
         }
@@ -837,6 +841,7 @@ class SolStarPetStore internal constructor(
      * Triggers autonomous execution for a goal.
      * Respects `permissions.allowBackgroundTasks` and `permissions.requireApprovalForExternalActions`!
      */
+    @Synchronized
     fun triggerGoalRun(goalId: String, forceExternalApprovalCheck: Boolean = false): String {
         val nowMs = System.currentTimeMillis()
         rolloverDayAndEnergyIfNeeded(nowMs)
@@ -917,7 +922,7 @@ class SolStarPetStore internal constructor(
 
     private fun launchAutonomousGoalExecution(goalId: String) {
         activeGoalJobs.remove(goalId)?.cancel()
-        val job = petScope.launch {
+        val job = petScope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
             val startState = _state.value
             val goal = startState.goals.firstOrNull { it.id == goalId } ?: return@launch
             val nextStep = goal.steps.firstOrNull { !it.done }
@@ -943,122 +948,127 @@ class SolStarPetStore internal constructor(
             } catch (t: Throwable) {
                 Result.failure(t)
             }
-            val doneMs = System.currentTimeMillis()
-            val cur = _state.value
-            val latestGoal = cur.goals.firstOrNull { it.id == goalId } ?: return@launch
-            // If the user paused or completed this goal manually while the LLM ran, respect their action.
-            if (latestGoal.status != PetGoalStatus.RUNNING) return@launch
+            synchronized(this@SolStarPetStore) {
+                if (activeGoalJobs[goalId] !== coroutineContext[Job]) return@launch
+                val doneMs = System.currentTimeMillis()
+                val cur = _state.value
+                val latestGoal = cur.goals.firstOrNull { it.id == goalId } ?: return@launch
+                // If the user paused or completed this goal manually while the LLM ran, respect their action.
+                if (latestGoal.status != PetGoalStatus.RUNNING) return@launch
 
-            result.fold(
-                onSuccess = { output ->
-                    val updatedSteps = if (nextStep != null) {
-                        latestGoal.steps.map { st -> if (st.id == nextStep.id) st.copy(done = true) else st }
-                    } else {
-                        latestGoal.steps.map { it.copy(done = true) }
-                    }
-                    val allDone = updatedSteps.isEmpty() || updatedSteps.all { it.done }
-                    val newProgress = if (updatedSteps.isEmpty()) 1f
-                    else updatedSteps.count { it.done }.toFloat() / updatedSteps.size.toFloat()
-                    val snippet = output.replace('\n', ' ').trim().take(48)
-                    val finishedGoal = latestGoal.copy(
-                        steps = updatedSteps,
-                        status = if (allDone) PetGoalStatus.COMPLETED else PetGoalStatus.ACTIVE,
-                        progress = newProgress,
-                        lastUpdateNote = if (allDone) "已完成：$snippet" else "已推进「${nextStep?.title.orEmpty()}」：$snippet",
-                        updatedAtMs = doneMs,
-                    )
-                    val nextGoals = cur.goals.map { if (it.id == goalId) finishedGoal else it }
-                    val msgTag = if (allDone) "目标已完成" else "步骤推进"
-                    val msgText = buildString {
-                        append("【${finishedGoal.title}")
-                        if (nextStep != null && !allDone) append(" · ${nextStep.title}")
-                        append("】\n")
-                        append(output.take(420))
-                    }
-                    val nextMessages = appendMessageList(
-                        cur.quickMessages,
-                        PetQuickMessage(
-                            id = newId("msg"),
-                            role = PetMessageRole.COMPANION,
-                            text = msgText,
-                            timestampMs = doneMs,
-                            tag = msgTag,
-                        ),
-                    )
-                    val nextXp = cur.xp + if (allDone) 28 else 12
-                    val nextAff = (cur.affinity + if (allDone) 5 else 2).coerceAtMost(100)
-                    val nextTasks = cur.tasksCompletedToday + if (allDone) 1 else 0
-                    persistGoals(nextGoals)
-                    persistQuickMessages(nextMessages)
-                    saveCoreCounters(nextXp, nextAff, cur.energy, nextTasks, cur.petCountToday, doneMs)
-                    val stillRunning = nextGoals.any { it.status == PetGoalStatus.RUNNING }
-                    val nextMood = when {
-                        cur.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
-                        stillRunning -> StarPetMood.WORKING
-                        allDone -> StarPetMood.CELEBRATING
-                        else -> StarPetMood.HAPPY
-                    }
-                    val bubble = if (allDone) "目标「${finishedGoal.title}」已推进完成 ✦" else "已推进「${finishedGoal.title}」下一步 ✦"
-                    _state.value = cur.copy(
-                        goals = nextGoals,
-                        quickMessages = nextMessages,
-                        mood = nextMood,
-                        statusLine = bubble,
-                        proactiveBubble = if (cur.permissions.allowProactiveNudges) bubble else cur.proactiveBubble,
-                        proactiveBubbleAtMs = if (cur.permissions.allowProactiveNudges) doneMs else cur.proactiveBubbleAtMs,
-                        xp = nextXp,
-                        affinity = nextAff,
-                        tasksCompletedToday = nextTasks,
-                        lastInteractionMs = doneMs,
-                    )
-                    if (!stillRunning && !cur.hasPendingApproval) {
-                        scheduleTransientMoodReset(doneMs)
-                    }
-                },
-                onFailure = { err ->
-                    val reason = err.message?.trim().orEmpty().ifBlank { "网络或模型暂不可用" }.take(80)
-                    val failedGoal = latestGoal.copy(
-                        status = PetGoalStatus.PAUSED,
-                        lastUpdateNote = "推进失败：$reason",
-                        updatedAtMs = doneMs,
-                    )
-                    val nextGoals = cur.goals.map { if (it.id == goalId) failedGoal else it }
-                    val nextMessages = appendMessageList(
-                        cur.quickMessages,
-                        PetQuickMessage(
-                            id = newId("msg"),
-                            role = PetMessageRole.SYSTEM,
-                            text = "目标「${latestGoal.title}」自动推进未完成：$reason",
-                            timestampMs = doneMs,
-                            tag = "执行未完成",
-                        ),
-                    )
-                    persistGoals(nextGoals)
-                    persistQuickMessages(nextMessages)
-                    val stillRunning = nextGoals.any { it.status == PetGoalStatus.RUNNING }
-                    val nextMood = when {
-                        cur.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
-                        stillRunning -> StarPetMood.WORKING
-                        cur.isFocusing(doneMs) -> StarPetMood.FOCUSING
-                        else -> StarPetMood.ERROR
-                    }
-                    _state.value = cur.copy(
-                        goals = nextGoals,
-                        quickMessages = nextMessages,
-                        mood = nextMood,
-                        statusLine = "推进未完成：${reason.take(28)}",
-                        lastInteractionMs = doneMs,
-                    )
-                    if (!stillRunning && !cur.hasPendingApproval) {
-                        scheduleTransientMoodReset(doneMs)
-                    }
-                },
-            )
-            activeGoalJobs.remove(goalId)
+                result.fold(
+                    onSuccess = { output ->
+                        val updatedSteps = if (nextStep != null) {
+                            latestGoal.steps.map { st -> if (st.id == nextStep.id) st.copy(done = true) else st }
+                        } else {
+                            latestGoal.steps.map { it.copy(done = true) }
+                        }
+                        val allDone = updatedSteps.isEmpty() || updatedSteps.all { it.done }
+                        val newProgress = if (updatedSteps.isEmpty()) 1f
+                        else updatedSteps.count { it.done }.toFloat() / updatedSteps.size.toFloat()
+                        val snippet = output.replace('\n', ' ').trim().take(48)
+                        val finishedGoal = latestGoal.copy(
+                            steps = updatedSteps,
+                            status = if (allDone) PetGoalStatus.COMPLETED else PetGoalStatus.ACTIVE,
+                            progress = newProgress,
+                            lastUpdateNote = if (allDone) "已完成：$snippet" else "已推进「${nextStep?.title.orEmpty()}」：$snippet",
+                            updatedAtMs = doneMs,
+                        )
+                        val nextGoals = cur.goals.map { if (it.id == goalId) finishedGoal else it }
+                        val msgTag = if (allDone) "目标已完成" else "步骤推进"
+                        val msgText = buildString {
+                            append("【${finishedGoal.title}")
+                            if (nextStep != null && !allDone) append(" · ${nextStep.title}")
+                            append("】\n")
+                            append(output.take(420))
+                        }
+                        val nextMessages = appendMessageList(
+                            cur.quickMessages,
+                            PetQuickMessage(
+                                id = newId("msg"),
+                                role = PetMessageRole.COMPANION,
+                                text = msgText,
+                                timestampMs = doneMs,
+                                tag = msgTag,
+                            ),
+                        )
+                        val nextXp = cur.xp + if (allDone) 28 else 12
+                        val nextAff = (cur.affinity + if (allDone) 5 else 2).coerceAtMost(100)
+                        val nextTasks = cur.tasksCompletedToday + if (allDone) 1 else 0
+                        persistGoals(nextGoals)
+                        persistQuickMessages(nextMessages)
+                        saveCoreCounters(nextXp, nextAff, cur.energy, nextTasks, cur.petCountToday, doneMs)
+                        val stillRunning = nextGoals.any { it.status == PetGoalStatus.RUNNING }
+                        val nextMood = when {
+                            cur.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
+                            stillRunning -> StarPetMood.WORKING
+                            allDone -> StarPetMood.CELEBRATING
+                            else -> StarPetMood.HAPPY
+                        }
+                        val bubble = if (allDone) "目标「${finishedGoal.title}」已推进完成 ✦" else "已推进「${finishedGoal.title}」下一步 ✦"
+                        _state.value = cur.copy(
+                            goals = nextGoals,
+                            quickMessages = nextMessages,
+                            mood = nextMood,
+                            statusLine = bubble,
+                            proactiveBubble = if (cur.permissions.allowProactiveNudges) bubble else cur.proactiveBubble,
+                            proactiveBubbleAtMs = if (cur.permissions.allowProactiveNudges) doneMs else cur.proactiveBubbleAtMs,
+                            xp = nextXp,
+                            affinity = nextAff,
+                            tasksCompletedToday = nextTasks,
+                            lastInteractionMs = doneMs,
+                        )
+                        if (!stillRunning && !cur.hasPendingApproval) {
+                            scheduleTransientMoodReset(doneMs)
+                        }
+                    },
+                    onFailure = { err ->
+                        val reason = err.message?.trim().orEmpty().ifBlank { "网络或模型暂不可用" }.take(80)
+                        val failedGoal = latestGoal.copy(
+                            status = PetGoalStatus.PAUSED,
+                            lastUpdateNote = "推进失败：$reason",
+                            updatedAtMs = doneMs,
+                        )
+                        val nextGoals = cur.goals.map { if (it.id == goalId) failedGoal else it }
+                        val nextMessages = appendMessageList(
+                            cur.quickMessages,
+                            PetQuickMessage(
+                                id = newId("msg"),
+                                role = PetMessageRole.SYSTEM,
+                                text = "目标「${latestGoal.title}」自动推进未完成：$reason",
+                                timestampMs = doneMs,
+                                tag = "执行未完成",
+                            ),
+                        )
+                        persistGoals(nextGoals)
+                        persistQuickMessages(nextMessages)
+                        val stillRunning = nextGoals.any { it.status == PetGoalStatus.RUNNING }
+                        val nextMood = when {
+                            cur.hasPendingApproval -> StarPetMood.NEEDS_APPROVAL
+                            stillRunning -> StarPetMood.WORKING
+                            cur.isFocusing(doneMs) -> StarPetMood.FOCUSING
+                            else -> StarPetMood.ERROR
+                        }
+                        _state.value = cur.copy(
+                            goals = nextGoals,
+                            quickMessages = nextMessages,
+                            mood = nextMood,
+                            statusLine = "推进未完成：${reason.take(28)}",
+                            lastInteractionMs = doneMs,
+                        )
+                        if (!stillRunning && !cur.hasPendingApproval) {
+                            scheduleTransientMoodReset(doneMs)
+                        }
+                    },
+                )
+            }
         }
         activeGoalJobs[goalId] = job
+        job.invokeOnCompletion { activeGoalJobs.remove(goalId, job) }
+        job.start()
     }
 
+    @Synchronized
     fun completeGoal(goalId: String, note: String = ""): PetGoal? {
         val nowMs = System.currentTimeMillis()
         rolloverDayAndEnergyIfNeeded(nowMs)

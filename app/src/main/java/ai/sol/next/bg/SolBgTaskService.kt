@@ -18,6 +18,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -49,6 +51,8 @@ class SolBgTaskService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var lockRenewalFuture: ScheduledFuture<*>? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var latestStartId = 0
     private var foregroundStarted = false
     private var stepCounter = 0
     private var lastNotifyAtMs = 0L
@@ -60,18 +64,22 @@ class SolBgTaskService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        synchronized(tokenLock) { activeInstance = this }
+        // The promotion deadline starts before onStartCommand is dispatched.
+        val promoted = promoteForegroundSafely("Sol Next 任务执行中", "正在稳定保活运行，可自由切换应用")
+        synchronized(tokenLock) {
+            activeInstance = this
+            foregroundStarted = promoted
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         ensureChannel()
         synchronized(tokenLock) { activeInstance = this }
 
         if (intent?.action == ACTION_STOP_TASK) {
-            val alreadyFg = synchronized(tokenLock) { foregroundStarted }
-            if (!alreadyFg) {
-                promoteForegroundSafely("正在停止后台任务", "清理保活会话…")
-            }
+            val promoted = promoteForegroundSafely("正在停止后台任务", "清理保活会话…")
+            synchronized(tokenLock) { foregroundStarted = promoted }
             val solApp = application as? ai.sol.next.SolNextApp
             runCatching { solApp?.session?.stopCurrent() }
             runCatching {
@@ -86,16 +94,8 @@ class SolBgTaskService : Service() {
             synchronized(tokenLock) {
                 activeTokens.clear()
                 tokenStates.clear()
-                if (activeInstance === this) activeInstance = null
-                foregroundStarted = false
-                pendingNotifPayload = null
-                pendingNotifFuture?.cancel(false)
-                pendingNotifFuture = null
             }
-            bgExecutor.execute { releaseLocks() }
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
-            stopSelf(startId)
+            finishIfIdle()
             return START_NOT_STICKY
         }
 
@@ -107,10 +107,9 @@ class SolBgTaskService : Service() {
 
         // Android 12–17 requires a valid startForeground() call on every startForegroundService()
         // delivery even when the task already finished or an explicit FGS type is rejected.
-        var promotedNow = false
-        val alreadyPromoted = synchronized(tokenLock) { foregroundStarted }
-        if (!alreadyPromoted) {
-            stepCounter = 1
+        val promotedNow = true
+        run {
+            if (stepCounter == 0) stepCounter = 1
             val promoted = promoteForegroundSafely(title, status, extraCurrent, extraTotal)
             if (!promoted) {
                 synchronized(tokenLock) {
@@ -129,7 +128,6 @@ class SolBgTaskService : Service() {
                 foregroundStarted = true
                 lastNotifyAtMs = SystemClock.uptimeMillis()
             }
-            promotedNow = true
         }
         if (finishIfIdle()) return START_NOT_STICKY
         val activeDisplay = synchronized(tokenLock) {
@@ -307,21 +305,32 @@ class SolBgTaskService : Service() {
     }
 
     private fun finishIfIdle(): Boolean {
-        val shouldFinish = synchronized(tokenLock) {
-            if (activeInstance !== this || activeTokens.isNotEmpty() || !foregroundStarted) return@synchronized false
-            activeInstance = null
-            foregroundStarted = false
-            pendingNotifPayload = null
-            pendingNotifFuture?.cancel(false)
-            pendingNotifFuture = null
-            true
+        // Token updates can originate on workers; Android service lifecycle calls must not.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { finishIfIdle() }
+            return false
         }
-        if (!shouldFinish) return false
-        releaseLocks()
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
-        stopSelf()
-        return true
+        val shouldFinish = synchronized(tokenLock) {
+            stopIdleForeground(
+                current = activeInstance === this,
+                activeCount = activeTokens.size,
+                startId = latestStartId,
+                stopLatest = { stopSelfResult(it) },
+            ) {
+                activeInstance = null
+                foregroundStarted = false
+                pendingNotifPayload = null
+                pendingNotifFuture?.cancel(false)
+                pendingNotifFuture = null
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
+            }
+        }
+        if (shouldFinish) bgExecutor.execute {
+            // A new delivered start can reuse the instance before onDestroy.
+            if (!synchronized(tokenLock) { activeInstance === this && foregroundStarted }) releaseLocks()
+        }
+        return shouldFinish
     }
 
     private fun acquireLocks() {
@@ -877,7 +886,7 @@ class SolBgTaskService : Service() {
             }
             if (running != null) {
                 if (shouldStop) {
-                    bgExecutor.execute { running.finishIfIdle() }
+                    running.mainHandler.post { running.finishIfIdle() }
                 } else {
                     val st = remainingDisplay ?: return
                     bgExecutor.execute {
@@ -895,4 +904,18 @@ class SolBgTaskService : Service() {
             // If onStartCommand has not run yet, it will promote foreground safely and then call finishIfIdle().
         }
     }
+}
+
+/** Called under tokenLock on the main thread; a pending newer start must retain foreground. */
+internal fun stopIdleForeground(
+    current: Boolean,
+    activeCount: Int,
+    startId: Int,
+    stopLatest: (Int) -> Boolean,
+    onStopped: () -> Unit,
+): Boolean {
+    if (!current || activeCount != 0 || startId <= 0) return false
+    if (!stopLatest(startId)) return false
+    onStopped()
+    return true
 }

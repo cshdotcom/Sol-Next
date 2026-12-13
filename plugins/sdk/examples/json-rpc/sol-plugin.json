@@ -1,0 +1,12 @@
+{
+  "id": "dev.example.text-inspector",
+  "name": "JSON-RPC Text Inspector",
+  "tagline": "Call a developer-hosted text inspection service with JSON-RPC",
+  "description": "Deploy the included Worker and replace example.com/rpc with its public HTTPS /rpc address before use. This placeholder is not a live service.",
+  "version": "1.0.0",
+  "authorName": "Sol Community",
+  "category": "developer",
+  "kind": "action_bundle",
+  "permissions": ["network"],
+  "httpTools": [{"name": "inspect", "endpoint": "https://example.com/rpc", "method": "JSON-RPC", "argument": "text", "rpcMethod": "text.inspect", "description": "Inspect the user-entered text on your own HTTPS server"}]
+}

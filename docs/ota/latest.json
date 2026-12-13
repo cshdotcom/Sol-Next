@@ -1,24 +1,45 @@
 {
-  "tag": "v0.3.3",
-  "versionName": "0.3.3",
-  "versionCode": 1014,
-  "arm64Url": "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
-  "arm64Sha256": "479debfab582aabe3bbcbe5ac5ad092a2ae9ba9d64a7e134236385f3018fb22b",
-  "arm64SizeBytes": 177026990,
-  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
-  "universalUrl": "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-universal.apk",
-  "universalSha256": "7fc66ec224ef288ea088224d020a9dd96d88567ae42e8039e548af6d348038d5",
-  "universalSizeBytes": 201992750,
-  "universalGithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk",
-  "mirrors": [
-    "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
-    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-arm64.apk",
-    "https://dl.solnext.app/v0.3.3/Sol-Next-v0.3.3-universal.apk",
-    "https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.3/Sol-Next-v0.3.3-universal.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.3/Sol-Next-v0.3.3-universal.apk"
-  ],
-  "publishedAt": "2026-12-04T06:10:00Z",
-  "releasePageUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3",
-  "notes": "Sol Next v0.3.3 (Build 1014)\n\n• 正式全球域名上线（solnext.app / api.solnext.app / dl.solnext.app），老地址无缝兼容\n• 新增全球国际邮箱 6 位验证码免密登录（中/英/日/阿 RTL 邮件模板，支持无密码账号直接自助注销）\n• 新增一键 QR 分享海报（闪念应用、开源插件广场、全球广场一键生成 1080×1350 高清二维码卡片）\n• 新增日/欧美/东南亚/印度/中东主流国家支付钱包确认保护（日常浏览零误报）\n• 全面升级多虚拟屏并发多任务稳定性，大幅降低多屏内存占用并解决并发多任务偶发闪退问题\n• 新增 Obtainium 一键订阅更新、F-Droid/IzzyOnDroid 配置与双语隐私政策页"
+  "tag": "v0.3.7-build.1038",
+  "versionName": "0.3.7",
+  "versionCode": 1038,
+  "version_code": 1038,
+  "publishedAt": "2026-12-13T12:23:42Z",
+  "releasePageUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038",
+  "notes": "Sol Next 0.3.7 · Build 1038\n\n• 对话和任务分开。在「对话」里问问题，Sol 会给出分析和建议。遇到需要操作手机的指令，可以选「用任务模式执行这一次」「用对话模式回答」或「取消，保留草稿」。一次选择不会改变默认模式。\n\n• 语音也能只执行这一次。选择「本次执行任务」仅对当前语音请求生效。选择「本次只对话」可以先听建议。\n\n• 规划多段往返行程时，保留每次返回、住宿晚数和景点。只用指定 App 时，逐项核对车次、酒店、市内路线、换乘和用餐。缺少必要信息会提示补充，无法核实的结果会标为待核验。行程查询不会下单或付款。\n\n• 可选单屏依次执行或多屏并行。执行中说“切回单屏”，当前步骤核验后，其余查询由一屏继续。处理好提示后，在原会话发送“继续未完成的行程”。仅沿用近 5 分钟内条件未变且仍有效的结果，其余重新核对。\n\n• 补充个人触点、系统触点和虚拟屏校准的俄语提示。\n\n版本名仍为 0.3.7，请核对构建号 1038。已有官方正式版可直接覆盖升级。请先保存草稿并结束当前任务，无需卸载。",
+  "arm64Url": "https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk",
+  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk",
+  "arm64SizeBytes": 210558618,
+  "arm64Sha256": "69321b38d476e757079a5bbb5cc3643664902ae83f444e249c144979831e4703",
+  "universalUrl": "https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk",
+  "universalGithubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk",
+  "universalSizeBytes": 370827697,
+  "universalSha256": "1a4832e1e8bbb3c6fe08c60b6430539623834a6aa98bdbcd9aa9d65e63d7aae3",
+  "mirrors": [],
+  "tag_name": "v0.3.7-build.1038",
+  "name": "Sol Next 0.3.7 · Build 1038 · 对话与任务分开，行程可续查 | Choose Chat or Task, resume trip checks",
+  "html_url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038",
+  "published_at": "2026-12-13T12:23:42Z",
+  "draft": false,
+  "prerelease": false,
+  "body": "Sol Next 0.3.7 · Build 1038\n\n• 对话和任务分开。在「对话」里问问题，Sol 会给出分析和建议。遇到需要操作手机的指令，可以选「用任务模式执行这一次」「用对话模式回答」或「取消，保留草稿」。一次选择不会改变默认模式。\n\n• 语音也能只执行这一次。选择「本次执行任务」仅对当前语音请求生效。选择「本次只对话」可以先听建议。\n\n• 规划多段往返行程时，保留每次返回、住宿晚数和景点。只用指定 App 时，逐项核对车次、酒店、市内路线、换乘和用餐。缺少必要信息会提示补充，无法核实的结果会标为待核验。行程查询不会下单或付款。\n\n• 可选单屏依次执行或多屏并行。执行中说“切回单屏”，当前步骤核验后，其余查询由一屏继续。处理好提示后，在原会话发送“继续未完成的行程”。仅沿用近 5 分钟内条件未变且仍有效的结果，其余重新核对。\n\n• 补充个人触点、系统触点和虚拟屏校准的俄语提示。\n\n版本名仍为 0.3.7，请核对构建号 1038。已有官方正式版可直接覆盖升级。请先保存草稿并结束当前任务，无需卸载。",
+  "assets": [
+    {
+      "name": "Sol-Next-v0.3.7-build.1038-arm64.apk",
+      "size": 210558618,
+      "digest": "sha256:69321b38d476e757079a5bbb5cc3643664902ae83f444e249c144979831e4703",
+      "sha256": "69321b38d476e757079a5bbb5cc3643664902ae83f444e249c144979831e4703",
+      "browser_download_url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk",
+      "content_type": "application/vnd.android.package-archive",
+      "state": "uploaded"
+    },
+    {
+      "name": "Sol-Next-v0.3.7-build.1038-universal.apk",
+      "size": 370827697,
+      "digest": "sha256:1a4832e1e8bbb3c6fe08c60b6430539623834a6aa98bdbcd9aa9d65e63d7aae3",
+      "sha256": "1a4832e1e8bbb3c6fe08c60b6430539623834a6aa98bdbcd9aa9d65e63d7aae3",
+      "browser_download_url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk",
+      "content_type": "application/vnd.android.package-archive",
+      "state": "uploaded"
+    }
+  ]
 }

@@ -1,0 +1,2 @@
+Sol Next 0.3.5 · Build 1026
+Sol erklärt die Aufteilung, bevor mehrere Bildschirme genutzt werden. Bestätigte Ergebnisse bleiben bei blockierten Schritten erhalten. Neu sind die Steuerung einzelner Bildschirme, Erinnerungen, Reiseänderungen, Dateiversionen und CSV-Prüfungen. Einige neue Funktionen sind auf Chinesisch.

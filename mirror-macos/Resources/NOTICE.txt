@@ -1,0 +1,13 @@
+Sol Next Mirror 0.3.6
+Local macOS build for Apple Silicon. Application sources distributed under Apache-2.0.
+
+The binary package contains the official scrcpy 5.1 standalone macOS release.
+scrcpy and scrcpy-server, Copyright (C) 2018-2026 Genymobile. Apache License 2.0.
+https://github.com/Genymobile/scrcpy/releases/tag/v5.1
+Android Debug Bridge (adb), Android Open Source Project. Apache License 2.0.
+https://android.googlesource.com/platform/packages/modules/adb/
+See engine/LICENSE for the upstream license. Component information and sources for
+the engine build including SDL, FFmpeg and libusb are available in the upstream
+release and build scripts at https://github.com/Genymobile/scrcpy/tree/v5.1 .
+The console launches the upstream executables separately. It does not link
+their code into its executable.

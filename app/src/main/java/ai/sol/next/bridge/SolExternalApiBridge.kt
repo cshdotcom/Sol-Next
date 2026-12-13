@@ -9,6 +9,7 @@ import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.auto.SolCarAutoConnectEngine
 import ai.sol.next.core.net.SolSharedHttp
+import ai.sol.next.core.net.SolExternalInterop
 import ai.sol.next.personal.SolLocalCipher
 import ai.sol.next.superapp.SolInteractiveBrowserController
 import android.content.BroadcastReceiver
@@ -563,6 +564,11 @@ class SolExternalApiBridge(private val app: SolNextApp) {
             }
 
             val path = rawReq.path.trimEnd('/').ifEmpty { "/" }
+            val interop=path in setOf("/mcp","/openapi.json","/v1/capabilities")
+            if(interop && requestOrigin.isNotEmpty() && allowedCorsOrigin==null) {
+                sendJson(socket,403,"Forbidden","""{"ok":false,"error":"forbidden_origin"}""")
+                return
+            }
             val queryParams = parseQueryParams(rawReq.queryString)
 
             // 1. Public health check (no secrets returned)
@@ -592,6 +598,9 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                         add(JsonPrimitive("POST /v1/car/connect"))
                         add(JsonPrimitive("GET /v1/car/status"))
                         add(JsonPrimitive("POST /v1/chat/completions"))
+                        add(JsonPrimitive("GET /v1/capabilities"))
+                        add(JsonPrimitive("GET /openapi.json"))
+                        add(JsonPrimitive("POST /mcp"))
                     })
                 }.toString()
                 sendJson(socket, 200, "OK", payload, corsOrigin = allowedCorsOrigin)
@@ -619,7 +628,8 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                 return
             }
             val providedToken = extractProvidedToken(rawReq.headers)
-            if (!verifyToken(providedToken, isLoopback)) {
+            // New interop routes always require a token, even when legacy local no-auth is enabled.
+            if (!verifyToken(providedToken, isLoopback && !interop)) {
                 recordAuthFailure(ipKey)
                 sendJson(
                     socket,
@@ -633,6 +643,39 @@ class SolExternalApiBridge(private val app: SolNextApp) {
             clearAuthFailures(ipKey)
 
             when {
+                path=="/openapi.json" && rawReq.method=="GET" -> sendJson(socket,200,"OK",
+                    SolExternalInterop.openApi(BuildConfig.VERSION_NAME).toString(),corsOrigin=allowedCorsOrigin)
+                path=="/v1/capabilities" && rawReq.method=="GET" -> sendJson(socket,200,"OK",
+                    SolExternalInterop.capabilities(BuildConfig.VERSION_NAME).toString(),corsOrigin=allowedCorsOrigin)
+                path=="/mcp" -> {
+                    if(rawReq.method!="POST") {
+                        sendJson(socket,405,"Method Not Allowed","""{"error":"Use POST /mcp. This server does not open an SSE stream."}""",corsOrigin=allowedCorsOrigin,extraHeaders=listOf("Allow" to "POST, OPTIONS"))
+                        return
+                    }
+                    if(!rawReq.headers["content-type"].orEmpty().substringBefore(';').trim().equals("application/json",true)) {
+                        sendJson(socket,415,"Unsupported Media Type","""{"error":"Content-Type must be application/json"}""",corsOrigin=allowedCorsOrigin)
+                        return
+                    }
+                    val accept=rawReq.headers["accept"].orEmpty().lowercase(Locale.US)
+                    if(!accept.contains("application/json") || !accept.contains("text/event-stream")) {
+                        sendJson(socket,406,"Not Acceptable","""{"error":"Accept must include application/json and text/event-stream"}""",corsOrigin=allowedCorsOrigin)
+                        return
+                    }
+                    val response=SolExternalInterop.handle(rawReq.bodyText,rawReq.headers["mcp-protocol-version"].orEmpty(),BuildConfig.VERSION_NAME) { name,args ->
+                        when(name) {
+                            "sol_run" -> taskRecordToJson(dispatchExternalCommand(
+                                ExternalRunRequest(query=args.getValue("query").jsonPrimitive.content,mode="auto",sync=false),
+                                source="MCP ${if(isLoopback)"本机" else "局域网"}"))
+                            "sol_task" -> tasksById[args.getValue("task_id").jsonPrimitive.content.trim()]?.let(::taskRecordToJson)
+                                ?: buildJsonObject {put("ok",false);put("error","task_not_found")}
+                            else -> buildJsonObject {
+                                put("ok",true);put("busy",app.session.liveTurn.value?.active==true)
+                                put("human_takeover",app.session.humanTakeover.value)
+                            }
+                        }
+                    }
+                    sendJson(socket,response.status,when(response.status){202->"Accepted";400->"Bad Request";else->"OK"},response.body,corsOrigin=allowedCorsOrigin)
+                }
                 // State-mutating command trigger: POST only
                 (path == "/run" || path == "/v1/run") && rawReq.method == "POST" -> {
                     val runReq = parseRunRequest(
@@ -1117,7 +1160,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
                 append("Access-Control-Allow-Origin: ").append(allowedOrigin).append("\r\n")
                 append("Vary: Origin\r\n")
                 append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-                append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token\r\n")
+                append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token, MCP-Protocol-Version\r\n")
             }
             append("Content-Length: 0\r\n")
             append("Connection: close\r\n\r\n")
@@ -1141,7 +1184,7 @@ class SolExternalApiBridge(private val app: SolNextApp) {
             if (!corsOrigin.isNullOrBlank()) {
                 append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n")
                 append("Vary: Origin\r\n")
-                append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token\r\n")
+                append("Access-Control-Allow-Headers: Authorization, Content-Type, X-Sol-Token, MCP-Protocol-Version\r\n")
             }
             for ((k, v) in extraHeaders) {
                 append(k).append(": ").append(v).append("\r\n")
@@ -1506,6 +1549,14 @@ class SolExternalApiBridge(private val app: SolNextApp) {
 
         /** Generates super-simple ready-to-paste snippets for phone scripts, Go/gsh, PC OpenAI tools, and Android Intents. */
         fun buildSnippet(kind: String, localUrl: String, pcUrl: String, token: String): String = when (kind) {
+            "mcp" -> buildJsonObject {
+                put("name","Sol Next")
+                put("transport","streamable-http")
+                put("url","$localUrl/mcp")
+                put("headers",buildJsonObject {put("Authorization","Bearer $token")})
+            }.toString()
+            "openapi" -> """curl '${localUrl.replace("'","'\"'\"'")}/openapi.json' \
+  -H 'Authorization: Bearer ${token.replace("'","'\"'\"'")}'"""
             "curl" -> """# 本机安全 POST 调用（需携带令牌）：
 curl -X POST "$localUrl/v1/run" \
   -H "Authorization: Bearer $token" \

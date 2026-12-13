@@ -1,0 +1,2 @@
+Sol Next 0.3.7 · Build 1038
+En el chat puedes ejecutar una acción una sola vez, pedir consejo o cancelar y guardar el borrador. La elección por voz vale para una petición. El itinerario conserva los trayectos de vuelta y las noches de estancia. Consulta transporte, alojamiento y comidas en las apps elegidas. Vuelve a una pantalla y retoma la consulta en el mismo chat con los resultados válidos de los últimos cinco minutos. Nuevas instrucciones en ruso para la calibración táctil.

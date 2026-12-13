@@ -133,6 +133,29 @@ object SolGroundedActionValidator {
         val x = args.intVal("x")
         val y = args.intVal("y")
 
+        if (snapshot != null && !snapshot.isGameOrCanvas) {
+            val original = id?.let(snapshot::elementById)
+            val query = textHint.ifBlank { original?.displayName.orEmpty() }
+            fun reject() = Verdict.Rejected(RejectCode.SEMANTIC_MISMATCH,
+                "控件编号、文字或所在行无法唯一对应，未点击。请核对当前可见的目标行与编号。")
+            if (original != null && textHint.isNotBlank() && original.label.isNotBlank() &&
+                labelMatchScore(original, textHint) < 40) return reject()
+            val multiple = query.isNotBlank() && snapshot.elements.count {
+                it.enabled && it.bounds.isValid && it.displayName.equals(query,true)
+            } > 1
+            if (nearText.isNotBlank() || multiple && (original == null || x != null && y != null)) {
+                val selected = SolPrecisionGroundingEngine.disambiguateElementByText(query,snapshot,x,y,nearText)
+                    ?: return reject()
+                if (original != null && original.id != selected.id) return reject()
+                if (x != null && y != null && snapshot.elements.any {
+                        it.id != selected.id && it.enabled && it.displayName.equals(query,true) &&
+                            x in it.bounds.left..it.bounds.right && y in it.bounds.top..it.bounds.bottom
+                    }) return reject()
+            }
+        } else if (snapshot == null && nearText.isNotBlank()) {
+            return Verdict.Rejected(RejectCode.SEMANTIC_MISMATCH,"缺少当前页面，无法核对目标行。")
+        }
+
         // 1. Pre-check negative dead-tap blacklist for raw coordinate taps (NEVER blacklist game/canvas coords!)
         if (id == null && x != null && y != null && snapshot != null && !snapshot.isGameOrCanvas && negativeStore != null) {
             if (negativeStore.isTapBlacklisted(snapshot.pkg, snapshot.activity, screenBucket, x, y)) {
@@ -613,6 +636,11 @@ object SolGroundedActionValidator {
         query: String,
         nearText: String,
     ): Pair<UiElement, Int>? {
+        if (nearText.isNotBlank()) {
+            val el = SolPrecisionGroundingEngine.disambiguateElementByText(query, snapshot, nearText = nearText)
+                ?: return null
+            return el to labelMatchScore(el,query)
+        }
         val scored = snapshot.elements
             .filter { it.enabled && (it.clickable || it.editable || it.displayName.isNotBlank()) }
             .map { el ->

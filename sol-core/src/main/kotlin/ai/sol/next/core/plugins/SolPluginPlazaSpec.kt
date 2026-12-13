@@ -71,6 +71,7 @@ object SolPluginPlazaSpec {
         val stars: Int = 0,
         val verified: Boolean = false,
         val createdAtMs: Long = 0L,
+        val httpTools: List<SolHttpTool> = emptyList(),
     )
 
     data class SubmitResult(
@@ -343,7 +344,16 @@ object SolPluginPlazaSpec {
         if (manifest.repoUrl.isNotBlank() && !isSafePublicHttpsUrl(manifest.repoUrl)) {
             return "插件仓库地址必须使用合法的公网 HTTPS 地址"
         }
-        if (manifest.systemPromptRule.isBlank() && manifest.mcpEndpointUrl.isBlank() && manifest.quickActions.isEmpty()) {
+        if (manifest.id!=id || manifest.version.length>64 || manifest.description.length>65536 ||
+            manifest.tagline.length>1024 || manifest.systemPromptRule.length>65536 ||
+            manifest.quickActions.size>32 || manifest.quickActions.any {it.prompt.length>32000 || it.label.length>120} ||
+            manifest.httpTools.size>32 || manifest.slashCommands.size>64 || manifest.permissions.size>64)
+            return "插件清单过长或标识无效"
+        if(manifest.httpTools.map{it.name.lowercase()}.distinct().size!=manifest.httpTools.size)
+            return "插件接口名称不能重复"
+        for(tool in manifest.httpTools)tool.validate()?.let{return it}
+        if (manifest.systemPromptRule.isBlank() && manifest.mcpEndpointUrl.isBlank() &&
+            manifest.quickActions.isEmpty() && manifest.httpTools.isEmpty()) {
             return "请至少填写 Agent 能力规则、MCP 端点或快捷动作之一"
         }
         return null

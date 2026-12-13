@@ -26,6 +26,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -69,20 +74,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/**
- * Sol Next Material 3 Navigation Drawer:
- * - Adaptive pure white (`#FFFFFF`) light / `#141517` dark native `ModalDrawerSheet`
- * - Top header: Original `SolOrbitLogoMark` + `Sol Next` + Search toggle + Close button
- * - Soft rounded pill: `[✎] 发起新对话`
- * - Clean minimal primary items: `⊞ 库` · `◷ 已安排` · `◇ 智能体` · `··· 更多`
- * - `记忆与知识 ⌄` + `+ 打开记忆与知识图谱`
- * - `全部 ⌄` + filter icon -> clean conversation history rows with `⋮` menu on right
- * - Sticky bottom footer: Original Orbit Avatar + Account / active model + Settings gear button
- */
+/** Shared navigation, projects and searchable local conversation history. */
 @Composable
 fun SolOrbitNavDrawer(
     isDark: Boolean,
-    mode: SolOrbitMode,
+    mode: SolOrbitMode = SolOrbitMode.CHAT,
     activeTab: SolTab,
     activeModelName: String,
     currentAccount: SolAccountAuthManager.SolUserAccount?,
@@ -96,7 +92,7 @@ fun SolOrbitNavDrawer(
     activeRoutineCount: Int,
     onCloseDrawer: () -> Unit,
     onOpenLogin: () -> Unit,
-    onSelectMode: (SolOrbitMode) -> Unit,
+    onSelectMode: (SolOrbitMode) -> Unit = {},
     onNewChat: () -> Unit,
     onOpenLibrary: () -> Unit,
     onSelectTab: (SolTab) -> Unit,
@@ -115,13 +111,15 @@ fun SolOrbitNavDrawer(
     onLaunchGem: (SolAgentPersonaStore.SolAgentPersona) -> Unit,
     onSelectThread: (String) -> Unit,
     onRequestDeleteThread: (SolConversationStore.ConversationThread) -> Unit,
+    onOpenProjects: (() -> Unit)? = null,
 ) {
     val palette = rememberOrbitPalette(isDark)
     val focusManager = LocalFocusManager.current
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val searchFocusRequester = remember { FocusRequester() }
     var searchQuery by remember { mutableStateOf("") }
     var moreExpanded by remember { mutableStateOf(false) }
-    var memorySectionExpanded by remember { mutableStateOf(true) }
+    var memorySectionExpanded by remember { mutableStateOf(false) }
     var threadFilterMode by remember { mutableStateOf("all") } // "all" | "task" | "chat"
 
     val filteredThreads = remember(threads, searchQuery, threadFilterMode) {
@@ -145,8 +143,8 @@ fun SolOrbitNavDrawer(
         drawerContentColor = palette.ink,
         drawerShape = RoundedCornerShape(topEnd = 0.dp, bottomEnd = 0.dp),
         modifier = Modifier
-            .fillMaxWidth(0.82f)
-            .widthIn(max = 324.dp)
+            .widthIn(max = 392.dp)
+            .fillMaxWidth(0.88f)
             .testTag("sol-orbit-drawer"),
     ) {
         Column(
@@ -157,41 +155,25 @@ fun SolOrbitNavDrawer(
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
-            val hairlineColor = palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.07f)
+            val hairlineColor = palette.hairline
 
-            // 1. Drawer Top Brand Header: [3D Spirit Fox Logo 38dp] Sol Next + version   [🔍] [✕]
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SolOrbitLogoMark(size = 38.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    Text(
-                        text = "Sol Next",
-                        style = SolType.Title.copy(
-                            fontSize = 18.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.3).sp,
-                        ),
-                        color = palette.ink,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME}",
-                        style = SolType.Micro.copy(
-                            fontSize = 11.5.sp,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = palette.ink3,
-                        maxLines = 1,
-                    )
-                }
+                Text(
+                    text = "Sol Next",
+                    style = SolType.Title.copy(fontFamily = FontFamily.Serif, fontSize = 27.sp,
+                        lineHeight = 33.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.4).sp),
+                    color = palette.ink, maxLines = 1,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME}",
+                    style = SolType.Micro.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                    color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 val focusSearchDesc = solTr("定位搜索历史对话", "Focus chat search")
                 val closeDrawerDesc = solTr("关闭侧边栏", "Close sidebar")
                 IconButton(
@@ -225,21 +207,21 @@ fun SolOrbitNavDrawer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.drawerPillBg)
-                    .border(0.5.dp, hairlineColor, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 13.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surface)
+                    .border(0.5.dp, hairlineColor, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 13.dp, vertical = 13.dp)
                     .testTag("orbit-drawer-search"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OrbitIcon(OrbitIconKind.SEARCH, palette.ink3, 15.dp)
+                OrbitIcon(OrbitIconKind.SEARCH, palette.ink2, 15.dp)
                 Box(Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = solTr("搜索历史对话或任务内容…", "Search chats or tasks..."),
-                            style = SolType.Body.copy(fontSize = 13.5.sp),
-                            color = palette.ink3,
+                            text = solTr("搜索对话", "Search conversations"),
+                            style = SolType.Body.copy(fontSize = 14.5.sp),
+                            color = palette.ink2,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -248,7 +230,7 @@ fun SolOrbitNavDrawer(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         singleLine = true,
-                        textStyle = SolType.Body.copy(fontSize = 13.5.sp, color = palette.ink),
+                        textStyle = SolType.Body.copy(fontSize = 14.5.sp, color = palette.ink),
                         cursorBrush = SolidColor(palette.blue),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -265,39 +247,30 @@ fun SolOrbitNavDrawer(
                             .semantics { contentDescription = clearSearchDesc },
                         contentAlignment = Alignment.Center,
                     ) {
-                        OrbitIcon(OrbitIconKind.CLOSE, palette.ink3, 13.dp)
+                        OrbitIcon(OrbitIconKind.CLOSE, palette.ink2, 13.dp)
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // 2. Clean Action Row: `[✎] 发起新对话`
-            Surface(
-                onClick = onNewChat,
-                shape = RoundedCornerShape(14.dp),
-                color = palette.drawerPillBg,
-                border = BorderStroke(0.5.dp, hairlineColor),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp)
-                    .testTag("orbit-drawer-newchat"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            if (!imeOpen) {
+                Surface(
+                    onClick = onNewChat, shape = RoundedCornerShape(12.dp), color = palette.blue,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 49.dp).testTag("orbit-drawer-newchat")
                 ) {
-                    OrbitIcon(OrbitIconKind.NEW_CHAT, palette.ink, 18.dp)
-                    Text(
-                        text = solTr("发起新对话", "New Chat"),
-                        style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
-                        color = palette.ink,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    ) {
+                        OrbitIcon(OrbitIconKind.NEW_CHAT, palette.onBlue, 19.dp)
+                        Text(solTr("发起新对话", "New Chat"), color = palette.onBlue,
+                            style = SolType.BodyStrong.copy(fontSize = 15.5.sp))
+                    }
                 }
+                Spacer(Modifier.height(8.dp))
             }
-
-            Spacer(Modifier.height(14.dp))
 
             // 3. Scrollable Main Navigation + Memory/Gems + History List
             val isSearching = searchQuery.isNotBlank()
@@ -306,47 +279,40 @@ fun SolOrbitNavDrawer(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (!isSearching) {
-                    // Primary navigation items: `库 / 已安排 / 智能体 / 更多`
+                    if (onOpenProjects != null) {
+                        item(key = "nav_projects") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onOpenProjects)
+                                    .padding(horizontal = 10.dp, vertical = 14.dp)
+                                    .testTag("orbit-drawer-projects"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(11.dp)
+                            ) {
+                                OrbitIcon(OrbitIconKind.LAYERS, palette.blue, 21.dp)
+                                Text(if (ai.sol.next.i18n.LocalSolLanguage.current == ai.sol.next.i18n.SolLanguage.RU)
+                                    "Проекты и диалоги" else solTr("项目与会话", "Projects and chats"), color = palette.ink,
+                                    style = SolType.BodyStrong.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
+                                OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.ink2, 16.dp)
+                            }
+                        }
+                    }
                     item(key = "nav_library") {
-                    OrbitDrawerRow(
-                        palette = palette,
-                        icon = OrbitIconKind.GRID_LIBRARY,
-                        label = solTr("库", "Library"),
-                        selected = false,
-                        badge = if (archivedReportCount > 0) "$archivedReportCount" else null,
-                        onClick = onOpenLibrary,
-                    )
-                }
-                item(key = "nav_scheduled") {
-                    OrbitDrawerRow(
-                        palette = palette,
-                        icon = OrbitIconKind.CLOCK,
-                        label = solTr("已安排", "Scheduled"),
-                        selected = activeTab == SolTab.TASK_CENTER,
-                        badge = if (activeRoutineCount > 0) "$activeRoutineCount" else null,
-                        onClick = onOpenAutomations,
-                    )
-                }
-                item(key = "nav_gems") {
-                    OrbitDrawerRow(
-                        palette = palette,
-                        icon = OrbitIconKind.GEM,
-                        label = solTr("智能体", "Agents"),
-                        selected = activeTab == SolTab.AGENTS,
-                        badge = null,
-                        onClick = { onSelectTab(SolTab.AGENTS) },
-                    )
-                }
-                item(key = "nav_app_settings") {
-                    OrbitDrawerRow(
-                        palette = palette,
-                        icon = OrbitIconKind.SETTINGS,
-                        label = solTr("应用设置", "Settings"),
-                        selected = activeTab == SolTab.SETTINGS,
-                        badge = null,
-                        onClick = { onSelectTab(SolTab.SETTINGS) },
-                    )
-                }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OrbitDrawerShortcut(palette, OrbitIconKind.GRID_LIBRARY, solTr("库", "Library"),
+                                Modifier.weight(1f), count = archivedReportCount, onClick = onOpenLibrary)
+                            OrbitDrawerShortcut(palette, OrbitIconKind.CLOCK, solTr("已安排", "Scheduled"),
+                                Modifier.weight(1f), activeTab == SolTab.TASK_CENTER, activeRoutineCount, onOpenAutomations)
+                        }
+                    }
+                    item(key = "nav_gems") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OrbitDrawerShortcut(palette, OrbitIconKind.GEM, solTr("智能体", "Agents"),
+                                Modifier.weight(1f), activeTab == SolTab.AGENTS) { onSelectTab(SolTab.AGENTS) }
+                            OrbitDrawerShortcut(palette, OrbitIconKind.SETTINGS, solTr("应用设置", "Settings"),
+                                Modifier.weight(1f), activeTab == SolTab.SETTINGS) { onSelectTab(SolTab.SETTINGS) }
+                        }
+                    }
                 item(key = "nav_more") {
                     OrbitDrawerRow(
                         palette = palette,
@@ -365,7 +331,7 @@ fun SolOrbitNavDrawer(
                             palette = palette,
                             icon = OrbitIconKind.VIRTUAL_PHONE,
                             label = solTr("后台虚拟屏", "Virtual Display"),
-                            selected = mode == SolOrbitMode.TASK,
+                            selected = virtualScreenActive,
                             badge = if (virtualScreenActive) solTr("运行中", "Active") else null,
                             badgeGreen = virtualScreenActive,
                             onClick = onOpenVirtualScreen,
@@ -507,7 +473,7 @@ fun SolOrbitNavDrawer(
 
                 // Section: `记忆与知识 ⌄`
                 item(key = "sec_memory_header") {
-                    Column(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = 3.dp)) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
                             color = hairlineColor,
@@ -523,7 +489,7 @@ fun SolOrbitNavDrawer(
                         ) {
                             Text(
                                 text = solTr("记忆与知识", "Memory & Knowledge"),
-                                style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                                style = SolType.Micro.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink3,
                             )
                             OrbitIcon(
@@ -561,7 +527,7 @@ fun SolOrbitNavDrawer(
 
                 // Section: `全部 ⌄` + Filter Funnel
                 item(key = "sec_all_header") {
-                    Column(modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = 7.dp)) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
                             color = hairlineColor,
@@ -593,12 +559,14 @@ fun SolOrbitNavDrawer(
                                         "chat" -> solTr("仅对话", "Chats Only")
                                         else -> solTr("全部对话", "All Chats")
                                     },
-                                    style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                                    color = palette.ink3,
+                                    style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                    color = palette.ink2,
                                 )
                                 OrbitIcon(OrbitIconKind.CHEVRON_DOWN, palette.ink3, 13.dp)
                             }
-                            Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
+                            Text(filteredThreads.size.toString(), style = SolType.Micro.copy(fontSize = 13.sp),
+                                color = palette.ink2, modifier = Modifier.weight(1f))
                             val filterThreadsDesc = solTr("按类型筛选历史对话", "Filter chats by type")
                             IconButton(
                                 onClick = {
@@ -634,7 +602,7 @@ fun SolOrbitNavDrawer(
                                     else -> solTr("暂无历史对话", "No conversations yet")
                                 },
                                 style = SolType.Micro.copy(fontSize = 13.sp),
-                                color = palette.ink3,
+                                color = palette.ink2,
                             )
                             if (searchQuery.isNotBlank() || threadFilterMode != "all") {
                                 TextButton(
@@ -653,30 +621,29 @@ fun SolOrbitNavDrawer(
                         val isActive = th.id == activeThreadId && (activeTab == SolTab.CHAT || activeTab == SolTab.TASKS)
                         val isTaskThread = remember(th.turns) { th.turns.any { it.logs.isNotEmpty() } }
                         var menuOpen by remember { mutableStateOf(false) }
-                        val rawThreadTitle = th.title.ifBlank { "新对话" }
+                        val defaultTitle = solTr("新对话", "New Chat")
+                        val rawThreadTitle = th.title.ifBlank { defaultTitle }
                         val threadMenuDesc = solTr("对话操作菜单", "Chat actions")
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .heightIn(min = 49.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(if (isActive) palette.drawerActiveBg else Color.Transparent)
                                 .clickable { onSelectThread(th.id) }
                                 .padding(start = 12.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (isTaskThread) {
-                                OrbitIcon(
-                                    kind = OrbitIconKind.VIRTUAL_PHONE,
-                                    tint = if (isActive) palette.onBlueContainer else palette.blue,
-                                    size = 14.dp,
-                                )
-                            }
+                            OrbitIcon(
+                                kind = if (isTaskThread) OrbitIconKind.VIRTUAL_PHONE else OrbitIconKind.HISTORY,
+                                tint = if (isActive || isTaskThread) palette.blue else palette.ink2,
+                                size = 17.dp,
+                            )
                             Text(
                                 text = solTr(rawThreadTitle, rawThreadTitle),
                                 style = SolType.Body.copy(
-                                    fontSize = 14.5.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
                                 ),
                                 color = if (isActive) palette.onBlueContainer else palette.ink,
@@ -688,10 +655,10 @@ fun SolOrbitNavDrawer(
                                 IconButton(
                                     onClick = { menuOpen = true },
                                     modifier = Modifier
-                                        .size(30.dp)
+                                        .size(40.dp)
                                         .semantics { contentDescription = threadMenuDesc },
                                 ) {
-                                    OrbitIcon(OrbitIconKind.MORE_VERT, palette.ink3, 15.dp)
+                                    OrbitIcon(OrbitIconKind.MORE_HORIZ, palette.ink2, 18.dp)
                                 }
                                 DropdownMenu(
                                     expanded = menuOpen,
@@ -713,113 +680,140 @@ fun SolOrbitNavDrawer(
                 }
             }
 
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                modifier = Modifier.padding(vertical = 10.dp),
-                color = hairlineColor,
-            )
+            if (!imeOpen) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = hairlineColor,
+                )
 
-            // 4. Sticky Footer: Account Management + Settings gear icon
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+                // 4. Sticky Footer: Account Management + Settings gear icon
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenLogin)
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                        .testTag("orbit-drawer-account"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(if (currentAccount != null) palette.blueContainer else palette.surface)
-                            .border(0.5.dp, hairlineColor, CircleShape),
-                        contentAlignment = Alignment.Center,
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenLogin)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .testTag("orbit-drawer-account"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (currentAccount != null) {
-                            Text(
-                                text = currentAccount.avatarInitial.take(2),
-                                style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
-                                color = palette.onBlueContainer,
-                            )
-                        } else {
-                            SolOrbitLogoMark(size = 26.dp)
-                        }
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (currentAccount != null) palette.blueContainer else palette.surface)
+                                .border(0.5.dp, hairlineColor, CircleShape),
+                            contentAlignment = Alignment.Center,
                         ) {
+                            if (currentAccount != null) {
+                                Text(
+                                    text = currentAccount.avatarInitial.take(2),
+                                    style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
+                                    color = palette.onBlueContainer,
+                                )
+                            } else {
+                                SolOrbitLogoMark(size = 26.dp)
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = currentAccount?.displayName ?: solTr("登录 / 注册账号", "Sign In / Register"),
+                                    style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Text(
+                                    text = if (currentAccount != null) solTr("已登录", "Signed In") else solTr("账号同步", "Sync"),
+                                    style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                                    color = if (currentAccount != null) palette.green else palette.ink2,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .clip(SolShapes.Pill)
+                                        .background(
+                                            if (currentAccount != null) palette.green.copy(alpha = 0.11f)
+                                            else palette.ink.copy(alpha = if (palette.isDark) 0.08f else 0.05f),
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
                             Text(
-                                text = currentAccount?.displayName ?: solTr("登录 / 注册账号", "Sign In / Register"),
-                                style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                color = palette.ink,
+                                text = if (currentAccount != null) {
+                                    "${solTr(currentAccount.provider.label, currentAccount.provider.label)} · ${solTr(activeModelName, activeModelName)}"
+                                } else {
+                                    solTr("登录后可同步配置，支持自由接入自有模型", "Sign in to sync settings & connect your own models")
+                                },
+                                style = SolType.Micro.copy(fontSize = 13.sp),
+                                color = palette.ink2,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Text(
-                                text = if (currentAccount != null) solTr("已登录", "Signed In") else solTr("账号同步", "Sync"),
-                                style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-                                color = if (currentAccount != null) palette.green else palette.ink2,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .clip(SolShapes.Pill)
-                                    .background(
-                                        if (currentAccount != null) palette.green.copy(alpha = 0.11f)
-                                        else palette.ink.copy(alpha = if (palette.isDark) 0.08f else 0.05f),
-                                    )
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                         }
-                        Text(
-                            text = if (currentAccount != null) {
-                                "${solTr(currentAccount.provider.label, currentAccount.provider.label)} · ${solTr(activeModelName, activeModelName)}"
-                            } else {
-                                solTr("登录后可同步配置，支持自由接入自有模型", "Sign in to sync settings & connect your own models")
-                            },
-                            style = SolType.Micro.copy(fontSize = 11.5.sp),
-                            color = palette.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
-                }
-                val settingsDesc = solTr("应用设置", "Settings")
-                Surface(
-                    onClick = { onSelectTab(SolTab.SETTINGS) },
-                    shape = CircleShape,
-                    color = if (activeTab == SolTab.SETTINGS) palette.drawerActiveBg else palette.drawerPillBg,
-                    border = BorderStroke(0.5.dp, hairlineColor),
-                    modifier = Modifier
-                        .size(36.dp)
-                        .semantics { contentDescription = settingsDesc }
-                        .testTag("orbit-drawer-settings"),
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
+                    val settingsDesc = solTr("应用设置", "Settings")
+                    Surface(
+                        onClick = { onSelectTab(SolTab.SETTINGS) },
+                        shape = CircleShape,
+                        color = if (activeTab == SolTab.SETTINGS) palette.drawerActiveBg else palette.drawerPillBg,
+                        border = BorderStroke(0.5.dp, hairlineColor),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .semantics { contentDescription = settingsDesc }
+                            .testTag("orbit-drawer-settings"),
                     ) {
-                        OrbitIcon(
-                            OrbitIconKind.SETTINGS,
-                            if (activeTab == SolTab.SETTINGS) palette.onBlueContainer else palette.ink2,
-                            17.dp,
-                        )
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            OrbitIcon(
+                                OrbitIconKind.SETTINGS,
+                                if (activeTab == SolTab.SETTINGS) palette.onBlueContainer else palette.ink2,
+                                17.dp,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OrbitDrawerShortcut(
+    palette: OrbitPalette,
+    icon: OrbitIconKind,
+    label: String,
+    modifier: Modifier,
+    selected: Boolean = false,
+    count: Int = 0,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier.heightIn(min = 45.dp).clip(RoundedCornerShape(9.dp))
+            .background(if (selected) palette.drawerActiveBg else Color.Transparent)
+            .clickable(onClick = onClick).padding(horizontal = 9.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        OrbitIcon(icon, if (selected) palette.blue else palette.ink2, 18.dp)
+        Text(label, color = if (selected) palette.blue else palette.ink,
+            style = SolType.Body.copy(fontSize = 14.5.sp, lineHeight = 19.sp),
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (count > 0) Text(count.toString(), color = palette.blue,
+            style = SolType.Micro.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"))
     }
 }
 

@@ -1,0 +1,2 @@
+Sol Next 0.3.4 · Build 1024
+Mehrstufige Aufgaben behalten Rückfahrten, Übernachtungen und gewählte Apps bei. Unabhängige Schritte können weiterlaufen, während eine Antwort aussteht. Verbesserungen bei Wiederaufnahme, Tagesübersichten, Präferenzen, Spielsteuerung, mehreren virtuellen Bildschirmen und manueller Übernahme.

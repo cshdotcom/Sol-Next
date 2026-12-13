@@ -7,18 +7,24 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.auth.SolAccountAuthManager.PasswordStrength
-import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.graphics.Sol3DFloatingPill
-import ai.sol.next.ui.graphics.Sol3DSegmentedTrack
 import ai.sol.next.ui.graphics.Sol3DSpatialCard
 import ai.sol.next.ui.graphics.sol3DFresnelRimBrush
-import ai.sol.next.ui.graphics.sol3DTouchTilt
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -100,140 +106,73 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * Shared 2-step Native Material 3 Setup Progress Header (`① 登录账号` ─── `② 开启权限`).
- */
+/** The same two stages stay in place for account setup and permissions. */
 @Composable
 internal fun OrbitOnboardingStepHeader(
     palette: OrbitPalette,
     activeStep: Int,
     modifier: Modifier = Modifier,
 ) {
-    val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
-    val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        StepBadgePill(
-            palette = palette,
-            stepNumber = 1,
-            label = globalCopy.stepLogin,
-            completed = activeStep > 1,
-            active = activeStep == 1,
-        )
-        Box(
-            modifier = Modifier
-                .width(34.dp)
-                .height(2.dp)
-                .padding(horizontal = 6.dp)
-                .background(if (activeStep > 1) palette.green else palette.border),
-        )
-        StepBadgePill(
-            palette = palette,
-            stepNumber = 2,
-            label = globalCopy.stepPermissions,
-            completed = activeStep > 2,
-            active = activeStep == 2,
-        )
-    }
-}
-
-@Composable
-private fun StepBadgePill(
-    palette: OrbitPalette,
-    stepNumber: Int,
-    label: String,
-    completed: Boolean,
-    active: Boolean,
-) {
-    val bg = when {
-        completed -> palette.greenSoft
-        active -> palette.blueContainer
-        else -> palette.surface
-    }
-    val fg = when {
-        completed -> palette.green
-        active -> palette.onBlueContainer
-        else -> palette.ink3
-    }
-    Row(
-        modifier = Modifier
-            .clip(SolShapes.Pill)
-            .background(bg)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (completed) {
-            OrbitIcon(OrbitIconKind.CHECK, palette.green, 13.dp)
-        } else {
-            Text(
-                text = "$stepNumber",
-                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                color = fg,
-            )
-        }
-        Text(
-            text = label,
-            style = SolType.Micro.copy(
-                fontSize = 12.5.sp,
-                fontWeight = if (active || completed) FontWeight.SemiBold else FontWeight.Normal,
-            ),
-            color = fg,
-        )
-    }
-}
-
-/**
- * Luminous 3D VisionOS Glass Pedestal showcasing the flagship 3D Research Spirit Fox Logo Mark.
- */
-@Composable
-private fun Orbit3DFoxBrandShowcase(
-    palette: OrbitPalette,
-    logoSize: Dp,
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .sol3DTouchTilt(maxTiltDeg = 8f, pressedScale = 0.96f),
-    ) {
-        // Soft ambient optical bloom behind the 3D Fox medallion
-        Box(
-            modifier = Modifier
-                .size(logoSize + 36.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            OrbitBrandColors.Cyan.copy(alpha = if (palette.isDark) 0.24f else 0.22f),
-                            palette.blue.copy(alpha = if (palette.isDark) 0.14f else 0.10f),
-                            Color.Transparent,
-                        ),
-                    ),
-                ),
-        )
-        Sol3DSpatialCard(
-            shape = RoundedCornerShape(24.dp),
-            containerColor = if (palette.isDark) palette.surfaceHigh else Color.White,
-            borderColor = palette.blue.copy(alpha = 0.35f),
-            isDark = palette.isDark,
-            accentTint = OrbitBrandColors.Cyan,
-            elevation = if (palette.isDark) 10.dp else 14.dp,
-            contentPadding = PaddingValues(6.dp),
-        ) {
-            SolOrbitLogoMark(size = logoSize)
+    val language = ai.sol.next.i18n.LocalSolLanguage.current
+    val copy = remember(language) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(language) }
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        listOf(copy.stepLogin, copy.stepPermissions).forEachIndexed { index, label ->
+            val active = activeStep == index + 1
+            val done = activeStep > index + 1
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (done) OrbitIcon(OrbitIconKind.CHECK, palette.green, 16.dp)
+                    else Text(
+                        "0${index + 1}", color = if (active) palette.blue else palette.ink2,
+                        style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        label, color = if (active) palette.ink else palette.ink2,
+                        style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 18.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(Modifier.fillMaxWidth().height(2.dp).background(
+                    when { done -> palette.green
+                        active -> palette.blue
+                        else -> palette.border }
+                ))
+            }
         }
     }
 }
 
-/**
- * Full-Screen Native Spatial 3D Liquid-Glass Mandatory Login & Registration Gate (Stage 1 of 2: Login -> Permissions -> Workspace).
- * Real cloud password authentication + native Google Sign-In; unlocks built-in DeepSeek V4.1 Flash upon sign-in.
- */
+/** Edge-to-edge art with a quiet fade into the surrounding paper. */
+@Composable
+internal fun OrbitArrivalArt(palette: OrbitPalette, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        Image(
+            painter = painterResource(ai.sol.next.R.drawable.sol_paris_sky),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center,
+            alpha = if (palette.isDark) .84f else 1f,
+            modifier = Modifier.matchParentSize()
+        )
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            0f to palette.bg.copy(alpha = .26f),
+            .22f to palette.bg.copy(alpha = 0f),
+            .74f to palette.bg.copy(alpha = 0f),
+            1f to palette.bg
+        )))
+    }
+}
+
+@Composable
+internal fun OrbitArrivalTitle(text: String, palette: OrbitPalette, modifier: Modifier = Modifier) {
+    Text(
+        text = text, color = palette.ink, modifier = modifier,
+        style = SolType.Title.copy(fontFamily = FontFamily.Serif, fontSize = 29.sp,
+            lineHeight = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.45).sp)
+    )
+}
+
 @Composable
 fun SolOrbitLoginGateScreen(
     isDark: Boolean,
@@ -245,104 +184,57 @@ fun SolOrbitLoginGateScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberOrbitPalette(isDark)
-    val context = LocalContext.current
     val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
     val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
     var googleFallbackNotice by remember { mutableStateOf<String?>(null) }
     var languagePickerOpen by remember { mutableStateOf(false) }
     var welfareSelectorOpen by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.bg)
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize().background(palette.bg)
+            .statusBarsPadding().navigationBarsPadding().imePadding()
             .testTag("sol-orbit-login-gate"),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.50f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.30f else 0.42f),
-                        1.0f to palette.chatBottomGlow.copy(alpha = if (palette.isDark) 0.54f else 0.74f),
-                    ),
-                ),
-        )
-
+        val heroHeight = minOf(maxWidth * .445f, maxHeight * .26f, 278.dp)
+        val gutter = if (maxWidth < 365.dp) 18.dp else 26.dp
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+            modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    OrbitOnboardingStepHeader(palette = palette, activeStep = 1)
-                }
-                if (onSelectAppLanguage != null) {
-                    OrbitLanguageQuickPill(
-                        palette = palette,
-                        currentLanguage = activeLang,
-                        onClick = { languagePickerOpen = true },
-                    )
+            if (!imeOpen) {
+                Box(Modifier.fillMaxWidth()) {
+                    OrbitArrivalArt(palette, Modifier.fillMaxWidth().height(heroHeight))
+                    if (onSelectAppLanguage != null) {
+                        Surface(
+                            onClick = { languagePickerOpen = true },
+                            shape = RoundedCornerShape(9.dp),
+                            color = palette.bg.copy(alpha = .94f),
+                            modifier = Modifier.align(Alignment.TopStart).padding(top = 12.dp, start = 16.dp)
+                                .testTag("orbit-global-language-pill")
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(activeLang.nativeName, style = SolType.Body.copy(fontSize = 13.sp), color = palette.ink)
+                                OrbitIcon(OrbitIconKind.CHEVRON_DOWN, palette.blue, 13.dp)
+                            }
+                        }
+                    }
                 }
             }
-
-            Orbit3DFoxBrandShowcase(palette = palette, logoSize = 68.dp)
-
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.widthIn(max = 508.dp).fillMaxWidth().padding(horizontal = gutter),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = globalCopy.loginWelcomeTitle,
-                    style = SolType.Title.copy(fontSize = 25.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
-                    color = palette.ink,
-                )
-                Text(
-                    text = globalCopy.loginWelcomeSubtitle,
-                    style = SolType.Body.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
-                    color = palette.ink2,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                )
-            }
-
-            // World Equality · Unity · Inclusion Pledge + Direct Public-Welfare Quota Email Channel
-            OrbitEqualityHarmonyCard(
-                palette = palette,
-                globalCopy = globalCopy,
-                compact = false,
-                onApplyWelfareEmail = { welfareSelectorOpen = true },
-            )
-
-            DeepseekEntitlementBanner(palette = palette)
-
-            Sol3DSpatialCard(
-                shape = RoundedCornerShape(26.dp),
-                containerColor = if (palette.isDark) palette.surface else Color.White,
-                borderColor = palette.border,
-                isDark = palette.isDark,
-                elevation = if (palette.isDark) 8.dp else 12.dp,
-                contentPadding = PaddingValues(20.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
+                if (!imeOpen) {
+                    OrbitArrivalTitle(globalCopy.loginWelcomeTitle, palette, Modifier.padding(top = 2.dp))
+                    OrbitOnboardingStepHeader(palette, 1, Modifier.padding(top = 6.dp))
+                }
+                Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     OrbitPasswordAuthForm(
                         palette = palette,
                         authManager = authManager,
@@ -360,17 +252,30 @@ fun SolOrbitLoginGateScreen(
                         },
                         onSignedIn = { msg -> onSignedInToast(msg) },
                     )
-                }
-            }
 
-            Text(
-                text = globalCopy.securityFooter,
-                style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                color = palette.ink3,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
-            Spacer(Modifier.navigationBarsPadding().height(16.dp))
+                }
+                HorizontalDivider(Modifier.padding(top = 8.dp), color = palette.border, thickness = .75.dp)
+                Column(Modifier.fillMaxWidth().testTag("orbit-equality-harmony-card"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(globalCopy.equalityTitle, color = palette.ink, style = SolType.BodyStrong.copy(fontSize = 15.sp))
+                    Text(globalCopy.equalitySubtitle, color = palette.ink2, style = SolType.Body.copy(fontSize = 13.sp, lineHeight = 19.sp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable { welfareSelectorOpen = true }
+                            .padding(vertical = 10.dp).testTag("orbit-login-welfare-apply-pill"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(globalCopy.grantTitle, color = palette.blue,
+                            style = SolType.BodyStrong.copy(fontSize = 14.sp), modifier = Modifier.weight(1f))
+                        OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.blue, 16.dp)
+                    }
+                }
+                DeepseekEntitlementBanner(palette)
+                Text(globalCopy.loginWelcomeSubtitle, color = palette.ink2,
+                    style = SolType.Body.copy(fontSize = 13.sp, lineHeight = 19.sp))
+                Text(globalCopy.securityFooter, color = palette.ink2,
+                    style = SolType.Micro.copy(fontSize = 13.sp, lineHeight = 19.sp))
+                Spacer(Modifier.height(24.dp))
+            }
         }
     }
 
@@ -433,7 +338,7 @@ internal fun OrbitLoginBottomSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Orbit3DFoxBrandShowcase(palette = palette, logoSize = 60.dp)
+            OrbitArrivalArt(palette, Modifier.fillMaxWidth().height(112.dp).clip(RoundedCornerShape(14.dp)))
 
             if (currentAccount != null) {
                 Text(
@@ -646,15 +551,7 @@ internal fun OrbitLoginBottomSheet(
                     "当前设备未登录系统 Google 账号，请使用上方手机号或邮箱注册/登录",
                     "No system Google account found on this device. Please sign in with phone or email above.",
                 )
-                Sol3DSpatialCard(
-                    shape = RoundedCornerShape(24.dp),
-                    containerColor = if (palette.isDark) palette.surface else Color.White,
-                    borderColor = palette.border,
-                    isDark = palette.isDark,
-                    elevation = if (palette.isDark) 6.dp else 10.dp,
-                    contentPadding = PaddingValues(18.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                Box(Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -753,29 +650,13 @@ private fun AccountActionOutlinePill(
 private fun DeepseekEntitlementBanner(palette: OrbitPalette) {
     val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
     val globalCopy = remember(activeLang) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(activeLang) }
-    Sol3DSpatialCard(
-        shape = RoundedCornerShape(18.dp),
-        containerColor = palette.blueContainer.copy(alpha = if (palette.isDark) 0.58f else 0.78f),
-        borderColor = palette.blue.copy(alpha = 0.28f),
-        isDark = palette.isDark,
-        accentTint = palette.blue,
-        elevation = if (palette.isDark) 4.dp else 6.dp,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("orbit-login-deepseek-banner"),
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("orbit-login-deepseek-banner"),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            OrbitIcon(OrbitIconKind.CHECK, palette.onBlueContainer, 15.dp)
-            Text(
-                text = globalCopy.loginDeepseekBanner,
-                style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
-                color = palette.onBlueContainer,
-            )
-        }
+        OrbitIcon(OrbitIconKind.CHECK, palette.blue, 16.dp)
+        Text(globalCopy.loginDeepseekBanner, color = palette.ink2,
+            style = SolType.Body.copy(fontSize = 13.sp, lineHeight = 19.sp))
     }
 }
 
@@ -970,11 +851,11 @@ private fun OrbitPasswordAuthForm(
             add(Triple(AuthFormTab.REGISTER, globalCopy.tabRegister, "orbit-auth-tab-register"))
         }
     }
-    Sol3DSegmentedTrack(
-        isDark = palette.isDark,
-        trackColor = palette.surface,
-        borderColor = palette.border,
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(palette.blue.copy(alpha = if (palette.isDark) .12f else .065f)).padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         visibleTabs.forEach { (tab, label, tag) ->
             val selected = activeTab == tab
@@ -987,30 +868,19 @@ private fun OrbitPasswordAuthForm(
                         onClearExternalNotice()
                     }
                 },
-                shape = SolShapes.Pill,
-                color = if (selected) (if (palette.isDark) palette.surfaceHigh else Color.White) else Color.Transparent,
-                border = if (selected) {
-                    BorderStroke(0.85.dp, sol3DFresnelRimBrush(isDark = palette.isDark, borderColor = palette.border))
-                } else {
-                    null
-                },
-                shadowElevation = if (selected && !palette.isDark) 3.dp else 0.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag(tag),
+                shape = RoundedCornerShape(9.dp),
+                color = if (selected) palette.surface else Color.Transparent,
+                modifier = Modifier.weight(1f).testTag(tag),
             ) {
-                Text(
-                    text = label,
-                    style = SolType.Micro.copy(
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (selected) palette.ink else palette.ink2,
-                    maxLines = 1,
-                    softWrap = false,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(vertical = 9.dp),
-                )
+                Box(Modifier.heightIn(min = 42.dp).padding(vertical = 6.dp, horizontal = 3.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(
+                        text = label, textAlign = TextAlign.Center,
+                        style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 17.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                        color = if (selected) palette.blue else palette.ink2,
+                    )
+                }
             }
         }
     }
@@ -1025,8 +895,8 @@ private fun OrbitPasswordAuthForm(
             Box {
                 Surface(
                     onClick = { if (!busy) ccMenuOpen = true },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (palette.isDark) palette.surface else Color.White,
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surface,
                     border = BorderStroke(0.8.dp, palette.border),
                     modifier = Modifier.height(56.dp),
                 ) {
@@ -1081,7 +951,7 @@ private fun OrbitPasswordAuthForm(
                 onNext = { focusManager.moveFocus(FocusDirection.Down) },
             ),
             colors = orbitLoginFieldColors(palette),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .weight(1f)
                 .testTag("orbit-login-identifier-input"),
@@ -1097,35 +967,6 @@ private fun OrbitPasswordAuthForm(
             authCaps.phoneOtpReady && authCaps.emailOtpReady -> "6-digit SMS / Email Code"
             authCaps.emailOtpReady -> "6-digit Email Code"
             else -> "6-digit SMS Code"
-        }
-        // Visual 6-box segmented OTP digit preview bar synced with real keyboard input
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            repeat(6) { idx ->
-                val ch = otpCode.getOrNull(idx)?.toString().orEmpty()
-                val focusedBox = otpCode.length == idx
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (palette.isDark) palette.surface else Color.White,
-                    border = BorderStroke(
-                        if (focusedBox) 1.5.dp else 0.8.dp,
-                        if (focusedBox) palette.blue else palette.border,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = ch.ifEmpty { "•" },
-                            style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
-                            color = if (ch.isNotEmpty()) palette.ink else palette.ink3.copy(alpha = 0.45f),
-                        )
-                    }
-                }
-            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1151,7 +992,7 @@ private fun OrbitPasswordAuthForm(
                     onDone = { submitAuth() },
                 ),
                 colors = orbitLoginFieldColors(palette),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
                     .testTag("orbit-login-otp-input"),
@@ -1159,7 +1000,7 @@ private fun OrbitPasswordAuthForm(
 
             Surface(
                 onClick = ::triggerRequestCode,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = if (otpCooldownSec > 0 || sendingCode) palette.surface else palette.blueContainer,
                 border = BorderStroke(
                     0.8.dp,
@@ -1197,8 +1038,8 @@ private fun OrbitPasswordAuthForm(
                 isZh -> "未注册账号通过验证码验证后将自动创建，后续可在设置中接入自有模型或本地模型"
                 else -> "New accounts are created automatically upon verification; enable public-welfare quota or BYOK models anytime"
             },
-            style = SolType.Micro.copy(fontSize = 11.5.sp),
-            color = palette.ink3,
+            style = SolType.Micro.copy(fontSize = 13.sp),
+            color = palette.ink2,
             modifier = Modifier.fillMaxWidth(),
         )
     } else {
@@ -1231,7 +1072,7 @@ private fun OrbitPasswordAuthForm(
                 onDone = { submitAuth() },
             ),
             colors = orbitLoginFieldColors(palette),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("orbit-login-password-input"),
@@ -1275,7 +1116,7 @@ private fun OrbitPasswordAuthForm(
                             } else {
                                 if (isZhTw) "✓ 兩次輸入的密碼一致" else if (isZh) "✓ 两次输入的密码一致" else "✓ Passwords match"
                             },
-                            style = SolType.Micro.copy(fontSize = 11.5.sp),
+                            style = SolType.Micro.copy(fontSize = 13.sp),
                             color = if (confirmMismatch) palette.red else palette.green,
                         )
                     }
@@ -1288,7 +1129,7 @@ private fun OrbitPasswordAuthForm(
                     onNext = { focusManager.moveFocus(FocusDirection.Down) },
                 ),
                 colors = orbitLoginFieldColors(palette),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("orbit-register-confirm-input"),
@@ -1318,7 +1159,7 @@ private fun OrbitPasswordAuthForm(
                     onDone = { submitAuth() },
                 ),
                 colors = orbitLoginFieldColors(palette),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("orbit-register-nickname-input"),
@@ -1353,14 +1194,14 @@ private fun OrbitPasswordAuthForm(
         ) {
             Text(
                 text = globalCopy.legalPrefix,
-                style = SolType.Micro.copy(fontSize = 12.sp),
+                style = SolType.Micro.copy(fontSize = 13.sp),
                 color = palette.ink2,
                 modifier = Modifier.clickable { agreedLegal = !agreedLegal },
             )
             Text(
                 text = globalCopy.legalTerms,
                 style = SolType.Micro.copy(
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     textDecoration = TextDecoration.Underline,
                 ),
@@ -1371,13 +1212,13 @@ private fun OrbitPasswordAuthForm(
             )
             Text(
                 text = globalCopy.legalAnd,
-                style = SolType.Micro.copy(fontSize = 12.sp),
+                style = SolType.Micro.copy(fontSize = 13.sp),
                 color = palette.ink2,
             )
             Text(
                 text = globalCopy.legalPrivacy,
                 style = SolType.Micro.copy(
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     textDecoration = TextDecoration.Underline,
                 ),
@@ -1403,26 +1244,23 @@ private fun OrbitPasswordAuthForm(
         ) {
             Text(
                 text = feedbackMessage,
-                style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                style = SolType.Micro.copy(fontSize = 13.sp, lineHeight = 17.sp),
                 color = if (feedbackIsError) palette.red else palette.green,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
     }
 
-    // 6. Primary Submit Capsule Button with Loading Spinner
-    Sol3DFloatingPill(
+    Surface(
         onClick = ::submitAuth,
         enabled = !busy,
-        containerColor = if (busy) palette.blue.copy(alpha = 0.72f) else palette.blue,
+        color = if (busy) palette.blue.copy(alpha = .72f) else palette.blue,
         contentColor = palette.onBlue,
-        isDark = palette.isDark,
-        extruded = true,
-        contentPadding = PaddingValues(vertical = 14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("orbit-login-submit"),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().testTag("orbit-login-submit"),
     ) {
+        Row(Modifier.heightIn(min = 54.dp).padding(vertical = 12.dp, horizontal = 16.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         if (busy) {
             CircularProgressIndicator(
                 color = palette.onBlue,
@@ -1440,8 +1278,10 @@ private fun OrbitPasswordAuthForm(
                 isRegisterMode -> if (isZhTw) "立即註冊並登入" else if (isZh) "立即注册并登录" else globalCopy.tabRegister
                 else -> if (isZhTw) "立即登入" else if (isZh) "立即登录" else globalCopy.stepLogin
             },
-            style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
+            style = SolType.BodyStrong.copy(fontSize = 16.sp, lineHeight = 22.sp),
+            textAlign = TextAlign.Center,
         )
+        }
     }
 
     // 7. Live-Only Multi-Channel Login Dock (ONLY renders channels that are genuinely working right now!)
@@ -1462,22 +1302,22 @@ private fun OrbitPasswordAuthForm(
         ) {
             HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = palette.hairline)
             Text(
-                text = if (isZhTw) "已就緒快捷登入管道" else if (isZh) "已就绪快捷登录渠道" else "Quick Sign-In",
-                style = SolType.Micro.copy(fontSize = 12.sp),
-                color = palette.ink3,
+                text = if (isZhTw) "其他登入方式" else if (isZh) "其他登录方式" else if (activeLang == ai.sol.next.i18n.SolLanguage.RU) "Другие способы входа" else "Quick Sign-In",
+                style = SolType.Micro.copy(fontSize = 13.sp),
+                color = palette.ink2,
             )
             HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = palette.hairline)
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("orbit-social-oauth-row"),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().testTag("orbit-social-oauth-row"),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            maxItemsInEachRow = 2,
         ) {
             liveProviders.forEach { prov ->
                 val loadingThis = oauthBusyProvider == prov
-                Sol3DSpatialCard(
+                Surface(
                     onClick = {
                         if (prov == SolAccountAuthManager.AuthProvider.GITHUB) {
                             if (!agreedLegal) {
@@ -1491,20 +1331,15 @@ private fun OrbitPasswordAuthForm(
                             triggerThirdPartyOAuth(prov)
                         }
                     },
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = if (palette.isDark) palette.surfaceHigh else Color.White,
-                    borderColor = palette.border,
-                    isDark = palette.isDark,
-                    elevation = if (palette.isDark) 4.dp else 6.dp,
-                    interactiveTilt = true,
-                    maxTiltDeg = 5f,
-                    contentPadding = PaddingValues(vertical = 12.dp, horizontal = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surface,
+                    border = BorderStroke(.8.dp, palette.border),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("orbit-login-${prov.code}"),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1516,7 +1351,7 @@ private fun OrbitPasswordAuthForm(
                                     SolAccountAuthManager.AuthProvider.WECHAT -> WeChatBrandLogo(20.dp)
                                     SolAccountAuthManager.AuthProvider.QQ -> QqBrandLogo(20.dp)
                                     SolAccountAuthManager.AuthProvider.FEISHU -> FeishuBrandLogo(20.dp)
-                                    SolAccountAuthManager.AuthProvider.GITHUB -> Text("⌘", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = palette.ink)
+                                    SolAccountAuthManager.AuthProvider.GITHUB -> OrbitIcon(OrbitIconKind.POP_OUT, palette.ink, 17.dp)
                                     else -> GoogleBrandLogo(18.dp)
                                 }
                             }
@@ -2038,8 +1873,8 @@ private fun orbitLoginFieldColors(palette: OrbitPalette) = OutlinedTextFieldDefa
     focusedPlaceholderColor = palette.ink3,
     unfocusedPlaceholderColor = palette.ink3,
     cursorColor = palette.blue,
-    focusedContainerColor = if (palette.isDark) palette.surface else Color.White,
-    unfocusedContainerColor = if (palette.isDark) palette.surface else Color.White,
+    focusedContainerColor = palette.surface,
+    unfocusedContainerColor = palette.surface,
 )
 
 private fun providerAccent(provider: SolAccountAuthManager.AuthProvider): Color = when (provider) {

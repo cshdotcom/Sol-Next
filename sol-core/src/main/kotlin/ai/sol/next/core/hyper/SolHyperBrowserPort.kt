@@ -585,15 +585,25 @@ object SolBrowserJsLibrary {
             var els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]'));
             var items = [];
             var idx = 0;
+            var refs = [], pageUrl = location.href;
+            function signature(el) {
+              return [el.type,el.name,el.href,el.getAttribute('aria-label'),el.getAttribute('placeholder'),el.innerText].join('|');
+            }
+            window.__solHyperResolve = function(i) {
+              var p = refs[i];
+              return p && p[0].isConnected && pageUrl === location.href && signature(p[0]) === p[1] ? p[0] : null;
+            };
             for (var i = 0; i < els.length && items.length < 48; i++) {
               var el = els[i];
               var r = el.getBoundingClientRect();
               if (r.width < 2 || r.height < 2) continue;
-              el.setAttribute('data-sol-idx', String(idx));
+              if (el.type === 'password' || el.disabled || /password|one-time-code|cc-number|cc-csc|otp/i.test(el.autocomplete||'')) continue;
               var tag = el.tagName.toLowerCase();
-              var txt = (el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\s+/g,' ').trim().slice(0, 64);
+              var txt = (el.innerText || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\s+/g,' ').trim().slice(0, 64);
               var href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 90) : '';
               if (!txt && !href && tag !== 'input' && tag !== 'textarea') continue;
+              refs[idx] = [el,signature(el)];
+              el.setAttribute('data-sol-idx', String(idx));
               items.push('[' + idx + '] <' + tag + (el.type ? ':' + el.type : '') + '> ' + txt + (href ? ' -> ' + href : ''));
               idx++;
             }
@@ -614,7 +624,10 @@ object SolBrowserJsLibrary {
         return """
             (function(){
               var el = null;
-              if ($idxVal !== null) el = document.querySelector('[data-sol-idx="' + $idxVal + '"]');
+              if ($idxVal !== null) {
+                el = window.__solHyperResolve && window.__solHyperResolve($idxVal);
+                if (!el) return JSON.stringify({ok:false,reason:'stale_ref'});
+              }
               if (!el && "$escSel") el = document.querySelector("$escSel");
               if (!el && "$escLbl") {
                 var q = "$escLbl".toLowerCase();
@@ -623,6 +636,8 @@ object SolBrowserJsLibrary {
                   return s.indexOf(q) >= 0;
                 });
               }
+              if (el && (el.disabled || el.type==='password' || el.matches('[aria-disabled=true]') ||
+                    !el.getClientRects().length || getComputedStyle(el).visibility!=='visible')) el = null;
               if (!el) return JSON.stringify({ ok: false, reason: 'input_not_found' });
               el.focus();
               if (el.isContentEditable) {
@@ -646,7 +661,10 @@ object SolBrowserJsLibrary {
         return """
             (function(){
               var el = null;
-              if ($idxVal !== null) el = document.querySelector('[data-sol-idx="' + $idxVal + '"]');
+              if ($idxVal !== null) {
+                el = window.__solHyperResolve && window.__solHyperResolve($idxVal);
+                if (!el) return JSON.stringify({ok:false,reason:'stale_ref'});
+              }
               if (!el && "$escSel") el = document.querySelector("$escSel");
               if (!el && "$escLbl") {
                 var q = "$escLbl".toLowerCase();
@@ -655,6 +673,8 @@ object SolBrowserJsLibrary {
                   return s.indexOf(q) >= 0;
                 });
               }
+              if (el && (el.disabled || el.type==='password' || el.matches('[aria-disabled=true]') ||
+                    !el.getClientRects().length || getComputedStyle(el).visibility!=='visible')) el = null;
               if (!el) return JSON.stringify({ ok: false, reason: 'element_not_found' });
               el.scrollIntoView({ block: 'center' });
               el.click();

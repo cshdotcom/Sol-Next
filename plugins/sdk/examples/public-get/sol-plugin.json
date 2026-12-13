@@ -1,0 +1,12 @@
+{
+  "id": "dev.example.repository-search",
+  "name": "Public Repository Search",
+  "tagline": "Find public repositories using a query supplied by the user",
+  "description": "A public HTTPS GET example. Results are remote content for review. The service may enforce rate limits.",
+  "version": "1.0.0",
+  "authorName": "Sol Community",
+  "category": "developer",
+  "kind": "action_bundle",
+  "permissions": ["network"],
+  "httpTools": [{"name": "repositories", "endpoint": "https://api.github.com/search/repositories", "method": "GET", "argument": "q", "description": "Search public GitHub repositories using the entered query"}]
+}

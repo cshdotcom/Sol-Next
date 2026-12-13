@@ -65,6 +65,9 @@ data class SomElement(
     val yNorm: Int,
 )
 
+/** Absolute milliseconds from the start of the whole gesture, in screen-normalized units. */
+data class MultiTouchPoint(val x: Int, val y: Int, val atMs: Long)
+
 data class MultiTouchTrack(
     val x1: Int,
     val y1: Int,
@@ -72,7 +75,42 @@ data class MultiTouchTrack(
     val y2: Int,
     val startMs: Long = 0L,
     val endMs: Long = 350L,
-)
+    val points: List<MultiTouchPoint> = emptyList(),
+) {
+    /** A complete polyline, including down and up. Legacy straight tracks need no extra fields. */
+    fun timedPoints(): List<MultiTouchPoint> {
+        val first = MultiTouchPoint(x1, y1, startMs)
+        val last = MultiTouchPoint(x2, y2, endMs)
+        if (points.isEmpty()) return listOf(first, last)
+        if (points.first() == first && points.last() == last) return points
+        return buildList {
+            add(first)
+            points.filterTo(this) { it.atMs > startMs && it.atMs < endMs }
+            add(last)
+        }
+    }
+
+    /** Time-based linear interpolation, including exact stationary holds and delayed fingers. */
+    fun sampleAt(timeMs: Long): Pair<Float, Float> {
+        if (timeMs <= startMs) return x1.toFloat() to y1.toFloat()
+        if (timeMs >= endMs) return x2.toFloat() to y2.toFloat()
+        var ax = x1
+        var ay = y1
+        var at = startMs
+        var bx = x2
+        var by = y2
+        var bt = endMs
+        if (points.isNotEmpty()) {
+            val index = points.binarySearchBy(timeMs) { it.atMs }
+            if (index >= 0) return points[index].let { it.x.toFloat() to it.y.toFloat() }
+            val next = -index - 1
+            points.getOrNull(next - 1)?.takeIf { it.atMs > startMs }?.let { ax = it.x; ay = it.y; at = it.atMs }
+            points.getOrNull(next)?.takeIf { it.atMs < endMs }?.let { bx = it.x; by = it.y; bt = it.atMs }
+        }
+        val p = (timeMs - at).toFloat() / (bt - at).coerceAtLeast(1L)
+        return (ax + (bx - ax) * p) to (ay + (by - ay) * p)
+    }
+}
 
 data class RealtimePlayParams(
     val app: String = "",
@@ -131,6 +169,8 @@ interface OsDriverPort {
     suspend fun tap(xNorm: Int, yNorm: Int): String
     suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 220L): String
     suspend fun openApp(query: String): String
+    /** True only when a package-bound search has been dispatched, not proof of its result. */
+    suspend fun launchSearch(appName:String, packageName:String, query:String):Boolean = false
     /** Top-30 App Deep-Link instant teleport (`am start -a VIEW -d <uri>`), falling back to [openApp]. */
     suspend fun openDeepLink(target: String, query: String = ""): String = openApp(target)
     suspend fun globalAction(action: String): String // back | home | recents
@@ -144,6 +184,17 @@ interface OsDriverPort {
     fun readInputMatching(expected: String): SolActionContractVerifier.FocusedNodeReadback? = null
     suspend fun pinch(cxNorm: Int = 500, cyNorm: Int = 500, scale: Float = 1.8f, durationMs: Long = 320L): String =
         "当前驱动不支持双指缩放"
+    /** Fast observation for controllers that already know how to validate native handles.
+     * Callers may explicitly request vision when these elements do not establish the target. */
+    suspend fun captureControlPage():ai.sol.next.core.agent.UiSnapshot? =
+        captureGroundedSnapshot(false,false)
+
+    /** Expire observation data on the target surface only. No click or gesture. */
+    suspend fun refreshObservedPage(frame:ai.sol.next.core.agent.UiSnapshot) = Unit
+    /** Advance one vertical pager card on the observed surface. Never use axis-ambiguous node actions. */
+    suspend fun advanceFeed(frame: ai.sol.next.core.agent.UiSnapshot, track: MultiTouchTrack):
+        ai.sol.next.core.agent.GroundedActionResult =
+        ai.sol.next.core.agent.GroundedActionResult(false,"当前驱动未提供定向翻页")
     suspend fun multiTouch(tracks: List<MultiTouchTrack>): String =
         "当前驱动不支持多指并发触控"
 
@@ -2806,13 +2857,17 @@ class TriSystemOrchestrator(
         for (i in 1 until cutoff) {
             val m = messages[i]
             if (m.role == "tool" && m.content.length > 360) {
-                messages[i] = m.copy(content = m.content.take(340) + "\n…(已压缩历史屏幕)")
+                val excerpt = m.content.take(340) + "\n…(已压缩历史屏幕)"
+                messages[i] = m.copy(content = excerpt,
+                    measuredSource = ai.sol.next.core.net.TextBaseline.reduced(m.content, excerpt))
             } else if (m.role == "user" && m.imageBase64Png != null) {
                 messages[i] = m.copy(imageBase64Png = null, content = m.content.take(260) + " [历史视觉帧已释放]")
             } else if (m.role == "user" && m.content.startsWith("[实时引导更新") && i != lastSteerIdx) {
                 val screenPos = m.content.indexOf("\n[当前最新屏幕]")
                 if (screenPos > 0) {
-                    messages[i] = m.copy(content = m.content.substring(0, screenPos))
+                    val text = m.content.substring(0, screenPos)
+                    messages[i] = m.copy(content = text,
+                        measuredSource = ai.sol.next.core.net.TextBaseline.of(m.content, text))
                 }
             }
         }

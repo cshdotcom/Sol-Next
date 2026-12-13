@@ -139,6 +139,15 @@ internal fun SolPluginPlazaSheet(
     var feedbackIsError by remember { mutableStateOf(false) }
     var submitDialogOpen by remember { mutableStateOf(false) }
     val installingIds = remember { mutableStateMapOf<String, Boolean>() }
+    var openHub by remember { mutableStateOf(false) }
+    if(openHub)SolExtensionHub(app,ExtensionRequest(tab=1),palette.isDark,
+        onClose={openHub=false},
+        onDraft={ text ->
+            openHub=false
+            onDismiss()
+            SolComposerPrefillBus.requestPrefill(text)
+        },
+        onPlaza={openHub=false})
 
     LaunchedEffect(Unit) {
         app.socialPlaza.refreshPluginPlaza()
@@ -154,7 +163,7 @@ internal fun SolPluginPlazaSheet(
         val mergedById = LinkedHashMap<String, SolPluginPlazaSpec.SolPluginManifest>()
         socialState.plazaPlugins.forEach { mergedById[it.id] = it }
         pluginHostState.plazaManifests.forEach { local ->
-            if (!mergedById.containsKey(local.id)) {
+            if (selectedCategory=="installed" || !mergedById.containsKey(local.id)) {
                 mergedById[local.id] = local
             }
         }
@@ -218,6 +227,10 @@ internal fun SolPluginPlazaSheet(
                 ) {
                     Text("+ ${solTr("提交开源插件", "Submit")}", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
+            }
+
+            OutlinedButton(onClick={openHub=true},modifier=Modifier.fillMaxWidth()) {
+                Text(solTr("导入与管理插件 · 应用互联","Import, manage and connect apps"))
             }
 
             if (socialState.plazaLoading) {
@@ -535,7 +548,9 @@ internal fun SolPluginPlazaSheet(
                                 ) {
                                     Text(solTr("已安装 · 卸载", "Uninstall"), fontSize = 11.5.sp, color = palette.ink2, maxLines = 1, softWrap = false)
                                 }
-                                plugin.quickActions.firstOrNull()?.let { qa ->
+                                pluginHostState.plazaManifests.firstOrNull { it.id==plugin.id }
+                                    ?.takeIf { installed->pluginHostState.customPlugins.any { it.id==installed.id && it.enabled } }
+                                    ?.quickActions?.firstOrNull()?.let { qa ->
                                     Button(
                                         onClick = {
                                             onDismiss()
@@ -751,9 +766,7 @@ private fun SolSubmitPluginWizardDialog(
                     scope.launch {
                         try {
                             val res = app.socialPlaza.submitPluginToPlaza(manifest)
-                            // Also auto-install locally for instant verification when submission succeeds or saves locally
-                            app.universalPlugins.installPlazaPlugin(res.plugin ?: manifest)
-                            onSubmitted(res.ok, res.message)
+                            if(res.ok)onSubmitted(true,res.message) else errText=res.message
                         } finally {
                             submitting = false
                         }
@@ -1834,7 +1847,7 @@ private fun SolBumpToBefriendModal(
                     if (bmp != null) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Sol 碰一碰好友二维码",
+                            contentDescription = ai.sol.next.i18n.SolLabels.show("Sol 碰一碰好友二维码"),
                             modifier = Modifier
                                 .size(156.dp)
                                 .padding(8.dp),

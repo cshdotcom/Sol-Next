@@ -1,0 +1,10 @@
+Sol Next 0.3.6 · Copyright 2026 重阳 (Chongyang)
+Licensed under Apache-2.0. Source https://github.com/chongyangzhang92-hub/Sol-Next
+OpenAI Codex CLI 0.177.4 · Apache-2.0 · https://github.com/openai/codex/tree/rust-v0.177.4
+OpenAI plugin catalog metadata · https://github.com/openai/plugins/tree/31d70cc1dabdeb08f4e12e9b2209de4d262e7f96
+Plugin code, external accounts and services are distributed separately under their own terms.
+TinyCLIP · Microsoft · MIT · https://huggingface.co/wkcn/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M/tree/a2a8c6eaa2549ad66eb7c31b85022bf58273a26c
+Modified by Sol Next for Android. Only the quantized vision encoder and 132 precomputed text embeddings are bundled.
+RapidOCR · Apache-2.0 · https://github.com/RapidAI/RapidOCR/tree/v3.10.0
+ONNX Runtime 1.32.0 · Microsoft · MIT · https://github.com/microsoft/onnxruntime
+ML Kit · Google · https://developers.google.com/ml-kit/terms

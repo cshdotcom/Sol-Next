@@ -1,0 +1,160 @@
+{
+  "tested": 12,
+  "passed": 12,
+  "method": "SolSkillRecipeHub import regex/query keys/limits and SkillReuseReview parameter pattern checked without launching Android",
+  "androidRuntimeTested": false,
+  "items": [
+    {
+      "file": "price-compare.sol.md",
+      "parameters": [
+        "平台",
+        "商品",
+        "规格",
+        "预算",
+        "币种"
+      ],
+      "promptCharacters": 287,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "26ab4718ba08a3bd7e9b0e7cd7cfbb60671aa6d8feba0df7c2f3d0ffedd45ae2"
+    },
+    {
+      "file": "trip-change.sol.md",
+      "parameters": [
+        "原始行程",
+        "日期基准",
+        "新出发日",
+        "大交通应用",
+        "市内应用"
+      ],
+      "promptCharacters": 315,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "a98c391dd0174f6bd5ab64c73db31d3e17bd5d142583098a91530cf6f40b0467"
+    },
+    {
+      "file": "monthly-expenses.sol.md",
+      "parameters": [
+        "月份",
+        "票据文件",
+        "报销规则",
+        "目标币种"
+      ],
+      "promptCharacters": 309,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "f65621db6fa4f69b3e794df5129c8c765cb792e44df222cb3aeec865c67c965a"
+    },
+    {
+      "file": "web-evidence.sol.md",
+      "parameters": [
+        "研究问题",
+        "来源页面",
+        "对照维度"
+      ],
+      "promptCharacters": 275,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "af65553a56cbc6f100963180a27da154e9da16b799621fea6b2c01f5d7af1f40"
+    },
+    {
+      "file": "service-handoff.sol.md",
+      "parameters": [
+        "会话摘录",
+        "交接对象角色",
+        "服务规则"
+      ],
+      "promptCharacters": 273,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "03b0a199c30a681d7b15d2c57c95a74d54b642316445c8fdf2d4d1ec9228bf34"
+    },
+    {
+      "file": "meeting-actions.sol.md",
+      "parameters": [
+        "会议记录",
+        "时区",
+        "输出语言"
+      ],
+      "promptCharacters": 263,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "c890972f496e7f8fb55fe21a5310b1c33617f961caf13299ee2d88e1d924923a"
+    },
+    {
+      "file": "code-review.sol.md",
+      "parameters": [
+        "代码资料",
+        "审阅目标",
+        "运行约束"
+      ],
+      "promptCharacters": 283,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "bc826a7959673a2c045a550bb8f49be5d281e07d8eaef5d3ab74869d09ed7986"
+    },
+    {
+      "file": "file-integrity.sol.md",
+      "parameters": [
+        "文件清单",
+        "校验算法",
+        "预期校验值"
+      ],
+      "promptCharacters": 264,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "3f19b57123ad622ea3d59016bdccba28c433665d2b7ebd5ea2151d60796dced1"
+    },
+    {
+      "file": "screen-task.sol.md",
+      "parameters": [
+        "目标应用",
+        "要查内容",
+        "验收条件"
+      ],
+      "promptCharacters": 264,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "3e16e655a73cda2d8f0f6e9e77f8b730fb9e7f56f87fbec2affc28cdf01c80c6"
+    },
+    {
+      "file": "cross-language.sol.md",
+      "parameters": [
+        "原始材料",
+        "源语言",
+        "目标语言",
+        "术语表"
+      ],
+      "promptCharacters": 261,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "ab342850f208bf711b251871a2dbe1fec50dc0d10d8dcfc85bede98a2056448a"
+    },
+    {
+      "file": "long-reminder.sol.md",
+      "parameters": [
+        "长期目标",
+        "频率",
+        "时区",
+        "起止日期",
+        "补做规则"
+      ],
+      "promptCharacters": 304,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "a64eb6acdb01fc369cd8ff395d0e9af3f6b541690c30bbfe69b4a9da4ce3c831"
+    },
+    {
+      "file": "game-review.sol.md",
+      "parameters": [
+        "游戏名称",
+        "录屏或截图",
+        "复盘重点"
+      ],
+      "promptCharacters": 273,
+      "parse": "passed",
+      "deepLinkAndMarkdownAgree": true,
+      "sha256": "386beee9a297ced5feec694b5ebbc34a61b1e1e650bbbd5ef9a9070c7cb46771"
+    }
+  ]
+}

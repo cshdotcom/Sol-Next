@@ -11,11 +11,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +87,7 @@ data class TaskInteractionPrompt(
     val needManualAction: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
     val remindedCount: Int = 0,
+    val immediateChoice: Boolean = false,
     val typedOptions: List<TaskInteractionOption> = options.map { label ->
         TaskInteractionOption(
             label = label,
@@ -141,7 +142,10 @@ object SolTaskInteractionHub {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopeExceptionHandler)
     private val lock = Any()
-    private var activeDeferred: CompletableDeferred<TaskInteractionReply>? = null
+    private data class Pending(val prompt:TaskInteractionPrompt, val context:Context, val foreground:()->Boolean)
+    private val requests = InteractionReplyQueue<Pending, TaskInteractionReply>()
+    private val _pendingPrompts = MutableStateFlow<List<TaskInteractionPrompt>>(emptyList())
+    val pendingPrompts: StateFlow<List<TaskInteractionPrompt>> = _pendingPrompts.asStateFlow()
     private var reminderJob: Job? = null
     @Volatile private var appContext: Context? = null
     @Volatile var onStopTaskRequested: ((turnId: String) -> Unit)? = null
@@ -169,6 +173,7 @@ object SolTaskInteractionHub {
         needManualAction: Boolean = false,
         isAppInForeground: () -> Boolean = { false },
         timeoutMs: Long = DEFAULT_LONG_WAIT_TIMEOUT_MS,
+        immediateChoice: Boolean = false,
     ): TaskInteractionReply {
         val ctx = context.applicationContext
         appContext = ctx
@@ -191,62 +196,56 @@ object SolTaskInteractionHub {
             options = cleanOptions,
             allowFreeText = allowFreeText,
             needManualAction = needManualAction,
+            immediateChoice = immediateChoice,
         )
-        val deferred = CompletableDeferred<TaskInteractionReply>()
-
-        synchronized(lock) {
-            activeDeferred?.complete(
-                TaskInteractionReply(
-                    promptId = _activePrompt.value?.id.orEmpty(),
-                    text = "",
-                    cancelled = true,
-                    source = "superseded",
-                ),
-            )
-            reminderJob?.cancel()
-            activeDeferred = deferred
-            _activePrompt.value = prompt
-            reminderJob = scope.launch {
-                val initialDelay = if (isAppInForeground()) FG_REMINDER_DELAY_MS else BG_REMINDER_DELAY_MS
-                delay(initialDelay)
-                if (!deferred.isCompleted && _activePrompt.value?.id == prompt.id) {
-                    val updated1 = prompt.copy(remindedCount = 1)
-                    _activePrompt.value = updated1
-                    postEscalationNotification(ctx, updated1, isFollowup = false)
-                }
-                delay(FOLLOWUP_REMINDER_DELAY_MS)
-                if (!deferred.isCompleted && _activePrompt.value?.id == prompt.id) {
-                    val updated2 = prompt.copy(remindedCount = 2)
-                    _activePrompt.value = updated2
-                    postEscalationNotification(ctx, updated2, isFollowup = true)
-                }
+        val entry = synchronized(lock) {
+            requests.enqueue(prompt.id, turnId, Pending(prompt,ctx,isAppInForeground)).also {
+                publishHeadLocked()
             }
         }
-
         return try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() }
-                ?: TaskInteractionReply(
-                    promptId = prompt.id,
-                    text = "",
-                    cancelled = true,
-                    source = "timeout",
-                )
+            // A queued question gets its full response interval once it is displayed.
+            entry.visible.await()
+            withTimeoutOrNull(timeoutMs) { entry.reply.await() }
+                ?: TaskInteractionReply(prompt.id, "", cancelled=true, source="timeout")
         } finally {
-            val owned = synchronized(lock) {
-                if (_activePrompt.value?.id == prompt.id) {
-                    _activePrompt.value = null
-                    activeDeferred = null
-                    reminderJob?.cancel()
-                    reminderJob = null
-                    true
-                } else {
-                    false
-                }
-            }
-            if (owned) {
-                cancelNotification(ctx)
+            synchronized(lock) {
+                requests.remove(prompt.id)
+                if (!entry.reply.isCompleted) entry.reply.cancel()
+                publishHeadLocked()
             }
         }
+    }
+
+    /** Must run under lock so an old reminder cannot replace or cancel a newer question's notice. */
+    private fun publishHeadLocked() {
+        val next = requests.head()
+        _pendingPrompts.value = requests.entries().map { it.prompt.prompt }
+        if (_activePrompt.value?.id == next?.id) return
+        reminderJob?.cancel()
+        reminderJob = null
+        appContext?.let(::cancelNotification)
+        _activePrompt.value = next?.prompt?.prompt
+        if (next == null) return
+        if (next.prompt.prompt.immediateChoice) {
+            // Short decisions must be reachable before their timeout, including over another dialog.
+            postEscalationNotification(next.prompt.context,next.prompt.prompt,isFollowup=false)
+            return
+        }
+        reminderJob = scope.launch {
+            val initialDelay = if(next.prompt.foreground()) FG_REMINDER_DELAY_MS else BG_REMINDER_DELAY_MS
+            delay(initialDelay)
+            remindIfCurrent(next.id, 1)
+            delay(FOLLOWUP_REMINDER_DELAY_MS)
+            remindIfCurrent(next.id, 2)
+        }
+    }
+
+    private fun remindIfCurrent(id:String, count:Int) = synchronized(lock) {
+        val entry=requests.head()?.takeIf { it.id==id && !it.reply.isCompleted } ?: return@synchronized
+        val prompt=entry.prompt.prompt.copy(remindedCount=count)
+        _activePrompt.value=prompt
+        postEscalationNotification(entry.prompt.context,prompt,isFollowup=count>1)
     }
 
     private val STOP_OPTION_REGEX = Regex(
@@ -263,8 +262,7 @@ object SolTaskInteractionHub {
 
     /**
      * Delivers a user reply from ANY surface (App UI, Floating Capsule, Notification Shade, Voice).
-     * Automatically routes typed stop/cancel options (e.g. `"停止任务"`) to [cancelPrompt] so selecting
-     * Stop ALWAYS cancels with `cancelled = true` instead of resuming execution!
+     * Typed stop options complete the matching question as cancelled and notify its owning task.
      */
     fun deliverReply(
         text: String,
@@ -273,99 +271,67 @@ object SolTaskInteractionHub {
         source: String = "app",
     ): Boolean {
         val clean = text.trim()
-        if (!cancelled) {
-            val active = _activePrompt.value
-            val matchesTypedStop = active != null &&
-                (promptId.isNullOrBlank() || active.id == promptId) &&
-                active.typedOptions.any {
-                    it.kind == TaskInteractionOptionKind.STOP_TASK && it.label.equals(clean, ignoreCase = true)
-                }
-            if (isStopOption(clean) || matchesTypedStop) {
-                return cancelPrompt(promptId = promptId, reason = source, text = clean)
-            }
+        var stoppedTurn:String?=null
+        val completed=synchronized(lock) {
+            val entry=requests.find(promptId) ?: return false
+            val prompt=entry.prompt.prompt
+            val stop = !cancelled && (isStopOption(clean) || prompt.typedOptions.any {
+                it.kind==TaskInteractionOptionKind.STOP_TASK && it.label.equals(clean,true)
+            })
+            if (!cancelled && !stop && clean.isEmpty()) return false
+            if (!cancelled && !stop && !prompt.allowFreeText && clean !in prompt.options) return false
+            if(stop && !prompt.immediateChoice) stoppedTurn=entry.owner
+            val completed=requests.complete(entry.id,TaskInteractionReply(entry.id,clean,cancelled || stop,source))
+            publishHeadLocked()
+            completed
         }
-        val reply: TaskInteractionReply
-        val target: CompletableDeferred<TaskInteractionReply>?
-        synchronized(lock) {
-            val cur = _activePrompt.value ?: return false
-            if (!promptId.isNullOrBlank() && cur.id != promptId) return false
-            reply = TaskInteractionReply(
-                promptId = cur.id,
-                text = clean,
-                cancelled = cancelled,
-                source = source,
-            )
-            target = activeDeferred
-            _activePrompt.value = null
-            activeDeferred = null
-            reminderJob?.cancel()
-            reminderJob = null
-        }
-        appContext?.let { cancelNotification(it) }
-        return target?.complete(reply) == true
-    }
-
-    /**
-     * Cancels the matching active prompt with `cancelled = true` and stops the owning task directly
-     * when applicable (preventing `"停止任务"` from ever being delivered as a continuation reply).
-     */
-    fun cancelPrompt(
-        promptId: String? = null,
-        reason: String = "stop_option",
-        text: String = "",
-    ): Boolean {
-        val target: CompletableDeferred<TaskInteractionReply>?
-        val reply: TaskInteractionReply
-        val turnId: String
-        synchronized(lock) {
-            val cur = _activePrompt.value ?: return false
-            if (!promptId.isNullOrBlank() && cur.id != promptId) return false
-            turnId = cur.turnId
-            reply = TaskInteractionReply(
-                promptId = cur.id,
-                text = text.trim(),
-                cancelled = true,
-                source = reason,
-            )
-            target = activeDeferred
-            _activePrompt.value = null
-            activeDeferred = null
-            reminderJob?.cancel()
-            reminderJob = null
-        }
-        appContext?.let { cancelNotification(it) }
-        val completed = target?.complete(reply) == true
-        if (completed && !turnId.startsWith("takeover_") && !turnId.startsWith("wb_")) {
-            runCatching { onStopTaskRequested?.invoke(turnId) }
+        stoppedTurn?.takeIf { !it.startsWith("takeover_") && !it.startsWith("wb_") }?.let {
+            runCatching { onStopTaskRequested?.invoke(it) }
         }
         return completed
     }
 
-    /** Cancels any active waiting prompt (e.g. when the user stops the task). */
-    fun cancelActive(reason: String = "stopped") {
-        val target: CompletableDeferred<TaskInteractionReply>?
-        val pid: String
-        synchronized(lock) {
-            val cur = _activePrompt.value
-            pid = cur?.id.orEmpty()
-            target = activeDeferred
-            _activePrompt.value = null
-            activeDeferred = null
-            reminderJob?.cancel()
-            reminderJob = null
+    /** Stop applies to this question's owning task. Other owners retain their own waits. */
+    fun cancelPrompt(promptId:String?=null, reason:String="stop_option", text:String=""):Boolean {
+        val owner:String
+        val stopOwner:Boolean
+        val completed=synchronized(lock) {
+            val entry=requests.find(promptId) ?: return false
+            owner=entry.owner
+            stopOwner=!entry.prompt.prompt.immediateChoice
+            val result=requests.complete(entry.id,TaskInteractionReply(entry.id,text.trim(),true,reason))
+            publishHeadLocked()
+            result
         }
-        appContext?.let { cancelNotification(it) }
-        if (target != null && !target.isCompleted) {
-            target.complete(TaskInteractionReply(promptId = pid, text = "", cancelled = true, source = reason))
+        if(completed && stopOwner && !owner.startsWith("takeover_") && !owner.startsWith("wb_")) {
+            runCatching { onStopTaskRequested?.invoke(owner) }
         }
+        return completed
     }
 
-    /** Immediately posts the escalation notification (useful for urgent manual actions like login/captcha). */
-    fun notifyImmediatelyIfPending(context: Context? = appContext) {
-        val ctx = context?.applicationContext ?: return
-        val cur = _activePrompt.value ?: return
+    /** Clear only the visible question for callers without task ownership information. */
+    fun cancelActive(reason:String="stopped") = synchronized(lock) {
+        requests.head()?.let { requests.complete(it.id,TaskInteractionReply(it.id,"",true,reason)) }
+        publishHeadLocked()
+    }
+
+    fun cancelTurn(turnId:String, reason:String="stopped") = synchronized(lock) {
+        requests.entries().filter { it.owner==turnId }.forEach {
+            requests.complete(it.id,TaskInteractionReply(it.id,"",true,reason))
+        }
+        publishHeadLocked()
+    }
+
+    fun cancelAll(reason:String="stopped") = synchronized(lock) {
+        requests.entries().forEach { requests.complete(it.id,TaskInteractionReply(it.id,"",true,reason)) }
+        publishHeadLocked()
+    }
+
+    fun notifyImmediatelyIfPending(context: Context? = appContext) = synchronized(lock) {
+        val ctx=context?.applicationContext ?: return@synchronized
+        val cur=_activePrompt.value ?: return@synchronized
         ensureNotificationChannel(ctx)
-        postEscalationNotification(ctx, cur, isFollowup = false)
+        postEscalationNotification(ctx,cur,isFollowup=false)
     }
 
     fun ensureNotificationChannel(context: Context) {
@@ -404,7 +370,8 @@ object SolTaskInteractionHub {
             )
         }
 
-        val title = if (isFollowup) {
+        val copy=ai.sol.next.i18n.SolLabels
+        val title = if (prompt.immediateChoice) copy.show(prompt.taskTitle) else if (isFollowup) {
             "⏰ 任务仍在等待回复 · ${prompt.taskTitle.take(24)}"
         } else {
             "💬 Sol 需要你的回复 · ${prompt.taskTitle.take(24)}"
@@ -413,7 +380,7 @@ object SolTaskInteractionHub {
         val publicNotification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Sol Next")
-            .setContentText("Sol Next 需要你的确认")
+            .setContentText(ai.sol.next.i18n.SolLabels.show("Sol Next 需要你的确认"))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .apply {
@@ -424,20 +391,38 @@ object SolTaskInteractionHub {
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
-            .setContentText(prompt.question)
+            .setContentText(copy.show(prompt.question))
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("${prompt.question}\n\n可直接在通知栏回复或点击快捷按钮，任务将原地继续执行。"),
+                    .bigText(if(prompt.immediateChoice) prompt.question else copy.show(prompt.question)+"\n"+copy.show("可直接在通知栏回复或点击快捷按钮，任务将原地继续执行。")),
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(false)
-            .setOnlyAlertOnce(false)
+            .setOnlyAlertOnce(prompt.immediateChoice)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicNotification)
             .apply {
                 if (contentPi != null) setContentIntent(contentPi)
             }
+
+        if (prompt.immediateChoice) {
+            // Each PendingIntent is bound to both the prompt and the actual option. No fixed STOP
+            // action is added because cancelling this choice must leave its parent task running.
+            prompt.options.take(3).forEachIndexed { index, option ->
+                val optionIntent=Intent(context,SolTaskInteractionReceiver::class.java).apply {
+                    action=ACTION_OPTION
+                    data=Uri.parse("solnext://interaction/"+prompt.id+"/choice/"+index)
+                    putExtra(EXTRA_PROMPT_ID,prompt.id)
+                    putExtra(EXTRA_OPTION_TEXT,option)
+                }
+                val optionPi=PendingIntent.getBroadcast(context,49560+index,optionIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                builder.addAction(0,copy.show(option),optionPi)
+            }
+            runCatching { nm.notify(NOTIFICATION_ID,builder.build()) }
+            return
+        }
 
         // 1. Direct inline RemoteInput reply right from notification shade / smartwatch!
         if (prompt.allowFreeText) {
@@ -446,6 +431,7 @@ object SolTaskInteractionHub {
                 .build()
             val replyIntent = Intent(context, SolTaskInteractionReceiver::class.java).apply {
                 action = ACTION_REPLY
+            data = Uri.parse("solnext://interaction/" + prompt.id + "/reply")
                 putExtra(EXTRA_PROMPT_ID, prompt.id)
             }
             val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -467,6 +453,7 @@ object SolTaskInteractionHub {
         prompt.typedOptions.firstOrNull { it.kind != TaskInteractionOptionKind.STOP_TASK }?.label?.let { firstOpt ->
             val optIntent = Intent(context, SolTaskInteractionReceiver::class.java).apply {
                 action = ACTION_OPTION
+                data = Uri.parse("solnext://interaction/" + prompt.id + "/option")
                 putExtra(EXTRA_PROMPT_ID, prompt.id)
                 putExtra(EXTRA_OPTION_TEXT, firstOpt)
             }
@@ -476,12 +463,13 @@ object SolTaskInteractionHub {
                 optIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(0, firstOpt.take(14), optPi)
+            builder.addAction(0, copy.show(firstOpt), optPi)
         }
 
         // 3. Stop-task safety button (or second option if non-stop)
         val stopIntent = Intent(context, SolTaskInteractionReceiver::class.java).apply {
             action = ACTION_STOP
+            data = Uri.parse("solnext://interaction/" + prompt.id + "/stop")
             putExtra(EXTRA_PROMPT_ID, prompt.id)
         }
         val stopPi = PendingIntent.getBroadcast(
@@ -490,7 +478,7 @@ object SolTaskInteractionHub {
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        builder.addAction(0, "停止任务", stopPi)
+        builder.addAction(0, copy.show("停止任务"), stopPi)
 
         runCatching { nm.notify(NOTIFICATION_ID, builder.build()) }
     }

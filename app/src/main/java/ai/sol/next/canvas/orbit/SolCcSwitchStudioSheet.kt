@@ -417,7 +417,7 @@ internal fun SolCcSwitchStudioSheet(
                                     if (app.ccSwitch.deleteProfile(pv.id)) {
                                         onToast("已删除「${pv.name}」")
                                     } else {
-                                        onToast("内置商业中转预设不可删除")
+                                        onToast(ai.sol.next.i18n.SolLabels.show("内置商业中转预设不可删除"))
                                     }
                                 },
                             )
@@ -562,7 +562,7 @@ internal fun SolCcSwitchStudioSheet(
                                             if (ok) {
                                                 if (jevApiKey.isNotBlank()) jevHasSavedKey = true
                                                 jevApiKey = ""
-                                                onToast("✓ JEV 浏览器模型配置已保存")
+                                                onToast(ai.sol.next.i18n.SolLabels.show("✓ JEV 浏览器模型配置已保存"))
                                             } else {
                                                 onToast(msg)
                                             }
@@ -812,7 +812,7 @@ internal fun SolCcSwitchStudioSheet(
                                                     modifier = Modifier.padding(top = 18.dp),
                                                 ) {
                                                     Text(
-                                                        text = "应用",
+                                                        text = ai.sol.next.i18n.SolLabels.show("应用"),
                                                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                                         color = ed.obsidianFg,
                                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -901,7 +901,7 @@ internal fun SolCcSwitchStudioSheet(
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "聚合统计与路由观测",
+                                    text = ai.sol.next.i18n.SolLabels.show("聚合统计与路由观测"),
                                     style = SolType.Body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                                     color = palette.ink,
                                 )
@@ -959,7 +959,7 @@ internal fun SolCcSwitchStudioSheet(
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "导入 ccswitch:// 链接或 JSON 备份",
+                            text = ai.sol.next.i18n.SolLabels.show("导入 ccswitch:// 链接或 JSON 备份"),
                             style = SolType.Title.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                         )
@@ -979,7 +979,7 @@ internal fun SolCcSwitchStudioSheet(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                    Text("取消", style = SolType.Micro, color = palette.ink)
+                                    Text(ai.sol.next.i18n.SolLabels.show("取消"), style = SolType.Micro, color = palette.ink)
                                 }
                             }
                             Surface(
@@ -1017,7 +1017,7 @@ internal fun SolCcSwitchStudioSheet(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                    Text("立即导入", style = SolType.Micro.copy(fontWeight = FontWeight.SemiBold), color = ed.obsidianFg)
+                                    Text(ai.sol.next.i18n.SolLabels.show("立即导入"), style = SolType.Micro.copy(fontWeight = FontWeight.SemiBold), color = ed.obsidianFg)
                                 }
                             }
                         }

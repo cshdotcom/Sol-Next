@@ -779,7 +779,7 @@ fun SolOpenOfficeSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Sol 办公套件",
+                    text = ai.sol.next.i18n.SolLabels.show("Sol 办公套件"),
                     style = SolType.LargeTitle.copy(
                         fontSize = 21.sp,
                         lineHeight = 27.sp,
@@ -814,7 +814,7 @@ fun SolOpenOfficeSheet(
                                 size = 14.dp,
                             )
                             Text(
-                                text = "导入",
+                                text = ai.sol.next.i18n.SolLabels.show("导入"),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.ink,
@@ -853,7 +853,7 @@ fun SolOpenOfficeSheet(
                                     .background(if (wpsStatus.installed) palette.green else palette.blue),
                             )
                             Text(
-                                text = "系统文档应用",
+                                text = ai.sol.next.i18n.SolLabels.show("系统文档应用"),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.ink,
@@ -1645,7 +1645,7 @@ private fun WriterTabCanvas(
             ),
         ) {
             Text(
-                text = "水印",
+                text = ai.sol.next.i18n.SolLabels.show("水印"),
                 fontSize = 13.sp,
                 fontWeight = if (pdfWatermarkEnabled) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (pdfWatermarkEnabled) palette.onBlueContainer else palette.ink2,
@@ -1676,7 +1676,7 @@ private fun WriterTabCanvas(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "PDF 水印",
+                    text = ai.sol.next.i18n.SolLabels.show("PDF 水印"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.ink2,
@@ -1684,7 +1684,7 @@ private fun WriterTabCanvas(
                 Box(modifier = Modifier.weight(1f)) {
                     if (pdfWatermarkText.isEmpty()) {
                         Text(
-                            text = "输入斜向水印文字",
+                            text = ai.sol.next.i18n.SolLabels.show("输入斜向水印文字"),
                             fontSize = 14.sp,
                             color = palette.ink3.copy(alpha = 0.65f),
                         )
@@ -1723,7 +1723,7 @@ private fun WriterTabCanvas(
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (docTitle.isEmpty()) {
                     Text(
-                        text = "无标题文档",
+                        text = ai.sol.next.i18n.SolLabels.show("无标题文档"),
                         fontSize = 20.sp,
                         lineHeight = 28.sp,
                         fontWeight = FontWeight.Bold,
@@ -1757,7 +1757,7 @@ private fun WriterTabCanvas(
             ) {
                 if (docBody.isEmpty()) {
                     Text(
-                        text = "在此自由写作，支持标题、表格、引用与代码块...",
+                        text = ai.sol.next.i18n.SolLabels.show("在此自由写作，支持标题、表格、引用与代码块..."),
                         fontSize = 15.sp,
                         lineHeight = 24.sp,
                         color = palette.ink3.copy(alpha = 0.55f),
@@ -1811,7 +1811,7 @@ private fun WriterTabCanvas(
                         )
                     }
                     Text(
-                        text = "AI 润色",
+                        text = ai.sol.next.i18n.SolLabels.show("AI 润色"),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.blue,
@@ -1866,7 +1866,7 @@ private fun WriterStickyActionBar(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "用外部文档应用打开",
+                text = ai.sol.next.i18n.SolLabels.show("用外部文档应用打开"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (busy) palette.ink3 else palette.blue,
@@ -1920,7 +1920,7 @@ private fun SpreadsheetTabCanvas(
         Box(modifier = Modifier.weight(1f)) {
             if (sheetName.isEmpty()) {
                 Text(
-                    text = "未命名表格",
+                    text = ai.sol.next.i18n.SolLabels.show("未命名表格"),
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.ink3.copy(alpha = 0.6f),
@@ -1945,7 +1945,7 @@ private fun SpreadsheetTabCanvas(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "+ 行",
+                text = ai.sol.next.i18n.SolLabels.show("+ 行"),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.ink2,
@@ -1955,7 +1955,7 @@ private fun SpreadsheetTabCanvas(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
             Text(
-                text = "+ 列",
+                text = ai.sol.next.i18n.SolLabels.show("+ 列"),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.ink2,
@@ -2008,7 +2008,7 @@ private fun SpreadsheetTabCanvas(
                 Box(modifier = Modifier.weight(1f)) {
                     if (rawCellValue.isEmpty()) {
                         Text(
-                            text = "输入数值或以 = 开头的公式",
+                            text = ai.sol.next.i18n.SolLabels.show("输入数值或以 = 开头的公式"),
                             fontSize = 14.sp,
                             color = palette.ink3.copy(alpha = 0.55f),
                             maxLines = 1,
@@ -2059,7 +2059,7 @@ private fun SpreadsheetTabCanvas(
                 if (isFormula || dagEval.hasCycles) {
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "DAG 拓扑引擎 · 46 函数",
+                        text = ai.sol.next.i18n.SolLabels.show("DAG 拓扑引擎 · 46 函数"),
                         fontSize = 12.sp,
                         color = palette.ink3,
                         maxLines = 1,
@@ -2341,7 +2341,7 @@ private fun SpreadsheetStickyActionBar(
                     size = 15.dp,
                 )
                 Text(
-                    text = "图表",
+                    text = ai.sol.next.i18n.SolLabels.show("图表"),
                     fontSize = 13.5.sp,
                     fontWeight = if (chartOpen) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (chartOpen) palette.onBlueContainer else palette.ink,
@@ -2453,7 +2453,7 @@ private fun SpreadsheetVectorChartDrawer(
 
                 if (chartType != SheetChartType.PIE && model.series.isNotEmpty()) {
                     Text(
-                        text = "导出 PDF",
+                        text = ai.sol.next.i18n.SolLabels.show("导出 PDF"),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.blue,
@@ -2475,7 +2475,7 @@ private fun SpreadsheetVectorChartDrawer(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "暂无可绘制的数值列，请在表格中填入数字或公式",
+                        text = ai.sol.next.i18n.SolLabels.show("暂无可绘制的数值列，请在表格中填入数字或公式"),
                         fontSize = 13.sp,
                         color = palette.ink3,
                         textAlign = TextAlign.Center,
@@ -2494,7 +2494,7 @@ private fun SpreadsheetVectorChartDrawer(
                     if (chartType != SheetChartType.PIE && model.series.size > 1) {
                         val allChosen = selectedSeriesIdx < 0
                         Text(
-                            text = "全部系列",
+                            text = ai.sol.next.i18n.SolLabels.show("全部系列"),
                             fontSize = 12.sp,
                             fontWeight = if (allChosen) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (allChosen) palette.blue else palette.ink3,
@@ -2837,7 +2837,7 @@ private fun PieChartCanvasView(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "所选列暂无正数可用于饼图占比展示",
+                text = ai.sol.next.i18n.SolLabels.show("所选列暂无正数可用于饼图占比展示"),
                 fontSize = 12.5.sp,
                 color = palette.ink3,
             )
@@ -3230,7 +3230,7 @@ private fun SlidesTabCanvas(
                 OfficeMiniIcon(kind = OfficeIconKind.PLUS, color = palette.blue, size = 16.dp)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "新建页",
+                    text = ai.sol.next.i18n.SolLabels.show("新建页"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.ink2,
@@ -3250,7 +3250,7 @@ private fun SlidesTabCanvas(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "主题",
+                text = ai.sol.next.i18n.SolLabels.show("主题"),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.ink2,
@@ -3340,7 +3340,7 @@ private fun SlidesTabCanvas(
                 if (slides.size > 1) {
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "删除",
+                        text = ai.sol.next.i18n.SolLabels.show("删除"),
                         fontSize = 12.5.sp,
                         color = palette.ink3,
                         modifier = Modifier
@@ -3360,7 +3360,7 @@ private fun SlidesTabCanvas(
             ) {
                 if (bulletsText.isEmpty()) {
                     Text(
-                        text = "每行输入一条演示要点...",
+                        text = ai.sol.next.i18n.SolLabels.show("每行输入一条演示要点..."),
                         fontSize = 14.5.sp,
                         lineHeight = 22.sp,
                         color = palette.ink3.copy(alpha = 0.55f),
@@ -3394,7 +3394,7 @@ private fun SlidesTabCanvas(
                 Box(modifier = Modifier.weight(1f)) {
                     if (deckTitle.isEmpty()) {
                         Text(
-                            text = "文稿总标题",
+                            text = ai.sol.next.i18n.SolLabels.show("文稿总标题"),
                             fontSize = 13.sp,
                             color = palette.ink3.copy(alpha = 0.55f),
                         )
@@ -3412,7 +3412,7 @@ private fun SlidesTabCanvas(
                     )
                 }
                 Text(
-                    text = "AI 优化",
+                    text = ai.sol.next.i18n.SolLabels.show("AI 优化"),
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.blue,
@@ -3551,7 +3551,7 @@ private fun PdfAndLibraryOverlayContent(
         ) {
             OfficeMiniIcon(kind = OfficeIconKind.BACK, color = palette.blue, size = 16.dp)
             Text(
-                text = "返回创作台",
+                text = ai.sol.next.i18n.SolLabels.show("返回创作台"),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.blue,
@@ -3569,7 +3569,7 @@ private fun PdfAndLibraryOverlayContent(
                 )
             }
             Text(
-                text = "重置草稿",
+                text = ai.sol.next.i18n.SolLabels.show("重置草稿"),
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.ink2,
@@ -3641,7 +3641,7 @@ private fun PdfAndLibraryOverlayContent(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "上一页",
+                                text = ai.sol.next.i18n.SolLabels.show("上一页"),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (safePage > 0) palette.ink else palette.ink3.copy(alpha = 0.4f),
@@ -3651,7 +3651,7 @@ private fun PdfAndLibraryOverlayContent(
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                             Text(
-                                text = "下一页",
+                                text = ai.sol.next.i18n.SolLabels.show("下一页"),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (safePage + 1 < pageCount) palette.ink else palette.ink3.copy(alpha = 0.4f),
@@ -3662,7 +3662,7 @@ private fun PdfAndLibraryOverlayContent(
                             )
                         }
                         Text(
-                            text = "AI 总结本页",
+                            text = ai.sol.next.i18n.SolLabels.show("AI 总结本页"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = palette.blue,
@@ -3687,7 +3687,7 @@ private fun PdfAndLibraryOverlayContent(
         )
         if (savedDocs.isEmpty()) {
             Text(
-                text = "暂无本地归档文档，导出或导入后会自动显示在这里。",
+                text = ai.sol.next.i18n.SolLabels.show("暂无本地归档文档，导出或导入后会自动显示在这里。"),
                 fontSize = 13.sp,
                 color = palette.ink3,
             )
@@ -3739,7 +3739,7 @@ private fun PdfAndLibraryOverlayContent(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "文档工坊",
+                                    text = ai.sol.next.i18n.SolLabels.show("文档工坊"),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.blue,
@@ -3749,7 +3749,7 @@ private fun PdfAndLibraryOverlayContent(
                                         .padding(horizontal = 6.dp, vertical = 4.dp),
                                 )
                                 Text(
-                                    text = "删除",
+                                    text = ai.sol.next.i18n.SolLabels.show("删除"),
                                     fontSize = 12.5.sp,
                                     color = palette.ink3,
                                     modifier = Modifier

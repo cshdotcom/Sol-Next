@@ -5,6 +5,8 @@
 
 package ai.sol.next.plugins
 
+import ai.sol.next.BuildConfig
+
 import ai.sol.next.core.plugins.SolConnectorPluginClient
 import ai.sol.next.personal.SolLocalCipher
 import android.content.Context
@@ -338,7 +340,7 @@ class SolConnectorPluginStore(
         return client.sendTelegramMessage(
             config = cfg,
             title = "Sol Next Telegram 插件连接成功",
-            markdownContent = "你好！这是来自 Sol Next v9.5.5 的 Telegram Bot 连接测试消息。凭据已通过 Android KeyStore AES-256-GCM 硬件加密存储。",
+            markdownContent = "你好！这是来自 Sol Next v${BuildConfig.VERSION_NAME} 的 Telegram Bot 连接测试消息。凭据已通过 Android KeyStore AES-256-GCM 硬件加密存储。",
         )
     }
 
@@ -352,7 +354,7 @@ class SolConnectorPluginStore(
         return client.sendWhatsappMessage(
             config = isolated,
             title = "Sol Next WhatsApp 插件连接成功",
-            markdownContent = "你好！这是来自 Sol Next v9.5.5 的 WhatsApp 连接测试消息。凭据已通过 Android KeyStore AES-256-GCM 硬件加密存储。",
+            markdownContent = "你好！这是来自 Sol Next v${BuildConfig.VERSION_NAME} 的 WhatsApp 连接测试消息。凭据已通过 Android KeyStore AES-256-GCM 硬件加密存储。",
         )
     }
 

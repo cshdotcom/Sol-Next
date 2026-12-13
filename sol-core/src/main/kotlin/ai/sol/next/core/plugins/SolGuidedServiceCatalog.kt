@@ -5,6 +5,7 @@
 
 package ai.sol.next.core.plugins
 
+import ai.sol.next.core.SolProductIdentity
 import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.Dispatchers
@@ -688,7 +689,19 @@ object SolRemoteMcpOAuthClient {
         runCatching {
             val probeReq = Request.Builder()
                 .url(endpointUrl)
-                .post("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"SolNext","version":"0.3.1"}}}""".toRequestBody(jsonMedia))
+                .post(buildJsonObject {
+                    put("jsonrpc", "2.0")
+                    put("id", 1)
+                    put("method", "initialize")
+                    put("params", buildJsonObject {
+                        put("protocolVersion", "2025-03-26")
+                        put("capabilities", buildJsonObject {})
+                        put("clientInfo", buildJsonObject {
+                            put("name", "SolNext")
+                            put("version", SolProductIdentity.versionName)
+                        })
+                    })
+                }.toString().toRequestBody(jsonMedia))
                 .header("Accept", "application/json, text/event-stream")
                 .build()
             client.newCall(probeReq).execute().use { resp ->

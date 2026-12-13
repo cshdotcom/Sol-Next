@@ -44,7 +44,7 @@ object SolMultiTaskSplitter {
     private val YIBIAN_SPLIT_RE = Regex("""一边([^，,。；;\n]{2,48})[，,、\s]*一边([^，,。；;\n]{2,48})""")
 
     private val CLAUSE_SPLIT_RE = Regex(
-        """(?:[；;。\n]+|[，,、]\s*(?=(?:再|并|并且|以及|同时|同步|顺便|另外|还有|然后)?(?:打开|去|帮我|用|在|查|搜|刷|玩|领|发|看|点|逛|打|启动))|\s+(?:and\s+also|and\s+then|and|while|meanwhile|,)\s+(?=(?:open|launch|search|check|play|run|go\s+to|browse|watch|send|message)\b)|[、,]\s*(?=(?:開いて|検索|起動|열고|열어|검색)))""",
+        """(?:[；;。\n]+|[，,、]\s*(?=(?:再|并|并且|以及|同时|同步|顺便|另外|还有|然后)?(?:打开|去|帮我|用|在|查|搜|刷|玩|领|发|看|点|逛|打|启动))|(?<!\s)\s++(?:and\s+also|and\s+then|and|while|meanwhile|,)\s+(?=(?:open|launch|search|check|play|run|go\s+to|browse|watch|send|message)\b)|[、,]\s*(?=(?:開いて|検索|起動|열고|열어|검색)))""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -141,14 +141,51 @@ object SolMultiTaskSplitter {
      * Splits a compound multi-task instruction into 2–4 independent parallel subtasks, or returns
      * an empty list when the prompt is a single task or a sequential data-dependent workflow.
      */
-    fun splitParallelTasks(rawInput: String, maxTasks: Int = 4): List<String> {
+    private val sharedRead = Regex(
+        """^(?:请)?(?:帮我)?(?:同时|分别|并行|一起)?(?:去|在|用|打开)?\s*([^，,；;。\n]{2,22}?(?:和|与|跟|及|、|，|,)[^；;。\n]{2,}?)(?:里|上|中)?(?:同时|分别|一起)?\s*(询价|查询|搜索|检索|对比|比较|比价|查找|查看|调研|找|查|搜|看)\s*(.{1,300})$""",
+    )
+    private val readBoundary = Regex("""(然后|接着|之后|再去|再发|登录|支付|下单|购买|发给|发送|私信|联系|加购|删除|取消|提交订单|转账|预约|订票|发布|复制|粘贴|修改|留言|下单|给我发|问卖家|[；;\n])""")
+
+    // Explicit sequential requests share the same text/voice entry point as ordinary tasks.
+    private val relayHeader = Regex("""^(?:接力(?:执行|任务)?|依次执行|relay)\s*[:：]\s*""",RegexOption.IGNORE_CASE)
+    fun splitRelay(input:String):List<String> =
+        splitRelayOrdered(input).takeIf { it.size <= 4 }.orEmpty()
+
+    /** Full ordered workflow. Screen concurrency is a separate execution decision. */
+    fun splitRelayOrdered(input:String):List<String> {
+        val text=input.trim()
+        if (!relayHeader.containsMatchIn(text)) return emptyList()
+        return text.replaceFirst(relayHeader,"").split(Regex("""[；;\n]+""")).map { it.trim() }
+            .filter { it.isNotEmpty() }.takeIf { it.size>=2 }.orEmpty()
+    }
+
+    fun splitParallelTasks(rawInput: String, maxTasks: Int = 4): List<String> =
+        if (maxTasks < 2) emptyList()
+        else splitParallelTasksOrdered(rawInput).takeIf { it.size <= maxTasks }.orEmpty()
+
+    /** Returns every independent task in source order. An empty list leaves the original request intact. */
+    fun splitParallelTasksOrdered(rawInput: String): List<String> {
         val text = rawInput.trim()
-        if (text.length < 6) return emptyList()
+        if (text.length < 6 || relayHeader.containsMatchIn(text)) return emptyList()
         // Never parallelize sequential cross-app data-flow chains (e.g. "复制微信地址再导航")
         if (SEQUENTIAL_DATA_DEPENDENCY_RE.containsMatchIn(text)) return emptyList()
 
+        val rawClauses = CLAUSE_SPLIT_RE.split(text).map { cleanSubtask(it) }.filter { it.isNotEmpty() }
+        val multiple = rawClauses.count { it.length >= 3 } >= 2
+        if (!multiple) sharedRead.matchEntire(text)?.let { m ->
+            val names = m.groupValues[1].split(Regex("[和与跟及、，,]")).map { it.trim() }
+            val action = m.groupValues[2] + m.groupValues[3]
+            val keys = names.map { extractTargetAppKey(it) ?: it.lowercase(Locale.ROOT) }
+            val explicit = text.contains("分别") || text.contains("并行") || text.contains("同时")
+            if (names.size < 2 || keys.distinct().size != names.size ||
+                names.any { it.length !in 2..22 || it.contains("打开") || it.startsWith("先") } ||
+                readBoundary.containsMatchIn(action) ||
+                (!explicit && names.any { extractTargetAppKey(it) == null })) return emptyList()
+            return names.map { "打开$it$action" }
+        }
+
         // Pattern 1: "一边 A 一边 B" (only split when targeting 2 distinct apps, NOT single-app "一边看视频一边点赞"!)
-        YIBIAN_SPLIT_RE.find(text)?.let { m ->
+        YIBIAN_SPLIT_RE.matchEntire(text)?.let { m ->
             val a = cleanSubtask(m.groupValues[1])
             val b = cleanSubtask(m.groupValues[2])
             val k1 = extractTargetAppKey(a)
@@ -159,9 +196,8 @@ object SolMultiTaskSplitter {
         }
 
         // Pattern 2: "分别在/同时在 淘宝和京东 搜5090" (shared action across 2 distinct apps — ONLY when not already multi-clause!)
-        val preClauses = CLAUSE_SPLIT_RE.split(text).map { cleanSubtask(it) }.filter { it.length >= 3 }
-        if (preClauses.size < 2) {
-            BOTH_APPS_SHARED_ACTION_RE.find(text)?.let { m ->
+        if (!multiple) {
+            BOTH_APPS_SHARED_ACTION_RE.matchEntire(text)?.let { m ->
                 val app1 = m.groupValues[1].trim()
                 val app2 = m.groupValues[2].trim()
                 val verb = m.groupValues[3].trim()
@@ -175,8 +211,8 @@ object SolMultiTaskSplitter {
         }
 
         // Pattern 2b: English "search X on Amazon and eBay" / "compare X in Taobao and JD"
-        if (preClauses.size < 2) {
-            EN_BOTH_APPS_SHARED_RE.find(text)?.let { m ->
+        if (!multiple) {
+            EN_BOTH_APPS_SHARED_RE.matchEntire(text)?.let { m ->
                 val obj = m.groupValues[1].trim()
                 val app1 = m.groupValues[2].trim()
                 val app2 = m.groupValues[3].trim()
@@ -189,18 +225,23 @@ object SolMultiTaskSplitter {
         }
 
         // Pattern 3: Numbered or clause-separated multi-task list (e.g. "1. ... 2. ..."; NEVER splits decimals like "1.5"!)
-        val numberedParts = Regex("""(?:^|[\n\s])[1-4](?:\.(?!\d)\s*|[、)）]\s*)""").split(text)
-            .map { cleanSubtask(it) }
-            .filter { it.length >= 3 }
-        if (numberedParts.size in 2..maxTasks &&
-            (EXPLICIT_PARALLEL_MARKER_RE.containsMatchIn(text) || countDistinctApps(numberedParts) >= 2)
-        ) {
-            return numberedParts.take(maxTasks)
+        val numbered = Regex("""(?:^|[\n\s])([1-9]\d*)(?:\.(?!\d)\s*|[、)）]\s*)""")
+        val markers = numbered.findAll(text).toList()
+        if (markers.size >= 2) {
+            val header=text.substring(0,markers.first().range.first).trim().trimEnd(':','：')
+            val plainHeader=Regex("""(?i)(?:(?:please|请|帮我|请帮我)\s*)?(?:同时|并行|分别|in parallel|simultaneously)(?:执行|完成)?(?:以下)?(?:任务)?""")
+            // A budget or other instruction before the list applies to the whole request.
+            if (header.isNotEmpty() && !plainHeader.matches(header)) return emptyList()
+            val sequence=markers.map { it.groupValues[1].toIntOrNull() }
+            if (sequence != (1..markers.size).toList()) return emptyList()
+            val parts=markers.mapIndexed { i,m ->
+                cleanSubtask(text.substring(m.range.last+1,markers.getOrNull(i+1)?.range?.first ?: text.length))
+            }
+            if (parts.any { it.length<2 }) return emptyList()
+            if (EXPLICIT_PARALLEL_MARKER_RE.containsMatchIn(text) || countDistinctApps(parts)>=2) return parts
+            return emptyList()
         }
 
-        val rawClauses = CLAUSE_SPLIT_RE.split(text)
-            .map { cleanSubtask(it) }
-            .filter { it.length >= 3 }
         if (rawClauses.size >= 2) {
             val actionable = rawClauses.filter { CLAUSE_ACTION_START_RE.containsMatchIn(it) || extractTargetAppKey(it) != null }
             val distinctApps = countDistinctApps(actionable)
@@ -209,7 +250,9 @@ object SolMultiTaskSplitter {
             //  - >= 2 distinct apps across actionable clauses (e.g. "打开淘宝搜5090，打开京东搜5090，再打开支付宝领积分"), OR
             //  - explicit parallel keyword ("同时/并行/同步") + >= 2 independent actionable clauses!
             if (actionable.size >= 2 && (distinctApps >= 2 || hasExplicitParallel)) {
-                return actionable.take(maxTasks)
+                // Keep global constraints and unclassified clauses in the original request.
+                // Dropping them would silently change the user's instructions.
+                return if (actionable.size == rawClauses.size) actionable else emptyList()
             }
         }
 
@@ -251,10 +294,12 @@ object SolMultiTaskSplitter {
     }
 
     private fun countDistinctApps(clauses: List<String>): Int =
-        clauses.mapNotNull { extractTargetAppKey(it) }.distinct().size
+        clauses.asSequence().mapNotNull { extractTargetAppKey(it) }.distinct().take(2).count()
+
+    private val leadingJoiner = Regex("""^(?:同时|同步|并行|顺便|顺带|另外|还有|并且|以及|再去|再|然后|接着|帮我|请帮我|请)[，,、\s]*""")
 
     private fun cleanSubtask(raw: String): String =
         raw.trim()
-            .replace(Regex("""^(?:同时|同步|并行|顺便|顺带|另外|还有|并且|以及|再去|再|然后|接着|帮我|请帮我|请)[，,、\s]*"""), "")
+            .replace(leadingJoiner,"")
             .trim(' ', '，', ',', '。', '；', ';', '、')
 }

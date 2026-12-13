@@ -38,6 +38,40 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         File(app.filesDir, "sol_workbench").apply { mkdirs() }
     }
 
+    /**
+     * One conversation and cancellation boundary for the native text engine, model tools, files
+     * and live phone tasks. Routing is decided before dispatch. A failed call is never replayed.
+     */
+    suspend fun talk(
+        userText:String,systemBasePrompt:String,
+        history:List<ai.sol.next.core.net.SolMeshClient.ChatMessage>,
+        imageBase64Png:String?,imageMime:String,allowTools:Boolean,
+        onStatus:(String)->Unit,onLog:(String)->Unit,
+        imageBatch:List<ai.sol.next.core.net.SolInputImage> = emptyList(),onToken:(String)->Unit,
+    ):SolWorkbenchCliEngine.WorkbenchRunResult {
+        val specialist=allowTools && (SolWorkbenchCliEngine.shouldEnableWorkbenchTools(userText) ||
+            SolWorkbenchCliEngine.isSoftwareBuildIntent(userText) ||
+            SolWorkbenchCliEngine.isHybridTaskControlIntent(userText))
+        val directText=!specialist && allowTools && imageBatch.isEmpty() && imageBase64Png.isNullOrBlank() && userText.length<=24_000 &&
+            app.hasConfiguredModelApi() && embeddedRuntime.isAvailable()
+        if(!directText) return engine.runChatSession(
+            userText=userText,systemBasePrompt=systemBasePrompt,history=history,
+            imageBase64Png=imageBase64Png,imageMime=imageMime,allowTools=allowTools,imageBatch=imageBatch,
+            onStatus=onStatus,onLog=onLog,onToken=onToken)
+        val start=android.os.SystemClock.elapsedRealtime()
+        val context=buildList {
+            add("system" to systemBasePrompt.take(12_000))
+            history.takeLast(18).forEach { entry->
+                if(entry.role=="user" || entry.role=="assistant")add(entry.role to entry.content.take(1800))
+            }
+        }
+        val evidence=history.takeLast(18).filter { it.role=="assistant" && it.content.length<=1800 }.mapNotNull { it.measuredSource }
+        val reply=SolCodexPlanner(app,measuredHistory=evidence).run(userText,context,false,
+            onEvent={onStatus(ai.sol.next.i18n.SolLabels.show(it))},onText=onToken)
+        return SolWorkbenchCliEngine.WorkbenchRunResult(reply,emptyList(),emptyList(),emptyList(),0,
+            (android.os.SystemClock.elapsedRealtime()-start).coerceAtLeast(1L),"Sol Next")
+    }
+
     val embeddedRuntime: SolEmbeddedAgentRuntime by lazy {
         SolEmbeddedAgentRuntime(app, this)
     }
@@ -411,13 +445,8 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                 if (cleanText.isBlank()) return@withContext "缺少并行任务描述 text。"
                 if (mainBusy) {
                     if (app.bgHelper.connected.value) {
-                        val spawned = app.vscreenPool.launchParallelTasks(listOf(cleanText))
-                        val slot = spawned.firstOrNull()
-                        if (slot != null) {
-                            "✓ 主虚拟屏正在忙，已自动在独立副虚拟屏 #${slot.index} 并行启动「${cleanText.take(40)}」（零冲突互不打扰）！"
-                        } else {
-                            "主虚拟屏忙碌且副虚拟屏已满，请稍后再试或使用 steer 调整当前任务。"
-                        }
+                        app.session.submitIntent(cleanText,cancelRunning=false)
+                        "已交给任务队列。需要另开屏时会先询问，主任务继续执行。"
                     } else {
                         "主虚拟屏正在执行任务，且未连接多虚拟屏助手；为避免抢占当前任务，已保留主任务继续运行。如需调整当前任务请改用 steer。"
                     }

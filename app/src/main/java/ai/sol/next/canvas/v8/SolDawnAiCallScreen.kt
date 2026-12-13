@@ -512,7 +512,7 @@ fun SolDawnAiCallScreen(
                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("取消代接", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = CallInk)
+                            Text(ai.sol.next.i18n.SolLabels.show("取消代接"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = CallInk)
                         }
                     }
                     Box(
@@ -529,7 +529,7 @@ fun SolDawnAiCallScreen(
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("拒接", style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                        Text(ai.sol.next.i18n.SolLabels.show("拒接"), style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                     }
                 }
             }
@@ -551,7 +551,7 @@ fun SolDawnAiCallScreen(
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("让 AI 接管通话", style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                    Text(ai.sol.next.i18n.SolLabels.show("让 AI 接管通话"), style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                 }
             }
 
@@ -618,7 +618,7 @@ fun SolDawnAiCallScreen(
                                 .padding(horizontal = 11.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("立即挂断", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold), color = CallCoralRed)
+                            Text(ai.sol.next.i18n.SolLabels.show("立即挂断"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold), color = CallCoralRed)
                         }
                     }
                 }
@@ -782,7 +782,7 @@ fun SolDawnAiCallScreen(
                         )
                         Text(sumLine, style = SolType.Micro.copy(fontSize = 11.5.sp), color = CallInk2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text("详情 ›", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = CallRoyalBlue)
+                    Text(ai.sol.next.i18n.SolLabels.show("详情 ›"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = CallRoyalBlue)
                 }
             }
 
@@ -865,7 +865,7 @@ fun SolDawnAiCallScreen(
                                 .padding(horizontal = 13.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("传话", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                            Text(ai.sol.next.i18n.SolLabels.show("传话"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                         }
                     }
                 }
@@ -949,7 +949,7 @@ fun SolDawnAiCallScreen(
                     ) {
                         DawnMuteMicIcon(color = if (muted && isCallLive) Color.White else CallInk)
                     }
-                    Text("静音", style = SolType.Micro.copy(fontSize = 12.5.sp), color = CallInk2)
+                    Text(ai.sol.next.i18n.SolLabels.show("静音"), style = SolType.Micro.copy(fontSize = 12.5.sp), color = CallInk2)
                 }
 
                 // Center: Hangup (`结束`, red) when live, or Launch AI Call (`拨打`, green) when idle
@@ -1013,7 +1013,7 @@ fun SolDawnAiCallScreen(
                     ) {
                         DawnSpeakerIcon(color = if (speakerOn) Color.White else CallInk)
                     }
-                    Text("扬声器", style = SolType.Micro.copy(fontSize = 12.5.sp), color = CallInk2)
+                    Text(ai.sol.next.i18n.SolLabels.show("扬声器"), style = SolType.Micro.copy(fontSize = 12.5.sp), color = CallInk2)
                 }
             }
         }
@@ -1052,7 +1052,7 @@ fun SolDawnAiCallScreen(
                 ) { DawnGlyph(DawnGlyphKind.CALL, DawnTokens.Green, 20.dp) }
             },
             onDismiss = { dialDialogOpen = false },
-            confirmText = "开始拨打",
+            confirmText = ai.sol.next.i18n.SolLabels.show("开始拨打"),
             onConfirm = ::tryDial,
         ) {
             if (!callState.phonePermissionsGranted) {
@@ -1066,7 +1066,7 @@ fun SolDawnAiCallScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "需要先开启系统电话权限才能发起拨打",
+                        ai.sol.next.i18n.SolLabels.show("需要先开启系统电话权限才能发起拨打"),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = DawnTokens.Ink,
                         modifier = Modifier.weight(1f),
@@ -1078,7 +1078,7 @@ fun SolDawnAiCallScreen(
                             .dawnPressable(onClick = onRequestCallPermissions, pressedScale = 0.94f)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        Text("去开启", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                        Text(ai.sol.next.i18n.SolLabels.show("去开启"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                     }
                 }
             } else if (!callState.helperConnected) {
@@ -1538,8 +1538,8 @@ fun SolDawnCallHistorySheet(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text("AI 通话记录与设置", style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink)
-                Text("Shell 高清内录 · 所有记录仅加密存本机", style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("AI 通话记录与设置"), style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink)
+                Text(ai.sol.next.i18n.SolLabels.show("Shell 高清内录 · 所有记录仅加密存本机"), style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
             }
             Box(
                 Modifier
@@ -1550,7 +1550,7 @@ fun SolDawnCallHistorySheet(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("完成", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+                Text(ai.sol.next.i18n.SolLabels.show("完成"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
             }
         }
 
@@ -1613,7 +1613,7 @@ fun SolDawnCallHistorySheet(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "关闭",
+                    text = ai.sol.next.i18n.SolLabels.show("关闭"),
                     style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                     color = DawnTokens.Ink2,
                     modifier = Modifier.clickable { diagMessage = null },
@@ -1666,8 +1666,8 @@ fun SolDawnCallHistorySheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DawnGlyph(DawnGlyphKind.CALL, DawnTokens.Ink3, 24.dp)
-                    Text("还没有通话记录", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink2)
-                    Text("在 AI 通话页轻点电话按钮，让 AI 代你拨打", style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
+                    Text(ai.sol.next.i18n.SolLabels.show("还没有通话记录"), style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("在 AI 通话页轻点电话按钮，让 AI 代你拨打"), style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
                 }
             } else {
                 LazyColumn(
@@ -1724,7 +1724,7 @@ fun SolDawnCallHistorySheet(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Shell 高清通话全链路", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
+                    Text(ai.sol.next.i18n.SolLabels.show("Shell 高清通话全链路"), style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         CallStatusChip("电话权限", effectiveCallState.phonePermissionsGranted)
                         CallStatusChip("Shell助手", effectiveCallState.helperConnected)
@@ -1835,7 +1835,7 @@ fun SolDawnCallHistorySheet(
                                         .dawnPressable(onClick = { diagMessage = app.calls.resumeAutoAnswer() }, pressedScale = 0.94f)
                                         .padding(horizontal = 11.dp, vertical = 6.dp),
                                 ) {
-                                    Text("立即恢复", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
+                                    Text(ai.sol.next.i18n.SolLabels.show("立即恢复"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
                                 }
                             } else {
                                 listOf(30 to "30分钟", 120 to "2小时").forEach { (mins, lbl) ->
@@ -1865,7 +1865,7 @@ fun SolDawnCallHistorySheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     // 1-Tap Incoming AI Receptionist Persona Presets
-                    Text("AI 接听人设与风格", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("AI 接听人设与风格"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SolCallPolicy.PERSONA_PRESETS.chunked(2).forEach { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1901,7 +1901,7 @@ fun SolDawnCallHistorySheet(
                         }
                     }
 
-                    Text("自动代接等待秒数", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("自动代接等待秒数"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(3, 5, 8, 12).forEach { sec ->
                             val sel = cfg.autoAnswerDelaySeconds == sec
@@ -1919,7 +1919,7 @@ fun SolDawnCallHistorySheet(
                         }
                     }
 
-                    Text("单通最长时长", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("单通最长时长"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(120 to "2 分钟", 300 to "5 分钟", 600 to "10 分钟").forEach { (sec, lbl) ->
                             val sel = cfg.maxCallSeconds == sec
@@ -1937,7 +1937,7 @@ fun SolDawnCallHistorySheet(
                         }
                     }
 
-                    Text("Shell 运营商音频通路", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("Shell 运营商音频通路"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             CallAudioMode.AUTO to "智能自动",
@@ -1970,7 +1970,7 @@ fun SolDawnCallHistorySheet(
                     } else {
                         SolCallPolicy.VOLC_SPEAKERS
                     }
-                    Text("AI 电话音色", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("AI 电话音色"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         speakers.chunked(2).forEach { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1998,7 +1998,7 @@ fun SolDawnCallHistorySheet(
                         }
                     }
 
-                    Text("接通开场白", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("接通开场白"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DawnTextField(
                             value = greetingDraft,
@@ -2021,7 +2021,7 @@ fun SolDawnCallHistorySheet(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("保存", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+                            Text(ai.sol.next.i18n.SolLabels.show("保存"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
                         }
                     }
 
@@ -2058,7 +2058,7 @@ fun SolDawnCallHistorySheet(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("添加", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+                            Text(ai.sol.next.i18n.SolLabels.show("添加"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
                         }
                     }
                     if (cfg.allowedIncomingNumbers.isNotEmpty()) {
@@ -2126,7 +2126,7 @@ fun SolDawnCallHistorySheet(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("添加", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Amber)
+                            Text(ai.sol.next.i18n.SolLabels.show("添加"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Amber)
                         }
                     }
                     if (cfg.bypassIncomingNumbers.isNotEmpty()) {
@@ -2216,12 +2216,12 @@ fun SolDawnCallHistorySheet(
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("保存", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                                Text(ai.sol.next.i18n.SolLabels.show("保存"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                             }
                         }
                         if (!cfg.usingBundledCredentials && cfg.credentialsConfigured) {
                             Text(
-                                text = "恢复默认 / 使用内置或端侧神经语音",
+                                text = ai.sol.next.i18n.SolLabels.show("恢复默认 / 使用内置或端侧神经语音"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp),
                                 color = DawnTokens.Red,
                                 modifier = Modifier.clickable {
@@ -2390,7 +2390,7 @@ private fun CallHistoryRow(
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("一键回拨", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
+                        Text(ai.sol.next.i18n.SolLabels.show("一键回拨"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
                     }
                 }
                 Box(
@@ -2402,7 +2402,7 @@ private fun CallHistoryRow(
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("复制纪要", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Blue)
+                    Text(ai.sol.next.i18n.SolLabels.show("复制纪要"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Blue)
                 }
                 Box(
                     Modifier
@@ -2413,7 +2413,7 @@ private fun CallHistoryRow(
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("存入记忆", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("存入记忆"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Ink2)
                 }
                 if (rec.transcript.isNotEmpty() && (rec.summary == null || rec.summaryStatus == SummaryStatus.FAILED)) {
                     Box(
@@ -2425,7 +2425,7 @@ private fun CallHistoryRow(
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("生成摘要", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+                        Text(ai.sol.next.i18n.SolLabels.show("生成摘要"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
                     }
                 }
                 Box(
@@ -2437,7 +2437,7 @@ private fun CallHistoryRow(
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("删除", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Red)
+                    Text(ai.sol.next.i18n.SolLabels.show("删除"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Red)
                 }
             }
         }

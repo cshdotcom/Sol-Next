@@ -137,6 +137,7 @@ class SolHyperBrowserEngine(
                         break
                     }
                     val op = step.op.lowercase(Locale.ROOT)
+                    if (!allOk) break
                     when (op) {
                         "http_fetch" -> {
                             val hr = fastHttp.executeBatch(request.copy(steps = listOf(step)))
@@ -280,7 +281,9 @@ class SolHyperBrowserEngine(
                                 logs += "dom_snapshot(ok)"
                             }
                         }
+                        else -> { allOk = false; logs += "unsupported_operation" }
                     }
+                    if (op in setOf("open", "click", "fill", "eval_js", "back")) lastDomSummary = ""
                 }
 
                 // Always capture a final compact DOM snapshot if batch ended without one and wasn't blocked

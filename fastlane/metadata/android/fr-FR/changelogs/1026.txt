@@ -1,0 +1,2 @@
+Sol Next 0.3.5 · Build 1026
+Sol explique la répartition avant d’ouvrir plusieurs écrans. Les résultats vérifiés sont conservés si une étape se bloque. Contrôlez chaque écran depuis la fenêtre flottante. Nouveaux outils de rappel, de révision des dates, de gestion des versions et de vérification CSV. Certaines nouveautés sont en chinois.

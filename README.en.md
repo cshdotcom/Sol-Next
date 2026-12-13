@@ -9,41 +9,39 @@
 
 # Sol Next
 
-**Your pocket productivity agent.**
+**A mobile productivity agent for everyone, right in your pocket.**
 
-## Four phones work in the background. Your screen stays yours.
+> Compare new RTX 5090 cards on Taobao and JD. Put the final price, warranty and link in a table. List complete PCs and external GPU docks separately.
 
-Sol Next turns the Android phone in your hand into four more phones. Real apps. Real games. Real taps, real typing, real results — all of it happening quietly behind the screen you are already using. Watch a video. Answer a message. Type a long email. Nothing flashes, nothing steals your keyboard, nothing asks you to wait.
+Sol Next opens Android apps, reads the screen and brings the results back to your conversation. Halfway through, you can say “Only include official stores” or ask “Which shop is still pending?” If a shop asks you to sign in, take over that screen while the other search continues.
 
-You give it one sentence. Sol finds the right buttons, handles the pop-ups, reads the screen to check its own work, and comes back with a finished result. It stops for exactly one thing: real money about to move.
+**[ARM64 APK](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk)** — recommended · **[Universal APK](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk)** · **[GitHub download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk)** · **[Latest release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
 
-This is not a chat window that writes you a plan and wishes you luck. This is the hands.
+<p align="center"><img src="docs/media/v035/home.png" width="29%" alt="Sol Next · home"> <img src="docs/media/v035/night.png" width="29%" alt="Sol Next · night"> <img src="docs/media/v035/workspace.png" width="29%" alt="Sol Next · workspace"></p>
 
-**[ARM64 APK · 166.8 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** — recommended · **[Universal APK · 189.8 MB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk)** · **[China fast mirror](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** · **[v0.3.1 release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1)** · **[Interactive website](https://chongyangzhang92-hub.github.io/Sol-Next/)** · **[Creator page](https://chongyangzhang92-hub.github.io/Sol-Next/creator.html)** · **[Global press kit](https://chongyangzhang92-hub.github.io/Sol-Next/press.html)**
+<p align="center"><sub>Light, dark and workspace views on an Android emulator. Search tools, pin chats and group conversations by project.</sub></p>
 
-<a href="https://chongyangzhang92-hub.github.io/Sol-Next/">
+<a href="https://solnext.app/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/hero-v030-dark.png">
   <img src="docs/media/v030/hero-v030-light.png" width="100%" alt="Sol Next v0.3.0 — four private 1080p virtual phones running on Android 10–17">
 </picture>
 </a>
 
-<sub>v0.3.1 · Android 10–17 · Verified across Android 13, 14, 15, 16 and 17 · 591/591 automated tests passing · [Watch the demo](#live-demos) · [The showdown](#why-sol-next) · [Games and tasks](#capabilities) · [Screenshots](#screenshots) · [Compute grants](#grants) · [Checksums](SHA256SUMS.txt)</sub>
+<sub>Android 10–17 · [Watch the demo](#live-demos) · [Compare workflows](#why-sol-next) · [Games and tasks](#capabilities) · [Screenshots](#screenshots) · [Compute grants](#grants) · [Checksums](SHA256SUMS.txt) · [Mac mirroring](#mac-mirror) · [User guide](docs/guides/v037-en.md)</sub>
 
 ---
 
 <a name="why-sol-next"></a>
 
-## Why everything else feels like a toy
+## What makes Sol Next useful across apps?
 
-Every mobile assistant promises the same thing: let it handle the boring part. Then you watch it talk about the work instead of doing it, or take over your screen and freeze halfway, or bill you monthly for a phone in a data centre. Read across one row and the gap is obvious.
-
-| If you are comparing… | What it gives you instead | What Sol Next gives you |
+| When you need to… | A common approach | With Sol Next |
 | --- | --- | --- |
-| **A cloud chatbot** | A confident reply in a chat bubble. You still open the app, copy the address, paste it into Maps and drive every tap yourself. It has no eyes and no hands inside your apps. | Sol reads the screen, pulls the address out of the chat, opens Maps, checks the pin is on the right building, saves the trip — then moves on to the next app without being asked twice. |
-| **Single-screen macros and recorders** | A script that takes your screen hostage. One button moves, one page loads a mini-program, one game changes its layout — and the recording taps empty space or freezes on a frame from ten seconds ago. | Four independent background screens. Your display is never touched, your keyboard never drops, and a stalled screen is detected and recovered on its own — mid-game, mid-checkout, mid-anything. |
-| **Rented cloud phones** | A phone in someone else's building, billed every month, with a network delay on every single touch. Your WeChat or banking session lives on their machine, not yours. | Every app, every sign-in, every touch stays on the handset in your hand. Zero monthly rent. A remote model only ever receives the task context you choose to send to it. |
-| **A closed, single-vendor assistant** | One company decides your model, your limits and your price. When they change the terms, your workflow simply stops. | Bring any API key you like or point it at your own private server. 54+ tools run on the phone with no model at all. |
+| Find an address in a chat and check the route | Ask a chatbot for directions and copy the address into Maps. | With permission, Sol can read the address, look it up and flag ambiguous matches. |
+| Repeat a familiar workflow | Replay a sequence of taps with a macro. | Sol can check the page when a button moves or disappears and look for a receipt before repeating a tap. |
+| Check several stores | Switch apps or rent a cloud phone. | Use up to four virtual displays on a compatible phone. You choose whether to work in sequence or in parallel. |
+| Change model providers | Stick with the models built into one service. | Connect a compatible endpoint or your own server. Text models can use local visual clues, and you can inspect usage as the task runs. |
 
 <details>
 <summary>See the six-pillar advantage board</summary>
@@ -59,92 +57,142 @@ Every mobile assistant promises the same thing: let it handle the boring part. T
 
 ## Watch it happen on a real phone
 
+Select a preview to watch the original phone recording. These videos show earlier builds. [Watch all six recordings](https://solnext.app/demo.html)
+
 > ### Flagship Real-Phone Gameplay: Autonomous **AskTao (`《问道》`)** Mobile MMORPG
 >
 > | Live Background MMORPG Questing & Arena (`AskTao / 《问道》`) | What You Are Seeing (Unaccelerated Real-Phone Recording) |
 > | :---: | :--- |
-> | [<img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="240" alt="New 2m21s real-phone uncut demo: voice command driving 32+ autonomous AskTao quests and ranked Arena battles in background PiP">](https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4) | **NEW · 2m21s Uncut Voice Demo (`去把能做的任务都做了` / "Go do all available quests") → 32+ Autonomous Steps in `AskTao (《问道》)`.**<br><br>• Voice-commanded live on a real phone while `AskTao (《问道》)` stays open in the draggable bottom-right landscape PiP<br>• Runs 32+ consecutive steps autonomously: navigates activity hubs, clears NPC quests, enters the **Arena (`竞技场`)**, and challenges ranked opponents<br>• Main phone screen remains 100% free and responsive throughout the entire 2m21s run<br><br>**[▶ Watch Full 2m21s AskTao (`《问道》`) MP4 (6.2 MB)](https://chongyangzhang92-hub.github.io/Sol-Next/media/v031/demo-v031-asktao-quests.mp4)** · **[China Fast Mirror](https://webui.67-230-181-51.sslip.io/assets/sol-public/media/demo-v031-asktao-quests.mp4)** |
-
-
-No studio, no cuts, no actors. Two recordings, both from actual handsets.
+> | [<img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="240" alt="New 2m21s real-phone uncut demo: voice command driving 32+ autonomous AskTao quests and ranked Arena battles in background PiP">](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4) | **2m21s Uncut Voice Demo (`去把能做的任务都做了` / "Go do all available quests") → 32+ Autonomous Steps in `AskTao (《问道》)`.**<br><br>• Voice-commanded live on a real phone while `AskTao (《问道》)` stays open in the draggable bottom-right landscape PiP<br>• Runs 32+ consecutive steps autonomously: navigates activity hubs, clears NPC quests, enters the **Arena (`竞技场`)**, and challenges ranked opponents<br>• Main phone screen remains 100% free and responsive throughout the entire 2m21s run<br><br>**[▶ Watch Full 2m21s AskTao (`《问道》`) MP4 (6.2 MB)](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4)** · **[China Fast Mirror](https://dl.solnext.app/media/demo-v031-asktao-quests.mp4)** |
 
 | 20 steps in 26.2 seconds | v0.3.0 on Android 17 — the full walkthrough |
 | --- | --- |
-| [<img src="docs/media/demo/sol-next-demo-preview.gif" width="240" alt="Real-device recording: Sol searches Taobao and drafts a price negotiation">](https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4) | [<img src="docs/media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 walkthrough: multi-screen wall, game picture-in-picture, mini-app studio">](docs/media/v030/demo-v030-walkthrough.gif) |
-| Unaccelerated v0.1.0 footage: Sol opens Taobao, finds a 5090 seller and drafts a price negotiation — 26.2 seconds, including two human confirmations. The clip runs 27.36s. v0.3.0 is faster again across 460+ workflows. **[Play the original video](https://chongyangzhang92-hub.github.io/Sol-Next/media/demo/sol-next-demo.mp4)** | One take on Android 17: four virtual screens standing by together, 60 FPS games in landscape and portrait picture-in-picture, live control of Settings inside a virtual screen without losing your own, the mini-app studio, and the 36-language picker. **[Open the walkthrough](docs/media/v030/demo-v030-walkthrough.gif)** |
+| [<img src="docs/media/demo/sol-next-demo-preview.gif" width="240" alt="Real-device recording: Sol searches Taobao and drafts a price negotiation">](https://solnext.app/media/demo/sol-next-demo.mp4) | [<img src="docs/media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 walkthrough: multi-screen wall, game picture-in-picture, mini-app studio">](docs/media/v030/demo-v030-walkthrough.gif) |
+| Unaccelerated v0.1.0 footage: Sol opens Taobao, finds a 5090 seller and drafts a price negotiation — 26.2 seconds, including two human confirmations. The clip runs 27.36s. v0.3.0 is faster again across 460+ workflows. **[Play the original video](https://solnext.app/media/demo/sol-next-demo.mp4)** | One take on Android 17: four virtual screens standing by together, 60 FPS games in landscape and portrait picture-in-picture, live control of Settings inside a virtual screen without losing your own, the mini-app studio, and the 36-language picker. **[Open the walkthrough](docs/media/v030/demo-v030-walkthrough.gif)** |
+
+
+### More real-phone recordings, preserved in full
+
+These recordings show earlier builds.
+
+[<img src="docs/media/v030/demo-v030-asktao-preview.gif" width="240" alt="AskTao picture-in-picture">](https://solnext.app/media/v030/demo-v030-asktao.mp4)
+[AskTao picture-in-picture](https://solnext.app/media/v030/demo-v030-asktao.mp4)
+
+[<img src="docs/media/v030/demo-v030-douyin-preview.gif" width="240" alt="Douyin search and playback">](https://solnext.app/media/v030/demo-v030-douyin.mp4)
+[Douyin search and playback](https://solnext.app/media/v030/demo-v030-douyin.mp4)
+
+[<img src="docs/media/v030/demo-v030-taobao-preview.gif" width="240" alt="Taobao graphics card comparison">](https://solnext.app/media/v030/demo-v030-taobao.mp4)
+[Taobao graphics card comparison](https://solnext.app/media/v030/demo-v030-taobao.mp4)
+
+[<img src="docs/media/v030/demo-v030-multiscreen-preview.gif" width="240" alt="Work across screens">](https://solnext.app/media/v030/demo-v030-multiscreen.mp4)
+[Work across screens](https://solnext.app/media/v030/demo-v030-multiscreen.mp4)
 
 <a name="capabilities"></a>
 
-## What v0.3.0 actually does for you
+## From one request to a result you can check
 
-### Play any game — with both hands, or with none
+### Take over one screen while the others work
 
-Landscape, portrait, a match that rotates mid-fight, a title released this morning that no one has catalogued: if it runs on Android, Sol can play it.
+For the shopping request above, Sol shows which searches can run independently and proposes a job for each screen. Choose one screen, approve parallel work or cancel. If you leave the prompt unanswered for 30 seconds, Sol uses one screen. You can switch the remaining queue back to a single screen.
 
-- **Join in.** Enlarge the picture-in-picture and play alongside Sol — your left thumb owns the joystick while your right hand casts and aims. Five fingers land at once, at 120 Hz, with no gap between what you feel and what the game receives.
-- **Or hand it over.** One tap and Sol keeps playing while you go back to your life. The virtual joystick stays held down. Your own screen stays free the entire time.
-- **Never a stray payment.** While Sol is playing, every recharge and top-up door is locked shut. Auto-play cannot spend your money, even if the game begs for it.
+- Open `/screens` to enlarge a preview, reconnect it, pause one task or take control of a display.
+- Check `/status` for verified results, unanswered questions and blocked steps. Keep successful work and retry eligible unfinished searches.
+- Use the floating panel to answer a question for one screen. Double-tap the companion to speak, or drop text or a picture into a draft for review.
 
-### Four phones at once, and not one of them is yours
+**Choose how to handle each message.** Ask for advice in Chat, or choose Task to use tools and operate apps. A one-time action keeps your default mode. For a revised itinerary, Sol can reuse recent checks that still apply and pick up unfinished queries.
 
-Two shopping apps open side by side, the same item on both. Research in one, files sorting in another, a match quietly running in a third — four separate phones, all at the same time, all behind your home screen.
+<!-- sol037-workflows -->
+Use `/hub` to find work tools, `/handoff` to review task handoffs and `/recall` to inspect reusable memory and its sources. Touch checks cover taps, holds, changing drag direction and multiple pointers. Calibration is enabled only after independent samples and real replays improve the result. Requested hold and movement durations are preserved, and an unhelpful fit leaves the original coordinates in use.
+<!-- /sol037-workflows -->
 
-- Ask for four jobs and they run side by side, each on its own screen with its own memory, none of them forgetting what it was doing.
-- Watch a video, take a call, type a long message. Your focus, your cursor and your keyboard never move.
-- Each screen is a full, sharp 1080p phone — not a thumbnail you have to squint at.
+### Ask about the yellow tree on the right
 
-### One sentence, many apps
+Choose **圈搜** (Circle search) in a photo preview or hold **截屏** (Screenshot) on the floating panel. If two trees match, tap the one you mean. You can draw a circle or adjust a rectangle before searching.
 
-*"Take the address from that chat, check it on the map, and put it in my schedule."* That is the whole instruction.
+With `/circle`, the phone extracts clues locally. Once you confirm the crop, Sol can search with text keywords, give a text-only model the extracted evidence or send the crop to a vision model. Ask for “local only” to keep the lookup on the phone. A colour match alone cannot establish a species.
 
-- **460+ app workflows**, prepared and verified, from shopping and travel to office suites and messaging.
-- **Pop-ups dealt with on the spot.** A permission sheet, a surprise banner, a page that jumps — Sol notices, recovers and carries on, instead of tapping into the void.
-- **It checks before it speaks.** Sol looks at the real screen before saying "done", so a finished task means a finished task.
-- **One thing interrupts it: money.** Slide-to-confirm appears for real payments, transfers and checkouts — and nothing else.
+<p align="center"><a href="docs/media/v036/circle.png"><img src="docs/media/v036/circle.png" width="29%" alt="Pick the tree on the right"></a> <a href="docs/media/v036/assist.png"><img src="docs/media/v036/assist.png" width="29%" alt="Personal assistant tools"></a> <a href="docs/media/v036/wall.png"><img src="docs/media/v036/wall.png" width="29%" alt="Individual results for four displays"></a></p>
+
+<p align="center"><sub>Emulator views of a synthetic selection, the assistant and four tasks. The fourth task is marked unfinished.</sub></p>
+
+Attach **one to six images** in a single message. Put order screenshots in sequence, crop them, cover personal details and draw arrows before asking Sol to compare model numbers, prices and dates.
+
+### Change one trip leg, then reconcile the receipts
+
+Adjust one stop in Task Center and keep earlier results that still apply. In the browser, extract page text and the first visible table. After confirming that the pages are public, compare up to six tabs together or collect up to twelve pages in sequence. Ask follow-up questions about numbered sources in `/ask`.
+
+When expenses are due, open `/results`. Search subfolders in a directory you grant read access to and import only the files you choose. Extract receipt details from images and the first three pages of a PDF, review duplicates and compare dates with calendar entries. Export a CSV and a source report. You can also compare file snapshots and restore a copy.
+
+### A personal assistant with 17 tools
+
+Open **＋ → Personal assistant** or type `/assist` to choose a tool.
+
+| When | What to try |
+| --- | --- |
+| Before heading out | Open `/brief` to review reminders, tasks and replies that need attention. Include today’s remaining calendar events and tomorrow’s plans with permission. |
+| On the road | Translate a conversation or photograph a menu. On phones with a compatible call audio path, follow the other party’s transcript and translation. |
+| After a meeting | Import the recording, correct names, extract the main points and send them to Notes. Translate a slide from a screenshot and draft a follow-up email. |
+| Reading and replying | Listen to a web summary, read a selected passage aloud or ask Sol to check clipboard text. Write a social post or draft a review from your own experience. |
+| Editing media | Move or erase a subject, apply a cartoon or oil-paint effect, turn a sketch into artwork, make a wallpaper or reduce background noise in a recording. |
+
+[Explore the 17 tools and their requirements](docs/guides/assistant-036.md) · [Workspace guide](docs/guides/v037-en.md)
+
+### Keep track of replies
+
+Use `/memory` to set time limits on preferences and reminders. In `/followups`, record who owes you a reply, what you need and when it is due. Your brief flags overdue items and requests with no recorded reply for 48 hours. Review the candidate reply before closing the item.
+
+In `/duty`, test two sets of inbox rules against up to 200 samples locally. Review changed drafts, conflicts and cases that need a person. The test sends nothing. Inbox duty starts off. Automatic templates require time-limited permission for the selected conversation. Model suggestions stay in drafts for review.
+
+### Teach a workflow once, change the inputs next time
+
+Start a weekly price report from one of [12 skill templates](https://solnext.app/recipes/) or teach Sol your own sequence. Use `/plan` to break down the goal, `/steps` to check dependencies and `/automate` to set a schedule or event trigger. Editing a future step preserves earlier verified results.
+
+If you already picked an ordinary preference, Sol can reuse it when the same question and options recur in that task. Change your instructions and the old choice expires. Signing in, granting access, sending a message, deleting data or paying can still require you.
+
+### Play in a floating window and take the controls
+
+Enlarge a landscape game to take over the joystick or hand the controls back to Sol. Timed gestures support up to five fingers, dragging, long presses and rotation calibration. The pointer shows where Sol acted. Use the touch diagnostic to check placement. The AskTao videos show specific examples. Results vary by game, screen layout and device.
 
 ### A mini-app studio in your pocket
 
-Describe a focus timer. An expense tracker. A flashcard deck. A ridiculous little game. It exists seconds later, and it is yours.
+Describe a focus timer, an expense tracker or a flashcard deck. Try the mini-app on your phone, pin it to Home and keep the project so you can change it later. Tools that only use local data can run offline.
 
-- Runs offline the moment it is created.
-- Pin it to your Home screen next to your other apps.
-- Keep the project, share it, or delete it — no store, no install, no account, no waiting.
+<a name="mac-mirror"></a>
 
-### The rest of your day, handled
+### Use your Android phone from a Mac
 
-| When | What Sol is doing while you are not looking |
-| --- | --- |
-| **Early** | You say "find the 9:30 train and put it in my calendar." Sol opens the rail app, checks the fare and the seats, adds the trip to your schedule and hands you the details before you have finished your coffee. |
-| **Midday** | The same pair of shoes, open in two shops on two virtual screens, compared while you answer messages on your own. No tab-switching, no screenshots, no mental arithmetic. |
-| **Afternoon** | A daily game run finishes itself on one screen. A spreadsheet you have been avoiding gets edited on another. Neither one touches the call you are on. |
-| **Evening** | An unknown number rings; Sol answers, finds out who it is and hands the call over if it matters. In the car, navigation projects onto the dashboard. At home, lossless music plays through a USB-C DAC — and the background screens keep working. |
+**[Sol Next Mirror](mirror-macos/README.en.md)** opens the authorized phone’s main screen in a window you can control with a keyboard and mouse. Connect several phones or watch and record individual virtual screens side by side. To take over a virtual screen, open **多屏工作台** on the mirrored main screen.
+
+1. On an Apple silicon Mac with macOS 14 or later and Swift 6, download and extract the repository. In Terminal, enter `mirror-macos` and run `./script/build_and_run.sh --verify`.
+2. Enable USB debugging on your Android phone, connect a data cable and authorize the Mac on the phone. For wireless debugging, pair on a trusted network, then connect using the port on the main wireless debugging screen.
+3. Choose the device and click **打开镜像** (Open mirror). To check the outcome of an action, capture a preview, mark the frame and compare it with the current screen.
+
+Mirror ships here as source and a local build script. There is no notarized Mac installer. For the opposite direction, pair the separate desktop bridge to review computer file changes from your phone with `/review`.
+
+### Choose your model and see what each task uses
+
+Search tools, pin chats and organize conversations by project in the light or dark workspace. The integrated Codex CLI supports planning and conversation history. Review branches and withdraw queued requests. Use `/skills` and `/plugins` to check dependencies. Some tools require their own account, Git or a computer.
+
+The conversation shows **throughput, cache reuse, tokens used and measured reductions in history text**. During streaming, Sol counts incoming text bytes per second. Complete usage receipts enable average output tokens per second. Cache hits and text reductions count separately. A dash means the figure is unavailable. [How to read the counters](docs/guides/meter-036.md) · [Test scope](docs/guides/v036-verification.md)
 
 <details>
-<summary>The full companion list</summary>
+<summary>More ways to work and useful shortcuts</summary>
 
-| Use it for | What you can do |
+| Use it for | Start here |
 | --- | --- |
-| **Live Voice + virtual screen** | Watch the same app as Sol, cut in by voice to steer the next step, take over by touch, and hand it back with one tap. |
-| **AI phone calls** | Place and answer real calls. Screen an unknown caller, take over the conversation, and record or replay a call where local rules allow. |
-| **Office + browser** | Research with the built-in browser agent. Edit Word, Excel, PowerPoint and PDF files on the phone, with supported elements surviving the round trip intact. |
-| **Maps + car projection** | Find places online, browse offline vector maps, and project navigation onto compatible vehicle dashboards. |
-| **Hi-Res audio** | Local lossless playback, a 10-band equalizer, compatible USB-C DACs — with background tasks running uninterrupted. |
-| **Personal memory + knowledge** | Sol remembers your preferences and past decisions across sessions, and indexes your own documents for instant recall in later tasks. |
-| **Flash Mini-App Studio + 3D Star Pet** | A timer, a flashcard deck or a mini-game in one sentence — run it offline, pin it to Home, export the project. Optionally keep a 3D Star Pet on screen. |
-| **Desktop Bridge + messaging** | Pair your computer over an encrypted bridge to move files and keep coding. Connect WeChat, Feishu, Telegram or WhatsApp to send commands and receive reports from anywhere. |
+| Calls and interpretation | `/call`, `/speech`, `/travel`. Check call audio support and download language packs if needed. |
+| Meetings, recordings and notes | `/meeting`, `/transcript`, `/notes`. Local transcription requires an offline speech pack. |
+| Writing and reading | `/write`, `/browse`, `/read`, `/clipboard`, `/social`. Review drafts before sharing them. |
+| Photos and sound | `/photo`, `/creative`, `/wallpaper`, `/clean`. Preview a processed audio track before saving it. |
+| Maps and car projection | Look up a place, browse offline vector maps or project directions onto a compatible dashboard. |
+| Music and a companion | Play local lossless audio with an equalizer and a compatible USB-C DAC. Put a 3D Star Pet on screen if you like. |
+| Desktop and messaging | Pair a computer for file transfers or set up a connector to exchange instructions and reports. |
 
 </details>
 
-### Your model, your keys, your phone
-
-- **Everything runs on the handset.** Zero cloud-phone rent, zero ads, zero behavioural tracking.
-- **Bring any API key** for a compatible standard endpoint, or connect your own private server. A remote model sees only the context you send.
-- **54+ tools need no model at all** — they run offline and consume nothing.
-- **36 languages**, right-to-left layouts included, in light and dark.
-
 <a name="screenshots"></a>
 
-## Inside v0.3.0
+## Interface walkthrough recorded on v0.3.0
 
 Real Android 17 captures, exactly as they appear on the device.
 
@@ -160,11 +208,9 @@ Real Android 17 captures, exactly as they appear on the device.
 
 **Made in a sentence.** The Flash Mini-App Studio; a generated app running offline with no network at all; and the searchable 36-language picker with full right-to-left support.
 
-## Money, privacy, and who owns your account
+## Payments, privacy and account access
 
-Ordinary tasks run straight through — no ceremony, no confirmations for opening an app. The v0.3.0 payment guard saves slide-to-confirm for the only moments that deserve it: real payments, transfers and checkouts. A CAPTCHA hands control straight back to you. And while Sol plays a game, top-ups are blocked at the door.
-
-Your apps, your sign-ins and your touch input never leave your handset. There is no rented phone in a data centre holding your WeChat session, no advertising identifier following you around, no behaviour being quietly uploaded. If you choose a remote model, it receives the task context you send — nothing else — and the 54+ on-device tools consume no model credit whatsoever.
+Virtual screens run on your phone. If you connect a remote model, the provider may receive relevant text and images and charge for requests. Copies imported into Results can be visible to other Sol accounts on the device. Check what you share before enabling screen access, call tools, inbox duty or clipboard sync. [Privacy policy](PRIVACY_POLICY.md)
 
 <a name="grants"></a>
 
@@ -174,30 +220,31 @@ Your apps, your sign-ins and your touch input never leave your handset. There is
 
 <a name="release"></a>
 
-## Get Sol Next v0.3.1
+## Get Sol Next for Android
 
-| Build | Size | Choose it if… | Download |
+Choose Chat for advice or Task to use apps. Run a single request without changing your default.
+
+| Build | Size | Device | Download |
 | --- | --- | --- | --- |
-| **ARM64** | 166.8 MB | you have a modern 64-bit Android phone — this is almost certainly you | **[Download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** |
-| **Universal** | 189.8 MB | you are not sure which build your phone needs | **[Download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.1/Sol-Next-v0.3.1-universal.apk)** |
-| **China fast mirror** | 166.8 MB | you are downloading from mainland China and want speed | **[Download](https://webui.67-230-181-51.sslip.io/assets/sol-public/v0.3.1/Sol-Next-v0.3.1-arm64.apk)** |
+| **ARM64** | 200.8 MiB | Most Android phones | [Direct](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) |
+| **Universal** | 353.6 MiB | ARM64 and basic x86_64 support | [Direct](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) |
 
-Already on **v0.2.0**? Open **Settings → Check for Updates**. Same signing key, so it upgrades in place with every setting, sign-in and saved task exactly where you left it.
+Updating an official build? Open **Settings → Check for Updates**. You can install the public build over your current public installation. Android may ask you to confirm.
 
-**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.1).
+**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038).
 
 <details>
-<summary>v0.3.1 release banner</summary>
+<summary>Archived release banner</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/sol-next-v030-banner-en-dark.png">
-  <img src="docs/media/v030/sol-next-v030-banner-en-light.png" width="100%" alt="Sol Next v0.3.1 release banner">
+  <img src="docs/media/v030/sol-next-v030-banner-en-light.png" width="100%" alt="Sol Next Archived release banner">
 </picture>
 
 </details>
 
 ## License and research
 
-© 2026 重阳 (Chongyang). Under the Sol Next Source-Available License v1.0, personal non-commercial use, installing official builds, studying the app, and auditing its privacy or security are free. Modification, derivative development, redistribution, integration and commercial use require the author's prior written consent. [License](LICENSE) · [Notice](NOTICE)
+© 2026 重阳 (Chongyang). Sol Next is licensed under the Apache License 2.0. Use, modification, distribution and commercial use are permitted under that license. Retain applicable copyright and NOTICE statements. Third-party components and the research paper retain their own licenses. [License](LICENSE) · [Notice](NOTICE)
 
-For technical and academic questions, request access to the AES-256-GCM encrypted companion paper. [Encrypted reader](https://chongyangzhang92-hub.github.io/Sol-Next/paper.html) · [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
+For technical and academic questions, request access to the AES-256-GCM encrypted companion paper. [Encrypted reader](https://solnext.app/paper.html) · [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)

@@ -180,7 +180,7 @@ fun SolGitHubSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "GitHub 仓库与安装包中心",
+                        text = ai.sol.next.i18n.SolLabels.show("GitHub 仓库与安装包中心"),
                         style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                         color = palette.ink,
                     )
@@ -200,7 +200,7 @@ fun SolGitHubSheet(
                         activeRelease = null
                         showBanner("已安全断开 GitHub 关联")
                     }) {
-                        Text("解绑", color = palette.red, fontSize = 12.sp)
+                        Text(ai.sol.next.i18n.SolLabels.show("解绑"), color = palette.red, fontSize = 12.sp)
                     }
                 }
             }
@@ -215,19 +215,19 @@ fun SolGitHubSheet(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "2 步安全关联你的 GitHub",
+                            text = ai.sol.next.i18n.SolLabels.show("2 步安全关联你的 GitHub"),
                             style = SolType.BodyStrong.copy(fontSize = 14.sp),
                             color = palette.ink,
                         )
                         Text(
-                            text = "在 GitHub 设置 › Developer settings › Personal access tokens 生成密钥（勾选 repo 与 read:user）。密钥由手机硬件加密保存，仅用于与你自己的仓库通信。",
+                            text = ai.sol.next.i18n.SolLabels.show("在 GitHub 设置 › Developer settings › Personal access tokens 生成密钥（勾选 repo 与 read:user）。密钥由手机硬件加密保存，仅用于与你自己的仓库通信。"),
                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                             color = palette.ink2,
                         )
                         OutlinedTextField(
                             value = tokenDraft,
                             onValueChange = { tokenDraft = it.trim(); feedback = null },
-                            label = { Text("粘贴访问令牌 (ghp_ / github_pat_)") },
+                            label = { Text(ai.sol.next.i18n.SolLabels.show("粘贴访问令牌 (ghp_ / github_pat_)")) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
@@ -272,7 +272,7 @@ fun SolGitHubSheet(
                                     }
                                 },
                             ) {
-                                Text("粘贴", fontSize = 12.5.sp)
+                                Text(ai.sol.next.i18n.SolLabels.show("粘贴"), fontSize = 12.5.sp)
                             }
                         }
                     }
@@ -287,12 +287,12 @@ fun SolGitHubSheet(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "免登录 · 检查开源仓库最新安装包",
+                            text = ai.sol.next.i18n.SolLabels.show("免登录 · 检查开源仓库最新安装包"),
                             style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                             color = palette.ink,
                         )
                         Text(
-                            text = "输入任意公开仓库名或粘贴链接，自动查找最新版本的 Android 安装包并安全拉起安装。",
+                            text = ai.sol.next.i18n.SolLabels.show("输入任意公开仓库名或粘贴链接，自动查找最新版本的 Android 安装包并安全拉起安装。"),
                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
                             color = palette.ink2,
                         )
@@ -304,7 +304,7 @@ fun SolGitHubSheet(
                             OutlinedTextField(
                                 value = quickReleaseRepoDraft,
                                 onValueChange = { quickReleaseRepoDraft = it },
-                                placeholder = { Text("例如 owner/repo 或仓库链接", fontSize = 12.5.sp) },
+                                placeholder = { Text(ai.sol.next.i18n.SolLabels.show("例如 owner/repo 或仓库链接"), fontSize = 12.5.sp) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
@@ -362,7 +362,7 @@ fun SolGitHubSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "还没有读取到仓库记录，点右上角「刷新仓库」试试吧。",
+                            text = ai.sol.next.i18n.SolLabels.show("还没有读取到仓库记录，点右上角「刷新仓库」试试吧。"),
                             style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 18.sp),
                             color = palette.ink2,
                             modifier = Modifier.padding(14.dp),
@@ -497,7 +497,7 @@ fun SolGitHubSheet(
                                 onClick = { activeRelease = null },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
-                                Text("收起", fontSize = 11.5.sp, color = palette.ink2)
+                                Text(ai.sol.next.i18n.SolLabels.show("收起"), fontSize = 11.5.sp, color = palette.ink2)
                             }
                         }
 
@@ -556,7 +556,7 @@ fun SolGitHubSheet(
                                                 )
                                             } else {
                                                 Text(
-                                                    text = "安装此版本 APK",
+                                                    text = ai.sol.next.i18n.SolLabels.show("安装此版本 APK"),
                                                     fontSize = 11.5.sp,
                                                     maxLines = 1,
                                                     softWrap = false,
@@ -594,7 +594,7 @@ fun SolGitHubSheet(
                         onClick = { checkLatestRelease(state.selectedRepo) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        Text("查最新 APK", fontSize = 11.5.sp, color = palette.blue)
+                        Text(ai.sol.next.i18n.SolLabels.show("查最新 APK"), fontSize = 11.5.sp, color = palette.blue)
                     }
                 }
                 if (visibleIssues.isEmpty()) {
@@ -680,7 +680,7 @@ fun SolGitHubSheet(
                                     shape = SolShapes.Pill,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
-                                    Text("交电脑修复", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                    Text(ai.sol.next.i18n.SolLabels.show("交电脑修复"), fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

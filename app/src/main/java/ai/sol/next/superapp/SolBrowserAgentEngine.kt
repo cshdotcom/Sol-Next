@@ -205,7 +205,10 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 )
                 browser.setAgentHud(true, "⚡ Sol 极速操作浏览器", "打开 $initialUrl")
                 val s0 = System.nanoTime()
-                browser.openAndWait(initialUrl)
+                if (!browser.openAndWait(initialUrl)) {
+                    finishOutcome("incomplete", "网页未能加载，未执行后续操作。")
+                    return true
+                }
                 controller.updateStep(
                     RunStepView(
                         index = stepIdx,
@@ -217,7 +220,10 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 )
                 stepIdx++
             } else if (!browser.state.value.visible) {
-                browser.openAndWait(browser.state.value.url.ifBlank { "https://www.bing.com" })
+                if (!browser.openAndWait(browser.state.value.url.ifBlank { "https://www.bing.com" })) {
+                    finishOutcome("incomplete", "浏览器未就绪，请检查连接。")
+                    return true
+                }
             } else {
                 browser.waitForWebViewReady()
             }
@@ -353,6 +359,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         var latestSteering = ""
         var lastPageSignature = ""
         var noProgressRounds = 0
+        var unresolvedAction = false
 
         suspend fun syncHumanTakeoverGate(): Boolean {
             if (!browser.awaitIfHumanTakeover(runGen)) return false
@@ -374,7 +381,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
             return isRunCurrent()
         }
 
-        for (round in 1..14) {
+        for (round in 1..32) {
             if (!syncHumanTakeoverGate()) {
                 return BrowserLoopOutcome("cancelled", "已停止自动操控，浏览器控制权已交还给你。")
             }
@@ -390,7 +397,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 return BrowserLoopOutcome("cancelled", "已停止自动操控，浏览器控制权已交还给你。")
             }
 
-            val pageSig = "${dom.url}|${dom.items.size}|${dom.excerpt.take(120)}"
+            val pageSig = "${dom.url}|${dom.scrollY}|${dom.items.hashCode()}|${dom.excerpt.hashCode()}"
             if (pageSig == lastPageSignature && round > 1) {
                 noProgressRounds++
             } else {
@@ -445,14 +452,22 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 }
             }
 
+            if (!browser.matchesSnapshot(dom)) {
+                historyNotes.add("页面或标签页已变化，放弃旧动作并重新观察。")
+                continue
+            }
+            if (noProgressRounds >= 5 && plan.actions.isNotEmpty()) {
+                return BrowserLoopOutcome("incomplete", "页面持续无变化，已暂停重复操作。请检查当前页面。")
+            }
             if (plan.actions.isEmpty()) {
                 val sum = plan.summary.ifBlank { buildCleanDigest(dom, browser.extractReadableText()) }
-                val finalStatus = if (plan.done) "done" else "incomplete"
+                val finalStatus = if (plan.done && !unresolvedAction && dom.excerpt.isNotBlank()) "done" else "incomplete"
                 return BrowserLoopOutcome(finalStatus, sum)
             }
 
             // Execute action batch with live human-touch pause check before every action!
             var humanPausedMidBatch = false
+            var reobserve = false
             for (act in plan.actions) {
                 if (browser.state.value.humanTakeover) {
                     humanPausedMidBatch = true
@@ -467,8 +482,10 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 consumeSteering()?.takeIf { it.isNotBlank() }?.let { st ->
                     latestSteering = st
                     historyNotes.add("中途纠偏：$st")
+                    reobserve = true
                 }
                 val s0 = System.nanoTime()
+                if (reobserve) break
                 val op = act.op.lowercase().trim()
                 val desc = describeAction(act)
 
@@ -487,7 +504,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 }
 
                 // Payment / transfer confirmation gate for clicks and form submissions!
-                val needsPaymentCheck = op == "click" || op == "click_text" ||
+                val needsPaymentCheck = op in setOf("click", "click_text", "press_key", "key", "submit") ||
                     ((op == "type" || op == "input" || op == "fill") && act.submit)
                 if (needsPaymentCheck && !app.settings.allowSensitivePayment.value) {
                     val refLabel = if (act.ref > 0) {
@@ -531,8 +548,13 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                     totalEstimate = stepIdx + 2,
                 )
 
+                if (!isRunCurrent() || !browser.matchesSnapshot(dom)) {
+                    reobserve = true
+                    break
+                }
                 var ok = true
                 when (op) {
+                    "submit" -> ok = act.ref > 0 && browser.submitRef(act.ref, revision=dom.revision)
                     "open", "goto", "navigate" -> {
                         val cleanUrl = sanitizeAndValidateHttpUrl(act.url)
                         ok = if (cleanUrl != null && isRunCurrent()) {
@@ -543,38 +565,38 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                     }
                     "type", "input", "fill" -> {
                         if (act.ref > 0 && isRunCurrent()) {
-                            ok = browser.typeRef(act.ref, act.text, submit = act.submit)
+                            ok = browser.typeRef(act.ref, act.text, submit = act.submit, revision=dom.revision)
                             if (act.submit && isRunCurrent()) browser.waitForPageSettle()
                         } else ok = false
                     }
                     "click" -> {
                         if (act.ref > 0 && isRunCurrent()) {
-                            ok = browser.clickRef(act.ref)
+                            ok = browser.clickRef(act.ref, revision=dom.revision)
                             if (ok && isRunCurrent()) browser.waitForPageSettle()
                         } else ok = false
                     }
                     "click_text" -> {
                         if (isRunCurrent()) {
-                            val hit = browser.clickByText(act.text.ifBlank { "first_result" })
+                            val hit = if(act.text.equals("first_result",true) && !Regex("""第一条|第一个|第一项|first\s+result""",RegexOption.IGNORE_CASE).containsMatchIn(task)) "" else browser.clickByText(act.text,dom.revision)
                             ok = hit.isNotBlank()
                             if (ok && isRunCurrent()) browser.waitForPageSettle()
                         } else ok = false
                     }
                     "select" -> {
                         if (act.ref > 0 && isRunCurrent()) {
-                            ok = browser.selectRef(act.ref, act.text)
+                            ok = browser.selectRef(act.ref, act.text, revision=dom.revision)
                             if (ok && isRunCurrent()) browser.waitForPageSettle()
                         } else ok = false
                     }
                     "press_key", "key" -> {
                         if (isRunCurrent()) {
                             val keyName = act.key.ifBlank { act.text }.ifBlank { "Enter" }
-                            ok = browser.pressKey(keyName)
+                            ok = browser.pressKey(keyName, revision=dom.revision)
                             if (ok && isRunCurrent()) browser.waitForPageSettle()
                         } else ok = false
                     }
                     "hover" -> {
-                        ok = act.ref > 0 && isRunCurrent() && browser.hoverRef(act.ref)
+                        ok = act.ref > 0 && isRunCurrent() && browser.hoverRef(act.ref, revision=dom.revision)
                     }
                     "wait" -> {
                         val waitMs = act.ms.coerceIn(250L, 6000L)
@@ -639,6 +661,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                         val tables = browser.extractTables(2200)
                         historyNotes.add("已提取表格：\n${tables.take(700)}")
                     }
+                    else -> ok = false
                 }
                 val dur = ((System.nanoTime() - s0) / 1_000_000L).coerceAtLeast(1L)
                 controller.updateStep(
@@ -652,9 +675,18 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 )
                 historyNotes.add("${if (ok) "✓" else "✕"} $desc (${dur}ms)")
                 stepIdx++
+                if (!ok) unresolvedAction = true
+                else if (op !in setOf("wait","extract","extract_links","extract_tables","screenshot")) unresolvedAction = false
+                // A navigation, submission or failed operation invalidates the model's remaining plan.
+                if (!ok || act.submit || op in setOf("click","click_text","submit","key","press_key",
+                        "open","goto","navigate","back","forward","set_ua","switch_ua","switch_tab",
+                        "new_tab","reload","refresh","scroll","select")) {
+                    reobserve = true
+                    break
+                }
             }
 
-            if (humanPausedMidBatch) continue
+            if (humanPausedMidBatch || reobserve) continue
             if (!syncHumanTakeoverGate()) {
                 return BrowserLoopOutcome("cancelled", "已交还浏览器控制权。")
             }
@@ -671,6 +703,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                     }
                     continue
                 }
+                if (unresolvedAction || finalDom.excerpt.isBlank()) continue
                 val doneSum = plan.summary.ifBlank { buildCleanDigest(finalDom, browser.extractReadableText()) }
                 return BrowserLoopOutcome("done", doneSum)
             }
@@ -682,7 +715,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         val endDom = browser.captureFastDomContext(showVisualBadges = true)
         return BrowserLoopOutcome(
             status = "incomplete",
-            summary = buildIncompleteDigest(endDom, browser.extractReadableText(), "已执行完 14 轮浏览器规划，但目标尚未确认完全达成。"),
+            summary = buildIncompleteDigest(endDom, browser.extractReadableText(), "已执行完 32 轮浏览器规划，但目标尚未确认完全达成。"),
         )
     }
 
@@ -773,7 +806,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
                 }
                 val s0 = System.nanoTime()
                 browser.setAgentHud(true, "⚡ Sol 极速操作浏览器", "点击元素 [$refNum]")
-                val ok = browser.clickRef(refNum)
+                val ok = browser.clickRef(refNum, revision=dom.revision)
                 if (!ok) hadFailedExplicitAction = true
                 if (ok && isRunCurrent()) browser.waitForPageSettle()
                 controller.updateStep(
@@ -796,7 +829,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
             }
             val s0 = System.nanoTime()
             browser.setAgentHud(true, "⚡ Sol 极速操作浏览器", "点开第一条主结果…")
-            val clickedLabel = browser.clickByText("first_result")
+            val clickedLabel = browser.clickByText("first_result", revision=dom.revision)
             if (clickedLabel.isBlank()) hadFailedExplicitAction = true
             if (clickedLabel.isNotBlank() && isRunCurrent()) browser.waitForPageSettle()
             controller.updateStep(

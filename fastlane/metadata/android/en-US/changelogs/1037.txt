@@ -1,0 +1,2 @@
+Sol Next 0.3.7 · Build 1037
+Pointer effects on virtual screens follow corrected touch positions and require less rendering work during rapid input. You can update an earlier official installation in place.

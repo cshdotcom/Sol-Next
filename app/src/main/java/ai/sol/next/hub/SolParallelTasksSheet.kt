@@ -202,7 +202,7 @@ fun SolParallelTasksSheet(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = "多智能体并行任务",
+                        text = ai.sol.next.i18n.SolLabels.show("多智能体并行任务"),
                         style = SolType.Title.copy(
                             fontSize = 22.sp,
                             lineHeight = 28.sp,
@@ -240,7 +240,7 @@ fun SolParallelTasksSheet(
                 ) {
                     if (finishedCount > 0) {
                         Text(
-                            text = "清理",
+                            text = ai.sol.next.i18n.SolLabels.show("清理"),
                             style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink2,
                             modifier = Modifier
@@ -422,7 +422,7 @@ private fun ParallelTaskComposerCard(
             ) {
                 if (draft.isEmpty()) {
                     Text(
-                        text = "描述需要并行处理的任务，例如：对比竞品方案、梳理代码仓库、撰写专题调研…",
+                        text = ai.sol.next.i18n.SolLabels.show("描述需要并行处理的任务，例如：对比竞品方案、梳理代码仓库、撰写专题调研…"),
                         style = SolType.Body.copy(fontSize = 14.5.sp, lineHeight = 21.sp),
                         color = palette.ink3,
                     )
@@ -458,7 +458,7 @@ private fun ParallelTaskComposerCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "独立通道执行，不打断当前对话",
+                    text = ai.sol.next.i18n.SolLabels.show("独立通道执行，不打断当前对话"),
                     style = SolType.Caption.copy(fontSize = 12.5.sp),
                     color = palette.ink3,
                     maxLines = 1,
@@ -470,7 +470,7 @@ private fun ParallelTaskComposerCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "取消",
+                        text = ai.sol.next.i18n.SolLabels.show("取消"),
                         style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink2,
                         modifier = Modifier
@@ -489,7 +489,7 @@ private fun ParallelTaskComposerCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "启动任务",
+                            text = ai.sol.next.i18n.SolLabels.show("启动任务"),
                             style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlue,
                             maxLines = 1,
@@ -559,7 +559,7 @@ private fun PrimaryChannelMissionCard(
                     )
                 }
                 Text(
-                    text = "实时执行",
+                    text = ai.sol.next.i18n.SolLabels.show("实时执行"),
                     style = SolType.Caption.copy(fontSize = 12.5.sp),
                     color = palette.ink3,
                 )
@@ -1045,13 +1045,13 @@ private fun ParallelEmptyMissionCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "暂无并行任务",
+                    text = ai.sol.next.i18n.SolLabels.show("暂无并行任务"),
                     style = SolType.BodyStrong.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "可同时派生多路智能体处理网页调研、代码协作与深度分析，各通道独立推进，互不打断主对话。",
+                    text = ai.sol.next.i18n.SolLabels.show("可同时派生多路智能体处理网页调研、代码协作与深度分析，各通道独立推进，互不打断主对话。"),
                     style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 20.sp),
                     color = palette.ink2,
                     textAlign = TextAlign.Center,
@@ -1070,7 +1070,7 @@ private fun ParallelEmptyMissionCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "+ 新建并行任务",
+                    text = ai.sol.next.i18n.SolLabels.show("+ 新建并行任务"),
                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.onBlue,
                     maxLines = 1,

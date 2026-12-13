@@ -18,6 +18,7 @@ class SolTaskInteractionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val act = intent?.action ?: return
         val promptId = intent.getStringExtra(SolTaskInteractionHub.EXTRA_PROMPT_ID)
+            ?.takeIf { it.isNotBlank() } ?: return
         when (act) {
             SolTaskInteractionHub.ACTION_REPLY -> {
                 val results = RemoteInput.getResultsFromIntent(intent)
@@ -48,14 +49,11 @@ class SolTaskInteractionReceiver : BroadcastReceiver() {
                 }
             }
             SolTaskInteractionHub.ACTION_STOP -> {
-                val matched = SolTaskInteractionHub.cancelPrompt(
+                SolTaskInteractionHub.cancelPrompt(
                     promptId = promptId,
                     reason = "notification_stop",
                     text = "",
                 )
-                if (!matched && promptId.isNullOrBlank()) {
-                    SolTaskInteractionHub.cancelNotification(context)
-                }
             }
         }
     }

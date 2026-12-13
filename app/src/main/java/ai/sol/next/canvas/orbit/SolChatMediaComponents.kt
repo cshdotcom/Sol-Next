@@ -28,6 +28,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -179,6 +182,38 @@ internal fun OrbitInlineMediaGallery(
     }
 }
 
+internal fun PersistedMediaAttachment.isConversationInputPhoto():Boolean =
+    kind.equals("image",true) && (title=="用户上传图片" || fileId.startsWith("attach_") || File(filePath).name.startsWith("attach_"))
+
+/** Photo references belong to the question. Publishing actions apply only to generated media. */
+@Composable internal fun UserPhotoRow(photos:List<PersistedMediaAttachment>) {
+    var selected by remember(photos) { mutableStateOf<PersistedMediaAttachment?>(null) }
+    val lang=ai.sol.next.i18n.LocalSolLanguage.current.code.substringBefore('-')
+    val label=when(lang){"zh"->"附件";"ru"->"Вложение";else->"Attachment"}
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("turn-input-photos"),
+        horizontalArrangement=Arrangement.spacedBy(7.dp,Alignment.End)) {
+        photos.forEachIndexed { index,item ->
+            var thumb by remember(item.filePath) {mutableStateOf<Bitmap?>(null)}
+            LaunchedEffect(item.filePath) {
+                thumb=withContext(Dispatchers.IO){decodeScaledBitmap(item.filePath,maxDim=320)}
+            }
+            Box(Modifier.size(74.dp).clip(RoundedCornerShape(13.dp)).background(Color(0x1A738BA8))
+                .clickable(enabled=thumb!=null){selected=item}) {
+                thumb?.let { image ->
+                    Image(image.asImageBitmap(),"$label ${index+1}",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+                }
+                Text("${index+1}",modifier=Modifier.align(Alignment.BottomStart)
+                    .background(Color(0xB317263B),RoundedCornerShape(topEnd=10.dp)).padding(horizontal=7.dp,vertical=2.dp),
+                    color=Color.White,fontSize=12.sp)
+            }
+        }
+    }
+    selected?.let { item ->
+        SolFullScreenImageLightbox(item=item,onDismiss={selected=null},onPublishXiaohongshu={},
+            onPublishDouyin={},onSaveToGallery={},onShareSystem={})
+    }
+}
+
 @Composable
 private fun OrbitInlineImageCard(
     palette: OrbitPalette,
@@ -235,7 +270,7 @@ private fun OrbitInlineImageCard(
                     }
                     else -> {
                         Text(
-                            text = "正在加载高清图片…",
+                            text = ai.sol.next.i18n.SolLabels.show("正在加载高清图片…"),
                             style = SolType.Micro.copy(fontSize = 12.sp),
                             color = palette.ink3,
                             modifier = Modifier.padding(16.dp),
@@ -439,7 +474,7 @@ private fun OrbitInlineVideoCard(
                             }
                         } else {
                             Text(
-                                text = "视频文件已移动或清理",
+                                text = ai.sol.next.i18n.SolLabels.show("视频文件已移动或清理"),
                                 style = SolType.Micro.copy(fontSize = 12.sp),
                                 color = Color(0xCCFFFFFF),
                             )
@@ -669,7 +704,9 @@ private fun SolFullScreenImageLightbox(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = item.title.ifBlank { "AI 生成图片" },
+                    text = if(item.isConversationInputPhoto()) when(ai.sol.next.i18n.LocalSolLanguage.current.code.substringBefore('-')) {
+                        "zh"->"你添加的图片";"ru"->"Ваше изображение";else->"Your image"
+                    } else item.title.ifBlank { "AI 生成图片" },
                     style = SolType.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                     color = Color.White,
                     maxLines = 1,
@@ -679,7 +716,7 @@ private fun SolFullScreenImageLightbox(
                 MediaOverlayPill(text = "✕ 关闭", onClick = onDismiss)
             }
 
-            Row(
+            if (!item.isConversationInputPhoto()) Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -873,7 +910,7 @@ private fun OrbitInlineDocumentCard(
     fun openDocument() {
         val target = file
         if (target == null || !target.exists()) {
-            runCatching { Toast.makeText(context, "文档文件已移动或清理", Toast.LENGTH_SHORT).show() }
+            runCatching { Toast.makeText(context, ai.sol.next.i18n.SolLabels.show("文档文件已移动或清理"), Toast.LENGTH_SHORT).show() }
             return
         }
         val mime = mimeTypeForExtension(ext)
@@ -887,7 +924,7 @@ private fun OrbitInlineDocumentCard(
             true
         }.getOrDefault(false)
         if (!ok) {
-            runCatching { Toast.makeText(context, "未找到可打开该格式的应用，可点击「分享」转发或另存", Toast.LENGTH_LONG).show() }
+            runCatching { Toast.makeText(context, ai.sol.next.i18n.SolLabels.show("未找到可打开该格式的应用，可点击「分享」转发或另存"), Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -898,7 +935,7 @@ private fun OrbitInlineDocumentCard(
             return
         }
         if (target == null || !target.exists()) {
-            runCatching { Toast.makeText(context, "文档文件已移动或清理", Toast.LENGTH_SHORT).show() }
+            runCatching { Toast.makeText(context, ai.sol.next.i18n.SolLabels.show("文档文件已移动或清理"), Toast.LENGTH_SHORT).show() }
             return
         }
         val mime = mimeTypeForExtension(ext)

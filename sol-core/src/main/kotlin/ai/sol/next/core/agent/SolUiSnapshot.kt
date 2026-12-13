@@ -415,7 +415,9 @@ data class UiSnapshot(
      * Formats the screen into a compact, spatially row-grouped representation that keeps card titles,
      * prices, switches, and buttons together so the LLM never confuses which button belongs to which row.
      */
-    fun formatForAgent(maxChars: Int = 3400, compactCoords: Boolean = false): String {
+    fun formatForAgent(maxChars: Int = 3400, compactCoords: Boolean = false,
+                       includeSpatialFacts:Boolean=compactCoords || imageBase64.isNullOrBlank()): String {
+        val safeElements=UiSpatialFacts.sanitizedElements(this)
         val shortAct = activity.substringAfterLast('.').take(36)
         val sb = StringBuilder(min(maxChars + 128, 3600))
         sb.append("SCREEN pkg=").append(pkg.ifBlank { "unknown" })
@@ -441,25 +443,29 @@ data class UiSnapshot(
         focusedInput?.let { fi ->
             sb.append("\nFOCUSED_INPUT")
             fi.elementId?.let { sb.append(" #").append(it) }
-            sb.append(" text=\"").append(if (fi.isPassword) "***" else fi.text.take(64)).append('"')
-            if (fi.hint.isNotBlank()) sb.append(" hint=\"").append(fi.hint.take(32)).append('"')
+            sb.append(" text=\"").append(if (fi.isPassword) "***" else UiSpatialFacts.redactedText(this,fi.text).take(64)).append('"')
+            if (fi.hint.isNotBlank()) sb.append(" hint=\"").append(UiSpatialFacts.redactedText(this,fi.hint).take(32)).append('"')
         }
         if (qrCodes.isNotEmpty()) {
-            sb.append("\nQR: ").append(qrCodes.take(3).joinToString(" | "))
+            sb.append("\nQR: ").append(qrCodes.take(3).joinToString(" | ") { UiSpatialFacts.redactedText(this,it) })
         }
         if (ocrSummary.isNotBlank() && (isGameOrCanvas || ocrSummary.contains("【端侧通用视觉场景图") || ocrSummary.contains("【棋盘实时视觉识别"))) {
             val ocrCap = if (ocrSummary.contains("【端侧通用视觉场景图") || ocrSummary.contains("【棋盘实时视觉识别")) 2_400 else 1_100
-            sb.append("\n[OCR] ").append(ocrSummary.take(ocrCap))
+            sb.append("\n[OCR] ").append(UiSpatialFacts.redactedText(this,ocrSummary).take(ocrCap))
         }
 
         // Prune empty/decorative non-interactive nodes & child text nodes already subsumed inside enclosing cards!
-        val enclosingCards = elements.filter { el ->
+        if(includeSpatialFacts && maxChars>=1200) {
+            val facts=UiSpatialFacts.describe(this,min(480,maxChars/5))
+            if(facts.isNotEmpty())sb.append('\n').append(facts)
+        }
+        val enclosingCards = safeElements.filter { el ->
             (el.clickable || el.checkable || el.longClickable) &&
                 el.label.length >= 4 &&
                 el.bounds.height <= 320 &&
                 el.bounds.area < 380_000
         }
-        val visibleElements = elements.filter { el ->
+        val visibleElements = safeElements.filter { el ->
             if (!el.isInteractive && !el.focused && !el.selected && !el.fromOcr) {
                 val txt = el.displayName.trim()
                 if (txt.isEmpty() || DECORATIVE_ONLY_REGEX.matches(txt)) return@filter false
@@ -476,7 +482,7 @@ data class UiSnapshot(
 
         if (visibleElements.isEmpty()) {
             if (!isGameOrCanvas && ocrSummary.isNotBlank()) {
-                sb.append("\n[OCR]\n").append(ocrSummary.take(max(400, maxChars - sb.length)))
+                sb.append("\n[OCR]\n").append(UiSpatialFacts.redactedText(this,ocrSummary).take(max(400, maxChars - sb.length)))
             } else if (isGameOrCanvas) {
                 sb.append("\n(游戏/画布界面，已附带高清 x/y 0..999 坐标标尺图；多张选牌/连点请用 ui_tap_sequence 一次完成)")
             } else {

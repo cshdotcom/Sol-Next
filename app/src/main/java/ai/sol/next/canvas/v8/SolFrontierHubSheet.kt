@@ -173,12 +173,12 @@ private fun FrontierHubHeader(onDismiss: () -> Unit) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                "前沿智核 · Singularity OS",
+                ai.sol.next.i18n.SolLabels.show("前沿智核 · Singularity OS"),
                 style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                 color = DawnTokens.Ink,
             )
             Text(
-                "蜂群 · 深度研究 · 树搜索 · 小应用 · MCP/A2A · 世界模型",
+                ai.sol.next.i18n.SolLabels.show("蜂群 · 深度研究 · 树搜索 · 小应用 · MCP/A2A · 世界模型"),
                 style = SolType.Micro.copy(fontSize = 11.5.sp),
                 color = DawnTokens.Ink3,
                 maxLines = 1,
@@ -194,7 +194,7 @@ private fun FrontierHubHeader(onDismiss: () -> Unit) {
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("收起", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Ink2)
+            Text(ai.sol.next.i18n.SolLabels.show("收起"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = DawnTokens.Ink2)
         }
     }
 }
@@ -263,7 +263,7 @@ private fun FrontierSuperComputeTab(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                "🚀 全自动极客狂飙模式",
+                ai.sol.next.i18n.SolLabels.show("🚀 全自动极客狂飙模式"),
                 style = SolType.BodyStrong.copy(fontSize = 14.sp),
                 color = if (fullAutopilot) DawnTokens.Green else DawnTokens.Ink,
             )
@@ -292,9 +292,9 @@ private fun FrontierSuperComputeTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("前沿多核超算启动台", style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
+        Text(ai.sol.next.i18n.SolLabels.show("前沿多核超算启动台"), style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
         Text(
-            "输入任意研究命题、商业决策或复杂难题，一键调度蜂群辩论、全网深研、树搜索或 AlphaEvolve 进化：",
+            ai.sol.next.i18n.SolLabels.show("输入任意研究命题、商业决策或复杂难题，一键调度蜂群辩论、全网深研、树搜索或 AlphaEvolve 进化："),
             style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
             color = DawnTokens.Ink3,
         )
@@ -315,7 +315,7 @@ private fun FrontierSuperComputeTab(
                 modifier = Modifier.weight(1f),
             ) {
                 val q = labTopicInput.trim()
-                if (q.isEmpty()) onToast("请先输入主题")
+                if (q.isEmpty()) onToast(ai.sol.next.i18n.SolLabels.show("请先输入主题"))
                 else {
                     onDismiss()
                     onOpenTaskScreen()
@@ -330,7 +330,7 @@ private fun FrontierSuperComputeTab(
                 modifier = Modifier.weight(1f),
             ) {
                 val q = labTopicInput.trim()
-                if (q.isEmpty()) onToast("请先输入研究主题")
+                if (q.isEmpty()) onToast(ai.sol.next.i18n.SolLabels.show("请先输入研究主题"))
                 else {
                     onDismiss()
                     onOpenTaskScreen()
@@ -348,7 +348,7 @@ private fun FrontierSuperComputeTab(
                 modifier = Modifier.weight(1f),
             ) {
                 val q = labTopicInput.trim()
-                if (q.isEmpty()) onToast("请先输入难题")
+                if (q.isEmpty()) onToast(ai.sol.next.i18n.SolLabels.show("请先输入难题"))
                 else {
                     onDismiss()
                     onOpenTaskScreen()
@@ -363,7 +363,7 @@ private fun FrontierSuperComputeTab(
                 modifier = Modifier.weight(1f),
             ) {
                 val q = labTopicInput.trim()
-                if (q.isEmpty()) onToast("请先输入简短想法")
+                if (q.isEmpty()) onToast(ai.sol.next.i18n.SolLabels.show("请先输入简短想法"))
                 else {
                     scope.launch {
                         onBusy("🧬 AlphaEvolve 正在进化你的任务指令…")
@@ -385,7 +385,7 @@ private fun FrontierSuperComputeTab(
                     .padding(11.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("🧬 进化后的高完成率指令", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+                Text(ai.sol.next.i18n.SolLabels.show("🧬 进化后的高完成率指令"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
                 Text(evolvedPreview, style = SolType.Body.copy(fontSize = 13.sp, lineHeight = 19.sp), color = DawnTokens.Ink)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(
@@ -403,7 +403,7 @@ private fun FrontierSuperComputeTab(
                             )
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                     ) {
-                        Text("立即交给 Sol 执行", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                        Text(ai.sol.next.i18n.SolLabels.show("立即交给 Sol 执行"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                     }
                     Box(
                         Modifier
@@ -412,7 +412,7 @@ private fun FrontierSuperComputeTab(
                             .dawnPressable(onClick = { onCopy("evolved", evolvedPreview, "已复制进化指令") }, pressedScale = 0.94f)
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                     ) {
-                        Text("复制", style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink2)
+                        Text(ai.sol.next.i18n.SolLabels.show("复制"), style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink2)
                     }
                 }
             }
@@ -460,7 +460,7 @@ private fun FrontierSkillsTab(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("System-0 示范技能工坊 (${macros.size})", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
-            Text("支持 {{变量槽}} 自由填参，也可在报告页一键「存为技能」", style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
+            Text(ai.sol.next.i18n.SolLabels.show("支持 {{变量槽}} 自由填参，也可在报告页一键「存为技能」"), style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
         }
         Box(
             Modifier
@@ -469,7 +469,7 @@ private fun FrontierSkillsTab(
                 .dawnPressable(onClick = { createMacroDialogOpen = true }, pressedScale = 0.93f)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
         ) {
-            Text("+ 新建技能", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+            Text(ai.sol.next.i18n.SolLabels.show("+ 新建技能"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
         }
     }
 
@@ -548,7 +548,7 @@ private fun FrontierSkillsTab(
                 }
                 if (!macro.builtIn) {
                     Text(
-                        text = "删除",
+                        text = ai.sol.next.i18n.SolLabels.show("删除"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                         color = DawnTokens.Red,
                         modifier = Modifier
@@ -578,7 +578,7 @@ private fun FrontierSkillsTab(
             title = macro.title,
             subtitle = "填写参数后一键启动 · 无步数限制彻底执行",
             onDismiss = { runningMacroTarget = null },
-            confirmText = "立即执行",
+            confirmText = ai.sol.next.i18n.SolLabels.show("立即执行"),
             onConfirm = {
                 val prompt = SolTeachRepeatEngine.renderPrompt(macro, slotValues.toMap())
                 app.teachRepeat.recordRun(macro.id)
@@ -606,12 +606,12 @@ private fun FrontierSkillsTab(
             title = "新建 Teach & Repeat 技能",
             subtitle = "可用 {{变量名}} 创建填参槽位，例如：在淘宝和京东比价 {{商品名称}}",
             onDismiss = { createMacroDialogOpen = false },
-            confirmText = "保存技能",
+            confirmText = ai.sol.next.i18n.SolLabels.show("保存技能"),
             confirmEnabled = prompt.isNotBlank(),
             onConfirm = {
                 app.teachRepeat.saveMacro(title = title, promptTemplate = prompt, category = category)
                 createMacroDialogOpen = false
-                onToast("✓ 已保存到技能工坊")
+                onToast(ai.sol.next.i18n.SolLabels.show("✓ 已保存到技能工坊"))
             },
         ) {
             DawnTextField(value = title, onValueChange = { title = it }, label = "技能名称")
@@ -650,7 +650,7 @@ private fun FrontierMiniAppsTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("🎨 AI 一句话生成专属交互小应用 (Artifacts)", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
+        Text(ai.sol.next.i18n.SolLabels.show("🎨 AI 一句话生成专属交互小应用 (Artifacts)"), style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
         DawnTextField(value = miniAppIdea, onValueChange = { miniAppIdea = it }, label = "描述想要的小工具（如：减脂卡路里记录器 / 单词闪卡）")
         Box(
             Modifier
@@ -660,7 +660,7 @@ private fun FrontierMiniAppsTab(
                 .dawnPressable(
                     onClick = {
                         val idea = miniAppIdea.trim()
-                        if (idea.isEmpty()) onToast("请先描述想要生成的小应用")
+                        if (idea.isEmpty()) onToast(ai.sol.next.i18n.SolLabels.show("请先描述想要生成的小应用"))
                         else scope.launch {
                             onBusy("🎨 正在生成单文件交互 HTML5 小应用…")
                             val appSpec = SolGenMiniAppEngine.generateMiniApp(app.mesh, idea)
@@ -675,7 +675,7 @@ private fun FrontierMiniAppsTab(
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("立即生成并打开交互小应用", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+            Text(ai.sol.next.i18n.SolLabels.show("立即生成并打开交互小应用"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
         }
 
         val allApps = generatedMiniApps + SolGenMiniAppEngine.BUILT_IN_APPS
@@ -700,7 +700,7 @@ private fun FrontierMiniAppsTab(
                         .dawnPressable(onClick = { exportAndOpen(spec) }, pressedScale = 0.94f)
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                 ) {
-                    Text("打开/导出", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
+                    Text(ai.sol.next.i18n.SolLabels.show("打开/导出"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
                 }
             }
         }
@@ -715,8 +715,8 @@ private fun FrontierMiniAppsTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Text("💻 端侧 0ms 零幻觉精确算力沙盒", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
-        Text("支持公式求值、多笔账单精确统计（总和/均值/中位数）与单位换算：", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+        Text(ai.sol.next.i18n.SolLabels.show("💻 端侧 0ms 零幻觉精确算力沙盒"), style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
+        Text(ai.sol.next.i18n.SolLabels.show("支持公式求值、多笔账单精确统计（总和/均值/中位数）与单位换算："), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
         DawnTextField(value = sandboxExpr, onValueChange = { sandboxExpr = it }, label = "数学式或一组金额（如 199.5, 89.2, 420）")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
@@ -728,7 +728,7 @@ private fun FrontierMiniAppsTab(
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("精确求值", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+                Text(ai.sol.next.i18n.SolLabels.show("精确求值"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
             }
             Box(
                 Modifier
@@ -739,7 +739,7 @@ private fun FrontierMiniAppsTab(
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("账单统计汇总", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
+                Text(ai.sol.next.i18n.SolLabels.show("账单统计汇总"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Green)
             }
         }
         if (sandboxOutput.isNotBlank()) {
@@ -784,15 +784,15 @@ private fun FrontierMcpA2aTab(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("内置官方远程授权服务", style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
-            Text("Notion · Sentry · GitHub · Cloudflare · Linear · Figma 官方 OAuth 2.1 一键接入", style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
+            Text(ai.sol.next.i18n.SolLabels.show("内置官方远程授权服务"), style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
+            Text(ai.sol.next.i18n.SolLabels.show("Notion · Sentry · GitHub · Cloudflare · Linear · Figma 官方 OAuth 2.1 一键接入"), style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("notion", "sentry", "github", "cloudflare", "linear", "figma").forEach { brand ->
                     ai.sol.next.canvas.orbit.SolServiceBrandBadge(brandId = brand, size = 24.dp, isDark = false)
                 }
             }
         }
-        Text("引导接入 ›", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+        Text(ai.sol.next.i18n.SolLabels.show("引导接入 ›"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
     }
 
     if (guidedServicesOpen) {
@@ -815,8 +815,8 @@ private fun FrontierMcpA2aTab(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("MCP 外部工具服务器", style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
-                Text("Streamable HTTP JSON-RPC 2.0 · 自动发现并调用外部工具", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("MCP 外部工具服务器"), style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
+                Text(ai.sol.next.i18n.SolLabels.show("Streamable HTTP JSON-RPC 2.0 · 自动发现并调用外部工具"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
             }
             Box(
                 Modifier
@@ -825,11 +825,11 @@ private fun FrontierMcpA2aTab(
                     .dawnPressable(onClick = { addMcpDialogOpen = true }, pressedScale = 0.94f)
                     .padding(horizontal = 11.dp, vertical = 6.dp),
             ) {
-                Text("+ 接入 MCP", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                Text(ai.sol.next.i18n.SolLabels.show("+ 接入 MCP"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
             }
         }
         if (mcpA2aState.mcpServers.isEmpty()) {
-            Text("暂未挂载外部 MCP 服务器。添加后 Agent 自动拉取 tools/list 并直接调用。", style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
+            Text(ai.sol.next.i18n.SolLabels.show("暂未挂载外部 MCP 服务器。添加后 Agent 自动拉取 tools/list 并直接调用。"), style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
         } else {
             mcpA2aState.mcpServers.forEach { srv ->
                 Column(
@@ -853,7 +853,7 @@ private fun FrontierMcpA2aTab(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "刷新工具",
+                            ai.sol.next.i18n.SolLabels.show("刷新工具"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = DawnTokens.Blue,
                             modifier = Modifier
@@ -873,7 +873,7 @@ private fun FrontierMcpA2aTab(
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                         Text(
-                            "删除",
+                            ai.sol.next.i18n.SolLabels.show("删除"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                             color = DawnTokens.Red,
                             modifier = Modifier
@@ -899,8 +899,8 @@ private fun FrontierMcpA2aTab(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Google A2A v1.0 协作智能体", style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
-                Text("自动探测 /.well-known/agent-card.json 并跨智能体委派", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("Google A2A v1.0 协作智能体"), style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
+                Text(ai.sol.next.i18n.SolLabels.show("自动探测 /.well-known/agent-card.json 并跨智能体委派"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
             }
             Box(
                 Modifier
@@ -909,11 +909,11 @@ private fun FrontierMcpA2aTab(
                     .dawnPressable(onClick = { addA2aDialogOpen = true }, pressedScale = 0.94f)
                     .padding(horizontal = 11.dp, vertical = 6.dp),
             ) {
-                Text("+ 发现 A2A", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                Text(ai.sol.next.i18n.SolLabels.show("+ 发现 A2A"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
             }
         }
         if (mcpA2aState.a2aPeers.isEmpty()) {
-            Text("暂未发现外部 A2A 智能体。输入对方根地址即可自动读取 AgentCard。", style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
+            Text(ai.sol.next.i18n.SolLabels.show("暂未发现外部 A2A 智能体。输入对方根地址即可自动读取 AgentCard。"), style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
         } else {
             mcpA2aState.a2aPeers.forEach { peer ->
                 Row(
@@ -935,7 +935,7 @@ private fun FrontierMcpA2aTab(
                         colors = SwitchDefaults.colors(checkedTrackColor = DawnTokens.Green, checkedThumbColor = Color.White),
                     )
                     Text(
-                        "删",
+                        ai.sol.next.i18n.SolLabels.show("删"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = DawnTokens.Red,
                         modifier = Modifier
@@ -969,7 +969,7 @@ private fun FrontierMcpA2aTab(
                 .padding(vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("复制本机 Sol Next A2A v1.0 AgentCard JSON", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+            Text(ai.sol.next.i18n.SolLabels.show("复制本机 Sol Next A2A v1.0 AgentCard JSON"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
         }
     }
 
@@ -981,7 +981,7 @@ private fun FrontierMcpA2aTab(
             title = "接入外部 MCP 服务器",
             subtitle = "支持 Streamable HTTP JSON-RPC 2.0，自动同步工具列表",
             onDismiss = { addMcpDialogOpen = false },
-            confirmText = "连接并发现工具",
+            confirmText = ai.sol.next.i18n.SolLabels.show("连接并发现工具"),
             confirmEnabled = url.isNotBlank(),
             onConfirm = {
                 addMcpDialogOpen = false
@@ -1006,7 +1006,7 @@ private fun FrontierMcpA2aTab(
             title = "发现 Google A2A v1.0 智能体",
             subtitle = "自动读取对方 /.well-known/agent-card.json 并纳入协作网络",
             onDismiss = { addA2aDialogOpen = false },
-            confirmText = "探测并接入",
+            confirmText = ai.sol.next.i18n.SolLabels.show("探测并接入"),
             confirmEnabled = baseUrl.isNotBlank(),
             onConfirm = {
                 addA2aDialogOpen = false
@@ -1044,7 +1044,7 @@ private fun FrontierMemoryGraphTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("自适应推理思考模式 (System-1 / System-2)", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
+        Text(ai.sol.next.i18n.SolLabels.show("自适应推理思考模式 (System-1 / System-2)"), style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
                 Triple("none", "⚡ 零延迟直出", "最快响应"),
@@ -1088,7 +1088,7 @@ private fun FrontierMemoryGraphTab(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Titans / MIRAS 长期惊喜记忆 (${titansEntries.size})", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
-                Text("按信息惊奇度自动沉淀高价值偏好与结论", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("按信息惊奇度自动沉淀高价值偏好与结论"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
             }
             Box(
                 Modifier
@@ -1097,11 +1097,11 @@ private fun FrontierMemoryGraphTab(
                     .dawnPressable(onClick = { addMemoryDialogOpen = true }, pressedScale = 0.94f)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
-                Text("+ 置顶记忆", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                Text(ai.sol.next.i18n.SolLabels.show("+ 置顶记忆"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
             }
         }
         if (titansEntries.isEmpty()) {
-            Text("完成高价值任务后自动沉淀长期记忆，也可点右上角手动置顶偏好。", style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
+            Text(ai.sol.next.i18n.SolLabels.show("完成高价值任务后自动沉淀长期记忆，也可点右上角手动置顶偏好。"), style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
         } else {
             var showAllMemories by remember { mutableStateOf(false) }
             val visibleMemories = if (showAllMemories) titansEntries else titansEntries.take(10)
@@ -1127,7 +1127,7 @@ private fun FrontierMemoryGraphTab(
                             modifier = Modifier.clip(SolShapes.Pill).background(DawnTokens.BlueSoft).dawnPressable(onClick = { app.titansMemory.togglePin(m.id) }, pressedScale = 0.94f).padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                         Text(
-                            "删除",
+                            ai.sol.next.i18n.SolLabels.show("删除"),
                             style = SolType.Micro.copy(fontSize = 11.sp),
                             color = DawnTokens.Red,
                             modifier = Modifier.clip(SolShapes.Pill).background(DawnTokens.RedSoft).dawnPressable(onClick = { app.titansMemory.deleteById(m.id) }, pressedScale = 0.94f).padding(horizontal = 9.dp, vertical = 4.dp),
@@ -1167,7 +1167,7 @@ private fun FrontierMemoryGraphTab(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("GraphRAG 个人知识图谱 (${kgEdges.size} 条关系)", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
-                Text("自动抽取三元组，支持 2 跳关联语义召回", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("自动抽取三元组，支持 2 跳关联语义召回"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
             }
             Box(
                 Modifier
@@ -1176,11 +1176,11 @@ private fun FrontierMemoryGraphTab(
                     .dawnPressable(onClick = { addTripleDialogOpen = true }, pressedScale = 0.94f)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
-                Text("+ 加关系", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                Text(ai.sol.next.i18n.SolLabels.show("+ 加关系"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
             }
         }
         if (kgEdges.isEmpty()) {
-            Text("暂未积累知识图谱三元组。完成比价/调研/账单任务后将自动抽取实体关系。", style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
+            Text(ai.sol.next.i18n.SolLabels.show("暂未积累知识图谱三元组。完成比价/调研/账单任务后将自动抽取实体关系。"), style = SolType.Micro.copy(fontSize = 12.sp), color = DawnTokens.Ink3)
         } else {
             var showAllEdges by remember { mutableStateOf(false) }
             val visibleEdges = if (showAllEdges) kgEdges else kgEdges.take(10)
@@ -1230,12 +1230,12 @@ private fun FrontierMemoryGraphTab(
             title = "写入 Titans 置顶长期记忆",
             subtitle = "置顶记忆永不衰减，相关任务自动召回",
             onDismiss = { addMemoryDialogOpen = false },
-            confirmText = "置顶保存",
+            confirmText = ai.sol.next.i18n.SolLabels.show("置顶保存"),
             confirmEnabled = content.trim().length >= 6,
             onConfirm = {
                 app.titansMemory.observeAndMemorize(topic.ifBlank { content.take(18) }, content, category = "个人偏好", forcePin = true)
                 addMemoryDialogOpen = false
-                onToast("✓ 已置顶存入 Titans 长期记忆")
+                onToast(ai.sol.next.i18n.SolLabels.show("✓ 已置顶存入 Titans 长期记忆"))
             },
         ) {
             DawnTextField(value = topic, onValueChange = { topic = it }, label = "记忆主题")
@@ -1251,12 +1251,12 @@ private fun FrontierMemoryGraphTab(
             title = "新增 GraphRAG 知识图谱关系",
             subtitle = "格式：(主体) --[关系]--> (客体)",
             onDismiss = { addTripleDialogOpen = false },
-            confirmText = "写入图谱",
+            confirmText = ai.sol.next.i18n.SolLabels.show("写入图谱"),
             confirmEnabled = subj.isNotBlank() && rel.isNotBlank() && obj.isNotBlank(),
             onConfirm = {
                 app.knowledgeGraph.upsertTriple(subj, rel, obj, source = "手动添加")
                 addTripleDialogOpen = false
-                onToast("✓ 已写入个人知识图谱")
+                onToast(ai.sol.next.i18n.SolLabels.show("✓ 已写入个人知识图谱"))
             },
         ) {
             DawnTextField(value = subj, onValueChange = { subj = it }, label = "主体（如：用户 / 常用酒店）")
@@ -1287,12 +1287,12 @@ private fun FrontierWorldModelTab(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("🔮 World Model 概率转移世界模型", style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
-                Text("DreamerV3 思想 · 学习页面动作转移概率并做 Bellman 推演", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("🔮 World Model 概率转移世界模型"), style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
+                Text(ai.sol.next.i18n.SolLabels.show("DreamerV3 思想 · 学习页面动作转移概率并做 Bellman 推演"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
             }
             if (worldSnap.uniqueEdges > 0) {
                 Text(
-                    "重置",
+                    ai.sol.next.i18n.SolLabels.show("重置"),
                     style = SolType.Micro.copy(fontSize = 11.5.sp),
                     color = DawnTokens.Red,
                     modifier = Modifier
@@ -1301,7 +1301,7 @@ private fun FrontierWorldModelTab(
                         .dawnPressable(
                             onClick = {
                                 app.worldModel.clear()
-                                onToast("已重置 World Model 转移图")
+                                onToast(ai.sol.next.i18n.SolLabels.show("已重置 World Model 转移图"))
                             },
                             pressedScale = 0.93f,
                         )
@@ -1339,7 +1339,7 @@ private fun FrontierWorldModelTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("OS 端侧能力雷达 · AppFunctions & Rust 超核", style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
+        Text(ai.sol.next.i18n.SolLabels.show("OS 端侧能力雷达 · AppFunctions & Rust 超核"), style = SolType.BodyStrong.copy(fontSize = 14.sp), color = DawnTokens.Ink)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             FrontierStatTile("本地请求", "${ledgerSnap.totalRequests} 次", DawnTokens.Blue)
             FrontierStatTile("竞速提速", "${ledgerSnap.hedgedWins} 次", DawnTokens.Green)

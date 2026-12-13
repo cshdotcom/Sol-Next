@@ -183,6 +183,7 @@ class SolWorkbenchCliEngine(
         maxToolRounds: Int = 20,
         onStatus: (String) -> Unit = {},
         onLog: (String) -> Unit = {},
+        imageBatch: List<ai.sol.next.core.net.SolInputImage> = emptyList(),
         onToken: (String) -> Unit = {},
     ): WorkbenchRunResult {
         val t0 = System.nanoTime()
@@ -327,6 +328,7 @@ class SolWorkbenchCliEngine(
             content = userText,
             imageBase64Png = imageBase64Png,
             imageMime = imageMime,
+            imageBatch = imageBatch,
         )
 
         if (!useToolLoop) {

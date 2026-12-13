@@ -6,6 +6,7 @@
 package ai.sol.next.personal
 
 import ai.sol.next.core.privacy.SolPrivacyRedactor
+import ai.sol.next.core.graph.ExecutionPolicy
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +46,8 @@ data class SolRoutine(
     val targetDays: Int = 0,
     /** Total autonomous runs completed so far. */
     val completedRuns: Int = 0,
+    val completedDays: Int = 0,
+    val lastCreditDay: Long = Long.MIN_VALUE,
     /** Rolling bounded checkpoint memory (<= 480 chars — zero context bloat even after years!). */
     val checkpointMemory: String = "",
     /** Consecutive transient failures (resets to 0 on next success; never disables multi-year goals!). */
@@ -59,6 +62,10 @@ data class SolRoutine(
     val lastAttemptMs: Long = 0L,
     /** Bounded exponential retry counter for the current missed/failed run (0..3). */
     val retryCount: Int = 0,
+    val accountingZoneId: String = java.time.ZoneId.systemDefault().id,
+    val scheduleZoneId: String = "",
+    val attemptId: String = "",
+    val attemptOwner: String = "",
 ) {
     val isGoalMode: Boolean get() = mode == MODE_GOAL
 
@@ -73,7 +80,7 @@ data class SolRoutine(
     fun badgeLabel(): String = buildString {
         append(if (isGoalMode) "长期 Goal" else "自动化")
         when {
-            targetDays > 0 -> append(" · ${completedRuns}/${targetDays}天")
+            targetDays > 0 -> append(" · ${completedDays}/${targetDays}天")
             isGoalMode && completedRuns > 0 -> append(" · 长期不间断 · 第${completedRuns}轮")
             isGoalMode -> append(" · 长期不间断")
             completedRuns > 0 -> append(" · 已稳定运行${completedRuns}次")
@@ -150,6 +157,7 @@ class SolRoutineStore internal constructor(
             id = routine.id.trim().ifBlank { "rt_${UUID.randomUUID().toString().take(8)}" },
             title = resolvedTitle,
             prompt = cleanPrompt,
+            accountingZoneId = validZone(routine.accountingZoneId),
             hour = routine.hour,
             minute = routine.minute,
             lastSummary = SolPrivacyRedactor.redact(routine.lastSummary.trim()).take(160),
@@ -162,8 +170,23 @@ class SolRoutineStore internal constructor(
             }
             val current = _routines.value
             val idx = current.indexOfFirst { it.id == normalized.id }
+            val savedItem = if (idx >= 0) {
+                val previous = current[idx]
+                val sameGoal = previous.prompt == normalized.prompt
+                normalized.copy(
+                    completedRuns = previous.completedRuns,
+                    completedDays = previous.completedDays,
+                    lastCreditDay = previous.lastCreditDay,
+                    accountingZoneId = previous.accountingZoneId,
+                    lastRunMs = previous.lastRunMs, lastSuccessMs = previous.lastSuccessMs,
+                    lastAttemptMs = previous.lastAttemptMs,
+                    checkpointMemory = if (sameGoal) previous.checkpointMemory else "",
+                    attemptId = if (sameGoal && normalized.enabled) previous.attemptId else "",
+                    attemptOwner = if (sameGoal && normalized.enabled) previous.attemptOwner else "",
+                )
+            } else normalized
             val updated = if (idx >= 0) {
-                current.toMutableList().apply { this[idx] = normalized }
+                current.toMutableList().apply { this[idx] = savedItem }
             } else {
                 (listOf(normalized) + current).take(MAX_ROUTINES)
             }
@@ -171,7 +194,7 @@ class SolRoutineStore internal constructor(
                 return UpsertResult.Rejected("定时任务加密写入失败，已保留原有任务")
             }
             _routines.value = updated
-            normalized
+            savedItem
         }
         return UpsertResult.Saved(saved)
     }
@@ -185,7 +208,7 @@ class SolRoutineStore internal constructor(
         if (enabled && (validateSafePrompt(target.prompt) != null || validateSafePrompt(target.title) != null)) {
             return@synchronized null
         }
-        val updatedItem = target.copy(enabled = enabled)
+        val updatedItem = target.copy(enabled = enabled, attemptId = "", attemptOwner = "")
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
         if (!persistInternal(updated)) return@synchronized null
         _routines.value = updated
@@ -202,19 +225,49 @@ class SolRoutineStore internal constructor(
         true
     }
 
+    /** Persist ownership before any dispatch so process death cannot erase an uncertain action. */
+    fun beginAttempt(id: String, owner: String, atMs: Long = System.currentTimeMillis()): SolRoutine? = synchronized(lock) {
+        if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
+        val current = _routines.value
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return@synchronized null
+        val target = current[idx]
+        if (!target.enabled || owner.isBlank()) return@synchronized null
+        if (target.attemptId.isNotEmpty()) {
+            if (target.attemptOwner == owner) return@synchronized null
+            if (ExecutionPolicy.risky(target.prompt)) {
+                val paused = target.copy(enabled=false, lastSummary="上轮执行中断，需核对实际结果后重新启用")
+                val updated = current.toMutableList().apply { this[idx]=paused }
+                if (persistInternal(updated)) _routines.value=updated
+                return@synchronized null
+            }
+        }
+        if (target.nextTriggerAtMs > atMs + 60_000L) return@synchronized null
+        val claimed=target.copy(attemptId=UUID.randomUUID().toString(), attemptOwner=owner, lastAttemptMs=atMs)
+        val updated=current.toMutableList().apply { this[idx]=claimed }
+        if (!persistInternal(updated)) return@synchronized null
+        _routines.value=updated
+        claimed
+    }
+
+    /** A timed-out or cancelled run keeps its token until explicit readback or restart recovery. */
     fun markRan(
         id: String,
         summary: String,
         ranAtMs: Long = System.currentTimeMillis(),
         disableIfOneShot: Boolean = false,
+        attemptId: String? = null,
     ): SolRoutine? = synchronized(lock) {
         if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
         val current = _routines.value
         val idx = current.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null
         val target = current[idx]
-        val nextRuns = target.completedRuns + 1
-        val reachedGoalDays = target.isGoalMode && target.targetDays > 0 && nextRuns >= target.targetDays
+        if (attemptId != null && target.attemptId != attemptId) return@synchronized null
+        val nextRuns = (target.completedRuns.toLong() + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val day = java.time.Instant.ofEpochMilli(ranAtMs).atZone(java.time.ZoneId.of(target.accountingZoneId)).toLocalDate().toEpochDay()
+        val nextDays = target.completedDays + if (day > target.lastCreditDay) 1 else 0
+        val reachedGoalDays = target.isGoalMode && target.targetDays > 0 && nextDays >= target.targetDays
         val nextEnabled = when {
             reachedGoalDays -> false
             disableIfOneShot && !target.repeatDaily && target.intervalMinutes <= 0 -> false
@@ -238,7 +291,11 @@ class SolRoutineStore internal constructor(
             retryCount = 0,
             lastSummary = cleanSum,
             completedRuns = nextRuns,
+            completedDays = nextDays,
+            lastCreditDay = maxOf(day,target.lastCreditDay),
             checkpointMemory = nextCheckpoint,
+            attemptId = "",
+            attemptOwner = "",
         )
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
         if (!persistInternal(updated)) return@synchronized null
@@ -247,14 +304,14 @@ class SolRoutineStore internal constructor(
     }
 
     /** Persists the exact scheduled AlarmManager trigger epoch so 6h watchdog preserves >=6h interval countdowns. */
-    fun updateNextTriggerAt(id: String, triggerAtMs: Long): SolRoutine? = synchronized(lock) {
+    fun updateNextTriggerAt(id: String, triggerAtMs: Long, zoneId: String = java.time.ZoneId.systemDefault().id): SolRoutine? = synchronized(lock) {
         if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
         val current = _routines.value
         val idx = current.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null
         val target = current[idx]
-        if (target.nextTriggerAtMs == triggerAtMs) return@synchronized target
-        val updatedItem = target.copy(nextTriggerAtMs = triggerAtMs.coerceAtLeast(0L))
+        if (target.nextTriggerAtMs == triggerAtMs && target.scheduleZoneId == zoneId) return@synchronized target
+        val updatedItem = target.copy(nextTriggerAtMs = triggerAtMs.coerceAtLeast(0L), scheduleZoneId = zoneId)
         val updated = current.toMutableList().apply { this[idx] = updatedItem }
         if (!persistInternal(updated)) return@synchronized null
         _routines.value = updated
@@ -266,13 +323,18 @@ class SolRoutineStore internal constructor(
         id: String,
         reason: String,
         atMs: Long = System.currentTimeMillis(),
+        attemptId: String? = null,
+        releaseAttempt: Boolean = true,
     ): SolRoutine? = synchronized(lock) {
         if (loadFailed && !tryRecoverIfLoadFailedLocked()) return@synchronized null
         val current = _routines.value
         val idx = current.indexOfFirst { it.id == id }
         if (idx < 0) return@synchronized null
         val target = current[idx]
+        if (attemptId != null && target.attemptId != attemptId) return@synchronized null
         val updatedItem = target.copy(
+            attemptId = if (releaseAttempt) "" else target.attemptId,
+            attemptOwner = if (releaseAttempt) "" else target.attemptOwner,
             lastAttemptMs = atMs,
             lastSummary = SolPrivacyRedactor.redact(reason.trim()).take(160),
             consecutiveFailures = target.consecutiveFailures + 1,
@@ -335,6 +397,12 @@ class SolRoutineStore internal constructor(
                             mode = (obj["mode"] as? JsonPrimitive)?.contentOrNull?.ifBlank { SolRoutine.MODE_SCHEDULE } ?: SolRoutine.MODE_SCHEDULE,
                             intervalMinutes = ((obj["intervalMinutes"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 1440),
                             targetDays = ((obj["targetDays"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 3650),
+                            completedDays = ((obj["completedDays"] as? JsonPrimitive)?.intOrNull
+                                ?: if (((obj["lastSuccessMs"] ?: obj["lastRunMs"]) as? JsonPrimitive)?.longOrNull?.let { it > 0L } == true) 1 else 0).coerceAtLeast(0),
+                            lastCreditDay = (obj["lastCreditDay"] as? JsonPrimitive)?.longOrNull
+                                ?: (obj["lastRunMs"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0L }?.let {
+                                    java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
+                                } ?: Long.MIN_VALUE,
                             completedRuns = ((obj["completedRuns"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),
                             checkpointMemory = (obj["checkpointMemory"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                             consecutiveFailures = ((obj["consecutiveFailures"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),
@@ -343,6 +411,10 @@ class SolRoutineStore internal constructor(
                             nextTriggerAtMs = (obj["nextTriggerAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
                             lastAttemptMs = (obj["lastAttemptMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
                             retryCount = ((obj["retryCount"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),
+                            accountingZoneId = validZone((obj["accountingZoneId"] as? JsonPrimitive)?.contentOrNull),
+                            scheduleZoneId = (obj["scheduleZoneId"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                            attemptId = (obj["attemptId"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                            attemptOwner = (obj["attemptOwner"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                         ),
                     )
                 }
@@ -378,6 +450,8 @@ class SolRoutineStore internal constructor(
                             put("intervalMinutes", item.intervalMinutes)
                             put("targetDays", item.targetDays)
                             put("completedRuns", item.completedRuns)
+                            put("completedDays",item.completedDays)
+                            put("lastCreditDay",item.lastCreditDay)
                             put("checkpointMemory", item.checkpointMemory)
                             put("consecutiveFailures", item.consecutiveFailures)
                             put("lastSuccessMs", item.lastSuccessMs)
@@ -385,6 +459,10 @@ class SolRoutineStore internal constructor(
                             put("nextTriggerAtMs", item.nextTriggerAtMs)
                             put("lastAttemptMs", item.lastAttemptMs)
                             put("retryCount", item.retryCount)
+                            put("accountingZoneId", item.accountingZoneId)
+                            put("scheduleZoneId", item.scheduleZoneId)
+                            put("attemptId", item.attemptId)
+                            put("attemptOwner", item.attemptOwner)
                         },
                     )
                 }
@@ -396,6 +474,9 @@ class SolRoutineStore internal constructor(
     }
 
     companion object {
+        private fun validZone(zone: String?): String =
+            runCatching { java.time.ZoneId.of(zone).id }.getOrDefault(java.time.ZoneId.systemDefault().id)
+
         private val routineJson = Json { ignoreUnknownKeys = true; isLenient = true }
         private const val FILE_NAME = "routines_v1.enc"
         private const val DEFAULT_CIPHER_ALIAS = "sol-next-routines-aes"

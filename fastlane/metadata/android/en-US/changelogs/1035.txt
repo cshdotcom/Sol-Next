@@ -1,0 +1,4 @@
+Sol Next 0.3.6 · Build 1035
+One chat for questions and tasks. /assist opens 17 tools for meeting notes, writing and more. /circle searches part of an image. Edit up to 6 images, check token use and take over individual screens.
+
+On Apple silicon Macs (macOS 14+), build Sol Next Mirror from source with Swift 6. See mirror-macos/README.md. Enable USB debugging, connect and approve the Mac on your phone. Select the phone to control its main screen or view and record virtual screens.

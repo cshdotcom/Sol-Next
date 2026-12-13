@@ -1,11 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Sol Next Releases — 重阳 (Chongyang)</title>
-  <link href="https://chongyangzhang92-hub.github.io/Sol-Next/feed.xml" rel="self"/>
-  <link href="https://chongyangzhang92-hub.github.io/Sol-Next/"/>
-  <updated>2026-12-04T04:00:00Z</updated>
+  <link href="https://solnext.app/feed.xml" rel="self"/>
+  <link href="https://solnext.app/"/>
+  <updated>2026-12-13T12:23:42Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>Sol Next 0.3.7 for Android · Build 1038 · Chat and Task modes</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038" />
+    <id>tag:solnext.app,2026-12-13:v0.3.7-build.1038</id>
+    <updated>2026-12-13T12:23:42Z</updated>
+    <summary>Choose Chat for advice or Task to use apps. Run a single request without changing your default. Resume unfinished trip checks across apps. 想先听建议就选「对话」，要操作 App 就选「任务」。也可以只执行这一次，保留原来的选择。</summary>
+  </entry>
+  <entry>
+    <title>Sol Next 0.3.7 for Android · Build 1037 · Virtual-screen pointer effects</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1037" />
+    <id>tag:solnext.app,2026-12-13:v0.3.7-build.1037</id>
+    <updated>2026-12-13T08:21:24Z</updated>
+    <summary>Pointer effects on virtual screens follow corrected touch positions and require less rendering work during rapid input. You can update an earlier official installation in place. 虚拟屏上的鼠标特效跟随校正后的触点，连续操作时渲染开销更低。旧版正式用户可直接覆盖升级。</summary>
+  </entry>
+  <entry>
+    <title>Sol Next 0.3.7 for Android · Task execution and adaptive touch</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7" />
+    <id>tag:solnext.app,2026-12-13:v0.3.7</id>
+    <updated>2026-12-13T07:35:57Z</updated>
+    <summary>Build 1036. Unified task handling, long-input stability, provider-reported usage, plugin sources and independently checked touch calibration. 原有六段真机录像继续保留，触控校正保留按住与移动时长。</summary>
+  </entry>
+  <entry>
+    <title>Sol Next 0.3.6 for Android · One conversation, 17 tools and circle search</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.6" />
+    <id>tag:solnext.app,2026-12-13:v0.3.6</id>
+    <updated>2026-12-13T04:52:45Z</updated>
+    <summary>Watch six phone demos at https://solnext.app/demo.html · A mobile productivity agent for everyone, right in your pocket. 全世界人民口袋里的生产力手机智能体。Android Build 1035 adds per-task usage, region lookup, personal briefs, file import and verified multi-display actions. 统一对话、个人助理、即圈即搜与执行核验。 Sol Next Mirror is available as source for Apple silicon. Build in mirror-macos, authorize the Android phone via USB or wireless debugging, then control the main screen or watch virtual displays. Mac 镜像提供源码与构建脚本，连接后可操作手机主屏、并排查看虚拟屏。</summary>
+  </entry>
+  <entry>
+    <title>Sol Next v0.3.5 (Build 1026) — Screen choice and Task Center</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.5" />
+    <id>tag:solnext.app,2026-12-13:v0.3.5</id>
+    <updated>2026-12-13T02:08:30Z</updated>
+    <summary>Review proposed screens, preserve verified work, control individual tasks and check files and reminders.</summary>
+  </entry>
+  <entry>
+    <title>Sol Next v0.3.4 (Build 1024) — Multi-step tasks and interruption recovery</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.4" />
+    <id>tag:solnext.app,2026-12-13:v0.3.4</id>
+    <updated>2026-12-12T16:04:31Z</updated>
+    <summary>Preserves task constraints and ordered steps. Independent work can continue while a step awaits a reply. Improves recovery, daily briefings, preferences, game input and multiple virtual screens.</summary>
+  </entry>
   <entry>
     <title>Sol Next v0.3.3 (Build 1014) — Official solnext.app Domain, Global Email OTP, QR Share Posters, Overseas Wallet Guards &amp; Multi-Screen Stability</title>
     <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.3" />

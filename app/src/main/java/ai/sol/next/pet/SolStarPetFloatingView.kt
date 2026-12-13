@@ -1051,7 +1051,7 @@ private fun InlineMiniCockpitCapsule(
                             color = palette.blue,
                         ) {
                             Text(
-                                text = "批准执行",
+                                text = ai.sol.next.i18n.SolLabels.show("批准执行"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.onBlue,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1064,7 +1064,7 @@ private fun InlineMiniCockpitCapsule(
                             border = BorderStroke(0.7.dp, palette.border),
                         ) {
                             Text(
-                                text = "拒绝",
+                                text = ai.sol.next.i18n.SolLabels.show("拒绝"),
                                 style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                 color = palette.ink2,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1146,7 +1146,7 @@ private fun InlineMiniCockpitCapsule(
                         color = palette.blue,
                     ) {
                         Text(
-                            text = "发",
+                            text = ai.sol.next.i18n.SolLabels.show("发"),
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlue,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1159,7 +1159,7 @@ private fun InlineMiniCockpitCapsule(
                         color = palette.blueContainer,
                     ) {
                         Text(
-                            text = "语音",
+                            text = ai.sol.next.i18n.SolLabels.show("语音"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlueContainer,
                             maxLines = 1,
@@ -1185,7 +1185,7 @@ private fun InlineMiniCockpitCapsule(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "打开完整灵宠中控 ›",
+                    text = ai.sol.next.i18n.SolLabels.show("打开完整灵宠中控 ›"),
                     style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.blue,
                     maxLines = 1,

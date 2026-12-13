@@ -40,6 +40,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -62,6 +64,7 @@ class SolNextApp : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + crashHandler)
 
     val settings: SolSettingsStore by lazy { SolSettingsStore(this) }
+    val eventRules by lazy { ai.sol.next.personal.SolEventRules(this) }
 
     val flagshipBridge: ai.sol.next.preview.SolPreviewRuntimeBridge by lazy {
         ai.sol.next.preview.SolPreviewRuntimeBridge(this)
@@ -947,6 +950,26 @@ class SolNextApp : Application() {
         )
     }
 
+    private val executionReview by lazy {
+        ai.sol.next.core.agent.SolGroundedReview(
+            owner = {
+                val uid = auth.account.value?.uid.orEmpty()
+                val thread = conversations.activeThreadId.value
+                session.liveTurn.value?.takeIf { it.active && !it.conversational && it.threadId == thread }
+                    ?.let { ai.sol.next.core.agent.SolGroundedReview.Owner(uid, thread, it.id) }
+            },
+            available = {
+                hasConfiguredModelApi() && java.io.File(
+                    applicationInfo.nativeLibraryDir, ai.sol.next.bridge.SolEmbeddedAgentRuntime.BINARY_NAME,
+                ).let { it.isFile && it.canExecute() }
+            },
+            planner = { prompt ->
+                ai.sol.next.bridge.SolCodexPlanner(this@SolNextApp, timeoutMs = 5_800L)
+                    .run(prompt, emptyList(), planning = true, onEvent = {}, onText = {})
+            },
+        )
+    }
+
     val groundedAgent: ai.sol.next.core.agent.SolGroundedAgent by lazy {
         createGroundedAgentForOs(rawOs = dualDriver)
     }
@@ -1242,7 +1265,7 @@ class SolNextApp : Application() {
                     else -> "不支持的 device_clipboard_file op：$op"
                 }
             },
-        )
+        ).also { it.readOnlyReview = executionReview }
 
     private fun runOnMainThreadSafely(block: () -> Boolean): Boolean {
         val isMain = runCatching {
@@ -1333,8 +1356,21 @@ class SolNextApp : Application() {
         SolConversationStore(File(File(filesDir, "chat"), "conversations_v2.json"))
     }
 
+    val touchCalibration by lazy { ai.sol.next.os.TouchCalibration(this) }
+
+    private val archiveIdentity = java.util.concurrent.atomic.AtomicReference<Pair<String,String>?>(null)
+    fun archiveOwnerKey():String {
+        val uid=auth.account.value?.uid?.takeIf{it.isNotBlank()}?.let{"user:"+it} ?: "local-guest"
+        archiveIdentity.get()?.let{ if(it.first==uid)return it.second }
+        val key=java.security.MessageDigest.getInstance("SHA-256").digest(uid.toByteArray())
+            .take(12).joinToString(""){"%02x".format(it)}
+        archiveIdentity.set(uid to key)
+        return key
+    }
+
     val reportArchive: ai.sol.next.core.chat.SolTaskReportStore by lazy {
-        ai.sol.next.core.chat.SolTaskReportStore(File(File(filesDir, "chat"), "task_reports_v1.json")).also { store ->
+        ai.sol.next.core.chat.SolTaskReportStore(File(File(filesDir, "chat"), "task_reports_v1.json"),
+            ownerKeyProvider=::archiveOwnerKey).also { store ->
             appScope.launch(Dispatchers.IO) {
                 runCatching { store.backfillFromConversations(conversations.threads.value) }
             }
@@ -1361,6 +1397,7 @@ class SolNextApp : Application() {
 
     private val sessionLazy = lazy { SolSessionHub(this) }
     val session: SolSessionHub by sessionLazy
+    internal val deviceExecution by lazy { ai.sol.next.os.DeviceExecution(this) }
 
     private val liveVoiceLazy = lazy { ai.sol.next.voice.SolLiveVoiceEngine(this) }
     val liveVoice: ai.sol.next.voice.SolLiveVoiceEngine by liveVoiceLazy
@@ -1390,7 +1427,22 @@ class SolNextApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ai.sol.next.core.SolProductIdentity.versionName = BuildConfig.VERSION_NAME
         SolCrashGuard.install(this)
+        eventRules.start()
+        appScope.launch(Dispatchers.IO) {
+            settings.appLanguage.collect { code ->
+                val lang=ai.sol.next.i18n.SolI18n.resolveForContext(this@SolNextApp,code)
+                ai.sol.next.i18n.SolLabels.select(lang)
+            }
+        }
+        appScope.launch(Dispatchers.IO) {
+            auth.account.map { it?.uid }.distinctUntilChanged().collect {
+                reportArchive.refreshOwner()
+                reportArchive.backfillFromConversations(conversations.threads.value)
+                ai.sol.next.personal.AssistantMemory.refresh(this@SolNextApp)
+            }
+        }
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
@@ -1416,7 +1468,7 @@ class SolNextApp : Application() {
         ai.sol.next.vision.SolPaddleOcrEngine.attachContext(this)
         ai.sol.next.interaction.SolTaskInteractionHub.init(this)
         ai.sol.next.interaction.SolTaskInteractionHub.onStopTaskRequested = { turnId ->
-            if (shouldStopMainSessionForInteractionTurn(turnId)) {
+            if (shouldStopMainSessionForInteractionTurn(turnId) && session.liveTurn.value?.id == turnId) {
                 runCatching { session.stopCurrent() }
             }
         }

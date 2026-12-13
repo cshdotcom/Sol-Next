@@ -1,0 +1,4 @@
+Sol Next 0.3.6 · Build 1035
+Pregunta y ajusta tareas en el mismo chat. /assist abre 17 herramientas para transcribir, traducir y redactar. Busca en una zona de la foto con /circle y edita hasta 6 imágenes.
+
+En un Mac con chip de Apple (macOS 14 o posterior), compila Sol Next Mirror desde el código fuente con Swift 6. Consulta mirror-macos/README.md. Activa la depuración USB, conecta el móvil y autoriza el Mac. Elige el móvil para controlar la pantalla principal y ver las virtuales.

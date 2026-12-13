@@ -154,7 +154,7 @@ fun SolThemeStudioSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "美学与光学主题",
+                    text = ai.sol.next.i18n.SolLabels.show("美学与光学主题"),
                     style = SolType.Title.copy(
                         fontSize = 22.sp,
                         lineHeight = 28.sp,
@@ -187,7 +187,7 @@ fun SolThemeStudioSheet(
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
-                            text = "随心换",
+                            text = ai.sol.next.i18n.SolLabels.show("随心换"),
                             style = SolType.Label.copy(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
@@ -223,7 +223,7 @@ fun SolThemeStudioSheet(
                     // 3-Way Appearance Polarity
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "外观模式",
+                            text = ai.sol.next.i18n.SolLabels.show("外观模式"),
                             style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                             color = activeSpec.ink2,
                         )
@@ -245,7 +245,7 @@ fun SolThemeStudioSheet(
                     // 4-Way Material Style
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "材质风格",
+                            text = ai.sol.next.i18n.SolLabels.show("材质风格"),
                             style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                             color = activeSpec.ink2,
                         )
@@ -272,7 +272,7 @@ fun SolThemeStudioSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "光学护眼色温",
+                                text = ai.sol.next.i18n.SolLabels.show("光学护眼色温"),
                                 style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                                 color = activeSpec.ink2,
                             )
@@ -303,12 +303,12 @@ fun SolThemeStudioSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "6500K 日光",
+                                text = ai.sol.next.i18n.SolLabels.show("6500K 日光"),
                                 style = SolType.Hint.copy(fontSize = 11.5.sp),
                                 color = activeSpec.ink3,
                             )
                             Text(
-                                text = "2700K 暖烛",
+                                text = ai.sol.next.i18n.SolLabels.show("2700K 暖烛"),
                                 style = SolType.Hint.copy(fontSize = 11.5.sp),
                                 color = activeSpec.ink3,
                             )
@@ -327,7 +327,7 @@ fun SolThemeStudioSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "主题色彩",
+                        text = ai.sol.next.i18n.SolLabels.show("主题色彩"),
                         style = SolType.Label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                         color = activeSpec.ink2,
                     )
@@ -402,7 +402,7 @@ private fun ThemeStudioHeroPreview(
                     modifier = Modifier.widthIn(max = 240.dp),
                 ) {
                     Text(
-                        text = "帮我安排下午的专注时段",
+                        text = ai.sol.next.i18n.SolLabels.show("帮我安排下午的专注时段"),
                         style = SolType.Caption.copy(
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
@@ -447,7 +447,7 @@ private fun ThemeStudioHeroPreview(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        text = "已保留 14:30 – 16:00 深度阅读，并自动静音非紧急提醒。",
+                        text = ai.sol.next.i18n.SolLabels.show("已保留 14:30 – 16:00 深度阅读，并自动静音非紧急提醒。"),
                         style = SolType.Caption.copy(
                             fontSize = 13.sp,
                             lineHeight = 19.sp,

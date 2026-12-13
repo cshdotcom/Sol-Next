@@ -161,6 +161,13 @@ class SolGpuVirtualDisplayTee private constructor(
     private val previewRotation = AtomicInteger(Surface.ROTATION_0)
     private val lastFrameAtMs = AtomicLong(0L)
     private val totalFrames = AtomicLong(0L)
+    // Never repaint an OES frame retained from a previous foreground task.
+    private val invalidatedThrough = AtomicLong(0L)
+
+    fun invalidatePreviewFrame() {
+        invalidatedThrough.set(totalFrames.get())
+        notifyPreviewState(false)
+    }
 
     private fun notifyPreviewState(active: Boolean) {
         if (lastNotifiedPreviewActive.getAndSet(active) != active) {
@@ -212,7 +219,7 @@ class SolGpuVirtualDisplayTee private constructor(
         private set
 
     val hasAttachedPreview: Boolean
-        get() = previewAttached.get()
+        get() = previewAttached.get() && lastNotifiedPreviewActive.get()
 
     val lastFrameTimestampMs: Long
         get() = lastFrameAtMs.get()
@@ -346,7 +353,7 @@ class SolGpuVirtualDisplayTee private constructor(
                 notifyPreviewState(false)
                 return@post
             }
-            destroyPreviewSurfaceOnThread(notifyState = false)
+            destroyPreviewSurfaceOnThread(notifyState = true)
             if (!surface.isValid || width <= 0 || height <= 0) {
                 previewAttached.set(false)
                 notifyPreviewState(false)
@@ -381,7 +388,7 @@ class SolGpuVirtualDisplayTee private constructor(
                 previewWidth = width
                 previewHeight = height
                 previewAttached.set(true)
-                notifyPreviewState(true)
+                // Binding is not presentation. Keep the bitmap until this surface swaps its first frame.
                 // Immediately repaint last available OES texture so newly opened PiP shows instantly
                 if (totalFrames.get() > 0L) {
                     blitToPreviewOnThread(SystemClock.elapsedRealtimeNanos())
@@ -399,9 +406,10 @@ class SolGpuVirtualDisplayTee private constructor(
     }
 
     /** Updates preview viewport size without recreating EGLSurface. */
-    fun resizePreviewSurface(width: Int, height: Int) {
+    fun resizePreviewSurface(width: Int, height: Int, expected: Surface? = null) {
         if (released.get() || !::glHandler.isInitialized || width <= 0 || height <= 0) return
         glHandler.post {
+            if (expected!=null && previewSurfaceRef !== expected) return@post
             previewWidth = width
             previewHeight = height
             if (!released.get() && previewEglSurface != EGL14.EGL_NO_SURFACE && totalFrames.get() > 0L) {
@@ -691,6 +699,8 @@ class SolGpuVirtualDisplayTee private constructor(
     }
 
     private fun blitToPreviewOnThread(ptsNs: Long) {
+        val sequence=totalFrames.get()
+        if (sequence<=invalidatedThrough.get()) return
         val surf = previewEglSurface
         if (surf == EGL14.EGL_NO_SURFACE || previewWidth <= 0 || previewHeight <= 0) return
         val t0Ns = System.nanoTime()
@@ -750,11 +760,13 @@ class SolGpuVirtualDisplayTee private constructor(
         if (!EGL14.eglSwapBuffers(eglDisplay, surf)) {
             destroyPreviewSurfaceOnThread()
         } else {
+            if (previewAttached.get() && sequence>invalidatedThrough.get() && !released.get()) notifyPreviewState(true)
             ai.sol.next.os.SolAdpfEngine.reportHotWork(System.nanoTime() - t0Ns)
         }
     }
 
     private fun blitToAiOnThread(ptsNs: Long) {
+        if (totalFrames.get()<=invalidatedThrough.get()) return
         val surf = aiEglSurface
         if (surf == EGL14.EGL_NO_SURFACE || aiWidth <= 0 || aiHeight <= 0) return
         if (!EGL14.eglMakeCurrent(eglDisplay, surf, surf, eglContext)) {

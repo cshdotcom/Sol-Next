@@ -1,0 +1,2 @@
+Sol Next 0.3.4 · Build 1024
+Les tâches en plusieurs étapes conservent les retours, les nuitées et les applications choisies. Les étapes indépendantes peuvent continuer en attendant votre réponse. Améliorations de la reprise, des récapitulatifs, des préférences, des commandes de jeu, des écrans virtuels et du contrôle manuel.

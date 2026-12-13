@@ -184,13 +184,15 @@ class SolPersonalProactiveEngine(
 
         val ok = status == TwinTaskStatus.COMPLETED
         val cleanSummary = summary.trim().take(200).ifBlank { if (ok) "已顺利完成" else "执行遇到异常" }
-        val text = if (ok) {
+        val text = if (status==TwinTaskStatus.PARTIAL) {
+            "后台代办「$title」部分完成，已保留结果。$cleanSummary"
+        } else if (ok) {
             "后台代办「$title」已完成：$cleanSummary"
         } else {
             "后台代办「$title」未能完成：$cleanSummary（点击可查看详情或让我重试）"
         }
         emitProactive(
-            title = if (ok) "个人助理 · 代办已完成" else "个人助理 · 代办需关注",
+            title = if(status==TwinTaskStatus.PARTIAL) "个人助理 · 部分完成" else if (ok) "个人助理 · 代办已完成" else "个人助理 · 代办需关注",
             message = text,
             kind = KIND_TASK_DONE,
             taskId = taskId,

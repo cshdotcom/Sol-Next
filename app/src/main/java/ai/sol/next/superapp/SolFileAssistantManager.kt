@@ -72,6 +72,53 @@ class SolFileAssistantManager(context: Context) {
         refreshIndex()
     }
 
+    val resultHistory by lazy { ArtifactHistory(rootDir,File(appContext.filesDir,"sol_result_versions")) }
+
+    private fun ownedEntry(id:String):Pair<SolFileEntry,File> {
+        val entry=files.value.firstOrNull { it.id==id } ?: error("文件不在成果索引中")
+        val file=File(entry.filePath).canonicalFile
+        require(file.path.startsWith(rootDir.canonicalPath+File.separator) && file.isFile) { "文件不在 Sol 成果目录内" }
+        return entry to file
+    }
+    suspend fun checkpointResult(id:String,source:String,accept:Boolean=false):ArtifactHistory.Revision = withContext(Dispatchers.IO) {
+        val (entry,file)=ownedEntry(id)
+        val r=resultHistory.save(entry.id,file,entry.folder,entry.mime,source.ifBlank { entry.caption })
+        if(accept) resultHistory.accept(r.id) else r
+    }
+    suspend fun resultText(id:String):String = withContext(Dispatchers.IO) {
+        val (_,file)=ownedEntry(id)
+        require(file.length()<=2_000_000) { "预览与表格核对限 2 MB 文本" }
+        Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(file.readBytes())).toString()
+    }
+    suspend fun restoreResult(version:String):SolFileEntry = withContext(Dispatchers.IO) {
+        val (r,bytes)=resultHistory.bytes(version)
+        val ext=r.name.substringAfterLast('.',"bin").lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,10}")) } ?: "bin"
+        saveBytes(r.folder,"恢复_"+r.name.substringBeforeLast('.'),ext,bytes,r.mime,
+            caption="恢复自 ${r.name} · 版本 ${r.id.take(8)} · ${r.source}",autoSaveToGallery=false)
+    }
+    suspend fun auditResult(id:String):ExpenseCsvAudit.Audit = withContext(Dispatchers.IO) {
+        val (entry,_)=ownedEntry(id)
+        require(entry.name.endsWith(".csv",true)) { "本次核对支持 UTF-8 CSV，请先从表格工具导出 CSV" }
+        ExpenseCsvAudit.audit(resultText(id))
+    }
+    suspend fun importSelectedDocument(uri:Uri):SolFileEntry = withContext(Dispatchers.IO) {
+        require(uri.scheme=="content") { "请选择系统文件选择器中的文件" }
+        val name=appContext.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+            if(it.moveToFirst()) it.getString(0) else null
+        }.orEmpty().ifBlank { "用户选择的文件" }
+        val ext=name.substringAfterLast('.',"bin").lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,10}")) } ?: "bin"
+        val bytes=appContext.contentResolver.openInputStream(uri)?.use { input ->
+            val output=java.io.ByteArrayOutputStream();val buffer=ByteArray(65536)
+            while(true) { val count=input.read(buffer);if(count<0)break
+                require(output.size()+count<=20*1024*1024) { "单次导入最多 20 MiB" };output.write(buffer,0,count) }
+            output.toByteArray()
+        } ?: error("无法读取所选文件")
+        saveBytes("docs",name.substringBeforeLast('.'),ext,bytes,
+            appContext.contentResolver.getType(uri) ?: "application/octet-stream",
+            caption="用户通过系统文件选择器导入 · $name",autoSaveToGallery=false)
+    }
+
     fun folderDir(folder: String): File {
         val safe = if (folder in FOLDERS) folder else "downloads"
         return File(rootDir, safe).apply { mkdirs() }

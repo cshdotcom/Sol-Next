@@ -71,6 +71,7 @@ fun SolSuperHubSheet(
     onExecuteWorkflow: ((SolSuperHubEngine.SuperWorkflow) -> Unit)? = null,
 ) {
     val palette = rememberOrbitPalette(isDark)
+    val activeLanguageForTools=ai.sol.next.i18n.LocalSolLanguage.current
     val tokenStats by app.tokenSaver.stats.collectAsState()
     val goals by app.superHub.goals.collectAsState()
     val notes by app.superHub.notes.collectAsState()
@@ -87,15 +88,6 @@ fun SolSuperHubSheet(
     var clipSuggestion by remember { mutableStateOf<SolSuperHubEngine.ClipboardSuggestion?>(null) }
 
     val directHits = tokenStats.zeroTokenHits + tokenStats.cacheHits
-    val savedEffortLabel = remember(tokenStats.estimatedTokensSaved) {
-        val saved = tokenStats.estimatedTokensSaved
-        when {
-            saved >= 10_000L -> String.format(Locale.US, "%.1f万字", saved / 10_000.0)
-            saved > 0L -> "${saved} 字"
-            else -> "已就绪"
-        }
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -168,7 +160,12 @@ fun SolSuperHubSheet(
             when (selectedTab) {
                 // ── Tab 0: 一键行动 (12 Super Workflows) ────────────────────────
                 0 -> {
-                    val rows = remember { SolSuperHubEngine.SUPER_WORKFLOWS.chunked(2) }
+                    val rows = remember(activeLanguageForTools) {
+                        (SolSuperHubEngine.SUPER_WORKFLOWS + listOf(
+                            SolSuperHubEngine.SuperWorkflow("workspace", when(activeLanguageForTools.code){"ru"->"Рабочая область";"en"->"Workspace";else->ai.sol.next.i18n.SolLabels.show("工作区")}, ai.sol.next.i18n.SolLabels.show("工具"), "工作区",true,"workspace"),
+                            SolSuperHubEngine.SuperWorkflow("sol_steps", ai.sol.next.i18n.SolLabels.show("执行与教学"),ai.sol.next.i18n.SolLabels.show("步骤"),"执行与教学",true,"sol_steps")
+                        )).chunked(2)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         rows.forEach { pair ->
                             Row(
@@ -635,7 +632,7 @@ fun SolSuperHubSheet(
                                 HubStat("智能直达次数", "$directHits", palette.blue, palette.ink2)
                                 HubStat("本地秒算", "${tokenStats.zeroTokenHits}", palette.green, palette.ink2)
                                 HubStat("智能缓存", "${tokenStats.cacheHits}", palette.ink, palette.ink2)
-                                HubStat("已优化算力", savedEffortLabel, palette.green, palette.ink2)
+                                HubStat("精简次数", tokenStats.compactionsRun.toString(), palette.green, palette.ink2)
                             }
                         }
                     }

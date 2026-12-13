@@ -442,7 +442,19 @@ class SolMeshClient(
         val toolCallId: String? = null,
         val toolCalls: List<ToolCall> = emptyList(),
         val reasoningContent: String? = null,
-    )
+        val imageBatch: List<SolInputImage> = emptyList(),
+        // Local accounting only. Never part of a provider message.
+        val measuredSource: TextBaseline? = null,
+    ) {
+        val hasImages: Boolean get() = imageBatch.isNotEmpty() || !imageBase64Png.isNullOrBlank()
+        fun orderedImages(): List<SolInputImage> = imageBatch.ifEmpty {
+            imageBase64Png?.takeIf { it.isNotBlank() }?.let { listOf(SolInputImage(it,imageMime)) }.orEmpty()
+        }
+        fun localImageText(): ChatMessage = if (imageBatch.isEmpty()) this else copy(
+            content = content + "\n\n" + SolInputImage.localPrompt(imageBatch),
+            imageBase64Png = null, imageBatch = emptyList(),
+        )
+    }
 
     data class StreamCompletion(
         val text: String,
@@ -458,6 +470,12 @@ class SolMeshClient(
         val promptTokens: Long = 0L,
         val completionTokens: Long = 0L,
         val finishReason: String? = null,
+        /** Provider receipts for display. Null is unknown, and a reported zero remains zero. */
+        val providerInputTokens: Long? = null,
+        val providerOutputTokens: Long? = null,
+        val providerTotalTokens: Long? = null,
+        /** The legacy promptTokens/completionTokens fields contain an estimate in this result. */
+        val usageEstimated: Boolean = true,
     )
 
     data class RouterTelemetry(
@@ -565,6 +583,10 @@ class SolMeshClient(
         ai.sol.next.core.v2.SolAnyModelMasterEngine.nextSyntheticToolCallId()
 
     internal suspend fun distillImagesForTextModel(messages: List<ChatMessage>): List<ChatMessage> {
+        // Explicit photo sets already have local OCR for every item. Do not forward them to a sidecar.
+        if (messages.any { it.imageBatch.isNotEmpty() }) {
+            return distillImagesForTextModel(messages.map { it.localImageText() })
+        }
         val distiller = visionDistiller ?: return messages.map { it.copy(imageBase64Png = null) }
         if (messages.none { !it.imageBase64Png.isNullOrBlank() }) return messages
         val lastUndistilledImageIdx = messages.indexOfLast {
@@ -684,6 +706,7 @@ class SolMeshClient(
         @Volatile var supportsTemperature: Boolean = true,
         @Volatile var maxTokensCap: Int = 0,
         @Volatile var supportsStreaming: Boolean = true,
+        @Volatile var supportsStreamUsage: Boolean = true,
         @Volatile var useMaxCompletionTokens: Boolean = false,
         /** DeepSeek/Kimi-K2.5/GLM-4.5+ `reasoning_content` passback on assistant turns after last real user msg. */
         @Volatile var supportsReasoningPassback: Boolean = false,
@@ -1235,7 +1258,9 @@ class SolMeshClient(
             } else {
                 cleaned
             }
-            val m = if (!allowImages && adapted.imageBase64Png != null) {
+            val m = if (!allowImages && adapted.imageBatch.isNotEmpty()) {
+                adapted.localImageText()
+            } else if (!allowImages && adapted.imageBase64Png != null) {
                 // Text-only model: drop the screenshot (zero wasted image tokens) but never send an empty user turn
                 // (strict OpenAI/Claude/Gemini gateways reject blank content with HTTP 400).
                 adapted.copy(
@@ -1254,6 +1279,8 @@ class SolMeshClient(
                     content = mergedText,
                     imageBase64Png = mergedImg,
                     imageMime = mergedMime,
+                    imageBatch = if (prev.imageBatch.isNotEmpty() || m.imageBatch.isNotEmpty())
+                        prev.orderedImages() + m.orderedImages() else emptyList(),
                 )
             } else {
                 normalized += m
@@ -1298,16 +1325,16 @@ class SolMeshClient(
                                 })
                             }
                         })
-                    } else if (m.imageBase64Png != null && m.role != "tool") {
+                    } else if (m.hasImages && m.role != "tool") {
                         put("content", buildJsonArray {
                             add(buildJsonObject {
                                 put("type", "text")
                                 put("text", m.content.ifBlank { "查看当前屏幕截图并继续下一步。" })
                             })
-                            add(buildJsonObject {
+                            for (image in m.orderedImages()) add(buildJsonObject {
                                 put("type", "image_url")
                                 put("image_url", buildJsonObject {
-                                    put("url", "data:${m.imageMime};base64,${m.imageBase64Png}")
+                                    put("url", "data:${image.mime};base64,${image.base64}")
                                 })
                             })
                         })
@@ -1822,7 +1849,8 @@ class SolMeshClient(
         if (systemPrompt.isNotBlank()) msgs += ChatMessage("system", systemPrompt)
         history.takeLast(8).forEach { h ->
             if (h.role == "user" || h.role == "assistant") {
-                msgs += ChatMessage(h.role, h.content.take(600))
+                msgs += ChatMessage(h.role, h.content.take(600),
+                    measuredSource = TextBaseline.of(h.measuredSource?.original ?: h.content,h.content.take(600)))
             }
         }
         // Keep the attached image even for pure text-only models when `visionDistiller` is active,
@@ -1901,6 +1929,7 @@ class SolMeshClient(
         maxTokens: Int? = null,
         routeOverride: PrimaryRouteSnapshot? = null,
     ): StreamCompletion = withContext(Dispatchers.IO) {
+        val wireMessages = TextEconomy.compactObservations(messages)
         val candidates = circuitScorer.prioritize(buildChatCandidates(modelAlias, reasoningEffort, routeOverride)) {
             "${it.baseUrl}|${it.model}"
         }
@@ -1948,7 +1977,7 @@ class SolMeshClient(
             if (raceSet.size >= 2) {
                 val raced = runHedgedConcurrentRace(
                     raceSet = raceSet,
-                    messages = messages,
+                    messages = wireMessages,
                     toolsJson = toolsJson,
                     taskHint = taskHint,
                     toolChoice = toolChoice,
@@ -1978,7 +2007,7 @@ class SolMeshClient(
                 try {
                     val res = executeStreamCandidate(
                         cand = cand,
-                        messages = messages,
+                        messages = wireMessages,
                         toolsJson = toolsJson,
                         taskHint = taskHint,
                         toolChoice = toolChoice,
@@ -2030,7 +2059,7 @@ class SolMeshClient(
                         // and breaks immediately if a pass changes zero capability bits.
                         val caps = capsFor(cand.baseUrl, cand.model)
                         var curCand = cand
-                        var curMsgs = messages
+                        var curMsgs = wireMessages
                         var curToolChoice = toolChoice
                         var lastHealErr: Throwable = t
                         var anyPassHealed = false
@@ -2117,7 +2146,7 @@ class SolMeshClient(
 
                             // 4. Image / vision rejection
                             val rejectImages = caps.supportsVision &&
-                                curMsgs.any { !it.imageBase64Png.isNullOrBlank() } &&
+                                curMsgs.any { it.hasImages } &&
                                 !isReasoningContentErr &&
                                 (lowerErr.contains("image_url") ||
                                     lowerErr.contains("image") ||
@@ -2128,11 +2157,7 @@ class SolMeshClient(
                                     lowerErr.contains("content must be"))
                             if (rejectImages) {
                                 caps.supportsVision = false
-                                curMsgs = if (visionDistiller != null) {
-                                    distillImagesForTextModel(curMsgs)
-                                } else {
-                                    curMsgs.map { it.copy(imageBase64Png = null) }
-                                }
+                                curMsgs = distillImagesForTextModel(curMsgs)
                                 changed = true
                             }
 
@@ -2213,7 +2238,12 @@ class SolMeshClient(
                             }
 
                             // 9. Streaming / reasoning_content passback / Anthropic prompt cache
-                            if (caps.supportsStreaming &&
+                            val rejectsUsage = lowerErr.contains("stream_options") || lowerErr.contains("include_usage")
+                            if (caps.supportsStreamUsage && rejectsUsage) {
+                                caps.supportsStreamUsage = false
+                                changed = true
+                            }
+                            if (caps.supportsStreaming && !rejectsUsage &&
                                 lowerErr.contains("stream") &&
                                 (lowerErr.contains("not supported") || lowerErr.contains("unsupported") ||
                                     lowerErr.contains("invalid") || lowerErr.contains("false") ||
@@ -2538,6 +2568,96 @@ class SolMeshClient(
         null
     }
 
+    /** One concrete transport attempt. No estimates or synthesized tool arguments reach this channel. */
+    private class WireUsage(private val modelId: String, private val messages: List<ChatMessage>, private val protocol:UsageProtocol) {
+        @Volatile private var active: LiveRequest? = null
+        private var receipt=Receipt(protocol)
+        val input get()=receipt.input
+        val output get()=receipt.output
+        val total get()=receipt.total
+        fun event(obj: JsonObject) { receipt.update(obj);active?.observe(obj) }
+        fun output(fragment: String) { if (fragment.isNotEmpty()) active?.output(fragment) }
+        suspend fun <T> run(block: suspend () -> T): T {
+            currentCoroutineContext().ensureActive()
+            receipt=Receipt(protocol)
+            val request = LiveUsage.begin(modelId, messages, protocol)
+            active = request
+            var success = false
+            try {
+                val completed = block()
+                currentCoroutineContext().ensureActive()
+                // The QUIC transport returns null on a pre-payload fallback.
+                success = completed != null
+                return completed
+            } finally {
+                active = null
+                request?.finish(success)
+            }
+        }
+    }
+
+    /** Responses emits incremental fragments, full item.done, then a full response.completed.
+     * Track offsets only. Never retain a second copy of user-visible, reasoning or argument text. */
+    internal class ResponseUsageDeltas(private val output: (String) -> Unit) {
+        private val lengths = mutableMapOf<String, Int>()
+        private var emittedText = 0
+        private fun JsonObject.str(k: String) = (get(k) as? JsonPrimitive)?.contentOrNull.orEmpty()
+        private fun append(key: String, value: String, cumulative: Boolean = false) {
+            if (value.isEmpty()) return
+            val old = lengths[key] ?: 0
+            val delta = if (cumulative) value.drop(old) else value
+            if (delta.isEmpty()) return
+            lengths[key] = old + delta.length
+            if (key.startsWith("text/")) emittedText += delta.length
+            output(delta)
+        }
+        private fun item(obj: JsonObject, index: Int) {
+            when (obj.str("type")) {
+                "function_call" -> append("args/$index", obj.str("arguments"), true)
+                "custom_tool_call" -> append("args/$index", obj.str("input"), true)
+                "message", "reasoning" -> {
+                    for (field in listOf("content","summary")) {
+                        (obj[field] as? JsonArray)?.forEachIndexed { n, value ->
+                            val block = value as? JsonObject ?: return@forEachIndexed
+                            val key = when {
+                                field == "summary" -> "summary"
+                                obj.str("type") == "reasoning" -> "reason"
+                                else -> "text"
+                            }
+                            append("$key/$index/$n", block.str("text").ifEmpty { block.str("refusal") }, true)
+                        }
+                    }
+                }
+            }
+        }
+        fun accept(event: JsonObject) {
+            val index = event.str("output_index").toIntOrNull() ?: 0
+            val content = event.str("content_index").toIntOrNull() ?: 0
+            val summary = event.str("summary_index").toIntOrNull() ?: 0
+            when (event.str("type")) {
+                "response.output_text.delta", "response.refusal.delta" -> append("text/$index/$content",event.str("delta"))
+                "response.output_text.done", "response.refusal.done" -> append("text/$index/$content",event.str("text").ifEmpty { event.str("refusal") },true)
+                "response.reasoning_text.delta", "response.reasoning.delta" -> append("reason/$index/$content",event.str("delta"))
+                "response.reasoning_text.done" -> append("reason/$index/$content", event.str("text"),true)
+                "response.reasoning_summary_text.delta" -> append("summary/$index/$summary",event.str("delta"))
+                "response.reasoning_summary_text.done" -> append("summary/$index/$summary",event.str("text"),true)
+                "response.function_call_arguments.delta", "response.custom_tool_call_input.delta" -> append("args/$index",event.str("delta"))
+                "response.function_call_arguments.done", "response.custom_tool_call_input.done" ->
+                    append("args/$index",event.str("arguments").ifEmpty { event.str("input") },true)
+                "response.output_item.added", "response.output_item.done" -> (event["item"] as? JsonObject)?.let { item(it,index) }
+                "response.completed", "response.done", "response.incomplete", "response.failed", "" -> {
+                    val full = event["response"] as? JsonObject ?: event
+                    (full["output"] as? JsonArray)?.forEachIndexed { idx, value -> (value as? JsonObject)?.let { item(it,idx) } }
+                    val text = full.str("output_text")
+                    if (text.length > emittedText) {
+                        output(text.drop(emittedText))
+                        emittedText = text.length
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun executeStreamCandidate(
         cand: ChatRouteCandidate,
         messages: List<ChatMessage>,
@@ -2553,7 +2673,7 @@ class SolMeshClient(
         val caps = capsFor(cand.baseUrl, cand.model)
         // Universal Text-Model Multimodal Empowerment: if target model is pure text-only and messages contain
         // images/screenshots/video contact sheets, transparently distill them into rich spatial+OCR+scene text!
-        val effectiveMessages = if (!caps.supportsVision && visionDistiller != null && messages.any { !it.imageBase64Png.isNullOrBlank() }) {
+        val effectiveMessages = if (!caps.supportsVision && messages.any { it.imageBatch.isNotEmpty() || (visionDistiller != null && it.hasImages) }) {
             distillImagesForTextModel(messages)
         } else {
             messages
@@ -2630,6 +2750,9 @@ class SolMeshClient(
         val body = buildJsonObject {
             put("model", cand.model)
             put("stream", wantStream)
+            if (wantStream && caps.supportsStreamUsage) {
+                put("stream_options",buildJsonObject { put("include_usage",true) })
+            }
             if (!effectiveEffort.isNullOrBlank()) {
                 put("reasoning_effort", effectiveEffort)
             }
@@ -2696,6 +2819,8 @@ class SolMeshClient(
         var capturedFinishReason: String? = null
         var sseProtocolError: HttpFailure? = null
 
+        val meter = WireUsage(cand.model, messages, UsageProtocol.OPENAI)
+
         fun markFirstPayload() {
             if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             onFirstPayload?.invoke()
@@ -2703,6 +2828,7 @@ class SolMeshClient(
 
         fun emitFilteredContent(chunk: String) {
             if (chunk.isEmpty()) return
+            meter.output(chunk)
             markFirstPayload()
             thinkSplitter.feed(
                 chunk = chunk,
@@ -2774,6 +2900,7 @@ class SolMeshClient(
 
         fun ingestNonStreamingMessage(rawBody: String) {
             val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return
+            meter.event(obj)
             extractUsage(obj)
             val firstChoice = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return
             val fr = (firstChoice["finish_reason"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
@@ -2785,6 +2912,7 @@ class SolMeshClient(
             val reasoning = extractReasoningFromObj(msg)
             if (reasoning.isNotEmpty()) {
                 markFirstPayload()
+                meter.output(reasoning)
                 reasoningBuf.append(reasoning)
             }
             val content = extractFlexibleText(msg["content"])
@@ -2800,7 +2928,9 @@ class SolMeshClient(
                     ?: nextSyntheticToolCallId("sol", idx)
                 tcIds[idx] = tcId
                 tcNames[idx] = (fn["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                tcArgs[idx] = StringBuilder(extractArgumentsFragment(fn["arguments"]).ifBlank { "{}" })
+                val rawArgs = extractArgumentsFragment(fn["arguments"])
+                meter.output(rawArgs)
+                tcArgs[idx] = StringBuilder(rawArgs.ifBlank { "{}" })
                 (tc["extra_content"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.let { extra ->
                     tcExtraContent[idx] = extra
                     cacheToolExtraContent(tcId, extra)
@@ -2818,6 +2948,7 @@ class SolMeshClient(
                 return
             }
             val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
+            meter.event(obj)
             // Handle provider-emitted SSE error frames (e.g., overloaded / rate limit mid-stream)
             val errObj = obj["error"] as? JsonObject
             if (errObj != null) {
@@ -2849,6 +2980,7 @@ class SolMeshClient(
             val reasoningDelta = extractReasoningFromObj(delta)
             if (reasoningDelta.isNotEmpty()) {
                 markFirstPayload()
+                meter.output(reasoningDelta)
                 reasoningBuf.append(reasoningDelta)
             }
             val content = extractFlexibleText(delta["content"])
@@ -2914,6 +3046,7 @@ class SolMeshClient(
                     }
                     val frag = extractArgumentsFragment(fn?.get("arguments"))
                     if (frag.isNotEmpty()) {
+                        meter.output(frag)
                         val sb = tcArgs.getOrPut(idx) { StringBuilder() }.append(frag)
                         // Optimization #2B: Streaming incremental step extraction mid-SSE (both JSON steps & `;`-delimited Micro-DSL)!
                         val hasStepBoundary = '}' in frag || ';' in frag || '；' in frag || '"' in frag || '\n' in frag || "\\n" in frag
@@ -3010,6 +3143,7 @@ class SolMeshClient(
             var qHedged = false
             var qCacheHit = false
             val quicHeaders = if (trialPopHeaders.isEmpty()) reqHeaders else reqHeaders + trialPopHeaders
+            val quicResult = meter.run {
             val resp = try {
                 qt!!.streamPostLines(
                     url = url,
@@ -3060,7 +3194,7 @@ class SolMeshClient(
                 if (completeSse) {
                     val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     val (finalText, toolCalls) = buildFinalToolCallsAndText()
-                    return StreamCompletion(
+                    return@run StreamCompletion(
                         text = finalText,
                         toolCalls = toolCalls,
                         lane = qLane,
@@ -3074,6 +3208,10 @@ class SolMeshClient(
                         promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
                         completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((finalText.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
                         finishReason = capturedFinishReason,
+                providerInputTokens = meter.input,
+                providerOutputTokens = meter.output,
+                providerTotalTokens = meter.total,
+                usageEstimated = reportedPromptTokens <= 0L || reportedCompletionTokens <= 0L,
                     )
                 }
             }
@@ -3092,6 +3230,9 @@ class SolMeshClient(
             if (textBuf.isNotEmpty() || tcNames.isNotEmpty()) {
                 throw java.io.IOException("${cand.label} HTTP/3 QUIC stream truncated before completion")
             }
+            null
+            }
+            if (quicResult != null) return quicResult
             sawDone = false
             sawFinishReason = false
             capturedFinishReason = null
@@ -3113,7 +3254,8 @@ class SolMeshClient(
             throw HttpFailure(400, "${cand.label} 请求配置无效：${sanitizeErrorText(err.message.orEmpty(), listOf(cand.bearerToken))}")
         }
 
-        return executeCancellableWithCall(clientFor(url, effectiveStreamReadMs, streaming = true, builtInCharityOverride = cand.isBuiltInCharity), req) { call, resp ->
+        return meter.run {
+            executeCancellableWithCall(clientFor(url, effectiveStreamReadMs, streaming = true, builtInCharityOverride = cand.isBuiltInCharity), req) { call, resp ->
             if (!resp.isSuccessful) {
                 val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
@@ -3205,7 +3347,12 @@ class SolMeshClient(
                 promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
                 completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((finalText.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
                 finishReason = capturedFinishReason,
+                providerInputTokens = meter.input,
+                providerOutputTokens = meter.output,
+                providerTotalTokens = meter.total,
+                usageEstimated = reportedPromptTokens <= 0L || reportedCompletionTokens <= 0L,
             )
+        }
         }
     }
 
@@ -3369,8 +3516,8 @@ class SolMeshClient(
                     emittedToolResultIdsForCurrentTurn.clear()
                 }
                 else -> {
-                    if (allowImages && !raw.imageBase64Png.isNullOrBlank()) {
-                        appendBlock(
+                    if (allowImages && raw.hasImages) {
+                        for (image in raw.orderedImages()) appendBlock(
                             "user",
                             buildJsonObject {
                                 put("type", "image")
@@ -3378,15 +3525,15 @@ class SolMeshClient(
                                     "source",
                                     buildJsonObject {
                                         put("type", "base64")
-                                        put("media_type", raw.imageMime.ifBlank { "image/jpeg" })
-                                        put("data", raw.imageBase64Png)
+                                        put("media_type", image.mime.ifBlank { "image/jpeg" })
+                                        put("data", image.base64)
                                     },
                                 )
                             },
                         )
                     }
                     val textBody = safeContent.ifBlank {
-                        if (allowImages && !raw.imageBase64Png.isNullOrBlank()) {
+                        if (allowImages && raw.hasImages) {
                             "查看当前屏幕截图并继续下一步。"
                         } else {
                             "（当前模型不支持图像输入，已省略截图，请依据上方屏幕文本/元素树判断。）"
@@ -3603,6 +3750,8 @@ class SolMeshClient(
         var capturedFinishReason: String? = null
         var anthropicSseError: HttpFailure? = null
 
+        val meter = WireUsage(cand.model, messages, UsageProtocol.ANTHROPIC)
+
         fun markFirstPayload() {
             if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             onFirstPayload?.invoke()
@@ -3610,6 +3759,7 @@ class SolMeshClient(
 
         fun emitFilteredAnthropicText(chunk: String) {
             if (chunk.isEmpty()) return
+            meter.output(chunk)
             markFirstPayload()
             thinkSplitter.feed(
                 chunk = chunk,
@@ -3633,6 +3783,7 @@ class SolMeshClient(
 
         fun ingestNonStreamingAnthropic(rawBody: String) {
             val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return
+            meter.event(obj)
             (obj["stop_reason"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.let {
                 capturedFinishReason = it
             }
@@ -3650,7 +3801,7 @@ class SolMeshClient(
                     }
                     "thinking" -> {
                         val th = (blk["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        if (th.isNotEmpty()) reasoningBuf.append(th)
+                        if (th.isNotEmpty()) { meter.output(th); reasoningBuf.append(th) }
                         val sig = (blk["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                         if (sig.isNotEmpty()) thinkingSignatureBuf.append(sig)
                     }
@@ -3660,7 +3811,9 @@ class SolMeshClient(
                             tcIds[idx] = (blk["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                                 ?: nextSyntheticToolCallId("sol", idx)
                             tcNames[idx] = name
-                            val inputJson = (blk["input"] as? JsonObject)?.toString() ?: "{}"
+                            val rawInput = (blk["input"] as? JsonObject)?.toString()
+                            rawInput?.let(meter::output)
+                            val inputJson = rawInput ?: "{}"
                             tcArgs[idx] = StringBuilder(inputJson)
                         }
                     }
@@ -3679,6 +3832,7 @@ class SolMeshClient(
                 return
             }
             val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
+            meter.event(obj)
             when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
                 "error" -> {
                     val err = obj["error"] as? JsonObject
@@ -3711,9 +3865,12 @@ class SolMeshClient(
                                 ?: nextSyntheticToolCallId("sol", idx)
                             tcNames[idx] = (blk["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             val initialInput = (blk["input"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.toString().orEmpty()
+                            meter.output(initialInput)
                             tcArgs[idx] = StringBuilder(initialInput)
                         }
+                        "text" -> meter.output((blk["text"] as? JsonPrimitive)?.contentOrNull.orEmpty())
                         "thinking" -> {
+                            meter.output((blk["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty())
                             val sig = (blk["signature"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             if (sig.isNotEmpty()) thinkingSignatureBuf.append(sig)
                         }
@@ -3731,6 +3888,7 @@ class SolMeshClient(
                             val chunk = (delta["thinking"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             if (chunk.isNotEmpty()) {
                                 markFirstPayload()
+                                meter.output(chunk)
                                 reasoningBuf.append(chunk)
                             }
                         }
@@ -3742,6 +3900,7 @@ class SolMeshClient(
                             val frag = (delta["partial_json"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             if (frag.isNotEmpty()) {
                                 markFirstPayload()
+                                meter.output(frag)
                                 tcArgs.getOrPut(idx) { StringBuilder() }.append(frag)
                             }
                         }
@@ -3778,7 +3937,8 @@ class SolMeshClient(
             effectiveLevel = wireThinking.effectiveLevel,
             modelName = cand.model,
         )
-        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
+        return meter.run {
+            executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
             if (!resp.isSuccessful) {
                 val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
@@ -3853,7 +4013,12 @@ class SolMeshClient(
                 promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
                 completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
                 finishReason = capturedFinishReason,
+                providerInputTokens = meter.input,
+                providerOutputTokens = meter.output,
+                providerTotalTokens = meter.total,
+                usageEstimated = reportedPromptTokens <= 0L || reportedCompletionTokens <= 0L,
             )
+        }
         }
     }
 
@@ -3965,22 +4130,22 @@ class SolMeshClient(
                 }
                 else -> {
                     val textBody = safeContent.ifBlank {
-                        if (allowImages && !raw.imageBase64Png.isNullOrBlank()) {
+                        if (allowImages && raw.hasImages) {
                             "查看当前屏幕截图并继续下一步。"
                         } else {
                             "（当前模型不支持图像输入，已省略截图，请依据上方屏幕文本/元素树判断。）"
                         }
                     }
                     appendPart("user", buildJsonObject { put("text", textBody) })
-                    if (allowImages && !raw.imageBase64Png.isNullOrBlank()) {
-                        appendPart(
+                    if (allowImages && raw.hasImages) {
+                        for (image in raw.orderedImages()) appendPart(
                             "user",
                             buildJsonObject {
                                 put(
                                     "inlineData",
                                     buildJsonObject {
-                                        put("mimeType", raw.imageMime.ifBlank { "image/jpeg" })
-                                        put("data", raw.imageBase64Png)
+                                        put("mimeType", image.mime.ifBlank { "image/jpeg" })
+                                        put("data", image.base64)
                                     },
                                 )
                             },
@@ -4154,6 +4319,8 @@ class SolMeshClient(
         var capturedFinishReason: String? = null
         var geminiSseError: HttpFailure? = null
 
+        val meter = WireUsage(cand.model, messages, UsageProtocol.GEMINI)
+
         fun markFirstPayload() {
             if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             onFirstPayload?.invoke()
@@ -4183,6 +4350,7 @@ class SolMeshClient(
         }
 
         fun ingestGeminiChunk(obj: JsonObject) {
+            meter.event(obj)
             val errObj = obj["error"] as? JsonObject
             if (errObj != null) {
                 val errMsg = sanitizeErrorText(
@@ -4220,6 +4388,7 @@ class SolMeshClient(
                 }
                 val textPart = (part["text"] as? JsonPrimitive)?.contentOrNull
                 if (!textPart.isNullOrEmpty()) {
+                    meter.output(textPart)
                     if (isThought) {
                         markFirstPayload()
                         reasoningBuf.append(textPart)
@@ -4234,6 +4403,11 @@ class SolMeshClient(
                     if (fnName.isNotBlank()) {
                         val fnId = (fnCall["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                             ?: nextSyntheticToolCallId("sol", toolCallsOut.size)
+                        when (val arg = fnCall["args"]) {
+                            is JsonObject -> meter.output(arg.toString())
+                            is JsonPrimitive -> meter.output(arg.contentOrNull.orEmpty())
+                            else -> Unit
+                        }
                         val argsStr = when (val a = fnCall["args"]) {
                             is JsonObject -> a.toString()
                             is JsonPrimitive -> SolUniversalModelAdapter.repairToolArgsJson(a.contentOrNull.orEmpty())
@@ -4289,7 +4463,8 @@ class SolMeshClient(
             effectiveLevel = wireThinking.effectiveLevel,
             modelName = cand.model,
         )
-        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
+        return meter.run {
+            executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
             if (!resp.isSuccessful) {
                 val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
@@ -4351,7 +4526,12 @@ class SolMeshClient(
                 promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
                 completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + toolCallsOut.sumOf { it.argumentsJson.length }) / 3L).coerceAtLeast(1L),
                 finishReason = capturedFinishReason,
+                providerInputTokens = meter.input,
+                providerOutputTokens = meter.output,
+                providerTotalTokens = meter.total,
+                usageEstimated = reportedPromptTokens <= 0L || reportedCompletionTokens <= 0L,
             )
+        }
         }
     }
 
@@ -4419,7 +4599,7 @@ class SolMeshClient(
                     }
                     else -> {
                         val userContent = safeText(m.content)
-                        if (m.imageBase64Png != null && caps.supportsVision) {
+                        if (m.hasImages && caps.supportsVision) {
                             add(
                                 buildJsonObject {
                                     put("role", "user")
@@ -4429,10 +4609,10 @@ class SolMeshClient(
                                             if (userContent.isNotBlank()) {
                                                 add(buildJsonObject { put("type", "input_text"); put("text", userContent) })
                                             }
-                                            add(
+                                            for (image in m.orderedImages()) add(
                                                 buildJsonObject {
                                                     put("type", "input_image")
-                                                    put("image_url", "data:${m.imageMime};base64,${m.imageBase64Png}")
+                                                    put("image_url", "data:${image.mime};base64,${image.base64}")
                                                 },
                                             )
                                         },
@@ -4523,6 +4703,9 @@ class SolMeshClient(
         var capturedFinishReason: String? = null
         var responsesSseError: HttpFailure? = null
 
+        val meter = WireUsage(cand.model, messages, UsageProtocol.OPENAI)
+        val responseDeltas = ResponseUsageDeltas(meter::output)
+
         fun markFirstPayload() {
             if (ttftMs < 0) ttftMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             onFirstPayload?.invoke()
@@ -4612,6 +4795,8 @@ class SolMeshClient(
                 return
             }
             val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
+            meter.event(obj)
+            responseDeltas.accept(obj)
             when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
                 "response.reasoning_summary_text.delta", "response.reasoning.delta" -> {
                     markFirstPayload()
@@ -4704,7 +4889,8 @@ class SolMeshClient(
             effectiveLevel = wireThinking.effectiveLevel,
             modelName = cand.model,
         )
-        return executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
+        return meter.run {
+            executeCancellable(clientFor(url, effectiveStreamReadMs, streaming = true), req) { resp ->
             if (!resp.isSuccessful) {
                 val errBody = sanitizeErrorText(resp.body?.string()?.take(1_500).orEmpty(), listOf(cand.bearerToken))
                 throw HttpFailure(
@@ -4743,7 +4929,11 @@ class SolMeshClient(
             } else {
                 val raw = resp.body?.string().orEmpty()
                 markFirstPayload()
-                runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()?.let(::ingestResponsesObject)
+                runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()?.let { obj ->
+                    meter.event(obj)
+                    responseDeltas.accept(obj)
+                    ingestResponsesObject(obj["response"] as? JsonObject ?: obj)
+                }
                 flushFilteredResponsesText()
                 if (textBuf.isEmpty() && tcNames.isEmpty() && reasoningBuf.isEmpty()) {
                     throw java.io.IOException("${cand.label} Responses payload ended empty")
@@ -4774,7 +4964,12 @@ class SolMeshClient(
                 promptTokens = if (reportedPromptTokens > 0L) reportedPromptTokens else estimatedPromptTokens,
                 completionTokens = if (reportedCompletionTokens > 0L) reportedCompletionTokens else ((textBuf.length + tcArgs.values.sumOf { it.length }) / 3L).coerceAtLeast(1L),
                 finishReason = capturedFinishReason,
+                providerInputTokens = meter.input,
+                providerOutputTokens = meter.output,
+                providerTotalTokens = meter.total,
+                usageEstimated = reportedPromptTokens <= 0L || reportedCompletionTokens <= 0L,
             )
+        }
         }
     }
 

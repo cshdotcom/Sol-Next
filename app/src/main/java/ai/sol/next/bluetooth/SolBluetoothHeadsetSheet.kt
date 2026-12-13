@@ -367,7 +367,7 @@ private fun BtSheetHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = "蓝牙耳机中心",
+            text = ai.sol.next.i18n.SolLabels.show("蓝牙耳机中心"),
             style = SolType.LargeTitle.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),
             color = palette.ink,
             maxLines = 1,
@@ -383,7 +383,7 @@ private fun BtSheetHeader(
         ) {
             Icon(
                 imageVector = SolIcons.Refresh,
-                contentDescription = "刷新蓝牙状态",
+                contentDescription = ai.sol.next.i18n.SolLabels.show("刷新蓝牙状态"),
                 tint = palette.ink2,
                 modifier = Modifier.size(18.dp),
             )
@@ -511,7 +511,7 @@ private fun HeroEarbudsCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "授权读取耳机名称、编码与实时电量",
+                        text = ai.sol.next.i18n.SolLabels.show("授权读取耳机名称、编码与实时电量"),
                         style = SolType.Caption.copy(fontSize = 13.sp),
                         color = palette.ink2,
                         modifier = Modifier
@@ -523,7 +523,7 @@ private fun HeroEarbudsCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = "去授权",
+                            text = ai.sol.next.i18n.SolLabels.show("去授权"),
                             style = SolType.Caption.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.blue,
                         )
@@ -715,7 +715,7 @@ private fun AcousticTuningTab(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "五段声学均衡",
+                            text = ai.sol.next.i18n.SolLabels.show("五段声学均衡"),
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                         )
@@ -734,7 +734,7 @@ private fun AcousticTuningTab(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = "还原原声",
+                            text = ai.sol.next.i18n.SolLabels.show("还原原声"),
                             style = SolType.Caption.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                             color = palette.blue,
                         )
@@ -802,7 +802,7 @@ private fun AcousticTuningTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "重低音增强",
+                            text = ai.sol.next.i18n.SolLabels.show("重低音增强"),
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                         )
@@ -853,7 +853,7 @@ private fun AcousticTuningTab(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "左右耳试听声道平衡",
+                            text = ai.sol.next.i18n.SolLabels.show("左右耳试听声道平衡"),
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                         )
@@ -869,7 +869,7 @@ private fun AcousticTuningTab(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         ) {
                             Text(
-                                text = "归中",
+                                text = ai.sol.next.i18n.SolLabels.show("归中"),
                                 style = SolType.Caption.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                                 color = palette.blue,
                             )
@@ -901,7 +901,7 @@ private fun AcousticTuningTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "左",
+                        text = ai.sol.next.i18n.SolLabels.show("左"),
                         style = SolType.Caption.copy(
                             fontSize = 13.sp,
                             fontWeight = if (bal < 0f) FontWeight.SemiBold else FontWeight.Normal,
@@ -909,7 +909,7 @@ private fun AcousticTuningTab(
                         color = if (bal < 0f) palette.blue else palette.ink3,
                     )
                     Text(
-                        text = "左 ↔ 平衡 ↔ 右",
+                        text = ai.sol.next.i18n.SolLabels.show("左 ↔ 平衡 ↔ 右"),
                         style = SolType.Caption.copy(
                             fontSize = 13.sp,
                             fontWeight = if (bal == 0f) FontWeight.Medium else FontWeight.Normal,
@@ -917,7 +917,7 @@ private fun AcousticTuningTab(
                         color = if (bal == 0f) palette.ink2 else palette.ink3,
                     )
                     Text(
-                        text = "右",
+                        text = ai.sol.next.i18n.SolLabels.show("右"),
                         style = SolType.Caption.copy(
                             fontSize = 13.sp,
                             fontWeight = if (bal > 0f) FontWeight.SemiBold else FontWeight.Normal,
@@ -936,7 +936,7 @@ private fun AcousticTuningTab(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "试听当前立体声平衡",
+                        text = ai.sol.next.i18n.SolLabels.show("试听当前立体声平衡"),
                         style = SolType.Caption.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink,
                     )
@@ -1199,7 +1199,7 @@ private fun MicAndSyncTab(
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = "耳机麦克风拾音",
+                            text = ai.sol.next.i18n.SolLabels.show("耳机麦克风拾音"),
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                         )
@@ -1298,7 +1298,7 @@ private fun MicAndSyncTab(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "耳机语音唤醒",
+                            text = ai.sol.next.i18n.SolLabels.show("耳机语音唤醒"),
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                         )
@@ -1340,12 +1340,12 @@ private fun MicAndSyncTab(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "仅戴耳机时自动语音播报",
+                            text = ai.sol.next.i18n.SolLabels.show("仅戴耳机时自动语音播报"),
                             style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                             color = palette.ink,
                         )
                         Text(
-                            text = "外放保持静音，戴上耳机自动贴耳播报结果",
+                            text = ai.sol.next.i18n.SolLabels.show("外放保持静音，戴上耳机自动贴耳播报结果"),
                             style = SolType.Caption.copy(fontSize = 13.sp),
                             color = palette.ink3,
                             maxLines = 1,
@@ -1377,7 +1377,7 @@ private fun MicAndSyncTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "进入耳机实时语音对话",
+                        text = ai.sol.next.i18n.SolLabels.show("进入耳机实时语音对话"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                         color = palette.blue,
                     )
@@ -1481,12 +1481,12 @@ private fun AudioSyncPulseCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "音画同步校准",
+                    text = ai.sol.next.i18n.SolLabels.show("音画同步校准"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     color = palette.ink,
                 )
                 Text(
-                    text = "1 Hz 节拍脉冲",
+                    text = ai.sol.next.i18n.SolLabels.show("1 Hz 节拍脉冲"),
                     style = SolType.Caption.copy(fontSize = 13.sp),
                     color = palette.ink3,
                 )
@@ -1607,12 +1607,12 @@ private fun DevicesAndFinderTab(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "播放找耳机提示音",
+                        text = ai.sol.next.i18n.SolLabels.show("播放找耳机提示音"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "发出清晰双频脉冲音（12 秒后自动停止），播放前请先取下佩戴中的耳机",
+                        text = ai.sol.next.i18n.SolLabels.show("发出清晰双频脉冲音（12 秒后自动停止），播放前请先取下佩戴中的耳机"),
                         style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
                         color = palette.ink3,
                     )
@@ -1653,12 +1653,12 @@ private fun DevicesAndFinderTab(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "左右耳通道测试",
+                        text = ai.sol.next.i18n.SolLabels.show("左右耳通道测试"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "轻点播放柔和和弦，快速确认左右耳佩戴与立体声分离正常",
+                        text = ai.sol.next.i18n.SolLabels.show("轻点播放柔和和弦，快速确认左右耳佩戴与立体声分离正常"),
                         style = SolType.Caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
                         color = palette.ink3,
                     )
@@ -1714,7 +1714,7 @@ private fun DevicesAndFinderTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "已配对设备",
+                        text = ai.sol.next.i18n.SolLabels.show("已配对设备"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
@@ -1723,7 +1723,7 @@ private fun DevicesAndFinderTab(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = "系统蓝牙",
+                            text = ai.sol.next.i18n.SolLabels.show("系统蓝牙"),
                             style = SolType.Caption.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
                             color = palette.blue,
                         )
@@ -1750,7 +1750,7 @@ private fun DevicesAndFinderTab(
                         )
                         TextButton(onClick = onOpenBluetoothSettings) {
                             Text(
-                                text = "前往系统蓝牙连接",
+                                text = ai.sol.next.i18n.SolLabels.show("前往系统蓝牙连接"),
                                 style = SolType.Caption.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = palette.blue,
                             )

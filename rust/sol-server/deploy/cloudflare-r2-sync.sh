@@ -18,7 +18,7 @@
 #   CF_ACCOUNT_ID=<32-char-account-id> \
 #   AWS_ACCESS_KEY_ID=<r2-key-id> \
 #   AWS_SECRET_ACCESS_KEY=<r2-secret> \
-#   ./cloudflare-r2-sync.sh --version v0.3.2 --source /var/lib/sol-auth-cloud/static/sol-public
+#   ./cloudflare-r2-sync.sh --version v0.3.6 --source /var/lib/sol-auth-cloud/static/sol-public
 #
 # Optional flags:
 #   --tool auto|aws|wrangler     Upload backend (default: auto)
@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-VERSION="${SOL_RELEASE_VERSION:-v0.3.2}"
+VERSION="${SOL_RELEASE_VERSION:-}"
 SOURCE_DIR="${SOL_OTA_ROOT:-/var/lib/sol-auth-cloud/static/sol-public}"
 R2_BUCKET="${R2_BUCKET:-}"
 CF_ACCOUNT_ID="${CF_ACCOUNT_ID:-}"
@@ -41,12 +41,12 @@ usage() {
 Usage: cloudflare-r2-sync.sh [options]
 
 Options:
-  --version <tag>          Release tag directory (default: v0.3.2)
+  --version <tag>          Release tag directory (default: tag from latest.json)
   --source <dir>           Local OTA root containing latest.json and <tag>/ (default: /var/lib/sol-auth-cloud/static/sol-public)
   --bucket <name>          Cloudflare R2 bucket name (or set R2_BUCKET env var)
   --account-id <id>        Cloudflare Account ID for S3 endpoint (or set CF_ACCOUNT_ID env var)
   --tool <auto|aws|wrangler>  Upload tool (default: auto)
-  --public-url <url>       Optional public R2 custom domain (e.g. https://dl.solnext.ai) for post-upload verification
+  --public-url <url>       Optional public R2 custom domain (e.g. https://dl.solnext.app) for post-upload verification
   --dry-run                Verify SHA-256 locally and print upload plan without writing to R2
   -h, --help               Show this help
 EOF
@@ -71,21 +71,28 @@ if [[ -z "${R2_BUCKET}" ]]; then
   exit 1
 fi
 
+LATEST_JSON="${SOURCE_DIR%/}/latest.json"
+if [[ ! -f "${LATEST_JSON}" ]]; then
+  echo "Missing OTA manifest: ${LATEST_JSON}" >&2
+  exit 1
+fi
+manifest_tag=$(sed -nE 's/.*"tag"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "${LATEST_JSON}")
+VERSION="${VERSION:-${manifest_tag}}"
+if [[ "${VERSION}" != "${manifest_tag}" ]]; then
+  echo "Release tag does not match latest.json" >&2
+  exit 1
+fi
+
 if [[ ! "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9]+)*$ ]]; then
-  echo "ERROR: invalid release tag '${VERSION}' (expected e.g. v0.3.2)." >&2
+  echo "ERROR: invalid release tag '${VERSION}' (expected e.g. v0.3.6)." >&2
   exit 1
 fi
 
 RELEASE_DIR="${SOURCE_DIR%/}/${VERSION}"
-LATEST_JSON="${SOURCE_DIR%/}/latest.json"
 SUMS_FILE="${RELEASE_DIR}/SHA256SUMS.txt"
 
 if [[ ! -d "${RELEASE_DIR}" ]]; then
   echo "ERROR: release directory not found: ${RELEASE_DIR}" >&2
-  exit 1
-fi
-if [[ ! -f "${LATEST_JSON}" ]]; then
-  echo "ERROR: latest.json not found: ${LATEST_JSON}" >&2
   exit 1
 fi
 

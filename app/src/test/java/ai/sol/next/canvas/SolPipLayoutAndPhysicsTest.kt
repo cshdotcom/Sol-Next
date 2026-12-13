@@ -1,5 +1,6 @@
 package ai.sol.next.canvas
 
+import ai.sol.next.bg.SolDisplayGeometry
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -9,6 +10,82 @@ import org.junit.Test
 import kotlin.math.abs
 
 class SolPipLayoutAndPhysicsTest {
+    @Test
+    fun reopeningAStaticPreviewWaitsForTheFinalTextureSizeAndThenResizesInPlace() {
+        fun admit(expanded: Boolean, mounted: Boolean, width: Float, height: Float, inset: Float) =
+            SolPipSizing.admitDirectPreview(expanded, mounted, width.dp, height.dp, inset.dp,
+                284.dp, 702.dp, 6.dp)
+        assertTrue(!admit(true, false, 96f, 205f, 3.5f))
+        assertTrue(!admit(true, false, 283f, 702f, 6f))
+        assertTrue(!admit(true, false, 284f, 701f, 6f))
+        assertTrue(!admit(true, false, 284f, 702f, 5.9f))
+        assertTrue(admit(true, false, 284f, 702f, 6f))
+        assertTrue(admit(true, true, 253f, 610f, 6f))
+        assertTrue(!admit(false, true, 284f, 702f, 6f))
+        assertTrue(!admit(true, false, 96f, 205f, 3.5f))
+    }
+
+    @Test
+    fun directRotationSupersedesTheLastPortraitBitmapForBothRenderingAndTouch() {
+        val vp = SolDisplayGeometry(720, 1600, 1)
+            .resolveRenderAndInputViewport(alreadyRotatedByContent = true, sdkInt = 36)
+        val rendered = requireNotNull(SolPipSizing.previewGeometry(360, 800, vp, true, false))
+        assertEquals(1600, rendered.width)
+        assertEquals(720, rendered.height)
+        val rect = SolPipSizing.computeContentFitRect(rendered.width.toFloat(), rendered.height.toFloat(), 270f, 600f)
+        fun touch(y: Float, down: Boolean) = SolPipSizing.mapViewportTouchToFraction(
+            135f, y, rendered.inputWidth.toFloat(), rendered.inputHeight.toFloat(), 270f, 600f, down,
+        )
+        assertEquals(121.5f, rect.drawnH, 0.001f)
+        assertEquals(0f, touch(rect.offsetY, true)!!.second, 0.001f)
+        assertNull(touch(rect.offsetY - 1f, true))
+        assertEquals(0f, touch(rect.offsetY - 1f, false)!!.second, 0.001f)
+        assertEquals(1f, touch(rect.offsetY + rect.drawnH, true)!!.second, 0.001f)
+        assertEquals(rendered, SolPipSizing.previewGeometry(0, 0, vp, true, false))
+    }
+
+    @Test
+    fun uprightLetterboxedBufferUsesInnerInputSizeAndNeverRotatesTheImageTwice() {
+        val vp = SolDisplayGeometry(720, 1600, 3)
+            .resolveRenderAndInputViewport(alreadyRotatedByContent = false, sdkInt = 36)
+        for (direct in listOf(true, false)) {
+            val p = requireNotNull(SolPipSizing.previewGeometry(360, 800, vp, direct, false))
+            assertTrue(p.width < p.height)
+            assertEquals(1600, p.inputWidth)
+            assertEquals(720, p.inputHeight)
+            assertNull(SolPipSizing.mapViewportTouchToFraction(135f, 30f, p.inputWidth.toFloat(),
+                p.inputHeight.toFloat(), 270f, 600f, true))
+        }
+    }
+
+    @Test
+    fun directPreviewNeedsTheCurrentSurfaceFirstFrameAndRevealsCpuAfterLoss() {
+        val old = Any()
+        val current = Any()
+        assertTrue(!SolPipSizing.directFrameVisible(true, current, null))
+        assertTrue(!SolPipSizing.directFrameVisible(true, current, old))
+        assertTrue(!SolPipSizing.directFrameVisible(true, null, null))
+        assertTrue(SolPipSizing.directFrameVisible(true, current, current))
+        assertTrue(!SolPipSizing.directFrameVisible(false, current, current))
+        val vp = SolDisplayGeometry(720, 1600, 1)
+            .resolveRenderAndInputViewport(alreadyRotatedByContent = true, sdkInt = 36)
+        val cpu = requireNotNull(SolPipSizing.previewGeometry(800, 360, vp, false, false))
+        assertEquals(800, cpu.width)
+        assertEquals(360, cpu.height)
+        assertNull(SolPipSizing.previewGeometry(0, 0, vp, false, false))
+        assertNull(SolPipSizing.previewGeometry(800, 360, vp, true, true))
+    }
+
+    @Test
+    fun squareDisplayRotationInvalidatesGesturesEvenWhenTheSizeDoesNotChange() {
+        val p = (0..3).map { rotation ->
+            val vp = SolDisplayGeometry(1800, 1800, rotation)
+                .resolveRenderAndInputViewport(alreadyRotatedByContent = true, sdkInt = 36)
+            requireNotNull(SolPipSizing.previewGeometry(400, 400, vp, true, false))
+        }
+        assertEquals(4, p.distinct().size)
+        assertTrue(p.all { it.width == 1800 && it.height == 1800 })
+    }
 
     @Test
     fun classifyFrameAndAspectCoverPortraitLandscapeAndFoldableSquare() {

@@ -13,6 +13,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,11 +29,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * **Sol PaddleOCR (PP-OCRv4 / PP-OCRv5 Mobile) On-Device ONNX Runtime Accelerator**
- *
- * Uses the bundled `onnxruntime-android` runtime (NNAPI / XNNPACK CPU) when local PP-OCR
- * model files (`det.onnx`, `rec.onnx`, `ppocr_keys_v1.txt`) are installed under
- * `filesDir/models/ppocr/`. Runs:
+ * On-device PaddleOCR via ONNX Runtime. Supports bundled PP-OCRv6 tiny and installed
+ * mobile models in `filesDir/models/ppocr/`. Snapdragon devices request XNNPACK when
+ * supported by their profile and use the default CPU provider otherwise. Runs:
  *  1. DBNet text detection (multiple-of-32 resize + ImageNet normalization + connected-component
  *     bounding-box extraction with adaptive unclip padding),
  *  2. Aspect-preserving 48px-height CRNN CTC greedy decoding over the Chinese/English dictionary.
@@ -66,6 +68,7 @@ object SolPaddleOcrEngine {
 
     fun isReady(context: Context? = appContextRef): Boolean {
         val ctx = context ?: return false
+        if (ai.sol.next.BuildConfig.SOL_TINY_OCR) return true
         val dir = modelDir(ctx)
         return File(dir, DET_FILE).let { it.isFile && it.length() > 64_000L } &&
             File(dir, REC_FILE).let { it.isFile && it.length() > 64_000L } &&
@@ -75,7 +78,8 @@ object SolPaddleOcrEngine {
     private fun ensureSessionsLoaded(context: Context): Boolean {
         val dir = modelDir(context)
         if (!isReady(context)) return false
-        val key = dir.absolutePath
+        val tiny = ai.sol.next.BuildConfig.SOL_TINY_OCR
+        val key = if (tiny) "ppocr6-tiny" else dir.absolutePath
         if (initializedDir == key && detSession != null && recSession != null && dictionary.isNotEmpty()) {
             return true
         }
@@ -84,15 +88,29 @@ object SolPaddleOcrEngine {
                 return@withLock true
             }
             runCatching {
-                val env = OrtEnvironment.getEnvironment()
-                val opts = OrtSession.SessionOptions().apply {
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    setIntraOpNumThreads(max(2, Runtime.getRuntime().availableProcessors().coerceAtMost(4)))
-                    runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
-                }
-                val det = env.createSession(File(dir, DET_FILE).absolutePath, opts)
-                val rec = env.createSession(File(dir, REC_FILE).absolutePath, opts)
-                val dictLines = File(dir, DICT_FILE)
+                val env = OrtEnvironment.getEnvironment().also { env -> env.setTelemetry(false) }
+                val budget=ai.sol.next.os.DeviceBudget.current()
+                fun sessions(accelerate:Boolean):Pair<OrtSession,OrtSession> =
+                    OrtSession.SessionOptions().use { opts ->
+                        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                        opts.setInterOpNumThreads(1)
+                        opts.setIntraOpNumThreads(if(accelerate)1 else budget.ocrThreads)
+                        opts.addConfigEntry("session.intra_op.allow_spinning","0")
+                        if(accelerate) opts.addXnnpack(mapOf("intra_op_num_threads" to budget.ocrThreads.toString()))
+                        fun load(name:String)=if(tiny) context.assets.open("ppocr6/$name").use {
+                            env.createSession(it.readBytes(),opts)
+                        } else env.createSession(File(dir,name).absolutePath,opts)
+                        val detector=load(DET_FILE)
+                        try { detector to load(REC_FILE) } catch(t:Throwable) { detector.close(); throw t }
+                    }
+                val (det,rec)=if(budget.preferXnnpack) {
+                    try { sessions(true) } catch(_:Exception) { sessions(false) }
+                } else sessions(false)
+                val dictLines = if (tiny) {
+                    val chars = rec.metadata.customMetadata["character"]?.split('\n')
+                    if (chars?.size != 6904) { det.close(); rec.close(); return@withLock false }
+                    chars
+                } else File(dir, DICT_FILE)
                     .readLines(Charsets.UTF_8)
                     .map { it.trimEnd('\r', '\n') }
                 // PP-OCR CTC index 0 = blank, 1..N = dict chars, N+1 = space
@@ -112,26 +130,36 @@ object SolPaddleOcrEngine {
         }
     }
 
+    /** Waiting for another native inference does not pin a worker or survive cancellation. */
+    private suspend fun <T> withInferencePermit(block:()->T):T {
+        while(!inferenceLock.tryLock()) {coroutineContext.ensureActive();delay(8L)}
+        try {coroutineContext.ensureActive();return block()} finally {inferenceLock.unlock()}
+    }
+
     suspend fun recognizeIfReady(
         source: Bitmap,
         context: Context? = appContextRef,
     ): List<OcrBox> = withContext(Dispatchers.Default) {
         val ctx = context ?: return@withContext emptyList()
         if (source.isRecycled || source.width < 16 || source.height < 16) return@withContext emptyList()
-        inferenceLock.withLock {
-            if (source.isRecycled || source.width < 16 || source.height < 16) return@withLock emptyList()
-            if (!ensureSessionsLoaded(ctx)) return@withLock emptyList()
-            val det = detSession ?: return@withLock emptyList()
-            val rec = recSession ?: return@withLock emptyList()
+        val task=coroutineContext
+        task.ensureActive()
+        withInferencePermit {
+            task.ensureActive()
+            if (source.isRecycled || source.width < 16 || source.height < 16) return@withInferencePermit emptyList()
+            if (!ensureSessionsLoaded(ctx)) return@withInferencePermit emptyList()
+            val det = detSession ?: return@withInferencePermit emptyList()
+            val rec = recSession ?: return@withInferencePermit emptyList()
             val dict = dictionary
-            if (dict.size < 4) return@withLock emptyList()
+            if (dict.size < 4) return@withInferencePermit emptyList()
 
             try {
-                val env = OrtEnvironment.getEnvironment()
+                val env = OrtEnvironment.getEnvironment().also { env -> env.setTelemetry(false) }
                 val boxesPx = detectTextRects(env, det, source)
-                if (boxesPx.isEmpty()) return@withLock emptyList()
+                if (boxesPx.isEmpty()) return@withInferencePermit emptyList()
                 val out = ArrayList<OcrBox>(boxesPx.size)
                 for (rect in boxesPx.take(MAX_DET_BOXES)) {
+                    task.ensureActive()
                     if (source.isRecycled) break
                     val cropW = (rect.right - rect.left).coerceAtLeast(1)
                     val cropH = (rect.bottom - rect.top).coerceAtLeast(1)
@@ -148,7 +176,7 @@ object SolPaddleOcrEngine {
                     } catch (_: OutOfMemoryError) {
                         break
                     } finally {
-                        if (!crop.isRecycled) crop.recycle()
+                        if (crop !== source && !crop.isRecycled) crop.recycle()
                     }
                     if (text.isNotBlank()) {
                         SolVisionEngine.normalizeBoundsToOcrBox(
@@ -163,6 +191,8 @@ object SolPaddleOcrEngine {
                     }
                 }
                 out
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: OutOfMemoryError) {
                 emptyList()
             } catch (_: Throwable) {
@@ -306,7 +336,7 @@ object SolPaddleOcrEngine {
         crop: Bitmap,
     ): String {
         val ratio = crop.width.toFloat() / max(1, crop.height).toFloat()
-        val resizedW = ceil(REC_HEIGHT * ratio).toInt().coerceIn(16, REC_MAX_WIDTH)
+        val resizedW = (ceil(REC_HEIGHT * ratio / 8).toInt() * 8).coerceIn(32, REC_MAX_WIDTH)
         val scaled = try {
             Bitmap.createScaledBitmap(crop, resizedW, REC_HEIGHT, true)
         } catch (_: OutOfMemoryError) {
@@ -347,6 +377,7 @@ object SolPaddleOcrEngine {
                 if (outShape.size < 3) return ""
                 val steps = outShape[1].toInt()
                 val vocab = outShape[2].toInt()
+                if (vocab != dict.size) return ""
                 val logits = out.floatBuffer
                 val sb = StringBuilder(steps)
                 var lastIdx = 0

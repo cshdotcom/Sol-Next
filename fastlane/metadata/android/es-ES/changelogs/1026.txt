@@ -1,0 +1,2 @@
+Sol Next 0.3.5 · Build 1026
+Sol explica el reparto antes de usar varias pantallas. Si un paso se bloquea, se conservan los resultados verificados. Control por pantalla, recordatorios, revisión de fechas, versiones de archivos y comprobación de CSV. Algunas funciones nuevas se muestran en chino.

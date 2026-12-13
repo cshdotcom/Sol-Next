@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>SolMirror</string>
+<key>CFBundleName</key><string>Sol Next Mirror</string>
+<key>CFBundleDisplayName</key><string>Sol Next Mirror</string>
+<key>CFBundleIdentifier</key><string>ai.sol.next.mirror</string>
+<key>CFBundleVersion</key><string>1032</string>
+<key>CFBundleShortVersionString</key><string>0.3.6</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>CFBundleIconFile</key><string>Sol</string>
+<key>NSLocalNetworkUsageDescription</key><string>与您在无线调试页面选择的 Android 设备配对并在本机显示画面。</string>
+</dict></plist>

@@ -72,6 +72,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -141,7 +142,7 @@ import java.util.Locale
 fun SolOrbitMainScreen(
     isDark: Boolean,
     mode: SolOrbitMode,
-    onSelectMode: (SolOrbitMode) -> Unit,
+    onModeChange: (SolOrbitMode) -> Unit,
     activeModelName: String,
     activeProfileId: String,
     customProfiles: List<SolSettingsStore.CustomModelProfile>,
@@ -186,8 +187,7 @@ fun SolOrbitMainScreen(
     onOpenPlusMenu: () -> Unit,
     onTriggerOtaUpgrade: () -> Unit,
     onDismissOtaBanner: () -> Unit,
-    onSubmitChat: (String) -> Unit,
-    onSubmitTask: (String) -> Unit,
+    onSubmitMessage: (String) -> Unit,
     onStopCurrent: () -> Unit,
     onOpenVirtualPhoneOverlay: () -> Unit,
     onBringVirtualToMain: () -> Unit,
@@ -196,6 +196,9 @@ fun SolOrbitMainScreen(
     onOpenStarPet: () -> Unit = {},
     onPetHead: () -> String = { "喵~ 心情变更好啦 ✦" },
     onFeedPet: () -> String = { "星尘小零食真好吃 ✦" },
+    onOpenWorkspace: () -> Unit = {},
+    onOpenMission: () -> Unit = {},
+    onOpenResults: () -> Unit = {},
     onOpenSuperHub: () -> Unit = {},
     runningParallelCount: Int = 0,
     onOpenParallelTasks: () -> Unit = {},
@@ -280,20 +283,19 @@ fun SolOrbitMainScreen(
             }
     }
 
+    val phoneTurn=liveTurn?.takeIf { it.active && !it.conversational && (activeThreadId.isBlank() || it.threadId==activeThreadId) }
+    val speakingTurn=chatTurn?.takeIf { it.active && (activeThreadId.isBlank() || it.threadId==activeThreadId) }
+    val isPhoneTaskRunning=phoneTurn!=null
+    val isChatRunning=speakingTurn!=null
+    val activeRunning=isPhoneTaskRunning || isChatRunning
+    // The selected mode controls the next message. Both live turns keep their own controls.
     val isTaskMode = mode == SolOrbitMode.TASK
-    val isPhoneTaskRunning = liveTurn?.active == true && liveTurn.conversational != true
-    val isChatRunning = chatTurn?.active == true
-    val activeRunning = isPhoneTaskRunning || isChatRunning
-
-    // Show the active streaming/executing turn for this thread (never duplicated in persistedTurns!)
-    val activeTurnForMode = liveTurn?.takeIf { it.active && !it.conversational && (activeThreadId.isBlank() || it.threadId == activeThreadId) }
-        ?: chatTurn?.takeIf { it.active && (activeThreadId.isBlank() || it.threadId == activeThreadId) }
-
+    val liveMessages=listOfNotNull(phoneTurn,speakingTurn).distinctBy { it.id }
+    val latestMessage=liveMessages.lastOrNull()
     // Unified turn model with stable `id` key across streaming (`inProgress = true`) -> persisted (`inProgress = false`)
     // so completion NEVER tears down or flashes the LazyColumn item!
-    val displayedTurns = remember(persistedTurns, activeTurnForMode, richGenUi) {
-        val activeId = activeTurnForMode?.id
-        val base = if (activeId.isNullOrBlank()) persistedTurns else persistedTurns.filter { it.id != activeId }
+    val displayedTurns = remember(persistedTurns, phoneTurn, speakingTurn, richGenUi) {
+        val base=if(liveMessages.isEmpty())persistedTurns else persistedTurns.filter { old->liveMessages.none{it.id==old.id} }
         val seenIds = HashSet<String>(base.size + 1)
         val result = ArrayList<DisplayedConversationTurn>(base.size + 1)
         base.forEachIndexed { idx, t ->
@@ -316,7 +318,7 @@ fun SolOrbitMainScreen(
                 mediaAttachments = t.mediaAttachments,
             )
         }
-        if (activeTurnForMode != null) {
+        for(activeTurnForMode in liveMessages) {
             val uniqueKey = if (seenIds.add(activeTurnForMode.id)) "turn_${activeTurnForMode.id}" else "turn_live_${activeTurnForMode.id}"
             result += DisplayedConversationTurn(
                 listKey = uniqueKey,
@@ -339,7 +341,7 @@ fun SolOrbitMainScreen(
     }
     // Persist live-turn start timestamps outside LazyColumn so LiveTaskElapsedBadge NEVER resets to 00:00 on scroll!
     val turnStartedAtMs = remember { mutableMapOf<String, Long>() }
-    val activeTurnIdNow = activeTurnForMode?.id
+    val activeTurnIdNow = latestMessage?.id
     if (!activeTurnIdNow.isNullOrBlank() && !turnStartedAtMs.containsKey(activeTurnIdNow)) {
         turnStartedAtMs[activeTurnIdNow] = SystemClock.elapsedRealtime()
     }
@@ -354,7 +356,7 @@ fun SolOrbitMainScreen(
 
     // Avoid duplicate pet clash: show inline SolPetOperatingPhoneBanner ONLY when floating roaming pet stage is disabled!
     val showPetOperatingBanner = isPhoneTaskRunning && starPetState != null && !starPetState.floatingPetEnabled
-    val inlineVScreenVisible = isTaskMode && virtualScreen.active && showInlineVirtualCard && hasMessagesInMode
+    val inlineVScreenVisible = (isTaskMode || isPhoneTaskRunning) && virtualScreen.active && showInlineVirtualCard && hasMessagesInMode
     val totalItems = displayedTurns.size +
         (if (showPetOperatingBanner) 1 else 0) +
         (if (inlineVScreenVisible) 1 else 0)
@@ -381,18 +383,18 @@ fun SolOrbitMainScreen(
     }
 
     // Reset manual scroll-up when switching thread or starting a brand-new active turn
-    LaunchedEffect(activeThreadId, activeTurnForMode?.id) {
-        if (activeTurnForMode != null) {
+    LaunchedEffect(activeThreadId, latestMessage?.id) {
+        if (latestMessage != null) {
             userScrolledUp = false
         }
         if (hasMessagesInMode) {
-            scrollToBottomSmoothly(animate = activeTurnForMode != null)
+            scrollToBottomSmoothly(animate = latestMessage != null)
         }
     }
 
     // Follow streaming steps & tokens ONLY when user hasn't manually scrolled up to read history!
-    val streamProgressBucket = activeTurnForMode?.streamedReply?.length?.div(40) ?: 0
-    LaunchedEffect(totalItems, activeTurnForMode?.logs?.size, streamProgressBucket) {
+    val streamProgressBucket = latestMessage?.streamedReply?.length?.div(40) ?: 0
+    LaunchedEffect(totalItems, latestMessage?.logs?.size, streamProgressBucket) {
         if (hasMessagesInMode && !userScrolledUp && !listState.isScrollInProgress) {
             scrollToBottomSmoothly(animate = false)
         }
@@ -404,7 +406,7 @@ fun SolOrbitMainScreen(
 
     val submitCurrentMode: (String) -> Unit = { input ->
         userScrolledUp = false
-        if (isTaskMode) onSubmitTask(input) else onSubmitChat(input)
+        onSubmitMessage(input)
     }
 
     // Animated atmospheric bottom glow:
@@ -562,6 +564,9 @@ fun SolOrbitMainScreen(
                     starPetState = starPetState,
                     runningParallelCount = runningParallelCount,
                     onOpenStarPet = onOpenStarPet,
+                    onOpenWorkspace = onOpenWorkspace,
+                    onOpenMission = onOpenMission,
+                    onOpenResults = onOpenResults,
                     onOpenSuperHub = onOpenSuperHub,
                     onOpenParallelTasks = onOpenParallelTasks,
                     onOpenDesktopCli = onOpenDesktopCli,
@@ -734,11 +739,19 @@ fun SolOrbitMainScreen(
                 )
             }
 
-            // 5. Floating `对话 | 任务` Pill Switcher + Task Mode Live Virtual Screen Status Pill
-            OrbitModeSwitcherPills(
+            // Keep usage and running task controls visible across input mode changes.
+            val activeUsage = phoneTurn ?: speakingTurn
+            if(activeUsage!=null) {
+                Box(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {
+                    OrbitTurnUsage(activeUsage.id,palette,pinned=true)
+                }
+            }
+            OrbitConversationTools(
                 palette = palette,
                 mode = mode,
-                onSelectMode = onSelectMode,
+                onModeChange = onModeChange,
+                onWorkspace = onOpenWorkspace,
+                onProgress = onOpenMission,
                 virtualScreen = virtualScreen,
                 isTaskRunning = isPhoneTaskRunning,
                 onOpenVirtualScreen = onOpenVirtualPhoneOverlay,
@@ -772,8 +785,8 @@ fun SolOrbitMainScreen(
                 onRemoveAttachedFile = onRemoveAttachedFile,
                 placeholder = when {
                     isTaskMode && isPhoneTaskRunning -> globalCopy.composerHintSteer
-                    activeAgent != null -> "${activeAgent.name}"
                     isTaskMode -> globalCopy.composerHintTask
+                    activeAgent != null -> activeAgent.name
                     else -> globalCopy.composerHintChat
                 },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
@@ -781,7 +794,7 @@ fun SolOrbitMainScreen(
         }
 
         // Full-Stage Interactive 3D Roaming Pet Playground — isolated leaf scope for WindowInsets.ime!
-        if (starPetState != null && starPetState.floatingPetEnabled) {
+        if (!hasMessagesInMode && starPetState != null && starPetState.floatingPetEnabled) {
             OrbitRoamingPetStageHost(
                 petState = starPetState,
                 isDark = palette.isDark,
@@ -881,6 +894,7 @@ private fun OrbitRoamingPetStageHost(
     val imeVisibleNow by remember(density) {
         derivedStateOf { imeInsets.getBottom(density) > 0 }
     }
+    if(imeVisibleNow)return
     ai.sol.next.pet.Sol3DRoamingPetStage(
         petState = petState,
         isDark = isDark,
@@ -912,21 +926,15 @@ private data class DisplayedConversationTurn(
     val mediaAttachments: List<SolConversationStore.PersistedMediaAttachment> = emptyList(),
 )
 
-private data class OrbitStarterPromptCard(
+internal data class OrbitStarterPromptCard(
     val title: String,
     val prompt: String,
     val icon: OrbitIconKind,
 )
 
-/**
- * Sol Next Flagship Home Welcome Hero:
- * - Centered 3D Research Spirit Fox Logo (`SolOrbitLogoMark`) floating over a soft airy studio halo
- * - Optional compact interactive 3D Living Pet companion pill
- * - Bold `24.sp` welcome greeting + spacious 2x2 hairline starter prompt cards
- * - Calm single-row workspace rail with expandable system apps drawer (zero pill soup)
- */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun OrbitCenteredIdleStage(
+internal fun OrbitCenteredIdleStage(
     palette: OrbitPalette,
     isTaskMode: Boolean,
     virtualScreen: SolVirtualScreenStatus,
@@ -934,6 +942,9 @@ private fun OrbitCenteredIdleStage(
     starPetState: ai.sol.next.pet.StarPetState? = null,
     runningParallelCount: Int = 0,
     onOpenStarPet: () -> Unit = {},
+    onOpenWorkspace: () -> Unit = {},
+    onOpenMission: () -> Unit = {},
+    onOpenResults: () -> Unit = {},
     onOpenSuperHub: () -> Unit = {},
     onOpenParallelTasks: () -> Unit = {},
     onOpenDesktopCli: () -> Unit = {},
@@ -989,231 +1000,27 @@ private fun OrbitCenteredIdleStage(
         derivedStateOf { imeInsets.getBottom(density) > 0 }
     }
     var showSystemApps by remember { mutableStateOf(false) }
-    val hairlineColor = palette.ink.copy(alpha = if (palette.isDark) 0.11f else 0.08f)
-
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    var expanded by remember { mutableStateOf(false) }
+    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    val title=activeAgent?.name ?: when {
+        activeLang.code=="ru" -> if(isTaskMode)"Что сделать?" else when(hour){in 5..11->"Доброе утро";in 12..17->"Добрый день";else->"Добрый вечер"}
+        activeLang.code.startsWith("zh") -> if(isTaskMode)solTr("今天想办点什么？","What can I do for you?") else globalCopy.greetingForHour(hour).substringBefore("，")+"，"+solTr("我是 Sol","I’m Sol")
+        activeLang.code.startsWith("en") -> if(isTaskMode)"What can I do for you?" else globalCopy.greetingForHour(hour).substringBefore(" —")
+        isTaskMode -> globalCopy.homeTitleTask
+        else -> globalCopy.greetingForHour(hour)
+    }
+    SolParisHome(palette,activeLang.code,title,activeAgent?.subtitle,isTaskMode,imeOpen,
+        starPetState?.name.orEmpty(),virtualScreen.appName,virtualScreen.ready||virtualScreen.active,
+        runningParallelCount,starterCards,onOpenStarPet,onOpenWorkspace,onOpenMission,onOpenResults,onOpenVirtualScreen,
+        {expanded=true},onQuickPrompt,modifier)
+    if(expanded) androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest={expanded=false},containerColor=palette.sheetBg,
+        sheetState=androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded=true)
     ) {
-        // Reserve clean top breathing clearance below the TopBar / optional Dynamic Island
-        if (!imeOpen) {
-            Spacer(Modifier.height(8.dp))
-        }
-        // Flagship 3D Research Spirit Fox Logo over soft airy studio radial halo
-        val haloSize = if (imeOpen) 62.dp else 82.dp
-        val logoSize = if (imeOpen) 42.dp else 56.dp
-        Box(
-            modifier = Modifier
-                .size(haloSize)
-                .background(
-                    brush = Brush.radialGradient(
-                        0.0f to palette.blue.copy(alpha = if (palette.isDark) 0.26f else 0.17f),
-                        0.55f to palette.blue.copy(alpha = if (palette.isDark) 0.10f else 0.06f),
-                        1.0f to Color.Transparent,
-                    ),
-                    shape = CircleShape,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            SolOrbitLogoMark(size = logoSize)
-        }
-
-        // Compact living companion pill right beneath the brand mark when Star Pet is active (single clickable target!)
-        if (starPetState != null && !imeOpen) {
-            Spacer(Modifier.height(6.dp))
-            Surface(
-                onClick = onOpenStarPet,
-                shape = SolShapes.Pill,
-                color = palette.surface.copy(alpha = if (palette.isDark) 0.88f else 0.94f),
-                border = BorderStroke(0.5.dp, hairlineColor),
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 6.dp, end = 11.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    ai.sol.next.pet.SolStarPetAvatar(
-                        state = starPetState,
-                        size = 22.dp,
-                        onClick = null,
-                    )
-                    val isZhPet = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
-                    val petPillText = if (isZhPet) {
-                        val streakSuffix = if (starPetState.streakDays > 0) " · 第${starPetState.streakDays}天" else ""
-                        val waterSuffix = if (starPetState.waterCupsToday > 0) " · 喝水${starPetState.waterCupsToday}/8" else ""
-                        "${starPetState.name} · ${starPetState.mood.labelZh}$streakSuffix$waterSuffix"
-                    } else {
-                        val streakEn = if (starPetState.streakDays > 0) " · Day ${starPetState.streakDays}" else ""
-                        "Sol Pet · Companion$streakEn"
-                    }
-                    Text(
-                        text = petPillText,
-                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                        color = palette.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.ink3, 12.dp)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(if (imeOpen) 8.dp else 12.dp))
-
-        if (isTaskMode && !imeOpen) {
-            val isVdReadyOrActive = virtualScreen.active || virtualScreen.ready
-            val cleanApp = virtualScreen.appName.takeIf { it.isNotBlank() && !it.contains("虚拟") }
-            val pillLabel = when {
-                virtualScreen.active && cleanApp != null ->
-                    solTr("独立虚拟屏运行中 · $cleanApp · 点击预览", "Virtual Display · $cleanApp · Tap to Preview")
-                virtualScreen.active -> solTr("独立虚拟屏运行中 · 点击预览", "Virtual Display Active · Tap to Preview")
-                virtualScreen.ready -> solTr("独立虚拟屏就绪 · 输入法隔离 · 点击打开", "Virtual Display Ready · IME Isolated · Tap to Open")
-                else -> solTr("主屏无障碍模式 · 点击开启独立虚拟屏", "Accessibility Mode · Tap for Virtual Display")
-            }
-            Surface(
-                onClick = onOpenVirtualScreen,
-                shape = SolShapes.Pill,
-                color = if (isVdReadyOrActive) palette.greenSoft else palette.surface.copy(alpha = 0.94f),
-                border = BorderStroke(
-                    0.5.dp,
-                    if (isVdReadyOrActive) palette.green.copy(alpha = 0.28f) else hairlineColor,
-                ),
-                modifier = Modifier.padding(bottom = 12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (isVdReadyOrActive) palette.green else palette.amber),
-                    )
-                    Text(
-                        text = pillLabel,
-                        style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                        color = if (isVdReadyOrActive) palette.green else palette.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        val warmGreeting = remember(globalCopy) {
-            val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            globalCopy.greetingForHour(h)
-        }
-        Text(
-            text = when {
-                activeAgent != null -> activeAgent.name
-                isTaskMode -> globalCopy.homeTitleTask
-                else -> warmGreeting
-            },
-            style = SolType.Title.copy(
-                fontSize = if (imeOpen) 20.sp else 23.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.4).sp,
-                lineHeight = if (imeOpen) 28.sp else 31.sp,
-            ),
-            color = palette.ink,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = when {
-                activeAgent != null -> activeAgent.subtitle
-                isTaskMode -> globalCopy.homeSubtitleTask
-                else -> globalCopy.homeSubtitleChat
-            },
-            style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-            color = palette.ink2,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        AnimatedVisibility(visible = !imeOpen) {
-            Column(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 10.dp)
-                    .fillMaxWidth()
-                    .widthIn(max = 404.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Love & Peace · World Unity, Equality & Inclusion Card + 1-Tap 36-Language Switcher
-                OrbitEqualityHarmonyCard(
-                    palette = palette,
-                    globalCopy = globalCopy,
-                    compact = true,
-                    onOpenLanguagePicker = onOpenLanguagePicker,
-                )
-
-                // Spacious 2x2 starter prompt cards with crisp 0.5dp hairline borders
-                starterCards.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        pair.forEach { card ->
-                            Surface(
-                                onClick = { onQuickPrompt(card.prompt) },
-                                shape = RoundedCornerShape(18.dp),
-                                color = palette.surface.copy(alpha = if (palette.isDark) 0.90f else 0.94f),
-                                border = BorderStroke(0.5.dp, hairlineColor),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 84.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        OrbitIcon(
-                                            kind = card.icon,
-                                            tint = palette.blue.copy(alpha = 0.88f),
-                                            size = 14.dp,
-                                        )
-                                        Text(
-                                            text = card.title,
-                                            style = SolType.BodyStrong.copy(
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = palette.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        text = card.prompt,
-                                        style = SolType.Micro.copy(
-                                            fontSize = 12.sp,
-                                            lineHeight = 17.sp,
-                                        ),
-                                        color = palette.ink3,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                        if (pair.size == 1) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=6.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            Text(solTr("更多工具","More tools"),style=SolType.Title,color=palette.ink)
+            OrbitEqualityHarmonyCard(palette=palette,globalCopy=globalCopy,compact=true,onOpenLanguagePicker={expanded=false;onOpenLanguagePicker()})
                 // Serene single-row studio shortcut rail (calm 0.5dp hairlines, zero emoji clutter)
                 Row(
                     modifier = Modifier
@@ -1228,38 +1035,38 @@ private fun OrbitCenteredIdleStage(
                         icon = OrbitIconKind.GEM,
                         label = solTr("闪应用", "Flash Apps"),
                         accent = true,
-                        onClick = onOpenFlashMiniApps,
+                        onClick = {expanded=false;onOpenFlashMiniApps()},
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.LAYERS,
                         label = globalCopy.chipSuperHub,
-                        onClick = onOpenSuperHub,
+                        onClick = {expanded=false;onOpenSuperHub()},
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.LAYERS,
                         label = if (runningParallelCount > 0) "${globalCopy.chipParallel} ($runningParallelCount)" else globalCopy.chipParallel,
                         accent = runningParallelCount > 0,
-                        onClick = onOpenParallelTasks,
+                        onClick = {expanded=false;onOpenParallelTasks()},
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.VIRTUAL_PHONE,
                         label = globalCopy.chipRemoteCode,
-                        onClick = onOpenDesktopCli,
+                        onClick = {expanded=false;onOpenDesktopCli()},
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.GRID_LIBRARY,
                         label = globalCopy.chipKnowledge,
-                        onClick = onOpenKnowledgeVault,
+                        onClick = {expanded=false;onOpenKnowledgeVault()},
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
                         icon = OrbitIconKind.TOOLS,
                         label = globalCopy.chipTheme,
-                        onClick = onOpenThemeStudio,
+                        onClick = {expanded=false;onOpenThemeStudio()},
                     )
                     OrbitHomeStudioChip(
                         palette = palette,
@@ -1306,12 +1113,12 @@ private fun OrbitCenteredIdleStage(
                                 palette = palette,
                                 icon = icon,
                                 label = label,
-                                onClick = action,
+                                onClick = { expanded=false; action() },
                             )
                         }
                     }
                 }
-            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -1474,6 +1281,9 @@ private fun OrbitConversationTurn(
     onShareMediaSystem: (SolConversationStore.PersistedMediaAttachment) -> Unit = {},
     onRunPrompt: (String) -> Unit,
 ) {
+    val (inputImages,outputs) = remember(mediaAttachments) {
+        mediaAttachments.partition { it.isConversationInputPhoto() }
+    }
     var thoughtExpanded by remember(turnId) { mutableStateOf(isRunning) }
     var userToggledThought by remember(turnId) { mutableStateOf(false) }
     LaunchedEffect(isRunning) {
@@ -1482,11 +1292,16 @@ private fun OrbitConversationTurn(
         }
     }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var fullUserText by remember(turnId,userText) { mutableStateOf(false) }
+    val longUserText=userText.length>LongTextPages.PREVIEW_LIMIT || userText.count {it=='\n'}>32
+    val visibleUserText=remember(userText) {LongTextPages.preview(userText)}
+    if(fullUserText)LongMessageReader(userText,onCopyRaw){fullUserText=false}
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (inputImages.isNotEmpty()) UserPhotoRow(inputImages)
         if (userText.isNotBlank()) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1501,10 +1316,15 @@ private fun OrbitConversationTurn(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Text(
-                        text = userText,
+                        text = visibleUserText,
                         style = SolType.Body.copy(fontSize = 15.5.sp, lineHeight = 22.sp),
                         color = palette.ink,
+                        maxLines = if(longUserText)12 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if(longUserText) TextButton(onClick={fullUserText=true},modifier=Modifier.testTag("long-user-message-open")) {
+                    Text(solTr("阅读全文","Read full message")+" · "+userText.length)
                 }
                 if (!isRunning) {
                     Row(
@@ -1580,6 +1400,7 @@ private fun OrbitConversationTurn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if(!isRunning) OrbitTurnUsage(turnId, palette)
                 if (isTaskTurn || logs.isNotEmpty()) {
                     OrbitExecutionAccordion(
                         palette = palette,
@@ -1663,10 +1484,10 @@ private fun OrbitConversationTurn(
                     }
                 }
 
-                if (mediaAttachments.isNotEmpty()) {
+                if (outputs.isNotEmpty()) {
                     OrbitInlineMediaGallery(
                         palette = palette,
-                        mediaList = mediaAttachments,
+                        mediaList = outputs,
                         onPublishXiaohongshu = { onPublishMediaToPlatform(it, "xiaohongshu") },
                         onPublishDouyin = { onPublishMediaToPlatform(it, "douyin") },
                         onSaveToGallery = onSaveMediaToGallery,

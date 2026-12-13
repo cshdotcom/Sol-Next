@@ -104,6 +104,43 @@ class SolRoutineAndMemoryTest {
     }
 
     @Test
+    fun simulateThreeYearsAcrossLeapDayAndStoreRestarts() {
+        val file=File(tmp.root,"marathon.enc")
+        var store=SolRoutineStore(file,cipherAlias="marathon")
+        val goal=SolRoutine("long","长时任务","每天汇总学习进展",10,0,
+            mode=SolRoutine.MODE_GOAL,targetDays=1095)
+        assertTrue(store.upsert(goal) is SolRoutineStore.UpsertResult.Saved)
+        val start=java.time.LocalDate.of(2027,1,1)
+        repeat(1095) { day ->
+            if(day%30==0) store=SolRoutineStore(file,cipherAlias="marathon")
+            val tick=start.plusDays(day.toLong()).atTime(10,0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val item=store.markRan("long","summary $day",tick)!!
+            assertEquals(day+1,item.completedDays)
+            assertTrue(item.checkpointMemory.length<=420)
+            assertEquals(day<1094,item.enabled)
+        }
+        val end=SolRoutineStore(file,cipherAlias="marathon").getById("long")!!
+        assertFalse(end.enabled)
+        assertEquals(1095,end.completedDays)
+    }
+
+    @Test
+    fun multipleSuccessesInOneDayDoNotConsumeMultipleDays() {
+        val file=File(tmp.root,"goal.enc")
+        val store=SolRoutineStore(file,cipherAlias="calendar")
+        val g=SolRoutine("lifetime","长期目标","每天汇总学习进展",9,0,
+            mode=SolRoutine.MODE_GOAL,targetDays=2,intervalMinutes=120)
+        assertTrue(store.upsert(g) is SolRoutineStore.UpsertResult.Saved)
+        val noon=java.time.LocalDate.of(2028,2,29).atTime(12,0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        repeat(12) { store.markRan(g.id,"ok",noon+it*60000) }
+        val copy=SolRoutineStore(file,cipherAlias="calendar")
+        assertEquals(12,copy.getById(g.id)?.completedRuns)
+        assertEquals(1,copy.getById(g.id)?.completedDays)
+        assertTrue(copy.getById(g.id)!!.enabled)
+        assertFalse(copy.markRan(g.id,"ok",noon+86400000L)!!.enabled)
+    }
+
+    @Test
     fun routineSchedulerComputesExactNextTriggerAcrossSameDayAndNextDay() {
         val tz = TimeZone.getTimeZone("Asia/Shanghai")
         val nowCal = Calendar.getInstance(tz).apply {

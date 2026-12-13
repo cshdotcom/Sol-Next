@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
+    <!-- Requested only after the user confirms a system calendar read in Receipt review. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
     <!-- Phone-to-Phone Tap-to-Befriend (NFC + Nearby BLE Handshake) -->
     <uses-permission android:name="android.permission.NFC" />
     <uses-permission
@@ -66,6 +69,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Explicitly discover installed text-sharing and result-returning activities. -->
+    <queries>
+        <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
+        <intent><action android:name="android.intent.action.PROCESS_TEXT"/><data android:mimeType="text/plain"/></intent>
+        <intent><action android:name="ai.sol.next.action.HANDOFF_TEXT"/><data android:mimeType="text/plain"/></intent>
+    </queries>
 
     <application
         android:name=".SolNextApp"
@@ -335,6 +345,8 @@
         </receiver>
 
         <!-- Android 16/17 Background Shell Helper Binder Handoff Endpoint -->
+        <!-- Keep local inference offline and avoid any eager telemetry initialization. -->
+        <provider android:name="ai.onnxruntime.TelemetryInitializer" tools:node="remove" />
         <provider
             android:name=".bg.SolHelperProvider"
             android:authorities="${applicationId}.helper"

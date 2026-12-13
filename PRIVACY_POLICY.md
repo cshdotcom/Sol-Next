@@ -1,9 +1,9 @@
 # Sol Next Privacy Policy
 
 **Effective Date:** December 4, 2026  
-**Last Updated:** December 4, 2026  
+**Last Updated:** December 13, 2026<br>
 **Application:** Sol Next (`ai.sol.next`)  
-**Version Covered:** v0.3.3 (Build 1014) and subsequent releases  
+**Version Covered:** v0.3.3 (Build 1014) and subsequent releases, including v0.3.7 (Build 1038)
 **Developer / Data Controller:** 重阳 (Chongyang)  
 **Contact Email:** [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)  
 **Public Privacy Policy URL:** https://solnext.app/privacy.html
@@ -73,6 +73,7 @@ Every permission in Sol Next is requested just-in-time for the specific feature 
 | **Display Over Other Apps (Overlay)** | Floating interactive picture-in-picture (PiP) preview, multi-screen quick switcher, and optional 3D roaming companion | Yes |
 | **Microphone (`RECORD_AUDIO`)** | Live Voice co-driving, offline speech recognition, and voice commands | Yes |
 | **Phone / Call Screening** | Optional AI call answering and call summary where permitted by local law | Yes |
+| **Read calendar (READ_CALENDAR)** | Optional matching of receipt dates to calendar events after confirmation, and calendar queries through the assistant. Read-only. You can instead select an ICS file for receipt review. | Yes |
 | **Notifications (`POST_NOTIFICATIONS`)** | Live task progress notifications and payment confirmation prompts | Yes |
 | **Bluetooth / Nearby Devices / NFC** | USB/Bluetooth Hi-Res audio routing, automatic car-link detection, and Bump-to-Friend pairing | Yes |
 | **Local Files / Media** | Opening and saving local Office documents (DOCX/XLSX/PPTX/PDF), audio, and video | Yes |
@@ -115,7 +116,7 @@ For our global public-welfare compute grant program supporting underprivileged c
 - Hardware-backed Android Keystore encryption for BYOK API keys and local secrets.
 - TLS 1.2+ / HTTPS for all remote network connections and `solbridge://v2` end-to-end encryption for desktop bridge sessions.
 - Signed release APKs (Android APK Signature Scheme v2/v3/v3.1 rotated signing certificate `solnova`, SHA-256 `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`) with publicly verifiable SHA-256 checksums.
-- Source-available codebase open for independent security and privacy audits.
+- Open-source code under Apache-2.0, available for independent audits.
 
 ---
 
@@ -128,3 +129,33 @@ For privacy questions, security reports, GDPR/APPI/CCPA requests, or deletion as
 - **Developer:** 重阳 (Chongyang)
 - **Email:** [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 - **Repository:** https://github.com/chongyangzhang92-hub/Sol-Next
+
+
+### Optional tools in 0.3.6
+
+If you enable inbox duty, Sol checks supported notification replies for the selected conversation. Rules, drafts and activity records are stored in the app. Generating a model draft sends the redacted message to the configured provider after confirmation. Template auto-replies are off by default and time limited.
+
+Codex native sessions use a separate account workspace. Provider requests, sign-ins, optional plugin downloads and tool calls contact their respective services. Read the permissions and policies of each service before using it. Depending on the task and current model capabilities, requests may include screenshots or extracted screen text. Supplemental interface translation uses on-device translation models, which may require a model download. App language changes do not translate stored user documents or messages.
+
+
+### Receipt and calendar review
+
+Receipt extraction and date comparison run on the device. If you grant calendar access, other calendar queries you initiate through Sol Next can also read event titles, times and locations. You can revoke this permission in Android Settings. Calendar details returned to a task may be included in requests to its configured model service. Selecting an ICS file for local matching does not require calendar permission.
+
+Imported files and saved reports may contain personal information, including OCR text and event names. These files are stored in the app's local file area. Review them before sharing. On a shared installation, changing accounts does not isolate this file area.
+
+## Android 0.3.6 additions
+
+Circle search starts locally. After confirmation, supported models may receive a selected crop and derived context. Web lookup may transmit extracted search terms. Do not include confidential material. Screen access and protected content are subject to Android restrictions. Clipboard processing requires user interaction in the foreground. Files imported from a granted directory become copies in the shared on-device Results area. Removing a folder grant does not remove imported copies.
+
+The usage panel keeps counters in memory per task. Provider totals and cache figures depend on published usage fields. Reductions compare supported text segments with local tokenization. Counters do not replace a provider invoice. Optional remote models may also be used for writing, image generation or translation. Offline language packs may require a separate download. Call audio and transcription depend on the device, permissions and user settings. Only record with the appropriate consent.
+
+Sol Next Mirror is a separate source distribution. It requires an authorized debugging connection. Screen observation, clipboard sharing and recording have privacy implications. Disconnect untrusted devices, close mirrors when done and protect local captures.
+
+## Android 0.3.7
+
+After permission setup, Sol can check injected gestures on its own touch pad and a temporary virtual display. It stores local calibration results by account, input type and display configuration. You can skip the check or reset a profile in Touch accuracy check. Finger calibration requires your own samples.
+
+Sol can reuse locally verified app entry points and retrieve past task reports for your account. Reports may contain information from your original task. Review the contents before sharing. When intent needs clarification, your configured model provider may receive the request and relevant task context to determine how to handle it.
+
+Opening an online plugin source contacts its host. Calling an installed network tool may send arguments to the endpoint you selected. Review permissions and destinations before installing a tool. When you confirm a handoff, the selected Android app receives the shared text and handles it under its own privacy policy.

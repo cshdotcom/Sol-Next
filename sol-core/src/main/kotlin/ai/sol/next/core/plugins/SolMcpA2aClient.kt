@@ -5,6 +5,7 @@
 
 package ai.sol.next.core.plugins
 
+import ai.sol.next.core.SolProductIdentity
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -83,7 +84,7 @@ object SolMcpA2aClient {
                         "clientInfo",
                         buildJsonObject {
                             put("name", "Sol-Next")
-                            put("version", "9.5.4")
+                            put("version", SolProductIdentity.versionName)
                         },
                     )
                 },
@@ -467,7 +468,7 @@ object SolMcpA2aClient {
      * so external desktop/cloud agents (MCP, A2A, LangGraph, CrewAI) can discover Sol Next's skills.
      */
     fun buildSolNextAgentCardJson(
-        versionName: String = "9.0.7",
+        versionName: String = SolProductIdentity.versionName,
         deviceLabel: String = "Android Device",
         connectedMcpCount: Int = 0,
         wechatReady: Boolean = false,

@@ -8,6 +8,9 @@ package ai.sol.next.superapp
 import ai.sol.next.personal.SolLocalCipher
 import ai.sol.next.plugins.SolMcpA2aStore
 import android.content.Context
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import ai.sol.next.core.plugins.SolPluginPlazaSpec.SolPluginManifest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,9 +61,14 @@ class SolUniversalPluginHost(
         val disabledBuiltinIds: Set<String> = emptySet(),
         val enabledBuiltinIds: Set<String> = emptySet(),
         val customPlugins: List<PluginRecord> = emptyList(),
-        val plazaManifests: List<ai.sol.next.core.plugins.SolPluginPlazaSpec.SolPluginManifest> = emptyList(),
+        val plazaManifests: List<SolPluginManifest> = emptyList(),
+        val previous:Map<String,SolPluginManifest> = emptyMap(),
+        val origins:Map<String,String> = emptyMap(),
+        val hashes:Map<String,String> = emptyMap(),
+        val managedServers:Map<String,String> = emptyMap(),
     )
 
+    private val installation=Mutex()
     private val lock = Any()
     private val storeFile = File(File(context.applicationContext.filesDir, "plugins"), "universal_plugins_v1.json")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -147,7 +155,29 @@ class SolUniversalPluginHost(
                 },
             )
         }
+        if(found) {
+            val state=_persisted.value
+            val endpoint=state.plazaManifests.firstOrNull{ it.id==id }?.mcpEndpointUrl?.trim().orEmpty()
+            reconcileEndpoint(endpoint)
+        }
         return found
+    }
+
+    // Only touch registrations made by this host. A pre-existing authenticated server may
+    // be shared with other clients and must not disappear when an imported plugin is removed.
+    private fun reconcileEndpoint(endpoint:String) {
+        if(endpoint.isBlank())return
+        val state=_persisted.value
+        val serverId=state.managedServers[endpoint] ?: return
+        val server=mcpA2a.state.value.mcpServers.firstOrNull { it.id==serverId && it.endpointUrl==endpoint } ?: return
+        val linked=state.plazaManifests.filter {it.mcpEndpointUrl.trim()==endpoint}.map{it.id}.toSet()
+        if(linked.isEmpty()) {
+            if(server.bearerToken.isBlank())mcpA2a.deleteMcpServer(serverId)
+            mutate{it.copy(managedServers=it.managedServers-endpoint)}
+        } else {
+            val active=state.customPlugins.any{it.enabled && it.id in linked}
+            if(server.enabled!=active)mcpA2a.toggleMcpServer(serverId,active)
+        }
     }
 
     suspend fun installMcpPlugin(name: String, endpointUrl: String, bearerToken: String = ""): Pair<Boolean, String> =
@@ -191,47 +221,63 @@ class SolUniversalPluginHost(
      * - Immediately activates its `systemPromptRule`, `slashCommands`, and `quickActions` inside the agent!
      */
     suspend fun installPlazaPlugin(
-        manifest: ai.sol.next.core.plugins.SolPluginPlazaSpec.SolPluginManifest,
-    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val err = ai.sol.next.core.plugins.SolPluginPlazaSpec.validateManifest(manifest)
-        if (err != null) return@withContext false to err
-        val cleanEndpoint = manifest.mcpEndpointUrl.trim()
-        if (cleanEndpoint.isNotBlank()) {
-            // Preserve any existing non-blank OAuth bearerToken for matching mcpEndpointUrl (NEVER overwrite with ""!)
-            val existingBearer = mcpA2a.state.value.mcpServers
-                .firstOrNull { it.endpointUrl.trim().equals(cleanEndpoint, ignoreCase = true) }
-                ?.bearerToken
-                ?.trim()
-                .orEmpty()
-            runCatching {
-                mcpA2a.addAndSyncMcpServer(
-                    name = manifest.name,
-                    endpointUrl = cleanEndpoint,
-                    bearerToken = existingBearer,
-                )
+        manifest:SolPluginManifest, source:String="", sha256:String=""
+    ):Pair<Boolean,String> = withContext(Dispatchers.IO) {
+        installation.withLock { installReviewed(manifest,source,sha256) }
+    }
+
+    suspend fun restorePrevious(id:String):Pair<Boolean,String> = withContext(Dispatchers.IO) {
+        installation.withLock {
+            val previous=_persisted.value.previous[id] ?: return@withLock false to "没有可恢复版本"
+            val bytes=ai.sol.next.core.plugins.SolPluginPlazaSpec.toManifestJson(previous).toByteArray()
+            val hash=java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it)}
+            installReviewed(previous,"",hash)
+        }
+    }
+
+    private suspend fun installReviewed(manifest:SolPluginManifest,source:String,sha256:String):Pair<Boolean,String> {
+        val spec=ai.sol.next.core.plugins.SolPluginPlazaSpec
+        spec.validateManifest(manifest)?.let { return false to it }
+        val st=_persisted.value
+        val old=st.plazaManifests.firstOrNull {it.id==manifest.id}
+        val existing=st.customPlugins.firstOrNull {it.id==manifest.id}
+        if((existing!=null && old==null) || BUILTIN_PLUGINS.any{it.id==manifest.id} ||
+            mcpA2a.state.value.mcpServers.any{it.id==manifest.id})
+            return false to "同名标识已被其他类型的工具使用"
+        val endpoint=manifest.mcpEndpointUrl.trim()
+        var owned:String?=null
+        if(endpoint.isNotEmpty()) {
+            val server=mcpA2a.state.value.mcpServers.firstOrNull { it.endpointUrl.trim().equals(endpoint,true) }
+            if(server!=null && server.endpointUrl.trim()!=endpoint)
+                return false to "MCP 路径大小写与现有配置不一致"
+            if(server!=null && !server.enabled && endpoint !in st.managedServers)
+                return false to "该 MCP 连接已停用，请先在连接管理中确认"
+            if(server==null || endpoint in st.managedServers) {
+                val (ok,msg)=mcpA2a.addAndSyncMcpServer(manifest.name,endpoint,server?.bearerToken.orEmpty(),persistFailure=false)
+                if(!ok)return false to msg
+                owned=mcpA2a.state.value.mcpServers.firstOrNull { it.endpointUrl==endpoint }?.id
             }
         }
-        val rec = PluginRecord(
-            id = manifest.id,
-            name = manifest.name,
-            description = manifest.tagline.ifBlank { manifest.description },
-            kind = manifest.kind.ifBlank { "skill_pack" },
-            version = manifest.version.ifBlank { "1.0.0" },
-            enabled = true,
-            removable = true,
-            sourceUrl = manifest.repoUrl.ifBlank { cleanEndpoint },
-            tools = manifest.slashCommands,
-        )
+        val record=PluginRecord(id=manifest.id,name=manifest.name,description=manifest.tagline,
+            kind=manifest.kind.ifBlank{"skill_pack"},version=manifest.version.ifBlank{"1.0.0"},
+            enabled=existing?.enabled ?: true,removable=true,sourceUrl=manifest.repoUrl.ifBlank{endpoint},
+            tools=manifest.slashCommands+manifest.httpTools.map {it.name})
         mutate { cur ->
-            val nextManifests = listOf(manifest) + cur.plazaManifests.filterNot { it.id == manifest.id }
-            val nextCustom = listOf(rec) + cur.customPlugins.filterNot { it.id == manifest.id }
-            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
+            val previous=if(old==null || old==manifest)cur.previous else cur.previous+(manifest.id to old)
+            val origin=if(source.startsWith("https://") && source.length<=2048)cur.origins+(manifest.id to source)
+                else cur.origins-manifest.id
+            val hashes=if(sha256.matches(Regex("[0-9a-f]{64}")))cur.hashes+(manifest.id to sha256)
+                else cur.hashes-manifest.id
+            cur.copy(customPlugins=listOf(record)+cur.customPlugins.filterNot{it.id==manifest.id},
+                plazaManifests=listOf(manifest)+cur.plazaManifests.filterNot{it.id==manifest.id},
+                previous=previous,origins=origin,hashes=hashes,
+                managedServers=if(owned==null)cur.managedServers else cur.managedServers+(endpoint to owned))
         }
-        // Record install count asynchronously so UI never stalls waiting on network telemetry
-        ioScope.launch {
-            runCatching { ai.sol.next.core.plugins.SolPluginPlazaSpec.recordInstall(manifest.id) }
-        }
-        true to "✓ 已安装并集成插件「${manifest.name}」"
+        reconcileEndpoint(old?.mcpEndpointUrl.orEmpty().trim())
+        if(endpoint!=old?.mcpEndpointUrl)reconcileEndpoint(endpoint)
+        if(source.isBlank() && sha256.isBlank() && old==null)
+            ioScope.launch { runCatching { spec.recordInstall(manifest.id) } }
+        return true to "已安装「${manifest.name}」 ${record.version}"
     }
 
     fun uninstallPlazaPlugin(id: String): Boolean {
@@ -243,19 +289,14 @@ class SolUniversalPluginHost(
             val nextCustom = cur.customPlugins.filterNot { it.id == id }
             removed = nextManifests.size < cur.plazaManifests.size || nextCustom.size < cur.customPlugins.size
             val candidateEp = targetManifest?.mcpEndpointUrl?.trim().orEmpty()
-            if (candidateEp.isNotBlank() &&
-                nextManifests.none { it.mcpEndpointUrl.trim().equals(candidateEp, ignoreCase = true) }
-            ) {
+            if(candidateEp.isNotBlank()) {
                 orphanedEndpoint = candidateEp
             }
-            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
+            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests,
+                previous=cur.previous-id,origins=cur.origins-id,hashes=cur.hashes-id)
         }
         // Clean orphaned non-OAuth MCP entry cleanly (preserving any user-authenticated OAuth MCP server!)
-        if (orphanedEndpoint.isNotBlank()) {
-            mcpA2a.state.value.mcpServers
-                .filter { it.endpointUrl.trim().equals(orphanedEndpoint, ignoreCase = true) && it.bearerToken.isBlank() }
-                .forEach { srv -> mcpA2a.deleteMcpServer(srv.id) }
-        }
+        reconcileEndpoint(orphanedEndpoint)
         return removed
     }
 
@@ -277,9 +318,11 @@ class SolUniversalPluginHost(
         if (active.isEmpty()) return ""
         return buildString {
             appendLine("[已安装开源插件集成能力 (${active.size})]")
-            active.take(12).forEach { p ->
+            active.filterNot { it.id in st.hashes }.take(12).forEach { p ->
                 val cmds = if (p.slashCommands.isNotEmpty()) " 指令:${p.slashCommands.joinToString("/")}" else ""
-                val rule = p.systemPromptRule.trim().ifBlank { p.tagline }.take(220)
+                // Imported instructions are only used when selected. Never let arbitrary
+                // manifest text become a permanent system instruction in other conversations.
+                val rule=p.systemPromptRule.trim().ifBlank { p.tagline }.take(220)
                 appendLine("- ${p.name} (${p.id})$cmds：$rule")
             }
         }.trim()
@@ -300,19 +343,14 @@ class SolUniversalPluginHost(
             removedCustom = nextCustom.size < cur.customPlugins.size
             removedManifest = nextManifests.size < cur.plazaManifests.size
             val candidateEp = targetManifest?.mcpEndpointUrl?.trim().orEmpty()
-            if (candidateEp.isNotBlank() &&
-                nextManifests.none { it.mcpEndpointUrl.trim().equals(candidateEp, ignoreCase = true) }
-            ) {
+            if(candidateEp.isNotBlank()) {
                 orphanedEndpoint = candidateEp
             }
-            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests)
+            cur.copy(customPlugins = nextCustom, plazaManifests = nextManifests,
+                previous=cur.previous-id,origins=cur.origins-id,hashes=cur.hashes-id)
         }
-        if (orphanedEndpoint.isNotBlank()) {
-            mcpA2a.state.value.mcpServers
-                .filter { it.endpointUrl.trim().equals(orphanedEndpoint, ignoreCase = true) && it.bearerToken.isBlank() }
-                .forEach { srv -> mcpA2a.deleteMcpServer(srv.id) }
-        }
-        if (removedCustom) sandbox.uninstallPackage(id)
+        reconcileEndpoint(orphanedEndpoint)
+        if (removedCustom && !removedManifest) sandbox.uninstallPackage(id)
         return removedCustom || removedManifest
     }
 

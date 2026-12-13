@@ -1,0 +1,5 @@
+name = "sol-text-inspector"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+# Store SOL_PLUGIN_TOKEN with `npx wrangler secret put SOL_PLUGIN_TOKEN`.
+# Do not add a token to [vars] or a plugin manifest.

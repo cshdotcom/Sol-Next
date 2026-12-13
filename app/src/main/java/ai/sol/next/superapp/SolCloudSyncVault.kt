@@ -368,6 +368,8 @@ class SolCloudSyncVault(private val app: SolNextApp) {
                         put("intervalMinutes", rt.intervalMinutes)
                         put("targetDays", rt.targetDays)
                         put("completedRuns", rt.completedRuns)
+                        put("completedDays", rt.completedDays)
+                        put("lastCreditDay", rt.lastCreditDay)
                         put("checkpointMemory", rt.checkpointMemory)
                         put("lastRunMs", rt.lastRunMs)
                         put("lastSuccessMs", rt.lastSuccessMs)
@@ -492,6 +494,9 @@ class SolCloudSyncVault(private val app: SolNextApp) {
                     mode = (obj["mode"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { SolRoutine.MODE_SCHEDULE },
                     intervalMinutes = (obj["intervalMinutes"] as? JsonPrimitive)?.intOrNull ?: 0,
                     targetDays = (obj["targetDays"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    completedDays = ((obj["completedDays"] as? JsonPrimitive)?.intOrNull
+                        ?: (obj["completedRuns"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),
+                    lastCreditDay = (obj["lastCreditDay"] as? JsonPrimitive)?.longOrNull ?: Long.MIN_VALUE,
                     completedRuns = ((obj["completedRuns"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),
                     checkpointMemory = (obj["checkpointMemory"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                     consecutiveFailures = ((obj["consecutiveFailures"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0),

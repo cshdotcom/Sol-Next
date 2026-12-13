@@ -215,7 +215,7 @@ fun SolCarDrivingModeSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "驾驶模式",
+                        text = ai.sol.next.i18n.SolLabels.show("驾驶模式"),
                         style = SolType.LargeTitle.copy(
                             fontSize = 23.sp,
                             fontWeight = FontWeight.Bold,
@@ -891,7 +891,7 @@ private fun DrivingDashboardTab(
                             .weight(1f)
                             .heightIn(min = 56.dp),
                     ) {
-                        Text("播报指引", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                        Text(ai.sol.next.i18n.SolLabels.show("播报指引"), fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = {
@@ -902,7 +902,7 @@ private fun DrivingDashboardTab(
                             .weight(1f)
                             .heightIn(min = 56.dp),
                     ) {
-                        Text("下一步", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                        Text(ai.sol.next.i18n.SolLabels.show("下一步"), fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1072,7 +1072,7 @@ private fun DrivingDashboardTab(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "投屏",
+                    text = ai.sol.next.i18n.SolLabels.show("投屏"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.blue,
@@ -1146,14 +1146,14 @@ private fun MultiProtocolProjectionTab(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "百度 CarLife+ / 国产车联全自动投屏",
+                        text = ai.sol.next.i18n.SolLabels.show("百度 CarLife+ / 国产车联全自动投屏"),
                         style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
                         color = palette.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "支持 CarLife+ · 华为 HiCar · 小米 CarWith · OPPO Car+ · Jovi InCar · Flyme Link · 亿连",
+                        text = ai.sol.next.i18n.SolLabels.show("支持 CarLife+ · 华为 HiCar · 小米 CarWith · OPPO Car+ · Jovi InCar · Flyme Link · 亿连"),
                         style = SolType.Caption.copy(fontSize = 12.sp),
                         color = palette.ink2,
                         maxLines = 2,
@@ -1180,8 +1180,8 @@ private fun MultiProtocolProjectionTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("上车自动识别并连接投屏", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.ink)
-                    Text("连接车机蓝牙 / 插 USB 线自动启动 CarLife 或本机车联并辅助确认投屏", fontSize = 11.5.sp, color = palette.ink3)
+                    Text(ai.sol.next.i18n.SolLabels.show("上车自动识别并连接投屏"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.ink)
+                    Text(ai.sol.next.i18n.SolLabels.show("连接车机蓝牙 / 插 USB 线自动启动 CarLife 或本机车联并辅助确认投屏"), fontSize = 11.5.sp, color = palette.ink3)
                 }
                 Switch(
                     checked = autoCarState.autoConnectEnabled,
@@ -1205,12 +1205,12 @@ private fun MultiProtocolProjectionTab(
                         .weight(1f)
                         .heightIn(min = 52.dp),
                 ) {
-                    Text("⚡ 全自动识别并连接投屏", fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                    Text(ai.sol.next.i18n.SolLabels.show("⚡ 全自动识别并连接投屏"), fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
             Text(
-                text = "🎙️ 车机语音助手联动已就绪：对车机喊「小度/小爱/小艺/小布/Jovi，让 Sol 帮我…」或按方向盘语音键，即可直接执行任务并经车载音响播报结果。",
+                text = ai.sol.next.i18n.SolLabels.show("🎙️ 车机语音助手联动已就绪：对车机喊「小度/小爱/小艺/小布/Jovi，让 Sol 帮我…」或按方向盘语音键，即可直接执行任务并经车载音响播报结果。"),
                 style = SolType.Caption.copy(fontSize = 12.sp, lineHeight = 17.sp),
                 color = palette.blue,
             )
@@ -1253,7 +1253,7 @@ private fun MultiProtocolProjectionTab(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "无线全车系投屏",
+                            text = ai.sol.next.i18n.SolLabels.show("无线全车系投屏"),
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                             color = palette.ink,
                             maxLines = 1,
@@ -1288,7 +1288,7 @@ private fun MultiProtocolProjectionTab(
                         ) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
-                                contentDescription = "无线车机投屏配对二维码",
+                                contentDescription = ai.sol.next.i18n.SolLabels.show("无线车机投屏配对二维码"),
                                 modifier = Modifier
                                     .size(144.dp)
                                     .padding(8.dp),
@@ -1300,7 +1300,7 @@ private fun MultiProtocolProjectionTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "6 位安全配对码",
+                            text = ai.sol.next.i18n.SolLabels.show("6 位安全配对码"),
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink3,
                         )
@@ -1349,7 +1349,7 @@ private fun MultiProtocolProjectionTab(
                 }
             } else {
                 Text(
-                    text = "适用于特斯拉、比亚迪、理想、蔚来、小鹏、鸿蒙及任意带浏览器车机，开启后扫码或输入 PIN 即连。",
+                    text = ai.sol.next.i18n.SolLabels.show("适用于特斯拉、比亚迪、理想、蔚来、小鹏、鸿蒙及任意带浏览器车机，开启后扫码或输入 PIN 即连。"),
                     style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
                     color = palette.ink2,
                 )
@@ -1397,7 +1397,7 @@ private fun MultiProtocolProjectionTab(
                             .weight(0.85f)
                             .heightIn(min = 56.dp),
                     ) {
-                        Text("复制网址", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(ai.sol.next.i18n.SolLabels.show("复制网址"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }
@@ -1432,13 +1432,13 @@ private fun MultiProtocolProjectionTab(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "有线双 Type-C 副屏直投",
+                            text = ai.sol.next.i18n.SolLabels.show("有线双 Type-C 副屏直投"),
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                             color = palette.ink,
                             maxLines = 1,
                         )
                         Text(
-                            text = "DP Alt Mode / HDMI 独立宽屏仪表",
+                            text = ai.sol.next.i18n.SolLabels.show("DP Alt Mode / HDMI 独立宽屏仪表"),
                             style = SolType.Caption.copy(fontSize = 13.sp),
                             color = palette.ink2,
                             maxLines = 1,
@@ -1500,7 +1500,7 @@ private fun MultiProtocolProjectionTab(
                                     )
                                 }
                                 if (activeThis) {
-                                    Text("投射中", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.green)
+                                    Text(ai.sol.next.i18n.SolLabels.show("投射中"), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.green)
                                 }
                             }
                         }
@@ -1548,7 +1548,7 @@ private fun MultiProtocolProjectionTab(
                         .weight(0.85f)
                         .heightIn(min = 56.dp),
                 ) {
-                    Text("USB 共享", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(ai.sol.next.i18n.SolLabels.show("USB 共享"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -1581,13 +1581,13 @@ private fun MultiProtocolProjectionTab(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Android Auto 官方车机",
+                            text = ai.sol.next.i18n.SolLabels.show("Android Auto 官方车机"),
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
                             color = palette.ink,
                             maxLines = 1,
                         )
                         Text(
-                            text = "有线 Type-C / 无线互联盒子",
+                            text = ai.sol.next.i18n.SolLabels.show("有线 Type-C / 无线互联盒子"),
                             style = SolType.Caption.copy(fontSize = 13.sp),
                             color = palette.ink2,
                             maxLines = 1,
@@ -1683,7 +1683,7 @@ private fun MultiProtocolProjectionTab(
                         .weight(1f)
                         .heightIn(min = 52.dp),
                 ) {
-                    Text("重新探测", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(ai.sol.next.i18n.SolLabels.show("重新探测"), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { onStatusTip(SolCarProtocolMatrix.openCastSettings(context)) },
@@ -1693,7 +1693,7 @@ private fun MultiProtocolProjectionTab(
                         .weight(1f)
                         .heightIn(min = 52.dp),
                 ) {
-                    Text("系统投屏", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(ai.sol.next.i18n.SolLabels.show("系统投屏"), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { onStatusTip(SolCarProtocolMatrix.openBluetoothSettings(context)) },
@@ -1703,7 +1703,7 @@ private fun MultiProtocolProjectionTab(
                         .weight(1f)
                         .heightIn(min = 52.dp),
                 ) {
-                    Text("蓝牙音响", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(ai.sol.next.i18n.SolLabels.show("蓝牙音响"), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -1726,7 +1726,7 @@ private fun MultiProtocolProjectionTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "更多车联协议",
+                    text = ai.sol.next.i18n.SolLabels.show("更多车联协议"),
                     style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
                     color = palette.ink,
                 )

@@ -386,7 +386,7 @@ class SolPreviewRuntimeBridge(
     fun isExplicitV030SuperCapability(task: String): Boolean {
         val t = task.trim()
         if (t.isEmpty()) return false
-        if (isLocalMemoryOrFlashcardCommand(t)) return true
+        if (isLocalMemoryOrFlashcardCommand(t) || ai.sol.next.core.agent.FeedBrowse.parse(t)?.app?.isNotBlank()==true) return true
         if (app.liveMediaCompanion.isStopRequest(t) ||
             app.liveMediaCompanion.isRecapRequest(t) ||
             app.liveMediaCompanion.isStartRequest(t)
@@ -518,7 +518,7 @@ class SolPreviewRuntimeBridge(
                 prevJob?.cancel()
 
                 lateinit var launchedJob: Job
-                launchedJob = app.appScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                launchedJob = app.appScope.launch(Dispatchers.IO + ai.sol.next.core.net.LiveUsage.scope(runId), start = CoroutineStart.LAZY) {
                     try {
                         val approved = try {
                             onApprovalRequest(approval)
@@ -615,6 +615,51 @@ class SolPreviewRuntimeBridge(
         }
 
         suspend fun dispatchBody(): Boolean {
+        if (cleanTask in setOf("本地学习状态","查看内核状态","local engine status")) {
+            controller.finish("done", LocalizedText.literal(
+                ai.sol.next.os.DeviceBudget.deviceLabel()+"\n本地动作学习样本 "+app.deviceExecution.trainingCount()
+            ))
+            return true
+        }
+        val feed=ai.sol.next.core.agent.FeedBrowse.parse(cleanTask)
+        if(feed!=null && (feed.app.isNotBlank() || app.dualDriver.currentForegroundPackage() in
+            setOf("com.ss.android.ugc.aweme","com.ss.android.ugc.aweme.lite","com.smile.gifmaker","com.kuaishou.nebula","com.zhiliaoapp.musically","com.ss.android.ugc.trill"))) {
+            val result=app.deviceExecution.browse(feed,app.dualDriver,gate={
+                app.session.awaitIfPaused()
+                app.session.liveTurn.value?.id==runId && !app.session.hasPendingSteer(runId)
+            },progress={ label -> controller.updateSummary(LocalizedText.literal(label)) })
+            if(result!=null) {
+                controller.finish(if(result.verified)"done" else "incomplete",LocalizedText.literal(result.reply))
+                return true
+            }
+        }
+        val localPlan = ai.sol.next.core.agent.LocalScreenAgent.parse(cleanTask)
+        if (localPlan!=null && !app.browserAgent.isBrowserTask(cleanTask) &&
+            (localPlan.steps.size>1 || !app.hasConfiguredModelApi() || cleanTask.startsWith("本地："))) {
+            val local=app.deviceExecution.execute(localPlan,app.dualDriver,gate={
+                app.session.awaitIfPaused()
+                app.session.liveTurn.value?.id==runId && !app.session.hasPendingSteer(runId)
+            },progress={ label ->
+                controller.updateStep(RunStepView(index=label.substringBefore('/').toIntOrNull() ?: 1,
+                    state="active",op="local_action",target=label,durationMs=0L))
+            })
+            if(local!=null) {
+                controller.finish(if(local.verified)"done" else "incomplete",LocalizedText.literal(local.reply))
+                return true
+            }
+        }
+        if (cleanTask.startsWith("使用内置浏览器，")) {
+            if (!app.universalPlugins.isPluginEnabled("builtin_browser")) {
+                controller.finish("need_user", LocalizedText.literal("请先在扩展工具里启用内置浏览器。"))
+                return true
+            }
+            return app.browserAgent.runBrowserTask(
+                task = cleanTask.removePrefix("使用内置浏览器，"),
+                controller = controller,
+                consumeSteering = { app.session.consumeBrowserSteering(runId) },
+                runId = runId,
+            )
+        }
 
         // 00A. Numbered Virtual Screen Direct Control ("在1打开抖音" / "在11号屏搜美食" / "在虚拟屏1返回" / "接管11号屏")
         app.vscreenPool.parseDirectedSlotRequest(cleanTask)?.let { directed ->
@@ -737,7 +782,7 @@ class SolPreviewRuntimeBridge(
         }
 
         // A. Multi-Virtual-Screen Parallel Pool Launch, Wall & Takeover
-        if (tryHandleNaturalVScreenCommand(cleanTask, controller, t0)) {
+        if (tryHandleNaturalVScreenCommand(cleanTask, controller, t0, runId)) {
             return true
         }
 
@@ -947,7 +992,7 @@ class SolPreviewRuntimeBridge(
         }
 
         // ── Natural-Language Trigger A: Multi-Virtual-Screen Parallel Launch, Simultaneous Wall & Human Takeover ──
-        if (tryHandleNaturalVScreenCommand(task, controller, t0)) {
+        if (tryHandleNaturalVScreenCommand(task, controller, t0, run.id)) {
             return
         }
 
@@ -1317,6 +1362,7 @@ class SolPreviewRuntimeBridge(
             confirmJob.cancel()
             val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
             val status = when {
+                outcome.partial -> "incomplete"
                 !outcome.error.isNullOrBlank() -> {
                     val errLow = outcome.error.lowercase()
                     if (errLow.contains("取消") || errLow.contains("停止") || errLow.contains("cancel") || errLow.contains("abort")) {
@@ -1335,14 +1381,14 @@ class SolPreviewRuntimeBridge(
             val stepTarget = when (status) {
                 "done" -> "✓ 完成（${totalMs}ms）"
                 "need_user" -> "需要你介入确认（${totalMs}ms）"
-                "incomplete" -> "任务未确认完成（${totalMs}ms）"
+                "incomplete" -> if(outcome.partial) "部分完成，已保留核验结果" else "任务未确认完成（${totalMs}ms）"
                 "cancelled" -> "已取消"
                 else -> "执行中止"
             }
             controller.updateStep(
                 RunStepView(
                     index = 999,
-                    state = if (status == "done" || status == "need_user") "ok" else "failed",
+                    state = if (status == "done" || status == "need_user" || outcome.partial) "ok" else "failed",
                     op = if (status == "need_user") "need_user" else "done",
                     target = stepTarget,
                     durationMs = totalMs,
@@ -1546,6 +1592,7 @@ class SolPreviewRuntimeBridge(
         task: String,
         controller: SolLocalFrontendPort.RunController,
         t0: Long,
+        runId:String,
     ): Boolean {
         val clean = task.trim()
         val low = clean.lowercase()
@@ -1619,23 +1666,37 @@ class SolPreviewRuntimeBridge(
             }
         }
 
-        // 4) Launch 2..4 parallel Virtual Screens simultaneously!
-        val parallelTasks = app.vscreenPool.detectAndParseParallelRequest(clean)
-        if (parallelTasks != null && parallelTasks.isNotEmpty()) {
-            val launched = app.vscreenPool.launchParallelTasks(parallelTasks)
-            val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-            controller.updateStep(
-                RunStepView(index = 0, state = "ok", op = "vscreen_multi", target = "✓ 已同时启动 ${launched.size} 个并行虚拟屏", durationMs = ms),
-                totalEstimate = 1,
-            )
-            val lines = launched.joinToString("\n") { "- **${it.title}**：${it.task}" }
-            controller.finish(
-                "done",
-                LocalizedText.literal("已为你同时开启 **${launched.size} 个并行虚拟屏** 并在上方实时并排显示：\n\n$lines\n\n你可以随时点击任意虚拟屏画面直接**人工接管**操作，其余虚拟屏会继续在后台并行推进。"),
-            )
+        // Use the same opt-in and result model as the main session. A launch is not task completion.
+        val tasks = app.vscreenPool.detectAndParseParallelRequest(clean) ?: return false
+        if (tasks.isEmpty()) return false
+        val zh=app.session.prefersChinese(clean)
+        val originalThread=app.conversations.activeThread().id
+        val scope=app.vscreenPool.teamMemory.scopeId(originalThread)
+        val offer=ai.sol.next.core.graph.ScreenChoice.offer(clean,tasks,
+            app.vscreenPool.availableBatchScreenCount(originalThread),chinese=zh)
+        val mode=offer?.let { app.session.decideScreens(it,runId) } ?: ai.sol.next.core.graph.ScreenChoice.Mode.SINGLE
+        if(mode==ai.sol.next.core.graph.ScreenChoice.Mode.CANCEL ||
+            scope!=app.vscreenPool.teamMemory.scopeId(app.conversations.activeThread().id) ||
+            app.session.hasPendingSteer(runId)) {
+            controller.finish("cancelled",LocalizedText.literal(if(zh)"已取消，未创建虚拟屏。" else "Cancelled. No screen opened."))
             return true
         }
-        return false
+        val limit=if(mode==ai.sol.next.core.graph.ScreenChoice.Mode.PARALLEL) offer?.count ?: 1 else 1
+        val results=app.vscreenPool.runParallelBatch(tasks,sourceThread=originalThread,screenLimit=limit) { slots ->
+            val n=slots.count { it.status=="done" }
+            controller.updateStep(RunStepView(index=n,state="active",op="vscreen_multi",
+                target=if(zh)"已核验 $n/${tasks.size} 项" else "Verified $n/${tasks.size}",
+                durationMs=(System.nanoTime()-t0)/1_000_000L),totalEstimate=tasks.size)
+        }
+        val stats=ai.sol.next.core.graph.BatchProgress.from(tasks.size,results.map { it.status })
+        val lines=tasks.mapIndexed { i,goal ->
+            val row=results.getOrNull(i)
+            val detail=row?.resultSummary?.ifBlank { row.lastStep } ?: if(zh)"尚未启动" else "Pending"
+            "${i+1}. $goal · $detail"
+        }
+        controller.finish(when {stats.complete->"done";stats.partial->"partial";else->"incomplete"},
+            LocalizedText.literal((listOf(stats.label(zh))+lines).joinToString("\n")))
+        return true
     }
 
     /** Handles everyday user pain-points purely through natural conversation (ZERO extra entry buttons needed!). */

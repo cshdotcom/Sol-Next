@@ -1,0 +1,12 @@
+{
+  "id": "dev.example.json-echo",
+  "name": "JSON Request Echo",
+  "tagline": "Inspect a public JSON POST using harmless sample text",
+  "description": "Sends only the text entered by the user to the public httpbin echo endpoint. Use non-sensitive sample data.",
+  "version": "1.0.0",
+  "authorName": "Sol Community",
+  "category": "developer",
+  "kind": "action_bundle",
+  "permissions": ["network"],
+  "httpTools": [{"name": "echo", "endpoint": "https://httpbin.org/post", "method": "POST", "argument": "text", "description": "Return the JSON body sent with the user's sample text"}]
+}

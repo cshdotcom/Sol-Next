@@ -586,6 +586,9 @@ object SolAdpfEngine {
 
     fun activeOwnerCount(): Int = activeOwners.size
 
+    /** Do not count a batch coordinator as another display. */
+    fun activeSlotCount(): Int = activeOwners.keys.count { it.startsWith("vd/") }
+
     fun hasReflexOwner(): Boolean = activeOwners.values.any { it == BoostProfile.GAME_60HZ_REFLEX }
 
     /** Signals Android 15/16/17 ADPF `CPU_LOAD_UP` (plus `GPU_LOAD_UP` for reflex owners) with 15s thermal re-check. */

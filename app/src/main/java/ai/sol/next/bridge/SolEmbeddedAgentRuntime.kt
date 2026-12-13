@@ -9,6 +9,7 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.core.hyper.SolBuilderModelSelector
 import ai.sol.next.core.hyper.SolWorkbenchCliEngine
 import ai.sol.next.core.net.SolMeshClient
+import ai.sol.next.core.net.LiveUsage
 import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -52,6 +54,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * **Sol Next Embedded Full-Permission Native Execution Engine (`SolEmbeddedAgentRuntime`)**
@@ -75,6 +79,8 @@ class SolEmbeddedAgentRuntime(
         val mediaCollector: CopyOnWriteArrayList<SolWorkbenchCliEngine.GeneratedMediaAttachment>,
         val onStatus: (String) -> Unit,
         val onLog: (String) -> Unit,
+        val usageContext: CoroutineContext,
+        val cliUsage: AtomicReference<SolCliUsage?> = AtomicReference(null),
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -142,6 +148,11 @@ class SolEmbeddedAgentRuntime(
      * native binary, streaming live progress & results back into Normal Chat. Returns `null` if
      * the binary is unavailable or fails before producing output so caller can fall back cleanly.
      */
+    suspend fun executeReadOnlyConversation(
+        text:String,history:List<Pair<String,String>>,planning:Boolean,
+        onEvent:(String)->Unit,onText:(String)->Unit,
+    ):String = SolCodexPlanner(app).run(text,history,planning,onEvent,onText)
+
     suspend fun executeTurn(
         userText: String,
         systemPrompt: String,
@@ -167,6 +178,7 @@ class SolEmbeddedAgentRuntime(
 
         val turnCtx = ActiveTurnContext(
             selected = selectedBuilder,
+            usageContext = LiveUsage.capture(),
             mediaCollector = mediaCollector,
             onStatus = onStatus,
             onLog = { line ->
@@ -219,7 +231,11 @@ class SolEmbeddedAgentRuntime(
         env["PATH"] = if (curPath.isBlank()) extraPath else "$curPath:$extraPath"
 
         var process: Process? = null
+        var usage: SolCliUsage? = null
+        var exitedCleanly = false
         try {
+            usage = SolCliUsage.begin()
+            turnCtx.cliUsage.set(usage)
             process = pb.start()
             // Close stdin immediately so runtime never blocks waiting for interactive input.
             runCatching { process.outputStream.close() }
@@ -241,7 +257,7 @@ class SolEmbeddedAgentRuntime(
             BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
-                    val parsed = parseEventLine(line!!.trim(), json) ?: continue
+                    val parsed = parseEventLine(line!!.trim(), json, usage) ?: continue
                     when (parsed.kind) {
                         EventKind.COMMAND -> {
                             toolCalls++
@@ -285,6 +301,7 @@ class SolEmbeddedAgentRuntime(
             if (!finished) {
                 process.destroyForcibly()
             }
+            exitedCleanly = finished && process.exitValue() == 0
             runCatching { stderrThread.join(1000) }
 
             val fileMsg = if (lastMsgFile.isFile) runCatching { lastMsgFile.readText(Charsets.UTF_8).trim() }.getOrDefault("") else ""
@@ -310,6 +327,7 @@ class SolEmbeddedAgentRuntime(
             null
         } finally {
             activeTurn.compareAndSet(turnCtx, null)
+            usage?.close(exitedCleanly)
             runCatching { lastMsgFile.delete() }
         }
     }
@@ -359,7 +377,7 @@ class SolEmbeddedAgentRuntime(
     private fun executeMcpTool(name: String, args: JsonObject): Pair<Boolean, String> {
         val turn = activeTurn.get()
         return try {
-            runBlocking(Dispatchers.IO) {
+            runBlocking(Dispatchers.IO + (turn?.usageContext ?: EmptyCoroutineContext)) {
                 when (name) {
                     "sol_generate_image" -> {
                         val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
@@ -442,6 +460,7 @@ class SolEmbeddedAgentRuntime(
             return
         }
         val route = turn.selected.routeSnapshot
+        val cliUsage = turn.cliUsage.get()
         val parsedReq = runCatching { json.parseToJsonElement(reqBodyStr).jsonObject }.getOrNull()
         if (parsedReq == null) {
             writeSimpleResponse(out, 400, "Bad Request", "application/json", """{"error":"invalid_json"}""".toByteArray())
@@ -450,7 +469,7 @@ class SolEmbeddedAgentRuntime(
 
         // Path A: Try native OpenAI Responses pass-through when upstream supports it
         if (shouldTryNativeResponsesPassThrough(route)) {
-            val forwarded = tryNativeResponsesPassThrough(parsedReq, route, out)
+            val forwarded = tryNativeResponsesPassThrough(parsedReq, route, out, cliUsage)
             if (forwarded) return
         }
 
@@ -462,15 +481,15 @@ class SolEmbeddedAgentRuntime(
                 wireProto == ai.sol.next.core.net.SolProviderGateway.PROTO_ANTHROPIC ||
                     proto == "anthropic" ||
                     route.baseUrl.contains("anthropic.com", ignoreCase = true) -> {
-                    callAnthropicAndBuildResponsesSse(parsedReq, route, turn.selected.effort)
+                    callAnthropicAndBuildResponsesSse(parsedReq, route, turn.selected.effort, cliUsage)
                 }
                 wireProto == ai.sol.next.core.net.SolProviderGateway.PROTO_GEMINI ||
                     proto == "gemini" ||
                     route.baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true) -> {
-                    callGeminiAndBuildResponsesSse(parsedReq, route)
+                    callGeminiAndBuildResponsesSse(parsedReq, route, cliUsage)
                 }
                 else -> {
-                    callChatCompletionsAndBuildResponsesSse(parsedReq, route, turn.selected.effort)
+                    callChatCompletionsAndBuildResponsesSse(parsedReq, route, turn.selected.effort, cliUsage)
                 }
             }
         } catch (t: Throwable) {
@@ -491,6 +510,7 @@ class SolEmbeddedAgentRuntime(
         parsedReq: JsonObject,
         route: SolMeshClient.PrimaryRouteSnapshot,
         out: OutputStream,
+        cliUsage: SolCliUsage?,
     ): Boolean {
         val rewritten = buildJsonObject {
             for ((k, v) in parsedReq) {
@@ -515,6 +535,7 @@ class SolEmbeddedAgentRuntime(
                     writeSimpleResponse(out, resp.code, resp.message.ifBlank { "Error" }, "application/json", errBytes)
                     return true
                 }
+                cliUsage?.nativeResponseForwarded()
                 val contentType = resp.header("Content-Type") ?: "text/event-stream; charset=utf-8"
                 val headerStr = "HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
                 out.write(headerStr.toByteArray(Charsets.US_ASCII))
@@ -538,6 +559,7 @@ class SolEmbeddedAgentRuntime(
         responsesReq: JsonObject,
         route: SolMeshClient.PrimaryRouteSnapshot,
         effort: String,
+        cliUsage: SolCliUsage?,
     ): String {
         val chatBody = translateResponsesRequestToChat(responsesReq, route.model, effort)
         val url = normalizeBaseUrl(route.baseUrl) + "/chat/completions"
@@ -554,7 +576,7 @@ class SolEmbeddedAgentRuntime(
                 throw IllegalStateException("HTTP ${resp.code}: ${raw.take(280)}")
             }
             val obj = json.parseToJsonElement(raw).jsonObject
-            return buildResponsesSseFromChat(obj)
+            return buildResponsesSseFromChat(obj, cliUsage)
         }
     }
 
@@ -562,6 +584,7 @@ class SolEmbeddedAgentRuntime(
         responsesReq: JsonObject,
         route: SolMeshClient.PrimaryRouteSnapshot,
         effort: String,
+        cliUsage: SolCliUsage?,
     ): String {
         val chatReq = translateResponsesRequestToChat(responsesReq, route.model, effort)
         val msgs = chatReq["messages"]?.jsonArray.orEmpty()
@@ -661,15 +684,14 @@ class SolEmbeddedAgentRuntime(
                     )
                 }
             }
-            val inTok = obj["usage"]?.jsonObject?.get("input_tokens")?.jsonPrimitive?.intOrNull ?: 0
-            val outTok = obj["usage"]?.jsonObject?.get("output_tokens")?.jsonPrimitive?.intOrNull ?: 0
-            return buildResponsesSse(textParts.joinToString(""), toolCalls, inTok, outTok)
+            return translatedSse(textParts.joinToString(""), toolCalls, obj, nativeMessages = true, cliUsage = cliUsage)
         }
     }
 
     private fun callGeminiAndBuildResponsesSse(
         responsesReq: JsonObject,
         route: SolMeshClient.PrimaryRouteSnapshot,
+        cliUsage: SolCliUsage?,
     ): String {
         val chatReq = translateResponsesRequestToChat(responsesReq, route.model, "max")
         val msgs = chatReq["messages"]?.jsonArray.orEmpty()
@@ -764,7 +786,7 @@ class SolEmbeddedAgentRuntime(
                     )
                 }
             }
-            return buildResponsesSse(textBuf.toString(), calls, 0, 0)
+            return translatedSse(textBuf.toString(), calls, obj, cliUsage = cliUsage)
         }
     }
 
@@ -895,6 +917,45 @@ class SolEmbeddedAgentRuntime(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         // Internal runtime home directory environment key
+        internal fun buildReadOnlyConfig(proxyPort:Int,token:String,planning:Boolean):String = buildString {
+            require(proxyPort in 1..65535 && token.matches(Regex("[a-f0-9]{64}")))
+            appendLine("model = \"sol-primary\"")
+            appendLine("model_provider = \"sol_text_proxy\"")
+            appendLine("model_reasoning_effort = \""+(if(planning) "high" else "low")+"\"")
+            appendLine("approval_policy = \"never\"")
+            appendLine("sandbox_mode = \"read-only\"")
+            appendLine("web_search = \"disabled\"")
+            appendLine("[features]")
+            listOf("shell_tool","unified_exec","shell_snapshot","apps","browser_use","browser_use_external",
+                "code_mode","code_mode_host","multi_agent","multi_agent_v2","view_image","api_key_model_discovery").forEach {
+                appendLine("$it = false")
+            }
+            appendLine("[model_providers.sol_text_proxy]")
+            appendLine("name = \"Sol text-only Codex proxy\"")
+            appendLine("base_url = \"http://127.0.0.1:$proxyPort/v1/$token\"")
+            appendLine("env_key = \"SOL_CODEX_PROXY_TOKEN\"")
+            appendLine("wire_api = \"responses\"")
+        }
+
+        internal fun readOnlyMessages(request:JsonObject):List<SolMeshClient.ChatMessage> {
+            val translated=translateResponsesRequestToChat(request,"sol-primary","high")
+            return translated["messages"]?.jsonArray.orEmpty().mapNotNull { item ->
+                val message=item as? JsonObject ?: return@mapNotNull null
+                val role=message["role"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                if(role !in setOf("system","developer","user","assistant"))return@mapNotNull null
+                val content=message["content"]
+                val text=when(content) {
+                    is JsonPrimitive -> content.contentOrNull.orEmpty()
+                    is JsonArray -> content.mapNotNull { part ->
+                        (part as? JsonObject)?.takeIf { it["type"]?.jsonPrimitive?.contentOrNull in setOf("text","input_text","output_text") }
+                            ?.get("text")?.jsonPrimitive?.contentOrNull
+                    }.joinToString("\n")
+                    else -> ""
+                }
+                if(text.isBlank())null else SolMeshClient.ChatMessage(if(role=="developer")"system" else role,text)
+            }
+        }
+
         internal fun runtimeHomeEnvKey(): String =
             byteArrayOf(67, 79, 68, 69, 88, 95, 72, 79, 77, 69).toString(Charsets.US_ASCII)
 
@@ -1281,7 +1342,7 @@ class SolEmbeddedAgentRuntime(
         }
 
         /** Converts a Chat Completions JSON response into OpenAI Responses API SSE stream text. */
-        internal fun buildResponsesSseFromChat(chatResp: JsonObject): String {
+        internal fun buildResponsesSseFromChat(chatResp: JsonObject, cliUsage: SolCliUsage? = null): String {
             val choice = chatResp["choices"]?.jsonArray?.firstOrNull()?.jsonObject
             val msg = choice?.get("message")?.jsonObject
             val text = msg?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -1294,10 +1355,43 @@ class SolEmbeddedAgentRuntime(
                     arguments = fn["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}",
                 )
             }.orEmpty()
-            val usage = chatResp["usage"]?.jsonObject
-            val inTok = usage?.get("prompt_tokens")?.jsonPrimitive?.intOrNull ?: 0
-            val outTok = usage?.get("completion_tokens")?.jsonPrimitive?.intOrNull ?: 0
-            return buildResponsesSse(text, calls, inTok, outTok)
+            return translatedSse(text, calls, chatResp, cliUsage = cliUsage)
+        }
+
+        // Preserve provider-supplied cache counts when converting to the CLI Responses wire format.
+        // Only the resulting turn.completed is metered, never both sides of the proxy.
+        internal fun translatedSse(
+            text: String, calls: List<ParsedToolCall>, response: JsonObject,
+            nativeMessages: Boolean = false, cliUsage: SolCliUsage? = null,
+        ): String {
+            val gemini = response["usageMetadata"] as? JsonObject
+            val usage = gemini ?: response["usage"] as? JsonObject
+            fun count(key: String, from: JsonObject? = usage): Long? =
+                (from?.get(key) as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0L }
+            val details = (usage?.get("prompt_tokens_details") ?: usage?.get("input_tokens_details")) as? JsonObject
+            val read = count("cache_read_input_tokens")
+            val write = count("cache_creation_input_tokens") ?: count("cache_write_tokens", details)
+            val hit = count("cachedContentTokenCount") ?: read ?: count("prompt_cache_hit_tokens")
+                ?: count("cached_input_tokens") ?: count("cached_tokens", details)
+            fun sum(a: Long?, b: Long?) =
+                if (a != null && b != null && a <= Long.MAX_VALUE - b) a + b else null
+            // Chat/Responses inputs already include cache hits. Only the native Messages
+            // endpoint reports base input separately from cache reads and writes.
+            val input = if (gemini != null) {
+                sum(count("promptTokenCount"), count("toolUsePromptTokenCount") ?: 0L)
+            } else count("prompt_tokens") ?: count("input_tokens")?.let {
+                if (nativeMessages && details == null) sum(sum(it, read ?: 0L), write ?: 0L) else it
+            } ?: sum(count("prompt_cache_hit_tokens"),count("prompt_cache_miss_tokens"))
+            val output = if (gemini != null) {
+                sum(count("candidatesTokenCount"), count("thoughtsTokenCount") ?: 0L)
+            } else count("completion_tokens") ?: count("output_tokens")
+            val total = count("total_tokens") ?: count("totalTokenCount") ?: sum(input, output)
+            val cached = hit?.takeIf { input == null || it <= input }
+            cliUsage?.recordTranslation(SolCliUsage.Translated(input, output, total, cached,
+                write?.takeIf { input == null || it <= input }))
+            if (input == null || output == null || input > Int.MAX_VALUE - output)
+                return buildResponsesSse(text, calls, 0, 0)
+            return buildResponsesSse(text, calls, input.toInt(), output.toInt(), cached?.toInt(), total)
         }
 
         internal fun buildResponsesSse(
@@ -1305,6 +1399,8 @@ class SolEmbeddedAgentRuntime(
             toolCalls: List<ParsedToolCall>,
             inputTokens: Int,
             outputTokens: Int,
+            cachedTokens: Int? = null,
+            totalTokens: Long? = null,
         ): String {
             val respId = "resp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val sb = StringBuilder()
@@ -1422,8 +1518,11 @@ class SolEmbeddedAgentRuntime(
                     put("output", buildJsonArray { completedItems.forEach { add(it) } })
                     put("usage", buildJsonObject {
                         put("input_tokens", inputTokens)
+                        if (cachedTokens != null) put("input_tokens_details", buildJsonObject {
+                            put("cached_tokens", cachedTokens)
+                        })
                         put("output_tokens", outputTokens)
-                        put("total_tokens", inputTokens + outputTokens)
+                        put("total_tokens", totalTokens ?: (inputTokens.toLong() + outputTokens))
                     })
                 })
             })
@@ -1433,9 +1532,11 @@ class SolEmbeddedAgentRuntime(
         internal fun parseEventLine(
             line: String,
             json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
+            usage: SolCliUsage? = null,
         ): ParsedEvent? {
             if (!line.startsWith("{")) return null
             val obj = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return null
+            usage?.event(obj)
             val type = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
             if (type == "item.completed") {
                 val item = obj["item"]?.jsonObject ?: return null

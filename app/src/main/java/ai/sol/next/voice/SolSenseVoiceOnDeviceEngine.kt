@@ -647,7 +647,7 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
             val t0 = System.nanoTime()
             var createdSession: OrtSession? = null
             return try {
-                val env = OrtEnvironment.getEnvironment()
+                val env = OrtEnvironment.getEnvironment().also { env -> env.setTelemetry(false) }
                 val intraThreads = ai.sol.next.os.SolSocProfileEngine.current.onnxIntraThreads
                 val opts = OrtSession.SessionOptions()
                 createdSession = try {
@@ -892,7 +892,7 @@ class SolSenseVoiceOnDeviceEngine(context: Context) : AutoCloseable {
             return emptyResult(inferMs = elapsedMs(t0), audioDurationMs = audioDurationMs)
         }
         val tLfr = lfr560.size / LFR_DIM
-        val env = OrtEnvironment.getEnvironment()
+        val env = OrtEnvironment.getEnvironment().also { env -> env.setTelemetry(false) }
 
         var xTensor: OnnxTensor? = null
         var xLenTensor: OnnxTensor? = null

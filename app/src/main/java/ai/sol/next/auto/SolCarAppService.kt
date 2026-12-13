@@ -467,11 +467,11 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
     override fun onGetTemplate(): Template {
         val solApp = app
             ?: return MessageTemplate.Builder("Sol Next 车载核心服务正在初始化，请稍候轻点重试。")
-                .setTitle("Sol Next · 车载 AI 语音助手")
+                .setTitle(ai.sol.next.i18n.SolLabels.show("Sol Next · 车载 AI 语音助手"))
                 .setHeaderAction(Action.APP_ICON)
                 .addAction(
                     Action.Builder()
-                        .setTitle("重新连接")
+                        .setTitle(ai.sol.next.i18n.SolLabels.show("重新连接"))
                         .setBackgroundColor(CarColor.PRIMARY)
                         .setOnClickListener { requestInvalidate() }
                         .build(),
@@ -565,7 +565,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
         val itemList = ItemList.Builder()
             .addItem(
                 Row.Builder()
-                    .setTitle("🎙️ 随时语音对话 / 语音办事")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎙️ 随时语音对话 / 语音办事"))
                     .addText(voiceStatusLine)
                     .addText(voicePreviewLine)
                     .setBrowsable(true)
@@ -574,7 +574,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("🎵 开源车载音乐与电台")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎵 开源车载音乐与电台"))
                     .addText(mediaLine1)
                     .addText(mediaLine2)
                     .setOnClickListener {
@@ -592,7 +592,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("🗺️ 开源导航语音播报")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🗺️ 开源导航语音播报"))
                     .addText(navLine1)
                     .addText(navLine2)
                     .setBrowsable(true)
@@ -606,7 +606,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("📞 快捷车载拨号")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("📞 快捷车载拨号"))
                     .addText(dialLine1)
                     .setBrowsable(true)
                     .setOnClickListener { screenManager.push(SolCarDialScreen(carContext)) }
@@ -614,7 +614,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("🔔 开车通知语音朗读")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🔔 开车通知语音朗读"))
                     .addText(notifLine1)
                     .addText(notifLine2)
                     .setOnClickListener {
@@ -641,7 +641,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("📋 日程简报与智能目标")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("📋 日程简报与智能目标"))
                     .addText(briefLine1)
                     .addText(briefLine2)
                     .setBrowsable(true)
@@ -653,7 +653,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
         val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
-                    .setTitle("🎙️ 语音对话")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎙️ 语音对话"))
                     .setOnClickListener { startCarVoiceAndOpenScreen(openVoiceScreen = true) }
                     .build(),
             )
@@ -666,7 +666,7 @@ class SolCarHomeScreen(carContext: CarContext) : SolCarObservedScreen(carContext
             .build()
 
         return ListTemplate.Builder()
-            .setTitle("Sol Next · 车载 AI 语音助手")
+            .setTitle(ai.sol.next.i18n.SolLabels.show("Sol Next · 车载 AI 语音助手"))
             .setHeaderAction(Action.APP_ICON)
             .setActionStrip(actionStrip)
             .setSingleList(itemList)
@@ -786,7 +786,7 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
     override fun onGetTemplate(): Template {
         val solApp = app
             ?: return MessageTemplate.Builder("语音服务未就绪，请返回主屏重试。")
-                .setTitle("Sol 实时车载语音")
+                .setTitle(ai.sol.next.i18n.SolLabels.show("Sol 实时车载语音"))
                 .setHeaderAction(Action.BACK)
                 .build()
 
@@ -844,13 +844,13 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
             )
             .addRow(
                 Row.Builder()
-                    .setTitle("你说的")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("你说的"))
                     .addText(userSpoken.take(120))
                     .build(),
             )
             .addRow(
                 Row.Builder()
-                    .setTitle("Sol 回复")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("Sol 回复"))
                     .addText(aiReply.take(160))
                     .build(),
             )
@@ -902,7 +902,7 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
         val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
-                    .setTitle("⚡ 快捷指令")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("⚡ 快捷指令"))
                     .setOnClickListener {
                         screenManager.push(SolCarVoicePresetsScreen(carContext, parentVoiceScreen = this))
                     }
@@ -925,7 +925,7 @@ class SolCarVoiceScreen(carContext: CarContext) : SolCarObservedScreen(carContex
             .build()
 
         return PaneTemplate.Builder(pane)
-            .setTitle("Sol 实时车载语音")
+            .setTitle(ai.sol.next.i18n.SolLabels.show("Sol 实时车载语音"))
             .setHeaderAction(Action.BACK)
             .setActionStrip(actionStrip)
             .build()
@@ -949,7 +949,7 @@ private class SolCarVoicePresetsScreen(
         val itemList = ItemList.Builder()
             .addItem(
                 Row.Builder()
-                    .setTitle("📋 播报今日日程与电量")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("📋 播报今日日程与电量"))
                     .addText("60字驾驶简报 · 时间、日程与实用提醒")
                     .setOnClickListener {
                         parentVoiceScreen.runPresetVoiceCommand(
@@ -962,7 +962,7 @@ private class SolCarVoicePresetsScreen(
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("🎵 放首轻松开车音乐")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎵 放首轻松开车音乐"))
                     .addText("立即播放内置开源车载音乐 / 切换下一首")
                     .setOnClickListener {
                         if (solApp != null) {
@@ -980,7 +980,7 @@ private class SolCarVoicePresetsScreen(
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("🏠 导航回家")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🏠 导航回家"))
                     .addText(
                         if (!homeAddress.isNullOrBlank()) {
                             "前往已保存家庭地址：${homeAddress.take(26)}"
@@ -1001,7 +1001,7 @@ private class SolCarVoicePresetsScreen(
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("🏢 导航去公司")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🏢 导航去公司"))
                     .addText(
                         if (!workAddress.isNullOrBlank()) {
                             "前往已保存公司地址：${workAddress.take(26)}"
@@ -1022,7 +1022,7 @@ private class SolCarVoicePresetsScreen(
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("🔔 总结最新未读通知")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🔔 总结最新未读通知"))
                     .addText("语音汇总近期重要消息，自动过滤验证码")
                     .setOnClickListener {
                         val notices = solApp?.personalPerception?.livePerception?.value?.recentNotifications.orEmpty()
@@ -1048,7 +1048,7 @@ private class SolCarVoicePresetsScreen(
             )
             .addItem(
                 Row.Builder()
-                    .setTitle("✉️ 帮我写一段报平安消息")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("✉️ 帮我写一段报平安消息"))
                     .addText("语音草拟「正在开车稍后回复」简短消息")
                     .setOnClickListener {
                         parentVoiceScreen.runPresetVoiceCommand(
@@ -1064,7 +1064,7 @@ private class SolCarVoicePresetsScreen(
         val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
-                    .setTitle("⏹ 停止播报")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("⏹ 停止播报"))
                     .setOnClickListener {
                         solApp?.voiceSpeaker?.stop()
                         showCarToast("已停止语音播报")
@@ -1074,7 +1074,7 @@ private class SolCarVoicePresetsScreen(
             .build()
 
         return ListTemplate.Builder()
-            .setTitle("⚡ 车载快捷语音指令")
+            .setTitle(ai.sol.next.i18n.SolLabels.show("⚡ 车载快捷语音指令"))
             .setHeaderAction(Action.BACK)
             .setActionStrip(actionStrip)
             .setSingleList(itemList)
@@ -1174,7 +1174,7 @@ class SolCarNavScreen(
     override fun onGetTemplate(): Template {
         val solApp = app
             ?: return MessageTemplate.Builder("开源导航引擎初始化中，请返回重试。")
-                .setTitle("🗺️ 开源车载导航")
+                .setTitle(ai.sol.next.i18n.SolLabels.show("🗺️ 开源车载导航"))
                 .setHeaderAction(Action.BACK)
                 .build()
 
@@ -1207,7 +1207,7 @@ class SolCarNavScreen(
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("➡️ 播报下一步转向指引")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("➡️ 播报下一步转向指引"))
                     .addText("推进至下一导航节点并立即语音播报")
                     .setOnClickListener {
                         solApp.openMap.nextStep { spoken -> speakAloud(spoken) }
@@ -1217,7 +1217,7 @@ class SolCarNavScreen(
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🚗 发往车机原生地图导航")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🚗 发往车机原生地图导航"))
                     .addText("将「${route.destination.name}」一键移交车机全屏导航")
                     .setOnClickListener {
                         launchCarMapNavigation(
@@ -1230,21 +1230,21 @@ class SolCarNavScreen(
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("⛽ 沿途搜索加油站")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("⛽ 沿途搜索加油站"))
                     .addText("OpenStreetMap + OSRM 重新规划至最近加油站")
                     .setOnClickListener { searchAndPlanDrivingRoute("加油站") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("⚡ 沿途搜索充电站")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("⚡ 沿途搜索充电站"))
                     .addText("OpenStreetMap + OSRM 重新规划至最近充电站")
                     .setOnClickListener { searchAndPlanDrivingRoute("充电站") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🧹 结束并清除当前路线")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🧹 结束并清除当前路线"))
                     .addText("停止语音导航播报并返回目的地选择")
                     .setOnClickListener {
                         solApp.openMap.stopNavigation()
@@ -1263,7 +1263,7 @@ class SolCarNavScreen(
             }
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("📍 刷新本机 GPS 定位")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("📍 刷新本机 GPS 定位"))
                     .addText(locSubtitle)
                     .setOnClickListener {
                         val ok = solApp.openMap.refreshMyLocation()
@@ -1274,35 +1274,35 @@ class SolCarNavScreen(
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("⛽ 搜索附近加油站")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("⛽ 搜索附近加油站"))
                     .addText("一键规划 OSRM 驾车路线并语音播报")
                     .setOnClickListener { searchAndPlanDrivingRoute("加油站") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("⚡ 搜索附近充电站")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("⚡ 搜索附近充电站"))
                     .addText("新能源快充站一键规划驾车路线")
                     .setOnClickListener { searchAndPlanDrivingRoute("充电站") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🅿️ 搜索附近停车场")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🅿️ 搜索附近停车场"))
                     .addText("查找周边停车场并语音播报距离耗时")
                     .setOnClickListener { searchAndPlanDrivingRoute("停车场") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("☕ 附近服务区 / 休息站")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("☕ 附近服务区 / 休息站"))
                     .addText("查找高速服务区或休憩点并语音指引")
                     .setOnClickListener { searchAndPlanDrivingRoute("服务区") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🎙️ 语音说出任意目的地")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎙️ 语音说出任意目的地"))
                     .addText("开启 Sol 语音直接说「导航去……」")
                     .setBrowsable(true)
                     .setOnClickListener { startCarVoiceAndOpenScreen(openVoiceScreen = true) }
@@ -1314,7 +1314,7 @@ class SolCarNavScreen(
         if (route != null) {
             actionStripBuilder.addAction(
                 Action.Builder()
-                    .setTitle("🚗 车机地图")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🚗 车机地图"))
                     .setOnClickListener {
                         launchCarMapNavigation(route.destination.lat, route.destination.lon, route.destination.name)
                     }
@@ -1324,7 +1324,7 @@ class SolCarNavScreen(
             val place = map.selectedPlace
             actionStripBuilder.addAction(
                 Action.Builder()
-                    .setTitle("🚗 去选中点")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🚗 去选中点"))
                     .setOnClickListener {
                         launchCarMapNavigation(place.lat, place.lon, place.name)
                     }
@@ -1333,7 +1333,7 @@ class SolCarNavScreen(
         } else {
             actionStripBuilder.addAction(
                 Action.Builder()
-                    .setTitle("📍 定位")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("📍 定位"))
                     .setOnClickListener {
                         solApp.openMap.refreshMyLocation()
                         showCarToast("已刷新定位")
@@ -1350,7 +1350,7 @@ class SolCarNavScreen(
         )
 
         return ListTemplate.Builder()
-            .setTitle("🗺️ 开源车载语音导航")
+            .setTitle(ai.sol.next.i18n.SolLabels.show("🗺️ 开源车载语音导航"))
             .setHeaderAction(Action.BACK)
             .setActionStrip(actionStripBuilder.build())
             .setSingleList(listBuilder.build())
@@ -1382,7 +1382,7 @@ private class SolCarDialScreen(carContext: CarContext) : SolCarObservedScreen(ca
 
         listBuilder.addItem(
             Row.Builder()
-                .setTitle("📞 打开车机原生拨号盘")
+                .setTitle(ai.sol.next.i18n.SolLabels.show("📞 打开车机原生拨号盘"))
                 .addText("使用车辆原生安全通话界面拨号")
                 .setOnClickListener { launchCarDialer("", "车机拨号盘") }
                 .build(),
@@ -1400,7 +1400,7 @@ private class SolCarDialScreen(carContext: CarContext) : SolCarObservedScreen(ca
             }
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🎙️ 语音拨打其他联系人")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎙️ 语音拨打其他联系人"))
                     .addText("说「给某某打电话」免提呼叫")
                     .setBrowsable(true)
                     .setOnClickListener { startCarVoiceAndOpenScreen(openVoiceScreen = true) }
@@ -1409,7 +1409,7 @@ private class SolCarDialScreen(carContext: CarContext) : SolCarObservedScreen(ca
         } else {
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🎙️ 语音拨打联系人（免提）")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎙️ 语音拨打联系人（免提）"))
                     .addText("在手机端授权通讯录后可在此显示常用联系人")
                     .setBrowsable(true)
                     .setOnClickListener { startCarVoiceAndOpenScreen(openVoiceScreen = true) }
@@ -1417,21 +1417,21 @@ private class SolCarDialScreen(carContext: CarContext) : SolCarObservedScreen(ca
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🚗 道路交通事故报警 122")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🚗 道路交通事故报警 122"))
                     .addText("轻点在车机拨号盘预填 122")
                     .setOnClickListener { launchCarDialer("122", "122 道路救援") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🚑 医疗急救 120")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🚑 医疗急救 120"))
                     .addText("轻点在车机拨号盘预填 120")
                     .setOnClickListener { launchCarDialer("120", "120 医疗急救") }
                     .build(),
             )
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("🚨 紧急报警 110")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🚨 紧急报警 110"))
                     .addText("轻点在车机拨号盘预填 110")
                     .setOnClickListener { launchCarDialer("110", "110 紧急报警") }
                     .build(),
@@ -1441,14 +1441,14 @@ private class SolCarDialScreen(carContext: CarContext) : SolCarObservedScreen(ca
         val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
-                    .setTitle("🎙️ 语音拨号")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("🎙️ 语音拨号"))
                     .setOnClickListener { startCarVoiceAndOpenScreen(openVoiceScreen = true) }
                     .build(),
             )
             .build()
 
         return ListTemplate.Builder()
-            .setTitle("📞 快捷车载拨号")
+            .setTitle(ai.sol.next.i18n.SolLabels.show("📞 快捷车载拨号"))
             .setHeaderAction(Action.BACK)
             .setActionStrip(actionStrip)
             .setSingleList(listBuilder.build())
@@ -1488,7 +1488,7 @@ private class SolCarBriefScreen(carContext: CarContext) : SolCarObservedScreen(c
     override fun onGetTemplate(): Template {
         val solApp = app
             ?: return MessageTemplate.Builder("日程与目标数据加载中，请稍候重试。")
-                .setTitle("📋 日程与智能目标")
+                .setTitle(ai.sol.next.i18n.SolLabels.show("📋 日程与智能目标"))
                 .setHeaderAction(Action.BACK)
                 .build()
 
@@ -1507,7 +1507,7 @@ private class SolCarBriefScreen(carContext: CarContext) : SolCarObservedScreen(c
 
         listBuilder.addItem(
             Row.Builder()
-                .setTitle("⚡ 播报今日简报与电量")
+                .setTitle(ai.sol.next.i18n.SolLabels.show("⚡ 播报今日简报与电量"))
                 .addText("AI 用 60 字内清晰播报时间、安排与驾驶建议")
                 .setOnClickListener { triggerSpokenDailyBriefing() }
                 .build(),
@@ -1516,7 +1516,7 @@ private class SolCarBriefScreen(carContext: CarContext) : SolCarObservedScreen(c
 
         listBuilder.addItem(
             Row.Builder()
-                .setTitle("🔋 车辆音频与手机状态")
+                .setTitle(ai.sol.next.i18n.SolLabels.show("🔋 车辆音频与手机状态"))
                 .addText("$batInfo · 网络 ${perception.networkType}")
                 .addText(audioRoute)
                 .setOnClickListener {
@@ -1573,7 +1573,7 @@ private class SolCarBriefScreen(carContext: CarContext) : SolCarObservedScreen(c
         if (itemCount == 2) {
             listBuilder.addItem(
                 Row.Builder()
-                    .setTitle("✨ 暂无开启的日程与未完成目标")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("✨ 暂无开启的日程与未完成目标"))
                     .addText("可轻点语音对话说「明天早上八点提醒我……」")
                     .setBrowsable(true)
                     .setOnClickListener { startCarVoiceAndOpenScreen(openVoiceScreen = true) }
@@ -1584,7 +1584,7 @@ private class SolCarBriefScreen(carContext: CarContext) : SolCarObservedScreen(c
         val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
-                    .setTitle("⏹ 停止播报")
+                    .setTitle(ai.sol.next.i18n.SolLabels.show("⏹ 停止播报"))
                     .setOnClickListener {
                         solApp.voiceSpeaker.stop()
                         showCarToast("已停止语音播报")
@@ -1594,7 +1594,7 @@ private class SolCarBriefScreen(carContext: CarContext) : SolCarObservedScreen(c
             .build()
 
         return ListTemplate.Builder()
-            .setTitle("📋 日程与智能目标")
+            .setTitle(ai.sol.next.i18n.SolLabels.show("📋 日程与智能目标"))
             .setHeaderAction(Action.BACK)
             .setActionStrip(actionStrip)
             .setSingleList(listBuilder.build())

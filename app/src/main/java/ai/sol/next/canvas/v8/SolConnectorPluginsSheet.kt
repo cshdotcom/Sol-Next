@@ -423,13 +423,13 @@ fun SolConnectorPluginsSheet(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "全球消息连接插件",
+                        text = ai.sol.next.i18n.SolLabels.show("全球消息连接插件"),
                         style = SolType.Title.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                         maxLines = 1,
                     )
                     Text(
-                        text = "全球即时通讯直连 · 本机硬件 AES-256 加密存储",
+                        text = ai.sol.next.i18n.SolLabels.show("全球即时通讯直连 · 本机硬件 AES-256 加密存储"),
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = palette.ink3,
                     )
@@ -443,7 +443,7 @@ fun SolConnectorPluginsSheet(
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("收起", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("收起"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
                 }
             }
 
@@ -543,7 +543,7 @@ fun SolConnectorPluginsSheet(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF07C160)))
                                 Text(
-                                    "微信已扫码连接（官方 iLink 通道）",
+                                    ai.sol.next.i18n.SolLabels.show("微信已扫码连接（官方 iLink 通道）"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                     color = palette.green,
                                     modifier = Modifier.weight(1f),
@@ -560,7 +560,7 @@ fun SolConnectorPluginsSheet(
                             )
                             if (cfg.wechat.ilinkUserId.isBlank()) {
                                 Text(
-                                    "💡 提示：首次连接后，请在微信里向该机器人发一句「你好」，即可激活主动推送报告通道。",
+                                    ai.sol.next.i18n.SolLabels.show("💡 提示：首次连接后，请在微信里向该机器人发一句「你好」，即可激活主动推送报告通道。"),
                                     style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
                                     color = palette.amber,
                                 )
@@ -602,7 +602,7 @@ fun SolConnectorPluginsSheet(
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("重新扫码", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink)
+                                    Text(ai.sol.next.i18n.SolLabels.show("重新扫码"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink)
                                 }
                                 Box(
                                     Modifier
@@ -620,7 +620,7 @@ fun SolConnectorPluginsSheet(
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("断开", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
+                                    Text(ai.sol.next.i18n.SolLabels.show("断开"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
                                 }
                             }
                         }
@@ -658,12 +658,12 @@ fun SolConnectorPluginsSheet(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                "微信扫一扫 · 一键直连 Sol Next",
+                                ai.sol.next.i18n.SolLabels.show("微信扫一扫 · 一键直连 Sol Next"),
                                 style = SolType.BodyStrong.copy(fontSize = 15.sp),
                                 color = palette.ink,
                             )
                             Text(
-                                "基于微信官方 iLink 扫码登录协议，免手动填 Token，连上后既可把复杂任务报告秒推回微信，也可直接在微信发消息指挥手机。",
+                                ai.sol.next.i18n.SolLabels.show("基于微信官方 iLink 扫码登录协议，免手动填 Token，连上后既可把复杂任务报告秒推回微信，也可直接在微信发消息指挥手机。"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.5.sp),
                                 color = palette.ink2,
                                 textAlign = TextAlign.Center,
@@ -682,7 +682,7 @@ fun SolConnectorPluginsSheet(
                                 ) {
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "微信扫码连接二维码",
+                                        contentDescription = ai.sol.next.i18n.SolLabels.show("微信扫码连接二维码"),
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.size(196.dp),
                                     )
@@ -726,7 +726,7 @@ fun SolConnectorPluginsSheet(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            "存相册并打开微信扫码",
+                                            ai.sol.next.i18n.SolLabels.show("存相册并打开微信扫码"),
                                             style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                             color = wechatActionFg,
                                         )
@@ -740,7 +740,7 @@ fun SolConnectorPluginsSheet(
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text("刷新", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
+                                        Text(ai.sol.next.i18n.SolLabels.show("刷新"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
                                     }
                                 }
                             } else {
@@ -792,7 +792,7 @@ fun SolConnectorPluginsSheet(
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("📷 从相册识别企业微信 Webhook 二维码", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.green)
+                                Text(ai.sol.next.i18n.SolLabels.show("📷 从相册识别企业微信 Webhook 二维码"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.green)
                             }
                             ConnectorTextField(
                                 palette = palette,
@@ -893,7 +893,7 @@ fun SolConnectorPluginsSheet(
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("保存设置", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = wechatActionFg)
+                                    Text(ai.sol.next.i18n.SolLabels.show("保存设置"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = wechatActionFg)
                                 }
                             }
                         }
@@ -915,7 +915,7 @@ fun SolConnectorPluginsSheet(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.size(9.dp).clip(CircleShape).background(palette.blue))
                                 Text(
-                                    "飞书已扫码授权连接",
+                                    ai.sol.next.i18n.SolLabels.show("飞书已扫码授权连接"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                     color = palette.blue,
                                     modifier = Modifier.weight(1f),
@@ -960,7 +960,7 @@ fun SolConnectorPluginsSheet(
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("重新扫码", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink)
+                                    Text(ai.sol.next.i18n.SolLabels.show("重新扫码"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink)
                                 }
                                 Box(
                                     Modifier
@@ -977,7 +977,7 @@ fun SolConnectorPluginsSheet(
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("断开", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
+                                    Text(ai.sol.next.i18n.SolLabels.show("断开"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
                                 }
                             }
                         }
@@ -1005,13 +1005,13 @@ fun SolConnectorPluginsSheet(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                "飞书扫一扫 · 零配置自动创建并绑定机器人",
+                                ai.sol.next.i18n.SolLabels.show("飞书扫一扫 · 零配置自动创建并绑定机器人"),
                                 style = SolType.BodyStrong.copy(fontSize = 15.sp),
                                 color = palette.ink,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                "基于飞书官方 OAuth 扫码注册协议：扫码或点击「本机一键打开飞书授权」点同意后，自动签发专属 App ID / Secret 与你的接收身份，全程零复制粘贴！",
+                                ai.sol.next.i18n.SolLabels.show("基于飞书官方 OAuth 扫码注册协议：扫码或点击「本机一键打开飞书授权」点同意后，自动签发专属 App ID / Secret 与你的接收身份，全程零复制粘贴！"),
                                 style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.5.sp),
                                 color = palette.ink2,
                                 textAlign = TextAlign.Center,
@@ -1050,7 +1050,7 @@ fun SolConnectorPluginsSheet(
                                 ) {
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "飞书扫码授权二维码",
+                                        contentDescription = ai.sol.next.i18n.SolLabels.show("飞书扫码授权二维码"),
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.size(196.dp),
                                     )
@@ -1091,7 +1091,7 @@ fun SolConnectorPluginsSheet(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        "本机一键打开飞书确认授权",
+                                        ai.sol.next.i18n.SolLabels.show("本机一键打开飞书确认授权"),
                                         style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                                         color = palette.onBlue,
                                     )
@@ -1119,7 +1119,7 @@ fun SolConnectorPluginsSheet(
                                             .padding(horizontal = 10.dp, vertical = 9.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text("存相册给飞书扫", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.onBlueContainer)
+                                        Text(ai.sol.next.i18n.SolLabels.show("存相册给飞书扫"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.onBlueContainer)
                                     }
                                     Box(
                                         Modifier
@@ -1130,7 +1130,7 @@ fun SolConnectorPluginsSheet(
                                             .padding(horizontal = 14.dp, vertical = 9.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text("刷新", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
+                                        Text(ai.sol.next.i18n.SolLabels.show("刷新"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), color = palette.ink2)
                                     }
                                 }
                             } else {
@@ -1182,7 +1182,7 @@ fun SolConnectorPluginsSheet(
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("📷 从相册识别飞书 Webhook 二维码", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.onBlueContainer)
+                                Text(ai.sol.next.i18n.SolLabels.show("📷 从相册识别飞书 Webhook 二维码"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.onBlueContainer)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ModeSelectPill(palette, "群机器人 Webhook", !feishuModeOpenApi, Modifier.weight(1f)) { feishuModeOpenApi = false }
@@ -1311,7 +1311,7 @@ fun SolConnectorPluginsSheet(
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("保存设置", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.onBlue)
+                                    Text(ai.sol.next.i18n.SolLabels.show("保存设置"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = palette.onBlue)
                                 }
                             }
                         }
@@ -1335,7 +1335,7 @@ fun SolConnectorPluginsSheet(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF229ED9)))
                                 Text(
-                                    "Telegram Bot 已直连",
+                                    ai.sol.next.i18n.SolLabels.show("Telegram Bot 已直连"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                     color = tgTintFg,
                                     modifier = Modifier.weight(1f),
@@ -1355,7 +1355,7 @@ fun SolConnectorPluginsSheet(
                                         )
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
                                 ) {
-                                    Text("断开", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
+                                    Text(ai.sol.next.i18n.SolLabels.show("断开"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
                                 }
                             }
                             Text(
@@ -1375,12 +1375,12 @@ fun SolConnectorPluginsSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            "Telegram Bot API 官方直连",
+                            ai.sol.next.i18n.SolLabels.show("Telegram Bot API 官方直连"),
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                             color = palette.ink,
                         )
                         Text(
-                            "在 Telegram 搜索 @BotFather 发送 /newbot 获取 Bot Token；向机器人发一条消息后，可通过 @userinfobot 获取你的 Chat ID。配置后支持实时推送任务报告与对话摘要。",
+                            ai.sol.next.i18n.SolLabels.show("在 Telegram 搜索 @BotFather 发送 /newbot 获取 Bot Token；向机器人发一条消息后，可通过 @userinfobot 获取你的 Chat ID。配置后支持实时推送任务报告与对话摘要。"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
                             color = palette.ink2,
                         )
@@ -1461,7 +1461,7 @@ fun SolConnectorPluginsSheet(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("保存设置", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                                Text(ai.sol.next.i18n.SolLabels.show("保存设置"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                             }
                         }
                     }
@@ -1482,7 +1482,7 @@ fun SolConnectorPluginsSheet(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF25D366)))
                                 Text(
-                                    "WhatsApp 已直连",
+                                    ai.sol.next.i18n.SolLabels.show("WhatsApp 已直连"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                     color = palette.green,
                                     modifier = Modifier.weight(1f),
@@ -1505,7 +1505,7 @@ fun SolConnectorPluginsSheet(
                                         )
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
                                 ) {
-                                    Text("断开", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
+                                    Text(ai.sol.next.i18n.SolLabels.show("断开"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = palette.red)
                                 }
                             }
                             Text(
@@ -1529,12 +1529,12 @@ fun SolConnectorPluginsSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            "WhatsApp 官方 Cloud API / Bridge 直连",
+                            ai.sol.next.i18n.SolLabels.show("WhatsApp 官方 Cloud API / Bridge 直连"),
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                             color = palette.ink,
                         )
                         Text(
-                            "支持 Meta 官方 WhatsApp Business Cloud API（graph.facebook.com）或自建 HTTPS Webhook / WAHA（/api/sendText）Bridge。两种模式凭据严格隔离，切换 Bridge 绝不回传 Meta Cloud API Token，且完整保留 JID（@c.us / @g.us）。",
+                            ai.sol.next.i18n.SolLabels.show("支持 Meta 官方 WhatsApp Business Cloud API（graph.facebook.com）或自建 HTTPS Webhook / WAHA（/api/sendText）Bridge。两种模式凭据严格隔离，切换 Bridge 绝不回传 Meta Cloud API Token，且完整保留 JID（@c.us / @g.us）。"),
                             style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
                             color = palette.ink2,
                         )
@@ -1589,7 +1589,7 @@ fun SolConnectorPluginsSheet(
                                 singleLine = true,
                             )
                             Text(
-                                text = "协议说明：填写 /api/sendText 将按 WAHA 契约发送 {chatId, text, session} + X-Api-Key；其他 HTTPS 地址按自定义 Webhook 发送 {to, chatId, title, text} + Bearer，并完整保留 @c.us / @g.us JID。",
+                                text = ai.sol.next.i18n.SolLabels.show("协议说明：填写 /api/sendText 将按 WAHA 契约发送 {chatId, text, session} + X-Api-Key；其他 HTTPS 地址按自定义 Webhook 发送 {to, chatId, title, text} + Bearer，并完整保留 @c.us / @g.us JID。"),
                                 style = SolType.Micro.copy(fontSize = 11.sp, lineHeight = 16.sp),
                                 color = palette.ink2,
                             )
@@ -1655,7 +1655,7 @@ fun SolConnectorPluginsSheet(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("保存设置", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = whatsappActionFg)
+                                Text(ai.sol.next.i18n.SolLabels.show("保存设置"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = whatsappActionFg)
                             }
                         }
                     }

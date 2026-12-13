@@ -508,7 +508,7 @@ private fun SolAdaptiveTextureVideoCore(
                             shape = SolShapes.Pill,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         ) {
-                            Text("重新加载", fontSize = 11.5.sp, color = Color.White)
+                            Text(ai.sol.next.i18n.SolLabels.show("重新加载"), fontSize = 11.5.sp, color = Color.White)
                         }
                     }
                 }
@@ -688,7 +688,7 @@ private fun SolAdaptiveTextureVideoCore(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "画质",
+                    text = ai.sol.next.i18n.SolLabels.show("画质"),
                     style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                     color = if (isFullscreen) Color(0xFFB6C0CF) else palette.ink3,
                 )
@@ -852,12 +852,12 @@ internal fun MagnetTorrentHubTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "磁力链接解析与 .torrent 种子读取",
+                        text = ai.sol.next.i18n.SolLabels.show("磁力链接解析与 .torrent 种子读取"),
                         style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         color = palette.ink,
                     )
                     Text(
-                        text = "粘贴",
+                        text = ai.sol.next.i18n.SolLabels.show("粘贴"),
                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                         color = palette.blue,
                         modifier = Modifier
@@ -873,7 +873,7 @@ internal fun MagnetTorrentHubTab(
                 OutlinedTextField(
                     value = magnetInput,
                     onValueChange = { magnetInput = it.take(2048) },
-                    placeholder = { Text("粘贴 magnet:?xt=urn:btih:... 或 40 位种子特征码", fontSize = 12.sp) },
+                    placeholder = { Text(ai.sol.next.i18n.SolLabels.show("粘贴 magnet:?xt=urn:btih:... 或 40 位种子特征码"), fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -891,7 +891,7 @@ internal fun MagnetTorrentHubTab(
                         colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("解析并加速磁力", fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+                        Text(ai.sol.next.i18n.SolLabels.show("解析并加速磁力"), fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onPickTorrentFile,
@@ -899,7 +899,7 @@ internal fun MagnetTorrentHubTab(
                         border = BorderStroke(0.75.dp, palette.border),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("+ 导入 .torrent", fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
+                        Text(ai.sol.next.i18n.SolLabels.show("+ 导入 .torrent"), fontSize = 12.5.sp, color = palette.ink, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -922,7 +922,7 @@ internal fun MagnetTorrentHubTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "磁力资源搜索",
+                        text = ai.sol.next.i18n.SolLabels.show("磁力资源搜索"),
                         style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         color = palette.ink,
                     )
@@ -941,7 +941,7 @@ internal fun MagnetTorrentHubTab(
                     OutlinedTextField(
                         value = indexerDraft,
                         onValueChange = { indexerDraft = it.take(512) },
-                        placeholder = { Text("选填自定义公开 RSS / Torznab 磁力接口 URL", fontSize = 11.5.sp) },
+                        placeholder = { Text(ai.sol.next.i18n.SolLabels.show("选填自定义公开 RSS / Torznab 磁力接口 URL"), fontSize = 11.5.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -950,14 +950,14 @@ internal fun MagnetTorrentHubTab(
                         shape = SolShapes.Pill,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("保存磁力接口配置", fontSize = 12.sp, color = palette.ink)
+                        Text(ai.sol.next.i18n.SolLabels.show("保存磁力接口配置"), fontSize = 12.sp, color = palette.ink)
                     }
                 }
 
                 OutlinedTextField(
                     value = searchDraft,
                     onValueChange = { searchDraft = it.take(100) },
-                    placeholder = { Text("输入电影、无损音乐、纪录片关键词…", fontSize = 12.sp) },
+                    placeholder = { Text(ai.sol.next.i18n.SolLabels.show("输入电影、无损音乐、纪录片关键词…"), fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1204,13 +1204,13 @@ private fun MagnetItemCard(
                     onClick = onCopyMagnet,
                     shape = SolShapes.Pill,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-                ) { Text("复制磁力", fontSize = 11.5.sp, color = palette.ink, maxLines = 1) }
+                ) { Text(ai.sol.next.i18n.SolLabels.show("复制磁力"), fontSize = 11.5.sp, color = palette.ink, maxLines = 1) }
 
                 OutlinedButton(
                     onClick = onOpenExternal,
                     shape = SolShapes.Pill,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-                ) { Text("唤起下载器", fontSize = 11.5.sp, color = palette.blue, maxLines = 1) }
+                ) { Text(ai.sol.next.i18n.SolLabels.show("唤起下载器"), fontSize = 11.5.sp, color = palette.blue, maxLines = 1) }
 
                 OutlinedButton(
                     enabled = !probing,
@@ -1223,7 +1223,7 @@ private fun MagnetItemCard(
                     onClick = onBoostTrackers,
                     shape = SolShapes.Pill,
                     contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
-                ) { Text("加速 Tracker", fontSize = 11.5.sp, color = palette.ink2, maxLines = 1) }
+                ) { Text(ai.sol.next.i18n.SolLabels.show("加速 Tracker"), fontSize = 11.5.sp, color = palette.ink2, maxLines = 1) }
             }
         }
     }

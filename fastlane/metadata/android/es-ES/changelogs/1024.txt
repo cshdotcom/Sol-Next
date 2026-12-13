@@ -1,0 +1,2 @@
+Sol Next 0.3.4 · Build 1024
+Mejora las tareas de varios pasos y conserva los trayectos de regreso, las noches de estancia y las aplicaciones elegidas. Los pasos independientes pueden continuar mientras se espera tu respuesta. Mejoras en la recuperación, los resúmenes de agenda, las preferencias, los controles de juego, las pantallas virtuales y el control manual.

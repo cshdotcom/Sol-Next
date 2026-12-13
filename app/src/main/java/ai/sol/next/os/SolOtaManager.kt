@@ -63,6 +63,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *     guards `canRequestPackageInstalls()`, and guarantees `downloading = false` in `finally`.
  */
 class SolOtaManager(private val app: SolNextApp) {
+    // The isolated Sol Next test package has no compatible automatic update feed.
+    private val manualDistribution = BuildConfig.APPLICATION_ID == "ai.sol.next.coretest"
 
     data class OtaState(
         val checking: Boolean = false,
@@ -309,6 +311,7 @@ class SolOtaManager(private val app: SolNextApp) {
      * published release immediately pops up [ai.sol.next.canvas.orbit.SolOtaUpdateSheet].
      */
     fun onHostActivityResumed(activity: android.app.Activity) {
+        if (manualDistribution) return
         if (pendingAutoInstallAfterPermission && app.packageManager.canRequestPackageInstalls()) {
             pendingAutoInstallAfterPermission = false
             val apkPath = _state.value.downloadedApkPath
@@ -339,6 +342,7 @@ class SolOtaManager(private val app: SolNextApp) {
     }
 
     fun startAutonomousChecks() {
+        if (manualDistribution) return
         if (periodicStarted) return
         periodicStarted = true
         registerNetworkAutoResumeCallback()
@@ -393,6 +397,11 @@ class SolOtaManager(private val app: SolNextApp) {
     }
 
     suspend fun checkForUpdates(manual: Boolean = false): SolReleaseUpdater.UpdateInfo {
+        if (manualDistribution) {
+            val notice = "Sol Next 内测版请从私有 GitHub Releases 更新。 / Update this test build from private GitHub Releases."
+            if (manual) _state.update { it.copy(statusText = notice) }
+            return SolReleaseUpdater.UpdateInfo(false, BuildConfig.VERSION_NAME, error = notice)
+        }
         if (_state.value.checking) {
             return _state.value.info ?: SolReleaseUpdater.UpdateInfo(false, BuildConfig.VERSION_NAME, error = "正在检查中…")
         }

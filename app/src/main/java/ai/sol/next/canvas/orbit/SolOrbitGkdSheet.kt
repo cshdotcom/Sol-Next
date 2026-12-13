@@ -108,12 +108,12 @@ internal fun OrbitGkdAdSkipSheet(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = "GKD 智能跳过广告",
+                        text = ai.sol.next.i18n.SolLabels.show("GKD 智能跳过广告"),
                         style = SolType.Title.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "毫秒级无障碍跳过 · 零输入法打扰 · 兼容完整 GKD 规则订阅与自动更新",
+                        text = ai.sol.next.i18n.SolLabels.show("毫秒级无障碍跳过 · 零输入法打扰 · 兼容完整 GKD 规则订阅与自动更新"),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                     )
@@ -182,7 +182,7 @@ internal fun OrbitGkdAdSkipSheet(
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
-                            Text("去开启", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ai.sol.next.i18n.SolLabels.show("去开启"), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -200,7 +200,7 @@ internal fun OrbitGkdAdSkipSheet(
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("今日已跳过", style = SolType.Micro.copy(fontSize = 11.5.sp), color = palette.ink3)
+                        Text(ai.sol.next.i18n.SolLabels.show("今日已跳过"), style = SolType.Micro.copy(fontSize = 11.5.sp), color = palette.ink3)
                         Text(
                             text = "${cfg.todaySkipCount} 次",
                             style = SolType.Title.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
@@ -215,7 +215,7 @@ internal fun OrbitGkdAdSkipSheet(
                     modifier = Modifier.weight(1f),
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("累计跳过 / 规则数", style = SolType.Micro.copy(fontSize = 11.5.sp), color = palette.ink3)
+                        Text(ai.sol.next.i18n.SolLabels.show("累计跳过 / 规则数"), style = SolType.Micro.copy(fontSize = 11.5.sp), color = palette.ink3)
                         Text(
                             text = "${cfg.totalSkipCount} 次 · ${cfg.customRules.size + 45}+ 条",
                             style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
@@ -280,7 +280,7 @@ internal fun OrbitGkdAdSkipSheet(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "GKD 规则订阅（支持自动更新）",
+                        text = ai.sol.next.i18n.SolLabels.show("GKD 规则订阅（支持自动更新）"),
                         style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         color = palette.ink,
                     )
@@ -320,7 +320,7 @@ internal fun OrbitGkdAdSkipSheet(
                     OutlinedTextField(
                         value = subInput,
                         onValueChange = { subInput = it },
-                        label = { Text("粘贴 GKD 订阅链接或规则正文", fontSize = 12.sp) },
+                        label = { Text(ai.sol.next.i18n.SolLabels.show("粘贴 GKD 订阅链接或规则正文"), fontSize = 12.sp) },
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -377,7 +377,7 @@ internal fun OrbitGkdAdSkipSheet(
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(0.8.dp, palette.border),
                             ) {
-                                Text("清空", fontSize = 13.sp, color = palette.ink2)
+                                Text(ai.sol.next.i18n.SolLabels.show("清空"), fontSize = 13.sp, color = palette.ink2)
                             }
                         }
                     }
@@ -404,14 +404,14 @@ internal fun OrbitGkdAdSkipSheet(
                 }
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "应用白名单（不执行跳广告的包名，逗号分隔）",
+                        text = ai.sol.next.i18n.SolLabels.show("应用白名单（不执行跳广告的包名，逗号分隔）"),
                         style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                         color = palette.ink,
                     )
                     OutlinedTextField(
                         value = excludeInput,
                         onValueChange = { excludeInput = it },
-                        placeholder = { Text("例如 com.tencent.mm, com.eg.android.AlipayGphone", fontSize = 12.sp) },
+                        placeholder = { Text(ai.sol.next.i18n.SolLabels.show("例如 com.tencent.mm, com.eg.android.AlipayGphone"), fontSize = 12.sp) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { saveExcludeDraft() }),
@@ -433,7 +433,7 @@ internal fun OrbitGkdAdSkipSheet(
                             border = BorderStroke(0.8.dp, palette.border),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
-                            Text("保存白名单", fontSize = 12.5.sp, color = palette.blue, fontWeight = FontWeight.SemiBold)
+                            Text(ai.sol.next.i18n.SolLabels.show("保存白名单"), fontSize = 12.5.sp, color = palette.blue, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -464,7 +464,7 @@ internal fun OrbitGkdAdSkipSheet(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "最近跳过记录",
+                            text = ai.sol.next.i18n.SolLabels.show("最近跳过记录"),
                             style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                             color = palette.ink,
                         )

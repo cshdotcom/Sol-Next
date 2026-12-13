@@ -664,7 +664,7 @@ object SolZeroBlindspotLocalizer {
         SolLanguage.TH -> "th"
         SolLanguage.TR -> "tr"
         SolLanguage.IT -> "it"
-        else -> "en"
+        else -> lang.code
     }
 
     /** Maps common core labels directly to [SolStrings] so ALL 36 languages get native UI strings. */
@@ -701,6 +701,8 @@ object SolZeroBlindspotLocalizer {
         val trimmed = zh.trim()
         if (trimmed.isEmpty()) return zh
 
+        if(lang==SolLanguage.EN || lang==SolLanguage.RU) SolProductLocalizer.tr(lang, zh)?.let { return it }
+
         // 1. Native 36-language match from SolStrings (covers all 36 languages including SV/NB/DA/FI/CS/HU/RO/EL/HE/FA/UR/BN/TA/TL/SW)
         val resolvedStrings = strings ?: SolI18n.stringsFor(lang)
         lookupFromSolStrings(trimmed, resolvedStrings)?.let { if (it.isNotBlank()) return it }
@@ -710,8 +712,10 @@ object SolZeroBlindspotLocalizer {
         val table = PHRASE_MAP[trimmed]
         if (table != null) {
             table[key]?.let { return it }
-            table["en"]?.let { return it }
         }
+        SolProductLocalizer.tr(lang,zh)?.let { return it }
+        SolLanguagePacks.lookup(lang.code,zh)?.let { return it }
+        table?.get("en")?.let { return it }
 
         // 3. Strictly anchored full-string dynamic pattern translation (zero partial Chinglish mangling!)
         translateDynamicUiTextOrNull(trimmed, lang)?.let { return it }
@@ -729,12 +733,13 @@ object SolZeroBlindspotLocalizer {
      * Preserves public `String` return signature and NEVER mutates partial Chinese substrings into Chinglish.
      */
     fun translateDynamicUiText(raw: String, lang: SolLanguage): String =
-        translateDynamicUiTextOrNull(raw, lang) ?: if (lang == SolLanguage.ZH_TW) toTraditionalChinese(raw) else raw
+        SolProductLocalizer.tr(lang,raw) ?: translateDynamicUiTextOrNull(raw, lang) ?: if (lang == SolLanguage.ZH_TW) toTraditionalChinese(raw) else raw
 
     private fun translateDynamicUiTextOrNull(raw: String, lang: SolLanguage): String? {
         if (lang == SolLanguage.ZH_CN) return raw
         if (lang == SolLanguage.ZH_TW) return null
         val s = raw.trim()
+        if(s.length>4096 || s.none { it in '\u3400'..'\u9fff' }) return null
 
         RX_RUNNING_PORT.matchEntire(s)?.let { m ->
             val port = m.groupValues[1]

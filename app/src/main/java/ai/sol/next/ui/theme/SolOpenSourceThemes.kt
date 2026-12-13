@@ -49,12 +49,12 @@ enum class SolThemePreset(
 ) {
     ORBIT_CLASSIC(
         id = "orbit_classic",
-        displayNameZh = "爱与和平 · 暖樱",
-        displayNameEn = "Love & Peace",
+        displayNameZh = "巴黎 · 蓝调时刻",
+        displayNameEn = "Paris · Blue Hour",
         licenseTag = "Sol 原创",
-        taglineZh = "爱与和平 · 触动心灵的温暖樱粉",
-        lightSwatches = listOf(Color(0xFFFFF7F9), Color(0xFFC83E6B), Color(0xFFFFE2EC), Color(0xFF1F7A52)),
-        darkSwatches = listOf(Color(0xFF160E12), Color(0xFFFF8EB3), Color(0xFF4D1D32), Color(0xFF72D69A)),
+        taglineZh = "象牙白、午夜蓝与柔和金色",
+        lightSwatches = listOf(Color(0xFFFAF9F5), Color(0xFF354FA5), Color(0xFFE7EDFF), Color(0xFF15705E)),
+        darkSwatches = listOf(Color(0xFF101726), Color(0xFFADBEFF), Color(0xFF2D4075), Color(0xFF83DCC3)),
     ),
     CELADON_MIST(
         id = "celadon_mist",
@@ -922,38 +922,38 @@ object SolOpenSourceThemeEngine {
 
     private fun rawPalette(preset: SolThemePreset, isDark: Boolean): SolOpenPaletteSpec = when (preset) {
         SolThemePreset.ORBIT_CLASSIC -> if (isDark) {
-            // 暖樱柔粉 Dark (Warm Velvet Rose — Soulful & Touching)
+            // Paris · blue hour
             SolOpenPaletteSpec(
                 isDark = true,
-                bg = Color(0xFF160E12), surface = Color(0xFF22151C), surfaceHigh = Color(0xFF301D27),
-                sheetBg = Color(0xFF21141B), menuBg = Color(0xFF2A1A22), composerBg = Color(0xFF24161D),
-                userBubble = Color(0xFF3A1E2D), border = Color(0xFF4B2B3C), hairline = Color(0xFF371F2C),
-                ink = Color(0xFFFFF2F6), ink2 = Color(0xFFDFC0CB), ink3 = Color(0xFFA98895),
-                accent = Color(0xFFFF8EB3), onAccent = Color(0xFF3D0A1E),
-                accentContainer = Color(0xFF4D1D32), onAccentContainer = Color(0xFFFFDCE7),
-                green = Color(0xFF72D69A), greenSoft = Color(0xFF133622),
-                amber = Color(0xFFF6C667), amberSoft = Color(0xFF3F2D10),
-                red = Color(0xFFFF8C94), redSoft = Color(0xFF4F1D22),
-                liveBtnBg = Color(0xFF5A223B), liveBtnIcon = Color(0xFFFFB2CC),
-                drawerBg = Color(0xFF1A1015), drawerPillBg = Color(0xFF2E1C26), drawerActiveBg = Color(0xFF4D1D32),
-                chatBottomGlow = Color(0xFF5E203C), taskBottomGlow = Color(0xFF4D2148),
+                bg = Color(0xFF101726), surface = Color(0xFF192338), surfaceHigh = Color(0xFF23304A),
+                sheetBg = Color(0xFF151F32), menuBg = Color(0xFF1B2740), composerBg = Color(0xFF1E2A42),
+                userBubble = Color(0xFF263961), border = Color(0xFF354462), hairline = Color(0xFF2A3852),
+                ink = Color(0xFFF4F3ED), ink2 = Color(0xFFCED6E7), ink3 = Color(0xFF9EACC8),
+                accent = Color(0xFFADBEFF), onAccent = Color(0xFF122154),
+                accentContainer = Color(0xFF2D4075), onAccentContainer = Color(0xFFE1E8FF),
+                green = Color(0xFF83DCC3), greenSoft = Color(0xFF143B39),
+                amber = Color(0xFFF7CC83), amberSoft = Color(0xFF403421),
+                red = Color(0xFFFF9A94), redSoft = Color(0xFF4A222E),
+                liveBtnBg = Color(0xFFAFC2FF), liveBtnIcon = Color(0xFF13214E),
+                drawerBg = Color(0xFF111B2D), drawerPillBg = Color(0xFF1B2842), drawerActiveBg = Color(0xFF2C4173),
+                chatBottomGlow = Color(0xFF243A66), taskBottomGlow = Color(0xFF44384B),
             )
         } else {
-            // 暖樱柔粉 Light (Warm Sakura Blush Dawn — Soulful, Tender & Luminous)
+            // Paris · blue hour
             SolOpenPaletteSpec(
                 isDark = false,
-                bg = Color(0xFFFFF7F9), surface = Color(0xFFFFEDF2), surfaceHigh = Color(0xFFFFE0E9),
-                sheetBg = Color(0xFFFFFAFB), menuBg = Color(0xFFFFFAFB), composerBg = Color(0xFFFFFFFF),
-                userBubble = Color(0xFFFFE3EC), border = Color(0xFFF4D2DE), hairline = Color(0xFFF9E2EA),
-                ink = Color(0xFF2A161F), ink2 = Color(0xFF5E3F4D), ink3 = Color(0xFF8C6B79),
-                accent = Color(0xFFC83E6B), onAccent = Color(0xFFFFFFFF),
-                accentContainer = Color(0xFFFFE2EC), onAccentContainer = Color(0xFF6B1435),
-                green = Color(0xFF197A4B), greenSoft = Color(0xFFE4F6EC),
-                amber = Color(0xFFB55A14), amberSoft = Color(0xFFFFF2DE),
-                red = Color(0xFFC9323B), redSoft = Color(0xFFFEE7E9),
-                liveBtnBg = Color(0xFFC83E6B), liveBtnIcon = Color(0xFFFFFFFF),
-                drawerBg = Color(0xFFFFF7F9), drawerPillBg = Color(0xFFFFEDF2), drawerActiveBg = Color(0xFFFFE2EC),
-                chatBottomGlow = Color(0xFFFFBED3), taskBottomGlow = Color(0xFFF5BBE2),
+                bg = Color(0xFFFAF9F5), surface = Color(0xFFFFFFFF), surfaceHigh = Color(0xFFEEF1F8),
+                sheetBg = Color(0xFFFDFCF9), menuBg = Color(0xFFFFFFFF), composerBg = Color(0xFFFFFFFF),
+                userBubble = Color(0xFFE6ECFC), border = Color(0xFFD7DEEB), hairline = Color(0xFFE3E7EF),
+                ink = Color(0xFF18263F), ink2 = Color(0xFF425270), ink3 = Color(0xFF65728C),
+                accent = Color(0xFF354FA5), onAccent = Color(0xFFFFFFFF),
+                accentContainer = Color(0xFFE7EDFF), onAccentContainer = Color(0xFF273F8C),
+                green = Color(0xFF15705E), greenSoft = Color(0xFFD7F5EB),
+                amber = Color(0xFF935711), amberSoft = Color(0xFFFFF1D9),
+                red = Color(0xFFB92D40), redSoft = Color(0xFFFDE9EB),
+                liveBtnBg = Color(0xFF354FA5), liveBtnIcon = Color(0xFFFFFFFF),
+                drawerBg = Color(0xFFF5F6FA), drawerPillBg = Color(0xFFFFFFFF), drawerActiveBg = Color(0xFFE0E8FF),
+                chatBottomGlow = Color(0xFFCFDDFA), taskBottomGlow = Color(0xFFE8DCE5),
             )
         }
 

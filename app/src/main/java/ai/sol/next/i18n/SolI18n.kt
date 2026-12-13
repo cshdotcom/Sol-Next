@@ -466,6 +466,8 @@ fun ProvideSolI18n(
         SolLanguage.resolve(savedLanguageCode, configuration)
     }
     val strings = remember(resolved) { SolI18n.stringsFor(resolved) }
+    val appContext=androidx.compose.ui.platform.LocalContext.current.applicationContext
+    androidx.compose.runtime.LaunchedEffect(resolved) { SolLanguagePacks.activate(appContext,resolved) }
     val layoutDir = if (resolved.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     CompositionLocalProvider(
         LocalSolLanguage provides resolved,

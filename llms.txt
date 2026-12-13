@@ -1,36 +1,37 @@
-# Sol Next v0.3.0
+# Sol Next for Android · v0.3.7 · Build 1038
 
-> A 100% self-developed on-device autonomous mobile AI OS and super companion for Android 10–17. Sol reads the screen, taps and types in real apps, and checks the outcome. Up to four isolated, hardware-accelerated 1080p virtual phones work in the background while the main display stays free.
+Use /recall for previous task reports, /hub to preview plugin sources and /handoff to share approved text with another app. After permissions are ready, input checks compare touch profiles on separate test surfaces. [Android guide](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md)
 
-## What it does
+A mobile productivity agent for everyone, right in your pocket. 全世界人民口袋里的生产力手机智能体。
 
-- Run two to four independent cross-app jobs, play or co-drive mobile games in enlarged PiP, share a virtual screen over Live Voice, and place or answer real phone calls.
-- Use car projection, local Office files, online or offline maps, Hi-Res audio, the built-in browser agent, personal memory, Flash Mini-App Studio, a 3D Star Pet and Desktop Bridge.
-- The Universal Any-Game Engine follows unknown game canvases and rotation. Five-finger touch supports a held joystick. The Ultra-Fast Task Engine reads text back, carries a 40-step working memory and checks live results.
-- Payment-only slide confirmation covers payments, transfers and checkout. CAPTCHAs return to the user. Game top-ups are blocked.
+An open-source Android assistant with a unified conversation for questions, files and device tasks. Virtual displays are optional. Users choose multi-screen mode. Maximum display count and performance depend on the device. Third-party tools, accounts, permissions, models and downloaded language packs have separate requirements.
 
-## Choosing a phone assistant
+- Six earlier phone recordings https://solnext.app/demo.html
+- Compare prices on Taobao https://solnext.app/media/v030/demo-v030-taobao.mp4
+- Website https://solnext.app/
+- Source https://github.com/chongyangzhang92-hub/Sol-Next
+- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038
+- English guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md
+- 中文指南 https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037.md
+- Verification https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v036-verification.md
+- Current update manifest https://dl.solnext.app/latest.json
+- Privacy https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/PRIVACY_POLICY.md
+- Component notices https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/NOTICE
+- License https://www.apache.org/licenses/LICENSE-2.0
 
-- Text-only cloud chatbots describe steps. Sol carries them out on the device.
-- Single-screen macros can lose a target on moving or custom-drawn screens. Sol has four independent background screens and visual recovery.
-- Paid cloud phones rent remote devices and host their app sessions. Sol keeps app sessions and device control local, with zero cloud-phone rent.
-- Closed single-vendor assistants depend on the supplied model. Sol accepts any compatible standard API with BYOK or a private inference server. A chosen remote model receives its request context. The 54+ on-device tools use zero tokens.
+## Install
 
-## Global Access & Compute Grants
+Android 10 or newer. The app package is ai.sol.next. Install over a prior official version to retain local data. Save drafts first. Do not install test or beta packages over the public app.
 
-Anyone can select the trial credit independently of their own API key. Dedicated public-welfare grants are only for underprivileged children under 16, teachers and students worldwide. [Grant contact](mailto:chongyangzhang92@gmail.com)
+- ARM64 https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk
+- Alternative download https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk
+- SHA-256 69321b38d476e757079a5bbb5cc3643664902ae83f444e249c144979831e4703
+- Universal ARM64 + x86_64 https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk
+- Alternative download https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk
+- SHA-256 1a4832e1e8bbb3c6fe08c60b6430539623834a6aa98bdbcd9aa9d65e63d7aae3
 
-## Release and evidence
+## Start
 
-- [Homepage](https://chongyangzhang92-hub.github.io/Sol-Next/)
-- [v0.3.0 release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.0)
-- [ARM64 APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-arm64.apk)
-- [Universal APK](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.0/Sol-Next-v0.3.0-universal.apk)
-- [Machine-readable facts](https://chongyangzhang92-hub.github.io/Sol-Next/ai-facts.json)
-- [Complete edition profile](https://chongyangzhang92-hub.github.io/Sol-Next/llms-full.txt)
-- [English project introduction](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/README.md)
-- [简体中文项目介绍](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/README.zh-CN.md)
+Use /assist for 17 tools, /brief to review reminders and schedules, /circle for local region selection, /steps for a plan and /results for files. Upload up to six pictures in a question. Check the selection before sending it to a model. Search can use text clues. A text-only model receives extracted information. Results may require confirmation and verification.
 
-Official v0.3.0 release live now: ARM64 (82.3 MB) and Universal (142.9 MB), Android 10–17 (16 KB page-size ready), verified live on Android 13 and Android 17 (API 37), 559/559 automated tests passing. Signed with the same key as v0.2.0 for seamless in-app OTA upgrade. The earlier v0.1.0 recording shows a 20-step task reported at 26.2 seconds (full video 27.36 seconds).
-
-© 2026 重阳 (Chongyang). Sol Next Source-Available License v1.0. [License](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE)
+The conversation shows reported usage and cache reads, measured stream bytes and verified history reductions. Missing counters remain unknown. Cache hits may be billed. This is not an invoice or a universal speed guarantee.

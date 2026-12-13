@@ -1,0 +1,4 @@
+Sol Next 0.3.6 · Build 1035
+Fragen und Aufgaben in einem Chat. /assist öffnet 17 Werkzeuge für Notizen, Übersetzungen und mehr. Mit /circle suchen Sie nach einem Bildausschnitt. Bearbeiten Sie bis zu 6 Fotos.
+
+Auf dem Mac mit Apple-Chip (ab macOS 14) kompilieren Sie Sol Next Mirror mit Swift 6 aus dem Quellcode. Siehe mirror-macos/README.md. USB-Debugging aktivieren, Handy verbinden und den Mac am Handy zulassen. Gerät wählen, Hauptbildschirm steuern und virtuelle Displays ansehen.

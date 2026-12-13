@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +74,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -148,6 +152,7 @@ class SolInteractiveBrowserController {
 
     @Serializable
     data class FastDomContext(
+        val revision: String = "",
         val url: String = "",
         val title: String = "",
         val scrollY: Int = 0,
@@ -264,7 +269,7 @@ class SolInteractiveBrowserController {
         wv.post {
             runCatching {
                 wv.evaluateJavascript(
-                    "document.querySelectorAll('.sol-ref-badge').forEach(function(n){n.remove();});",
+                    "delete window.__solView; document.querySelectorAll('.sol-ref-badge').forEach(function(n){n.remove();});",
                     null,
                 )
             }
@@ -760,23 +765,31 @@ class SolInteractiveBrowserController {
             val cur = wv.url.orEmpty()
             if (cur != target) {
                 wv.loadUrl(target)
-            } else if (_progressFlow.value >= 95) {
+            } else if (wv.progress >= 95) {
+                _progressFlow.value = wv.progress
                 loadGate.complete(Unit)
             }
         }
-        withTimeoutOrNull(timeoutMs) { loadGate.await() }
-        delay(160L)
-        return true
+        val loaded = withTimeoutOrNull(timeoutMs) { loadGate.await(); true } ?: false
+        if (!loaded) return false
+        return evaluateJs("document.readyState !== 'loading' && !!document.body") == "true"
     }
 
-    /** Waits briefly if a click/submit triggered navigation, otherwise resolves in ~140ms. */
     suspend fun waitForPageSettle(timeoutMs: Long = 2600L) {
-        delay(140L)
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (_progressFlow.value in 1..92 && System.currentTimeMillis() < deadline) {
-            delay(80L)
-        }
-        delay(120L)
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        var previous = ""
+        do {
+            delay(64L)
+            if (_humanTakeoverFlow.value) return
+            if (_progressFlow.value in 1..92) { previous = ""; continue }
+            val sample = evaluateJs("""(function(){
+                if(document.readyState==='loading'||!document.body) return '';
+                return [location.href,document.body.childElementCount,document.body.scrollHeight,
+                  document.body.innerText.slice(0,280)].join('|');
+            })()""")
+            if (sample.length > 2 && sample == previous) return
+            previous = sample
+        } while (android.os.SystemClock.elapsedRealtime() < deadline)
     }
 
     suspend fun evaluateJs(script: String): String = withContext(Dispatchers.Main) {
@@ -796,6 +809,10 @@ class SolInteractiveBrowserController {
     }
 
     /** Single <25ms JS pass: tags up to 90 visible interactive elements (incl. contenteditable & ARIA) + clean excerpt. */
+    suspend fun matchesSnapshot(dom: FastDomContext): Boolean =
+        dom.revision.isNotBlank() && !_humanTakeoverFlow.value &&
+            evaluateJs("!!window.__solView && window.__solView.rev === '${dom.revision.filter { it.isDigit() }}' && window.__solView.url === location.href") == "true"
+
     suspend fun captureFastDomContext(showVisualBadges: Boolean = true): FastDomContext {
         val effectiveBadges = showVisualBadges && !_humanTakeoverFlow.value
         _state.value = _state.value.copy(refOverlayOn = effectiveBadges)
@@ -818,44 +835,79 @@ class SolInteractiveBrowserController {
         return clean
     }
 
-    /** Full React/Radix/MUI-compatible click (pointerdown -> mousedown -> pointerup -> mouseup -> click + GPU ripple). */
-    suspend fun clickRef(refIndex: Int): Boolean {
+    private fun revisionGuard(revision:String?,failure:String="false"):String {
+        if(revision==null)return ""
+        if(revision.isEmpty() || !revision.all {it in '0'..'9'})return "return $failure;"
+        return "if(!window.__solView || window.__solView.rev!=='$revision' || window.__solView.url!==location.href)return $failure;"
+    }
+
+    /** Re-check the node after scrolling. Use the page's real hit test, including open shadow trees. */
+    private val hitTestScript = """
+        function hitTarget(node) {
+          if(!node || !node.isConnected || node.disabled || node.matches(':disabled,[aria-disabled=true],[inert]') ||
+             node.closest('[inert],[aria-hidden=true]'))return false;
+          var style=getComputedStyle(node);
+          if(style.visibility!=='visible' || style.pointerEvents==='none' || +style.opacity===0)return false;
+          var b=node.getBoundingClientRect();
+          var x=(Math.max(0,b.left)+Math.min(innerWidth,b.right))/2;
+          var y=(Math.max(0,b.top)+Math.min(innerHeight,b.bottom))/2;
+          if(!(b.width>0 && b.height>0 && x>=0 && y>=0 && x<innerWidth && y<innerHeight))return false;
+          var front=document.elementFromPoint(x,y);
+          for(var i=0;i<10 && front && front.shadowRoot && front.shadowRoot.elementFromPoint;i++){
+              var child=front.shadowRoot.elementFromPoint(x,y);if(!child || child===front)break;front=child;
+          }
+          if(!front || !node.contains(front))return false;
+          var inner=front.closest('button,a[href],[role=button],input,select,textarea');
+          return !inner || inner===node || !node.contains(inner);
+        }
+    """.trimIndent()
+
+    suspend fun clickRef(refIndex: Int, revision:String?=null): Boolean {
+        if (_humanTakeoverFlow.value || refIndex<=0)return false
         val loadGate = CompletableDeferred<Unit>()
         pendingPageLoad = loadGate
         val out = evaluateJs(
             """(function(){
-              var el = document.querySelector('[data-sol-ref="$refIndex"]');
-              if(!el) return false;
+              ${revisionGuard(revision)}
+              $hitTestScript
+              var view=window.__solView,el=view && view.resolve($refIndex);
+              if(!el)return false;
               el.scrollIntoView({block:'center',behavior:'instant'});
-              var r = el.getBoundingClientRect();
-              var cx = r.left + r.width / 2;
-              var cy = r.top + r.height / 2;
-              var pulse = document.createElement('div');
-              pulse.style.cssText = 'position:fixed;left:'+(cx-18)+'px;top:'+(cy-18)+'px;width:36px;height:36px;border-radius:999px;border:3px solid #FF4B33;background:rgba(255,75,51,.22);z-index:2147483647;pointer-events:none;will-change:transform,opacity;transform:translate3d(0,0,0) scale(1);transition:transform .34s ease,opacity .34s ease;';
-              document.body.appendChild(pulse);
-              requestAnimationFrame(function(){ pulse.style.transform='translate3d(0,0,0) scale(1.65)'; pulse.style.opacity='0'; });
-              setTimeout(function(){ pulse.remove(); }, 380);
-              var opts = {bubbles:true,cancelable:true,view:window,clientX:cx,clientY:cy};
-              try{ el.dispatchEvent(new PointerEvent('pointerdown', opts)); }catch(e){}
-              try{ el.dispatchEvent(new MouseEvent('mousedown', opts)); }catch(e){}
-              try{ el.dispatchEvent(new PointerEvent('pointerup', opts)); }catch(e){}
-              try{ el.dispatchEvent(new MouseEvent('mouseup', opts)); }catch(e){}
+              if(view!==window.__solView || view.resolve($refIndex)!==el || !hitTarget(el))return false;
+              var r=el.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+              // Native controls receive exactly one activation. Custom controls may need pointer events.
+              if(!el.matches('button,a[href],input,select,textarea,label,summary')){
+                var opts={bubbles:true,cancelable:true,view:window,clientX:cx,clientY:cy};
+                for(const type of ['pointerdown','mousedown','pointerup','mouseup']){
+                    var e=type.startsWith('pointer')?new PointerEvent(type,opts):new MouseEvent(type,opts);
+                    if(!el.dispatchEvent(e) || view!==window.__solView || view.resolve($refIndex)!==el || !hitTarget(el))return false;
+                }
+              }
               el.click();
               return true;
             })();""",
         )
-        return out.contains("true")
+        if(out!="true" && pendingPageLoad===loadGate)pendingPageLoad=null
+        return out=="true"
     }
 
     /** React/Vue + contenteditable rich-editor safe typing with optional Enter/form submit. */
-    suspend fun typeRef(refIndex: Int, text: String, submit: Boolean = false): Boolean {
+    suspend fun typeRef(refIndex: Int, text: String, submit: Boolean = false, revision:String?=null): Boolean {
+        if(_humanTakeoverFlow.value)return false
         val safe = escapeJsString(text)
         val out = evaluateJs(
             """(function(){
-              var el = document.querySelector('[data-sol-ref="$refIndex"]');
+              ${revisionGuard(revision)}
+              var el = window.__solView && window.__solView.resolve($refIndex);
               if(!el) return false;
               el.scrollIntoView({block:'center',behavior:'instant'});
+              $hitTestScript
+              ${revisionGuard(revision)}
+              if($refIndex>0 && (!window.__solView || window.__solView.resolve($refIndex)!==el || !hitTarget(el)))return false;
+              if(el.readOnly || (!el.isContentEditable && !el.matches('textarea,input:not([type=password]):not([type=hidden])')))return false;
               el.focus();
+              if(!window.__solView || window.__solView.resolve($refIndex)!==el || el.getRootNode().activeElement!==el || !hitTarget(el))return false;
+              ${revisionGuard(revision)}
               if(el.isContentEditable || el.getAttribute('contenteditable') === 'true'){
                 try {
                   document.execCommand('selectAll', false, null);
@@ -872,53 +924,59 @@ class SolInteractiveBrowserController {
                 el.dispatchEvent(new Event('input', {bubbles:true}));
                 el.dispatchEvent(new Event('change', {bubbles:true}));
               }
+              if (!el.isContentEditable && el.value !== "$safe") return false;
               if(${if (submit) "true" else "false"}){
-                var kd = new KeyboardEvent('keydown', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true});
-                var ku = new KeyboardEvent('keyup', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true});
-                el.dispatchEvent(kd);
-                el.dispatchEvent(ku);
+                ${revisionGuard(revision)}
+                if (!el.isConnected || !window.__solView || window.__solView.resolve($refIndex)!==el ||
+                    el.getRootNode().activeElement!==el || !hitTarget(el) || (el.isContentEditable && el.innerText.trim()!=="$safe".trim()))return false;
                 if(el.form){
-                  if(typeof el.form.requestSubmit === 'function') { try{ el.form.requestSubmit(); }catch(e){ el.form.submit(); } }
-                  else { el.form.submit(); }
+                  if(!el.form.checkValidity() || !el.form.requestSubmit) return false;
+                  el.form.requestSubmit();
                 } else {
-                  var btn = document.querySelector('button[type="submit"],input[type="submit"],button[aria-label*="Search"],button[aria-label*="搜索"]');
-                  if(btn) btn.click();
+                  el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,bubbles:true,cancelable:true}));
+                  el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,bubbles:true}));
                 }
               }
               return true;
             })();""",
         )
-        return out.contains("true")
+        return out == "true"
     }
 
     /** Selects an `<option>` inside a `<select>` dropdown by value or visible label. */
-    suspend fun selectRef(refIndex: Int, valueOrLabel: String): Boolean {
+    suspend fun selectRef(refIndex: Int, valueOrLabel: String, revision:String?=null): Boolean {
+        if(_humanTakeoverFlow.value)return false
         val safe = escapeJsString(valueOrLabel.trim())
         val out = evaluateJs(
             """(function(){
-              var el = document.querySelector('[data-sol-ref="$refIndex"]');
+              ${revisionGuard(revision)}
+              var el = window.__solView && window.__solView.resolve($refIndex);
               if(!el || el.tagName !== 'SELECT') return false;
               var q = "$safe".toLowerCase();
               var opts = Array.from(el.options || []);
-              var hit = opts.find(function(o){ return (o.value||'').toLowerCase() === q || (o.text||'').trim().toLowerCase() === q; })
-                || opts.find(function(o){ return (o.text||'').toLowerCase().indexOf(q) >= 0; });
-              if(!hit) return false;
+              if(!q)return false;
+              var exact=opts.filter(o=>!o.disabled && ((o.value||'').toLowerCase()===q || (o.text||'').trim().toLowerCase()===q));
+              var matches=exact.length?exact:opts.filter(o=>!o.disabled && (o.text||'').toLowerCase().includes(q));
+              if(matches.length!==1)return false;
+              var hit=matches[0];
               el.value = hit.value;
               el.dispatchEvent(new Event('input', {bubbles:true}));
               el.dispatchEvent(new Event('change', {bubbles:true}));
               return true;
             })();""",
         )
-        return out.contains("true")
+        return out == "true"
     }
 
     /** Dispatches Enter/Escape/Tab/ArrowDown/Backspace on the active or targeted element. */
-    suspend fun pressKey(keyName: String, refIndex: Int = 0): Boolean {
-        val key = keyName.trim().ifBlank { "Enter" }
+    suspend fun pressKey(keyName: String, refIndex: Int = 0, revision:String?=null): Boolean {
+        if(_humanTakeoverFlow.value)return false
+        val key = keyName.trim().ifBlank { return false }
         val safe = escapeJsString(key)
         val out = evaluateJs(
             """(function(){
-              var el = ${if (refIndex > 0) "document.querySelector('[data-sol-ref=\"$refIndex\"]')" else "document.activeElement || document.body"};
+              ${revisionGuard(revision)}
+              var el = ${if (refIndex > 0) "window.__solView && window.__solView.resolve($refIndex)" else "document.activeElement || document.body"};
               if(!el) return false;
               var k = "$safe";
               var code = k === 'Enter' ? 13 : (k === 'Escape' ? 27 : (k === 'Tab' ? 9 : (k === 'Backspace' ? 8 : 0)));
@@ -927,16 +985,21 @@ class SolInteractiveBrowserController {
               return true;
             })();""",
         )
-        return out.contains("true")
+        return out == "true"
     }
 
     /** Triggers hover/mouseenter/mouseover for dropdown menus & tooltips. */
-    suspend fun hoverRef(refIndex: Int): Boolean {
+    suspend fun hoverRef(refIndex: Int, revision:String?=null): Boolean {
+        if(_humanTakeoverFlow.value)return false
         val out = evaluateJs(
             """(function(){
-              var el = document.querySelector('[data-sol-ref="$refIndex"]');
+              ${revisionGuard(revision)}
+              var el = window.__solView && window.__solView.resolve($refIndex);
               if(!el) return false;
               el.scrollIntoView({block:'center',behavior:'instant'});
+              $hitTestScript
+              ${revisionGuard(revision)}
+              if($refIndex>0 && (!window.__solView || window.__solView.resolve($refIndex)!==el || !hitTarget(el)))return false;
               var opts = {bubbles:true,cancelable:true,view:window};
               el.dispatchEvent(new MouseEvent('mouseover', opts));
               el.dispatchEvent(new MouseEvent('mouseenter', opts));
@@ -944,61 +1007,68 @@ class SolInteractiveBrowserController {
               return true;
             })();""",
         )
-        return out.contains("true")
+        return out == "true"
     }
 
-    suspend fun submitRef(refIndex: Int): Boolean {
+    suspend fun submitRef(refIndex: Int, revision:String?=null): Boolean {
+        if(_humanTakeoverFlow.value)return false
         val loadGate = CompletableDeferred<Unit>()
         pendingPageLoad = loadGate
         val out = evaluateJs(
             """(function(){
-              var el = ${if (refIndex > 0) "document.querySelector('[data-sol-ref=\"$refIndex\"]')" else "document.activeElement"};
+              ${revisionGuard(revision)}
+              var el = ${if (refIndex > 0) "window.__solView && window.__solView.resolve($refIndex)" else "document.activeElement"};
               if(!el) return false;
               el.scrollIntoView({block:'center',behavior:'instant'});
+              $hitTestScript
+              ${revisionGuard(revision)}
+              if($refIndex>0 && (!window.__solView || window.__solView.resolve($refIndex)!==el || !hitTarget(el)))return false;
               if(el.tagName === 'BUTTON' || (el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'button'))){
                 el.click();
                 return true;
               }
               el.focus();
-              var kd = new KeyboardEvent('keydown', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true});
-              var ku = new KeyboardEvent('keyup', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true});
-              el.dispatchEvent(kd);
-              el.dispatchEvent(ku);
-              if(el.form){
-                if(typeof el.form.requestSubmit === 'function') { try{ el.form.requestSubmit(); }catch(e){ el.form.submit(); } }
-                else { el.form.submit(); }
-                return true;
-              }
-              var btn = document.querySelector('button[type="submit"],input[type="submit"],button[aria-label*="Search"],button[aria-label*="搜索"]');
-              if(btn){ btn.click(); return true; }
+              if (!el.form || !el.form.checkValidity() || !el.form.requestSubmit) return false;
+              el.form.requestSubmit();
               return true;
             })();""",
         )
-        return out.contains("true")
+        return out == "true"
     }
 
-    suspend fun clickByText(query: String): String {
-        val safe = escapeJsString(query.trim())
-        val raw = evaluateJs(
-            """(function(){
-              var q = "$safe".toLowerCase();
-              var cands = Array.from(document.querySelectorAll('a[href],button,[role="button"],[role="tab"],[role="menuitem"],h2 a,h3 a'));
-              function vis(el){ var r=el.getBoundingClientRect(); return r.width>=16 && r.height>=12 && r.bottom>0 && r.top<window.innerHeight*1.6; }
-              var pick = null;
-              if(q === 'first_result'){
-                var res = Array.from(document.querySelectorAll('main h2 a, main h3 a, #b_results h2 a, .b_algo h2 a, #content_left h3 a, article a[href], h2 a[href], h3 a[href]')).filter(vis);
-                pick = res.find(function(a){ return (a.innerText||'').trim().length >= 4 && !/^javascript:/i.test(a.href||''); }) || cands.find(function(a){ return vis(a) && (a.innerText||'').trim().length >= 12 && (a.href||'').indexOf('http')===0; });
-              } else {
-                pick = cands.find(function(el){ return vis(el) && ((el.innerText||el.getAttribute('aria-label')||'').toLowerCase().indexOf(q) >= 0); });
-              }
-              if(!pick) return '';
-              pick.scrollIntoView({block:'center',behavior:'instant'});
-              var lbl = (pick.innerText || pick.getAttribute('aria-label') || pick.href || '').trim().replace(/\s+/g,' ').slice(0,64);
-              pick.click();
-              return lbl;
-            })();""",
-        )
-        return unquoteJsResult(raw)
+    suspend fun clickByText(query: String, revision:String?=null): String {
+        if(query.isBlank() || _humanTakeoverFlow.value)return ""
+        val safe=escapeJsString(query.trim())
+        return unquoteJsResult(evaluateJs("""(function(){
+            ${revisionGuard(revision,"''")}
+            $hitTestScript
+            const q="$safe".trim().replace(/\s+/g,' ').toLowerCase();
+            const label=e=>(e.innerText||e.getAttribute('aria-label')||'').trim().replace(/\s+/g,' ');
+            const url=location.href,view=window.__solView;
+            function resolve(){
+              const first=q==='first_result';
+              const selector=first?'main h2 a,main h3 a,#b_results h2 a,.b_algo h2 a,#content_left h3 a,article h2 a,article h3 a,h2 a[href],h3 a[href]':
+                'a[href],button,[role="button"],[role="tab"],[role="menuitem"]';
+              const rows=Array.from(document.querySelectorAll(selector)).filter(e=>{
+                const r=e.getBoundingClientRect(),s=getComputedStyle(e);
+                return !e.disabled && !e.closest('[inert],[aria-hidden=true],[aria-disabled=true]') &&
+                 r.width>=16 && r.height>=12 && r.bottom>0 && r.top<innerHeight*1.6 &&
+                 s.visibility==='visible' && s.pointerEvents!=='none' && +s.opacity!==0 && !/^javascript:/i.test(e.href||'');
+              });
+              if(first)return rows.find(e=>label(e).length>=4);
+              const exact=rows.filter(e=>label(e).toLowerCase()===q);
+              const matches=exact.length?exact:rows.filter(e=>label(e).toLowerCase().includes(q));
+              return matches.length===1?matches[0]:null;
+            }
+            const pick=resolve();if(!pick)return '';
+            const before=label(pick),dest=pick.href;
+            pick.scrollIntoView({block:'center',behavior:'instant'});
+            ${revisionGuard(revision,"''")}
+            if(location.href!==url || view!==window.__solView || !hitTarget(pick) || pick!==resolve() ||
+               label(pick)!==before || dest!==pick.href)return '';
+            pick.click();
+            return before.slice(0,64);
+        })();"""))
     }
 
     suspend fun extractReadableText(maxChars: Int = 3400): String {
@@ -1033,6 +1103,96 @@ class SolInteractiveBrowserController {
             })();""",
         )
         return unquoteJsResult(raw)
+    }
+
+    internal suspend fun captureComparisonPage():WebPageComparison.Page = withContext(Dispatchers.Main) {
+        val meta=state.value.tabs.first {it.id==state.value.activeTabId}
+        captureResearchTab(meta,checkNotNull(activeWebView))
+    }
+
+    /** Reads only the explicitly confirmed set of already-open tabs; no navigation or network request. */
+    internal suspend fun captureResearchTabs(tabIds:List<String>):WebPageComparison.Research = withContext(Dispatchers.Main) {
+        check(state.value.visible && !state.value.agentRunning)
+        val requested=tabIds.distinct().take(6)
+        val targets=state.value.tabs.filter {it.id in requested}
+        val missing=requested.filter {id->targets.none {it.id==id}}.map {id->WebPageComparison.Failure("unavailable",id.take(40),System.currentTimeMillis(),"tab_closed")}
+        val captured=coroutineScope { targets.map {meta->async {
+            try {
+                val view=synchronized(tabWebViews){tabWebViews[meta.id]} ?: error("missing")
+                captureResearchTab(meta,view) to null
+            } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(_:Exception){null to WebPageComparison.Failure(
+                ai.sol.next.core.graph.SolDeskTools.origin(meta.url) ?: "unsupported",
+                ai.sol.next.core.privacy.SolPrivacyRedactor.redactStrict(meta.title).take(160),System.currentTimeMillis(),"capture_unverified")}
+        }}.awaitAll() }
+        WebPageComparison.Research(captured.mapNotNull {it.first},captured.mapNotNull {it.second}+missing)
+    }
+
+    private suspend fun captureResearchTab(meta:BrowserTabMeta,view:WebView):WebPageComparison.Page {
+        check(state.value.visible && !state.value.agentRunning && view.url==meta.url && view.progress==100)
+        val source=ai.sol.next.core.graph.SolDeskTools.origin(meta.url) ?: error("unsupported")
+        val reply=CompletableDeferred<String>()
+        view.evaluateJavascript("""(function(){
+          if(document.readyState!=='complete' || document.querySelector('input[type="password"]'))return '';
+          var root=document.querySelector('main,article,[role="main"]')||document.body;
+          if(!root)return '';
+          var rows=[], walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),node,visited=0;
+          while((node=walker.nextNode()) && rows.length<1200 && ++visited<20000){
+            var p=node.parentElement;
+            if(!p || p.closest('table,input,textarea,select,form,script,style,noscript,[contenteditable],[role="textbox"],[hidden],[aria-hidden="true"],[data-private],[data-sensitive],.sol-ref-badge'))continue;
+            var style=getComputedStyle(p);if(!p.getClientRects().length || style.visibility==='hidden' || style.display==='none' || style.opacity==='0' || (p.checkVisibility && !p.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))continue;
+            var text=(node.textContent||'').trim();if(text)rows.push(text);
+          }
+          Array.from(root.querySelectorAll('table tr')).slice(0,300).forEach(function(row){
+            if(!row.getClientRects().length || (row.checkVisibility && !row.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) || row.closest('form,[hidden],[aria-hidden="true"],[data-private],[data-sensitive]') || row.querySelector('input,textarea,select,[contenteditable],[data-private],[data-sensitive]'))return;
+            var cells=Array.from(row.cells||[]).slice(0,36).map(c=>(c.innerText||'').trim().slice(0,512));if(cells.length)rows.push(cells.join(' '));
+          });
+          return JSON.stringify({url:location.href,title:document.title,text:rows.join('\n').slice(0,24000)});
+        })()""") {reply.complete(it ?: "")}
+        val raw=withTimeoutOrNull(4000){reply.await()} ?: error("timeout")
+        val data=org.json.JSONObject(unquoteJsResult(raw))
+        check(state.value.visible && !state.value.agentRunning && view.url==meta.url && view.progress==100 &&
+            state.value.tabs.any {it.id==meta.id && it.url==meta.url} && synchronized(tabWebViews){tabWebViews[meta.id]}===view && data.optString("url")==meta.url)
+        val clean=withContext(Dispatchers.Default){ai.sol.next.core.privacy.SolPrivacyRedactor.redactStrict(data.optString("text"))}
+        check(clean.isNotBlank())
+        val title=ai.sol.next.core.privacy.SolPrivacyRedactor.redactStrict(data.optString("title")).take(160)
+        val fingerprint=java.security.MessageDigest.getInstance("SHA-256").digest(meta.url.toByteArray()).take(6).joinToString(""){"%02x".format(it)}
+        return WebPageComparison.Page("$source · #$fingerprint",title,System.currentTimeMillis(),clean)
+    }
+
+    suspend fun saveResearchPage(fileAssistant:SolFileAssistantManager,table:Boolean):String {
+        val initial=state.value
+        if (!initial.visible || initial.agentRunning || initial.loadingProgress in 1..99)
+            return "请等网页加载完成或先接管页面。"
+        val source=ai.sol.next.core.graph.SolDeskTools.origin(initial.url) ?: return "请选择普通网页。"
+        val at=System.currentTimeMillis()
+        val data=if(table) {
+            val raw=unquoteJsResult(evaluateJs("""(function(){
+              var t=Array.from(document.querySelectorAll('table')).find(function(el){return el.getClientRects().length>0 && el.rows.length>0;});
+              if(!t)return '[]';
+              return JSON.stringify(Array.from(t.rows).filter(r=>r.getClientRects().length>0).slice(0,300).map(function(row){
+                  return Array.from(row.cells).slice(0,36).map(e=>e.getClientRects().length ? (e.innerText||'').trim().slice(0,512) : '');
+              }));
+            })()"""))
+            val rows=domJson.decodeFromString<List<List<String>>>(raw)
+            if(rows.isEmpty()) return "当前页没有可见表格"
+            withContext(Dispatchers.Default) {
+                ai.sol.next.core.graph.SolDeskTools.table(source,initial.title,at,rows)
+            }
+        } else {
+            val text=extractReadableText(12000)
+            if(text.isBlank()) return "没有可读取的正文"
+            ai.sol.next.core.privacy.SolPrivacyRedactor.redactStrict(
+                "${initial.title.take(160)}\n$source\n${java.time.Instant.ofEpochMilli(at)}\n\n$text")
+        }
+        val now=state.value
+        if(!now.visible || now.activeTabId!=initial.activeTabId || now.url!=initial.url || now.agentRunning)
+            return "页面发生变化，未保存。请重新核对页面。"
+        val file=withContext(Dispatchers.IO) {
+            fileAssistant.saveBytes("docs",if(table)"网页表格" else "网页摘录",if(table)"csv" else "txt",
+                data.toByteArray(),if(table)"text/csv" else "text/plain","$source · ${java.time.Instant.ofEpochMilli(at)}",false)
+        }
+        return "已存到成果中心 · ${file.name}"
     }
 
     suspend fun extractTables(maxRows: Int = 20): String {
@@ -1206,6 +1366,23 @@ class SolInteractiveBrowserController {
         private fun buildRefTaggerJs(showBadges: Boolean): String = """
             (function(){
               document.querySelectorAll('.sol-ref-badge').forEach(function(n){ n.remove(); });
+              const rev = '${System.nanoTime().toString().removePrefix("-")}';
+              const bindings = new Map(), url = location.href;
+              function fingerprint(el) {
+                return [el.tagName,el.type,el.getAttribute('aria-label'),el.getAttribute('role'),
+                  el.getAttribute('placeholder'),el.getAttribute('title'),el.href,el.name,el.id,
+                  el.isContentEditable ? '' : (el.innerText||'').trim().slice(0,180)].join('|');
+              }
+              window.__solView = {rev:rev,url:url,resolve:function(id){
+                const pair = bindings.get(id);
+                if(!pair || location.href!==url) return null;
+                const el = pair[0];
+                if(!el.isConnected || el.disabled || el.matches(':disabled,[aria-disabled=true],[inert]') ||
+                  el.closest('[inert],[aria-hidden=true]') || fingerprint(el)!==pair[1]) return null;
+                const s=getComputedStyle(el),r=el.getBoundingClientRect();
+                if(!r.width || !r.height || s.visibility!=='visible' || s.pointerEvents==='none' || +s.opacity===0) return null;
+                return el;
+              }};
               document.querySelectorAll('[data-sol-ref]').forEach(function(n){ n.removeAttribute('data-sol-ref'); });
               function isFixedAncestor(el){
                 var cur = el;
@@ -1228,7 +1405,8 @@ class SolInteractiveBrowserController {
               var idx = 0;
               var seen = new Set();
               nodes.forEach(function(el){
-                if(seen.has(el) || el.type === 'hidden') return;
+                if(idx>=90 || seen.has(el) || el.type === 'hidden' || el.type === 'password' ||
+                  /password|one-time-code|cc-number|cc-csc|otp/i.test([el.autocomplete,el.name,el.id].join(' '))) return;
                 seen.add(el);
                 var st = window.getComputedStyle(el);
                 if(st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') return;
@@ -1236,10 +1414,11 @@ class SolInteractiveBrowserController {
                 if(r.width < 10 || r.height < 10 || r.bottom < 0 || r.top > window.innerHeight * 1.45) return;
                 idx++;
                 if(idx > 90) return;
+                bindings.set(idx,[el,fingerprint(el)]);
                 el.setAttribute('data-sol-ref', String(idx));
                 var role = el.getAttribute('role') || '';
                 var tag = el.tagName.toLowerCase();
-                var label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.value || role || tag).trim().replace(/\s+/g,' ').slice(0,56);
+                var label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || role || tag).trim().replace(/\s+/g,' ').slice(0,56);
                 var val = (el.tagName==='INPUT'||el.tagName==='TEXTAREA'||el.tagName==='SELECT') ? String(el.value||'').slice(0,48) : (el.isContentEditable ? String(el.innerText||'').slice(0,48) : '');
                 items.push({
                   ref: idx,
@@ -1268,6 +1447,7 @@ class SolInteractiveBrowserController {
                 excerpt = (cl.innerText || '').replace(/[ \t]+/g,' ').replace(/\n{3,}/g,'\n\n').trim().slice(0, 2400);
               }
               return JSON.stringify({
+                revision: rev,
                 title: document.title || '',
                 url: location.href || '',
                 scrollY: Math.round(window.scrollY || 0),
@@ -1324,6 +1504,61 @@ fun SolInteractiveBrowserOverlay(
     if (!st.visible) return
 
     val scope = rememberCoroutineScope()
+    val compareApp=androidx.compose.ui.platform.LocalContext.current.applicationContext as? ai.sol.next.SolNextApp
+    val compareAccount=compareApp?.auth?.account?.collectAsState()?.value?.uid
+    val compareThread=compareApp?.conversations?.activeThreadId?.collectAsState()?.value
+    val compareLanguage=ai.sol.next.i18n.LocalSolLanguage.current.code.substringBefore('-')
+    fun compareTr(zh:String,en:String,ru:String)=when(compareLanguage){"ru"->ru;"en"->en;else->zh}
+    fun sameComparisonOwner()=compareApp!=null && compareApp.auth.account.value?.uid==compareAccount && compareApp.conversations.activeThread().id==compareThread
+    var comparePages by remember(compareAccount,compareThread) {mutableStateOf<List<WebPageComparison.Page>>(emptyList())}
+    var compareFailures by remember(compareAccount,compareThread) {mutableStateOf<List<WebPageComparison.Failure>>(emptyList())}
+    var compareReport by remember(compareAccount,compareThread) {mutableStateOf("")}
+    var compareOpen by remember(compareAccount,compareThread) {mutableStateOf(false)}
+    var compareBusy by remember {mutableStateOf(false)}
+    var publicConfirmed by remember(compareOpen,compareAccount,compareThread) {mutableStateOf(false)}
+    fun collectResearch(allTabs:Boolean) {
+        if(!sameComparisonOwner() || !publicConfirmed || compareBusy)return
+        val selected=if(allTabs)st.tabs.map {it.id} else listOf(st.activeTabId)
+        compareBusy=true
+        scope.launch {
+            try {
+                val captured=controller.captureResearchTabs(selected);check(sameComparisonOwner())
+                val pages=(comparePages+captured.pages).asReversed().distinctBy {it.source}.asReversed().takeLast(12)
+                val failures=(compareFailures+captured.failures).takeLast(12)
+                val report=withContext(Dispatchers.Default){WebPageComparison.researchReport(WebPageComparison.Research(pages,failures),compareLanguage)}
+                check(sameComparisonOwner());comparePages=pages;compareFailures=failures;compareReport=report
+                if(captured.pages.isEmpty())onNotify(compareTr("未获取到新页面，请核对失败项后重试","No new pages captured. Review the failures and retry.","Новые страницы не получены. Проверьте ошибки и повторите."))
+                else if(!allTabs){compareOpen=false;onNotify(compareTr("已加入研究，可继续打开另一页","Added. You can collect another page.","Добавлено. Можно собрать другую страницу."))}
+            } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(_:Exception){onNotify(compareTr("研究已中断，请重新核对页面","Research interrupted; check the pages.","Исследование прервано. Проверьте страницы."))}
+            finally{compareBusy=false}
+        }
+    }
+    if(compareOpen) androidx.compose.material3.AlertDialog(
+        onDismissRequest={if(!compareBusy)compareOpen=false},
+        title={Text(compareTr("多页面研究","Multi-page research","Исследование страниц"))},
+        text={Column(Modifier.height(360.dp).verticalScroll(rememberScrollState())) {
+            Text(compareTr("只在本机读取你已打开的标签，不访问新链接、不调用模型。排除表单、密码页和已标记私密区域；请先关闭私人页面。",
+                "Reads existing tabs locally, without opening links or using a model. Forms, password pages and marked private areas are excluded. Close private pages first.",
+                "Читает открытые вкладки локально, без новых ссылок и модели. Формы, страницы с паролем и отмеченные личные области исключены. Сначала закройте личные страницы."))
+            st.tabs.forEach {Text(ai.sol.next.core.privacy.SolPrivacyRedactor.redactStrict(it.title).take(120))}
+            Row {androidx.compose.material3.Checkbox(publicConfirmed,{publicConfirmed=it},enabled=!compareBusy);Text(compareTr("这些标签都是可研究的公开内容","These tabs contain public research material","Эти вкладки содержат общедоступные материалы"))}
+            Text(compareTr("已采集 ${comparePages.size} 页 · 失败 ${compareFailures.size} 项","Captured ${comparePages.size} · Failed ${compareFailures.size}","Собрано ${comparePages.size} · Ошибок ${compareFailures.size}"))
+            androidx.compose.material3.TextButton({collectResearch(false)},enabled=!compareBusy && publicConfirmed) {Text(compareTr("只收集当前页，继续浏览","Collect this page and keep browsing","Собрать текущую страницу и продолжить"))}
+            if(compareReport.isNotBlank())Text(compareReport)
+            androidx.compose.material3.TextButton({comparePages=emptyList();compareFailures=emptyList();compareReport=""},enabled=!compareBusy) {Text(compareTr("清除研究摘录","Clear research","Очистить исследование"))}
+        }},
+        confirmButton={androidx.compose.material3.TextButton(enabled=!compareBusy && publicConfirmed,onClick={collectResearch(true)}) {Text(compareTr("研究已打开的 ${st.tabs.size} 页","Research ${st.tabs.size} open tabs","Исследовать ${st.tabs.size} вкладок"))}},
+        dismissButton={androidx.compose.material3.TextButton(enabled=!compareBusy && compareReport.isNotBlank(),onClick={
+            if(sameComparisonOwner()) {val report=compareReport;compareBusy=true;scope.launch {
+                try {val file=withContext(Dispatchers.IO){check(sameComparisonOwner());fileAssistant.saveBytes("docs",compareTr("多页面研究","Page research","Исследование страниц"),"txt",report.toByteArray(),"text/plain","User-confirmed open pages; local comparison",false)}
+                    if(sameComparisonOwner())onNotify(compareTr("已保存到成果中心","Saved to results","Сохранено в результатах")+" · "+file.name)
+                } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){onNotify(compareTr("保存失败","Save failed","Ошибка сохранения"))}
+                finally{compareBusy=false}
+            }}
+        }){Text(compareTr("保存研究报告","Save research report","Сохранить отчет"))}}
+    )
     var urlDraft by remember { mutableStateOf(st.url) }
     var urlFieldFocused by remember { mutableStateOf(false) }
     var commandBarOpen by remember { mutableStateOf(false) }
@@ -1354,7 +1589,7 @@ fun SolInteractiveBrowserOverlay(
         when {
             st.agentRunning && !st.humanTakeover -> {
                 controller.pauseForHumanTakeover("已暂停 Sol 自动操控，现在由你接管")
-                onNotify("✋ 已暂停 Sol 自动操控，操作完点「交回 AI 续跑」")
+                onNotify(ai.sol.next.i18n.SolLabels.show("✋ 已暂停 Sol 自动操控，操作完点「交回 AI 续跑」"))
             }
             commandBarOpen -> commandBarOpen = false
             controller.activeWebView?.canGoBack() == true -> controller.activeWebView?.goBack()
@@ -1403,7 +1638,7 @@ fun SolInteractiveBrowserOverlay(
                                 if (SolInteractiveBrowserController.isUrlAllowed(next)) {
                                     controller.activeWebView?.loadUrl(next)
                                 } else {
-                                    onNotify("已拦截不安全的协议或内网地址")
+                                    onNotify(ai.sol.next.i18n.SolLabels.show("已拦截不安全的协议或内网地址"))
                                 }
                             }),
                             modifier = Modifier
@@ -1430,7 +1665,7 @@ fun SolInteractiveBrowserOverlay(
                     if (SolInteractiveBrowserController.isUrlAllowed(next)) {
                         controller.activeWebView?.loadUrl(next)
                     } else {
-                        onNotify("已拦截不安全的协议或内网地址")
+                        onNotify(ai.sol.next.i18n.SolLabels.show("已拦截不安全的协议或内网地址"))
                     }
                 }
             }
@@ -1562,11 +1797,11 @@ fun SolInteractiveBrowserOverlay(
                                         commandDraft = ""
                                         commandBarOpen = false
                                         controller.handBackToAgent(note)
-                                        onNotify("▶ 已交回 Sol，基于最新页面状态无缝续跑")
+                                        onNotify(ai.sol.next.i18n.SolLabels.show("▶ 已交回 Sol，基于最新页面状态无缝续跑"))
                                     },
                             ) {
                                 Text(
-                                    text = "▶ 交回 AI",
+                                    text = ai.sol.next.i18n.SolLabels.show("▶ 交回 AI"),
                                     color = ink,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1581,11 +1816,11 @@ fun SolInteractiveBrowserOverlay(
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable {
                                         controller.pauseForHumanTakeover("你已暂停 AI，现在可亲自操作页面")
-                                        onNotify("✋ 已接管页面，完成后点「▶ 交回 AI」即可续跑")
+                                        onNotify(ai.sol.next.i18n.SolLabels.show("✋ 已接管页面，完成后点「▶ 交回 AI」即可续跑"))
                                     },
                             ) {
                                 Text(
-                                    text = "✋ 接管",
+                                    text = ai.sol.next.i18n.SolLabels.show("✋ 接管"),
                                     color = ink,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1600,11 +1835,11 @@ fun SolInteractiveBrowserOverlay(
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable {
                                     controller.requestAgentTakeover()
-                                    onNotify("已停止 Sol 自动任务")
+                                    onNotify(ai.sol.next.i18n.SolLabels.show("已停止 Sol 自动任务"))
                                 },
                         ) {
                             Text(
-                                text = "停",
+                                text = ai.sol.next.i18n.SolLabels.show("停"),
                                 color = cream,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -1660,6 +1895,16 @@ fun SolInteractiveBrowserOverlay(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
+                                androidx.compose.material3.OutlinedButton({compareOpen=true}) {Text(compareTr("多页研究","Research pages","Исследовать страницы"))}
+                                listOf("存正文摘录" to false,"存首张表格 CSV" to true).forEach { (label,isTable) ->
+                                    androidx.compose.material3.OutlinedButton({
+                                        scope.launch {
+                                            try { onNotify(controller.saveResearchPage(fileAssistant,isTable)) }
+                                            catch(cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+                                            catch(_:Exception) { onNotify(ai.sol.next.i18n.SolLabels.show("保存失败，请核对页面内容和可用空间")) }
+                                        }
+                                    }) { Text(label) }
+                                }
                                 listOf(
                                     "总结本页" to "在当前网页总结核心要点并列出关键信息",
                                     "提取链接" to "提取当前网页所有主要链接并整理给我",
@@ -1734,7 +1979,7 @@ fun SolInteractiveBrowserOverlay(
                                             commandBarOpen = false
                                             if (st.agentRunning && st.humanTakeover) {
                                                 controller.handBackToAgent(cmd)
-                                                onNotify("▶ 已交回 Sol 继续执行")
+                                                onNotify(ai.sol.next.i18n.SolLabels.show("▶ 已交回 Sol 继续执行"))
                                             } else {
                                                 val u = controller.activeWebView?.url.orEmpty().ifBlank { st.url }
                                                 val t = controller.activeWebView?.title.orEmpty().ifBlank { st.title }
@@ -1761,7 +2006,7 @@ fun SolInteractiveBrowserOverlay(
                                 commandBarOpen = false
                                 if (st.agentRunning && st.humanTakeover) {
                                     controller.handBackToAgent(cmd)
-                                    onNotify("▶ 已交回 Sol 继续执行")
+                                    onNotify(ai.sol.next.i18n.SolLabels.show("▶ 已交回 Sol 继续执行"))
                                 } else {
                                     val u = controller.activeWebView?.url.orEmpty().ifBlank { st.url }
                                     val t = controller.activeWebView?.title.orEmpty().ifBlank { st.title }
@@ -1844,11 +2089,11 @@ fun SolInteractiveBrowserOverlay(
                             commandDraft = ""
                             commandBarOpen = false
                             controller.handBackToAgent(note)
-                            onNotify("▶ 已交回 Sol 无缝续跑")
+                            onNotify(ai.sol.next.i18n.SolLabels.show("▶ 已交回 Sol 无缝续跑"))
                         }
                         st.agentRunning -> {
                             controller.pauseForHumanTakeover("你已暂停 AI，现在可亲自操作页面")
-                            onNotify("✋ 已接管网页，操作完点「▶ 交回」续跑")
+                            onNotify(ai.sol.next.i18n.SolLabels.show("✋ 已接管网页，操作完点「▶ 交回」续跑"))
                         }
                         else -> {
                             commandBarOpen = !commandBarOpen

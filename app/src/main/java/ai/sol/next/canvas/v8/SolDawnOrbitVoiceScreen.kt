@@ -1319,7 +1319,7 @@ private fun DawnVoiceTranscriptCard(
                 if (prevUser.isNotBlank()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                         Text(
-                            "你",
+                            ai.sol.next.i18n.SolLabels.show("你"),
                             style = SolType.Micro.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                             color = DawnTokens.Blue.copy(alpha = 0.8f),
                             modifier = Modifier
@@ -1365,7 +1365,7 @@ private fun DawnVoiceTranscriptCard(
             if (userText.isNotBlank()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                     Text(
-                        "你",
+                        ai.sol.next.i18n.SolLabels.show("你"),
                         style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                         color = DawnTokens.Blue,
                         modifier = Modifier
@@ -1418,7 +1418,7 @@ private fun DawnVoiceTranscriptCard(
                             .background(DawnTokens.GoldSoft)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
-                    Text("正在组织回复…", style = SolType.Micro.copy(fontSize = 12.5.sp), color = DawnTokens.Ink3)
+                    Text(ai.sol.next.i18n.SolLabels.show("正在组织回复…"), style = SolType.Micro.copy(fontSize = 12.5.sp), color = DawnTokens.Ink3)
                 }
             }
         }
@@ -2127,7 +2127,7 @@ fun SolDawnCapabilitySheet(
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "前沿智核 · Singularity OS",
+                        ai.sol.next.i18n.SolLabels.show("前沿智核 · Singularity OS"),
                         style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         color = DawnTokens.Ink,
                     )
@@ -2145,7 +2145,7 @@ fun SolDawnCapabilitySheet(
                         .background(DawnTokens.Blue)
                         .padding(horizontal = 11.dp, vertical = 5.dp),
                 ) {
-                    Text("进入", style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                    Text(ai.sol.next.i18n.SolLabels.show("进入"), style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
                 }
             }
 
@@ -2210,9 +2210,9 @@ fun SolDawnCapabilitySheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DawnGlyph(DawnGlyphKind.SPARK, DawnTokens.Blue, 15.dp)
-                    Text("高频一键指令", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("高频一键指令"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Spacer(Modifier.weight(1f))
-                    Text("点一下即刻自动执行", style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+                    Text(ai.sol.next.i18n.SolLabels.show("点一下即刻自动执行"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
                 }
                 Row(
                     Modifier
@@ -2257,7 +2257,7 @@ fun SolDawnCapabilitySheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DawnGlyph(DawnGlyphKind.GAMEPAD, DawnTokens.Ink2, 15.dp)
-                    Text("游戏直通舱", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                    Text(ai.sol.next.i18n.SolLabels.show("游戏直通舱"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = if (gameActive) "后台虚拟屏实时托管" else "默认后台独立屏运行",
@@ -2293,7 +2293,7 @@ fun SolDawnCapabilitySheet(
                         ) {
                             DawnPulsingDot(DawnTokens.Green, reduceMotion = reduceMotion)
                             Text(
-                                text = "当前游戏 · 实时托管",
+                                text = ai.sol.next.i18n.SolLabels.show("当前游戏 · 实时托管"),
                                 style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = DawnTokens.Green,
                                 maxLines = 1,
@@ -2338,7 +2338,7 @@ fun SolDawnCapabilitySheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("试试这样说", style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
+                Text(ai.sol.next.i18n.SolLabels.show("试试这样说"), style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink2)
                 val quickPrompts = (
                     pinnedShortcuts.take(2).map { "★ ${it.take(10)}" to it } + listOf(
                         "查看电量和存储" to "帮我查一下当前电量、剩余存储空间和内存状态",
@@ -2418,8 +2418,8 @@ fun SolDawnRoutinesSheet(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text("定时任务", style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink)
-                Text("按时自动执行 · 锁屏时自动转为一键提醒", style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show("定时任务"), style = SolType.Title.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Ink)
+                Text(ai.sol.next.i18n.SolLabels.show("按时自动执行 · 锁屏时自动转为一键提醒"), style = SolType.Micro.copy(fontSize = 11.5.sp), color = DawnTokens.Ink3)
             }
             Row(
                 Modifier
@@ -2432,7 +2432,7 @@ fun SolDawnRoutinesSheet(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 DawnGlyph(DawnGlyphKind.PLUS, Color.White, 12.dp)
-                Text("新建", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
+                Text(ai.sol.next.i18n.SolLabels.show("新建"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = Color.White)
             }
         }
 
@@ -2447,9 +2447,9 @@ fun SolDawnRoutinesSheet(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("还没有定时自动任务", style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
+                Text(ai.sol.next.i18n.SolLabels.show("还没有定时自动任务"), style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
                 Text(
-                    "点击右上角「+ 新建」，或直接对 Sol 说“每天早上8点帮我查电量”。",
+                    ai.sol.next.i18n.SolLabels.show("点击右上角「+ 新建」，或直接对 Sol 说“每天早上8点帮我查电量”。"),
                     style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 18.sp),
                     color = DawnTokens.Ink3,
                     textAlign = TextAlign.Center,
@@ -2561,7 +2561,7 @@ fun SolDawnRoutinesSheet(
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("运行", style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
+                                Text(ai.sol.next.i18n.SolLabels.show("运行"), style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold), color = DawnTokens.Blue)
                             }
                             Spacer(Modifier.weight(1f))
                             Box(
@@ -2589,7 +2589,7 @@ fun SolDawnRoutinesSheet(
         }
 
         Text(
-            text = "端侧 AES-256 加密保存 · 拒绝支付、转账、删除或卸载类高风险自动指令",
+            text = ai.sol.next.i18n.SolLabels.show("端侧 AES-256 加密保存 · 拒绝支付、转账、删除或卸载类高风险自动指令"),
             style = SolType.Micro.copy(fontSize = 11.sp),
             color = DawnTokens.Ink3,
         )
@@ -2616,7 +2616,7 @@ fun SolDawnRoutinesSheet(
             title = "新建定时任务",
             subtitle = "设置执行时间与自然语言目标，到点自动运行",
             onDismiss = { createDialogOpen = false },
-            confirmText = "保存并启用",
+            confirmText = ai.sol.next.i18n.SolLabels.show("保存并启用"),
             onConfirm = ::submitCreate,
         ) {
             DawnTextField(
@@ -2718,7 +2718,7 @@ fun SolDawnRoutinesSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("每天重复执行", style = SolType.Body.copy(fontSize = 14.sp), color = DawnTokens.Ink)
+                    Text(ai.sol.next.i18n.SolLabels.show("每天重复执行"), style = SolType.Body.copy(fontSize = 14.sp), color = DawnTokens.Ink)
                     Text(
                         if (repeatDaily) "每天同一时间自动触发" else "仅执行一次后自动关闭",
                         style = SolType.Micro.copy(fontSize = 11.sp),

@@ -20,6 +20,17 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class SolLiveVoiceEngineTest {
+    @Test fun gameBrowserAndChatUseTheSameIntentAsTheComposer() {
+        for(command in listOf("玩一把问道","你给我打开抖音，然后随机刷三条抖音","打开微信玩一把斗地主","打开淘宝搜索5090")) {
+            assertEquals(command,SolLiveVoiceEngine.UtteranceRoute.DEVICE_TASK,
+                SolLiveVoiceEngine.classifyUtterance(command,false))
+        }
+        for(question in listOf("教我怎么玩问道","请不要打开微信","这句话是什么意思","打开淘宝搜索5090是什么意思")) {
+            assertEquals(question,SolLiveVoiceEngine.UtteranceRoute.CHAT,
+                SolLiveVoiceEngine.classifyUtterance(question,false))
+        }
+    }
+
 
     private lateinit var server: MockWebServer
     private val http = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build()

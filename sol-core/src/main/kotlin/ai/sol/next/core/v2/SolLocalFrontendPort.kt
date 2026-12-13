@@ -222,7 +222,7 @@ class SolLocalFrontendPort(
             }
         }
 
-        val job = scope.launch {
+        val job = scope.launch(ai.sol.next.core.net.LiveUsage.scope(id)) {
             try {
                 if (onExecuteTask != null) {
                     try {
@@ -326,7 +326,7 @@ class SolLocalFrontendPort(
 
         val resume = parkedResumes.remove(existing.runId)
         if (resume != null) {
-            scope.launch {
+            scope.launch(ai.sol.next.core.net.LiveUsage.scope(existing.runId)) {
                 try {
                     resume(approve)
                 } catch (ce: CancellationException) {
@@ -670,7 +670,7 @@ class SolLocalFrontendPort(
 
     private fun executeRemoteDispatchedTask(client: SolHubV1Client, remoteRunId: String, task: String) {
         if (activeJobs[remoteRunId]?.isActive == true) return
-        val job = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO + ai.sol.next.core.net.LiveUsage.scope(remoteRunId)) {
             try {
                 val t0 = System.currentTimeMillis()
                 val run = RunView(

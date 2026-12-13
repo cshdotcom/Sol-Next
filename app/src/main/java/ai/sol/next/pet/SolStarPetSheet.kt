@@ -350,7 +350,7 @@ private fun MuseHeroStage(
                         exit = fadeOut(tween(300)),
                     ) {
                         Text(
-                            text = "轻触或滑动抚摸",
+                            text = ai.sol.next.i18n.SolLabels.show("轻触或滑动抚摸"),
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Normal),
                             color = palette.ink3,
                             maxLines = 1,
@@ -388,7 +388,7 @@ private fun MuseHeroStage(
                         modifier = Modifier.height(38.dp),
                     ) {
                         Text(
-                            text = "开始语音对话",
+                            text = ai.sol.next.i18n.SolLabels.show("开始语音对话"),
                             style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                             maxLines = 1,
                             softWrap = false,
@@ -503,13 +503,13 @@ private fun CompanionControlTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "快捷对话",
+                        text = ai.sol.next.i18n.SolLabels.show("快捷对话"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp),
                         color = palette.ink,
                     )
                     if (state.permissions.allowScreenAwareness) {
                         Text(
-                            text = "识屏协助 ›",
+                            text = ai.sol.next.i18n.SolLabels.show("识屏协助 ›"),
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                             color = palette.blue,
                             modifier = Modifier
@@ -586,7 +586,7 @@ private fun CompanionControlTab(
                     ) {
                         if (quickInput.isEmpty()) {
                             Text(
-                                text = "输入指令或状态更新…",
+                                text = ai.sol.next.i18n.SolLabels.show("输入指令或状态更新…"),
                                 style = SolType.Body.copy(fontSize = 13.5.sp),
                                 color = palette.ink3,
                                 maxLines = 1,
@@ -610,7 +610,7 @@ private fun CompanionControlTab(
                         color = if (quickInput.isNotBlank()) palette.blue else palette.surfaceHigh,
                     ) {
                         Text(
-                            text = "发送",
+                            text = ai.sol.next.i18n.SolLabels.show("发送"),
                             style = SolType.Micro.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                             color = if (quickInput.isNotBlank()) palette.onBlue else palette.ink3,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -676,7 +676,7 @@ private fun CompanionControlTab(
                         shape = SolShapes.Pill,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("结束本次专注")
+                        Text(ai.sol.next.i18n.SolLabels.show("结束本次专注"))
                     }
                 } else {
                     Column(
@@ -764,7 +764,7 @@ private fun ApprovalGuardrailCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "待你授权确认",
+                    text = ai.sol.next.i18n.SolLabels.show("待你授权确认"),
                     style = SolType.BodyStrong.copy(fontSize = 15.sp),
                     color = if (isHigh) palette.red else palette.amber,
                 )
@@ -797,7 +797,7 @@ private fun ApprovalGuardrailCard(
                     shape = SolShapes.Pill,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("拒绝", maxLines = 1, softWrap = false)
+                    Text(ai.sol.next.i18n.SolLabels.show("拒绝"), maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = onApprove,
@@ -808,7 +808,7 @@ private fun ApprovalGuardrailCard(
                     ),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("批准执行", maxLines = 1, softWrap = false)
+                    Text(ai.sol.next.i18n.SolLabels.show("批准执行"), maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -843,7 +843,7 @@ private fun GoalsAndTasksTab(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "伴侣目标板",
+                    text = ai.sol.next.i18n.SolLabels.show("伴侣目标板"),
                     style = SolType.BodyStrong.copy(fontSize = 16.sp),
                     color = palette.ink,
                 )
@@ -884,15 +884,15 @@ private fun GoalsAndTasksTab(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(
-                        text = "新建伴侣目标",
+                        text = ai.sol.next.i18n.SolLabels.show("新建伴侣目标"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp),
                         color = palette.ink,
                     )
                     OutlinedTextField(
                         value = goalTitleDraft,
                         onValueChange = { onGoalTitleChange(it.take(36)) },
-                        label = { Text("目标名称") },
-                        placeholder = { Text("如：每周五自动整理项目复盘") },
+                        label = { Text(ai.sol.next.i18n.SolLabels.show("目标名称")) },
+                        placeholder = { Text(ai.sol.next.i18n.SolLabels.show("如：每周五自动整理项目复盘")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -929,8 +929,8 @@ private fun GoalsAndTasksTab(
                     OutlinedTextField(
                         value = goalScheduleDraft,
                         onValueChange = { onGoalScheduleChange(it.take(24)) },
-                        label = { Text("执行频率（可选）") },
-                        placeholder = { Text("如：每天 08:30 / 实时守护") },
+                        label = { Text(ai.sol.next.i18n.SolLabels.show("执行频率（可选）")) },
+                        placeholder = { Text(ai.sol.next.i18n.SolLabels.show("如：每天 08:30 / 实时守护")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -940,13 +940,13 @@ private fun GoalsAndTasksTab(
                         shape = SolShapes.Pill,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("创建目标")
+                        Text(ai.sol.next.i18n.SolLabels.show("创建目标"))
                     }
 
                     HorizontalDivider(color = palette.hairline)
 
                     Text(
-                        text = "一键快速添加常用目标",
+                        text = ai.sol.next.i18n.SolLabels.show("一键快速添加常用目标"),
                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink3,
                     )
@@ -982,7 +982,7 @@ private fun GoalsAndTasksTab(
                                         )
                                     }
                                     Text(
-                                        text = "添加",
+                                        text = ai.sol.next.i18n.SolLabels.show("添加"),
                                         style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                         color = palette.blue,
                                     )
@@ -1008,7 +1008,7 @@ private fun GoalsAndTasksTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "暂无活跃目标",
+                        text = ai.sol.next.i18n.SolLabels.show("暂无活跃目标"),
                         style = SolType.BodyStrong.copy(fontSize = 15.sp),
                         color = palette.ink,
                     )
@@ -1181,7 +1181,7 @@ private fun MuseGoalCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "标记完成",
+                        text = ai.sol.next.i18n.SolLabels.show("标记完成"),
                         style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
                         color = palette.ink2,
                         modifier = Modifier
@@ -1228,7 +1228,7 @@ private fun IdentityAndPermissionsTab(
         // 1. Clean, Spacious 2×2 3D Figurine Gallery of the 4 Featured Companions
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(
-                text = "3D 伴侣形象",
+                text = ai.sol.next.i18n.SolLabels.show("3D 伴侣形象"),
                 style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
                 color = palette.ink,
             )
@@ -1332,7 +1332,7 @@ private fun IdentityAndPermissionsTab(
                         OutlinedTextField(
                             value = nameDraft,
                             onValueChange = onNameDraftChange,
-                            label = { Text("伴侣名称") },
+                            label = { Text(ai.sol.next.i18n.SolLabels.show("伴侣名称")) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -1340,7 +1340,7 @@ private fun IdentityAndPermissionsTab(
                             onClick = onSaveName,
                             shape = SolShapes.Pill,
                         ) {
-                            Text("保存", maxLines = 1, softWrap = false)
+                            Text(ai.sol.next.i18n.SolLabels.show("保存"), maxLines = 1, softWrap = false)
                         }
                     }
                 } else {
@@ -1353,7 +1353,7 @@ private fun IdentityAndPermissionsTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "伴侣名称",
+                            text = ai.sol.next.i18n.SolLabels.show("伴侣名称"),
                             style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                             color = palette.ink,
                         )
@@ -1392,7 +1392,7 @@ private fun IdentityAndPermissionsTab(
         // 3. 6 Granular Privacy & Autonomy Permissions (iOS-Style Grouped Toggle Rows)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "隐私与自主权限",
+                text = ai.sol.next.i18n.SolLabels.show("隐私与自主权限"),
                 style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
                 color = palette.ink,
             )

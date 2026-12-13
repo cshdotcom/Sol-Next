@@ -627,12 +627,12 @@ internal fun SolFlashMiniAppSheet(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "✨ 闪应用工坊",
+                        text = ai.sol.next.i18n.SolLabels.show("✨ 闪应用工坊"),
                         style = SolType.Title.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = "一句话生成可交互手机小应用 · 本机沙盒持久保存 · 即点即用",
+                        text = ai.sol.next.i18n.SolLabels.show("一句话生成可交互手机小应用 · 本机沙盒持久保存 · 即点即用"),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = palette.ink3,
                     )
@@ -665,7 +665,7 @@ internal fun SolFlashMiniAppSheet(
                     OutlinedTextField(
                         value = ideaDraft,
                         onValueChange = { ideaDraft = it },
-                        placeholder = { Text("描述你想做的小应用（如：习惯打卡 / 汇率换算 / 记账 / 2048）", fontSize = 12.5.sp) },
+                        placeholder = { Text(ai.sol.next.i18n.SolLabels.show("描述你想做的小应用（如：习惯打卡 / 汇率换算 / 记账 / 2048）"), fontSize = 12.5.sp) },
                         minLines = 2,
                         maxLines = 4,
                         shape = RoundedCornerShape(16.dp),
@@ -705,9 +705,9 @@ internal fun SolFlashMiniAppSheet(
                         if (building) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.onBlue)
                             Spacer(Modifier.size(8.dp))
-                            Text("正在生成交互式小应用…", fontSize = 14.sp)
+                            Text(ai.sol.next.i18n.SolLabels.show("正在生成交互式小应用…"), fontSize = 14.sp)
                         } else {
-                            Text("✨ 一键生成专属小应用", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(ai.sol.next.i18n.SolLabels.show("✨ 一键生成专属小应用"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     if (statusText.isNotBlank()) {
@@ -722,7 +722,7 @@ internal fun SolFlashMiniAppSheet(
 
             // Saved Mini-Apps Gallery
             Text(
-                text = "我的闪应用库",
+                text = ai.sol.next.i18n.SolLabels.show("我的闪应用库"),
                 style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                 color = palette.ink,
             )

@@ -181,8 +181,16 @@ class SolMusePetTest {
         assertEquals(0f, created.progress, 0.001f)
         assertEquals(2, created.steps.size)
 
-        // Trigger background execution on internal goal
+        // Model remains in flight while both steps are completed manually.
+        // A store with no executor returns a real configuration failure immediately.
+        val cancelled = java.util.concurrent.CountDownLatch(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+        store.setLlmExecutor { _,_ ->
+            started.countDown()
+            try { kotlinx.coroutines.awaitCancellation() } finally { cancelled.countDown() }
+        }
         store.triggerGoalRun(created.id)
+        assertTrue(started.await(3, java.util.concurrent.TimeUnit.SECONDS))
         assertEquals(PetGoalStatus.RUNNING, store.state.value.goals.first { it.id == created.id }.status)
         assertEquals(StarPetMood.WORKING, store.state.value.mood)
 
@@ -196,6 +204,8 @@ class SolMusePetTest {
         val tasksBefore = store.state.value.tasksCompletedToday
         val afterFinal = store.toggleGoalStep(created.id, created.steps[1].id)
         assertNotNull(afterFinal)
+        assertTrue(cancelled.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(1f, store.state.value.goals.first { it.id == created.id }.progress, 0.001f)
         assertEquals(1f, afterFinal!!.progress, 0.001f)
         assertEquals(PetGoalStatus.COMPLETED, afterFinal.status)
         assertEquals(StarPetMood.CELEBRATING, store.state.value.mood)

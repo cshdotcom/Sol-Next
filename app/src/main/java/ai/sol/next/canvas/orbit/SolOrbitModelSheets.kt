@@ -1066,7 +1066,7 @@ internal fun OrbitAddCustomModelDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "兼容标准中转网关导出的深度导入链接或 JSON 配置，粘贴后自动识别接口地址、密钥、协议与默认模型。",
+                            text = ai.sol.next.i18n.SolLabels.show("兼容标准中转网关导出的深度导入链接或 JSON 配置，粘贴后自动识别接口地址、密钥、协议与默认模型。"),
                             style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                             color = palette.ink,
                         )
@@ -1084,7 +1084,7 @@ internal fun OrbitAddCustomModelDialog(
                             OutlinedTextField(
                                 value = importRaw,
                                 onValueChange = { importRaw = it; errorMsg = null },
-                                label = { Text("粘贴导入链接或 JSON 配置") },
+                                label = { Text(ai.sol.next.i18n.SolLabels.show("粘贴导入链接或 JSON 配置")) },
                                 placeholder = { Text("ccswitch://v1/import?name=MyGateway&endpoint=https://.../v1&apiKey=...") },
                                 minLines = 3,
                                 maxLines = 5,
@@ -1120,7 +1120,7 @@ internal fun OrbitAddCustomModelDialog(
                                     .testTag("orbit-ccswitch-parse-btn"),
                             ) {
                                 Text(
-                                    text = "解析并填充到服务商配置",
+                                    text = ai.sol.next.i18n.SolLabels.show("解析并填充到服务商配置"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                 )
                             }
@@ -1130,7 +1130,7 @@ internal fun OrbitAddCustomModelDialog(
 
                 "subscription" -> {
                     Text(
-                        text = "选择订阅服务商（支持 OAuth 一键网页授权与订阅令牌）",
+                        text = ai.sol.next.i18n.SolLabels.show("选择订阅服务商（支持 OAuth 一键网页授权与订阅令牌）"),
                         style = SolType.Micro.copy(fontSize = 12.5.sp),
                         color = palette.ink3,
                     )
@@ -1247,7 +1247,7 @@ internal fun OrbitAddCustomModelDialog(
                                     value = subAccountId,
                                     onValueChange = { subAccountId = it.trim(); errorMsg = null },
                                     label = { Text(solTr("Cloudflare 32 位 Account ID", "Cloudflare Account ID")) },
-                                    placeholder = { Text("例如 8f4a2c...（在 Cloudflare Workers AI 控制台右侧复制）") },
+                                    placeholder = { Text(ai.sol.next.i18n.SolLabels.show("例如 8f4a2c...（在 Cloudflare Workers AI 控制台右侧复制）")) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -1710,7 +1710,7 @@ internal fun OrbitAddCustomModelDialog(
                         shape = SolShapes.Pill,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("取消", color = palette.ink2)
+                        Text(ai.sol.next.i18n.SolLabels.show("取消"), color = palette.ink2)
                     }
                     Sol3DFloatingPill(
                         onClick = {

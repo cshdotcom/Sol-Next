@@ -1,0 +1,132 @@
+a city street with buildings
+a busy road with traffic
+a subway train
+an airport terminal
+a passenger airplane
+a train station
+a railway train
+a boat on the water
+a bus
+a subway route map
+a road navigation map with a route
+a satellite map
+a highway at night
+a bridge over water
+a bicycle
+a parked automobile
+a motorcycle
+a truck
+a crowd of people
+a person indoors
+a person outdoors
+a group of people
+a mountain landscape
+a sandy beach
+a lake with hills
+a park with green trees
+a forest
+a snowy scene
+the sunset sky
+an outdoor sports field
+an indoor gym
+a stadium with players
+a garden with flowers
+a museum gallery
+a temple
+an interior hotel bedroom
+a bathroom
+an office desk
+a classroom
+a book on a table
+a library
+a shopping mall
+a clothing store
+a restaurant dining room
+a cafe
+a bowl of noodles
+a pizza
+a plate of food
+a cup of coffee
+a birthday cake
+fresh fruit
+a small bird
+a dog
+a domestic cat
+a horse
+a fish
+a wild animal
+a computer keyboard
+a computer monitor
+a mobile phone
+a pair of headphones
+a laptop
+a graphics card
+a printed circuit board
+a camera
+a pair of shoes
+a backpack
+a shirt
+a product package
+a desktop workspace
+a printed receipt
+a paper invoice
+a handwritten page
+a page of printed text
+a form with fields
+a sheet of music
+a data table
+a bar chart
+a line chart
+a pie chart
+a calendar with dates
+a clock
+a whiteboard
+a page of mathematical equations
+a technical diagram
+a black and white QR code
+a poster with large text
+a presentation slide
+a web search page
+a social media feed
+a shopping app product listing
+a grid of product thumbnails
+an online checkout page
+a photo gallery
+a phone settings menu
+a sign-in page
+a text conversation with chat bubbles
+a desktop computer interface
+an Android phone home screen
+a video player with controls
+an audio player
+computer source code
+a terminal window
+a virtual keyboard
+a software error dialog
+a pop-up window over a dark background
+a loading screen
+a game main menu
+a 3D racing game
+a top down strategy game
+a tiled puzzle board
+a match three game
+a board game with pieces
+a chess board
+a grid of colorful blocks
+a card game
+a fantasy role-playing game
+a game with a virtual joystick and buttons
+a two dimensional platform game
+a video game town with many characters
+a map of a game world
+a game inventory of items
+a character selection menu
+a game score screen
+a progress bar
+an illustrated cartoon
+a drawing with icons
+a photograph of an object close up
+a blurry image
+a black screen
+an empty white screen
+a dense abstract pattern

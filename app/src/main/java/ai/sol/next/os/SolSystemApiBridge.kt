@@ -30,6 +30,7 @@ import android.os.PowerManager
 import android.os.StatFs
 import android.provider.AlarmClock
 import android.provider.Settings
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
@@ -59,6 +60,65 @@ class SolSystemApiBridge(
 ) {
     private val app = context.applicationContext
     val zeroGui = SolZeroGuiContentProvider(app, shellRunner = { cmd -> shellRunner(cmd) })
+
+    private val statusAliases = mapOf(
+        "电量" to "battery", "电池" to "battery", "battery" to "battery",
+        "网络" to "network", "网络状态" to "network", "network" to "network",
+        "存储" to "storage", "可用空间" to "storage", "storage" to "storage",
+        "内存" to "memory", "运行内存" to "memory", "ram" to "memory",
+        "音量" to "audio", "volume" to "audio", "屏幕亮度" to "display", "亮度" to "display",
+        "屏幕" to "display", "display" to "display", "蓝牙" to "bluetooth",
+        "设备信息" to "device", "机型" to "device", "device" to "device",
+        "日期" to "weekday","星期" to "weekday","date" to "weekday",
+        "温度" to "thermal","芯片" to "soc","处理器" to "soc","soc" to "soc",
+        "充电状态" to "battery","省电模式" to "saver","系统运行时间" to "uptime","uptime" to "uptime"
+    )
+    private val statusPrefix = Regex("""^(?:请|帮我|请帮我)?(?:看一下|查一下|查看|查询|检查|读出|读取|报告|看看|告诉我|check |show |read )?(?:当前|现在|手机的|手机|本机的|本机)*""")
+    private val statusSeparator = Regex("""\s*(?:[，,、；;+]|以及|和|与| and )\s*""")
+    private val overview = setOf("设备体检","手机体检","系统状态","查看系统状态","手机状态","本机状态","device status","system status")
+    private val readFailure = Regex("读取异常|无法读取|未支持|无法获取|需要授权|无法访问|不可用|读取失败")
+    data class NativeResult(val text:String,val verified:Boolean,val domains:List<String>)
+    private fun requestedStatus(raw:String):List<String>? {
+        val normalized=raw.trim().lowercase(Locale.ROOT).trimEnd('。','？','?')
+        if (normalized in overview) return listOf("device","soc","battery","thermal","network","memory","storage","display")
+        val parts=statusSeparator.split(normalized)
+        if (parts.size !in 1..10) return null
+        val requested=parts.map { part -> statusAliases[statusPrefix.replaceFirst(part,"").trim()] }
+        if (requested.all { it!=null }) return requested.filterNotNull().distinct()
+        return SolSystemReadIntent.parse(raw)
+    }
+
+    internal fun isNativeRead(raw:String) = raw.length in 2..260 &&
+        SolInstantIntentLauncher.permitsLocalExecution(raw) && requestedStatus(raw)!=null
+
+    /** Strict, read-only fast lane. Avoids model setup, ADB pairing, virtual displays and OCR. */
+    suspend fun localRead(raw:String):NativeResult? {
+        if(raw.length !in 2..260 || !SolInstantIntentLauncher.permitsLocalExecution(raw)) return null
+        val domains=requestedStatus(raw)
+        if(domains==null) {
+            val (expr,value)=parseDirectMathExpression(raw) ?: return null
+            return NativeResult("$expr = **$value**",true,listOf("calculator"))
+        }
+        val rows=kotlinx.coroutines.coroutineScope {
+            domains.map { key ->
+                async(Dispatchers.IO) {
+                    try { when(key) {
+                        "thermal" -> {
+                            val pm=app.getSystemService(PowerManager::class.java)
+                            "系统热状态 · "+listOf("正常","轻微","中等","严重","过热","紧急","即将关机")
+                                .getOrElse(pm.currentThermalStatus) { "未知" }
+                        }
+                        "soc" -> DeviceBudget.deviceLabel()
+                        "saver" -> "省电模式 · "+if(app.getSystemService(PowerManager::class.java).isPowerSaveMode)"已开启" else "已关闭"
+                        "uptime" -> "开机时长 · ${android.os.SystemClock.elapsedRealtime()/60000} 分钟"
+                        else -> readDomain(key)
+                    }} catch(e:kotlinx.coroutines.CancellationException) { throw e }
+                    catch(_:Exception) { "$key · 无法读取" }
+                }
+            }.map { it.await() }
+        }
+        return NativeResult(rows.joinToString("\n"),rows.isNotEmpty() && rows.none { it.isBlank() || readFailure.containsMatchIn(it) },domains)
+    }
 
     suspend fun tryDirectResolve(userIntent: String): DirectSystemApiOutcome? = withContext(Dispatchers.IO) {
         val raw = userIntent.trim()
@@ -247,7 +307,7 @@ class SolSystemApiBridge(
 
     suspend fun control(action: String, value: Int? = null): String = withContext(Dispatchers.IO) {
         val act = action.trim().lowercase(Locale.ROOT)
-        when (act) {
+        val outcome = when (act) {
             "wifi_on" -> runShellToggle("svc wifi enable", "已通过系统底层接口开启 Wi-Fi")
             "wifi_off" -> runShellToggle("svc wifi disable", "已通过系统底层接口关闭 Wi-Fi")
             "bluetooth_on" -> runShellToggleWithFallback(
@@ -330,6 +390,30 @@ class SolSystemApiBridge(
                 else "系统音量控制异常：${it.javaClass.simpleName}"
             }
         }
+        if (!outcome.startsWith("已")) return@withContext outcome
+        val resolver=app.contentResolver
+        fun observed():Boolean? = try {
+            val expected=act.endsWith("_on")
+            when(act) {
+                "brightness_set" -> {
+                    val expectedRaw=((value ?: 60).coerceIn(1,100)*255.0/100.0).roundToInt()
+                    Settings.System.getInt(resolver,Settings.System.SCREEN_BRIGHTNESS_MODE)==Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL &&
+                        kotlin.math.abs(Settings.System.getInt(resolver,Settings.System.SCREEN_BRIGHTNESS)-expectedRaw)<=1
+                }
+                "auto_rotate_on","auto_rotate_off" ->
+                    (Settings.System.getInt(resolver,Settings.System.ACCELEROMETER_ROTATION)==1)==expected
+                "wifi_on","wifi_off" -> app.getSystemService(WifiManager::class.java).isWifiEnabled==expected
+                "airplane_on","airplane_off" -> (Settings.Global.getInt(resolver,Settings.Global.AIRPLANE_MODE_ON)==1)==expected
+                "power_saver_on","power_saver_off" -> app.getSystemService(PowerManager::class.java).isPowerSaveMode==expected
+                else -> null
+            }
+        } catch(_:Exception) { false }
+        if(observed()!=false) return@withContext outcome
+        for(ms in longArrayOf(50L,110L,200L,350L,500L)) {
+            kotlinx.coroutines.delay(ms)
+            if(observed()==true) return@withContext outcome
+        }
+        "状态待核验：系统已接收 $act，未读到目标状态，请先检查系统设置。"
     }
 
     private fun writeSystemSettingOrShell(key: String, intVal: Int, shellCmd: String, successMsg: String): String {
@@ -364,6 +448,7 @@ class SolSystemApiBridge(
                 val step = ((value ?: 15).coerceIn(5, 50) * maxVol / 100.0).roundToInt().coerceAtLeast(1)
                 val next = (cur + step).coerceAtMost(maxVol)
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC)!=next) return "状态待核验：系统音量与目标值不符"
                 "已调高媒体音量至 ${(next * 100f / maxVol).roundToInt()}%（$next/$maxVol）"
             }
             "volume_down" -> {
@@ -371,12 +456,14 @@ class SolSystemApiBridge(
                 val step = ((value ?: 15).coerceIn(5, 50) * maxVol / 100.0).roundToInt().coerceAtLeast(1)
                 val next = (cur - step).coerceAtLeast(0)
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC)!=next) return "状态待核验：系统音量与目标值不符"
                 "已调低媒体音量至 ${(next * 100f / maxVol).roundToInt()}%（$next/$maxVol）"
             }
             "volume_set" -> {
                 val pct = (value ?: 50).coerceIn(0, 100)
                 val next = (pct * maxVol / 100.0).roundToInt().coerceIn(0, maxVol)
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC)!=next) return "状态待核验：系统音量与目标值不符"
                 "已将媒体音量设为 ${pct}%（$next/$maxVol）"
             }
             "mute" -> {

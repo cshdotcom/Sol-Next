@@ -4,6 +4,8 @@
 
 package ai.sol.next.github
 
+import ai.sol.next.BuildConfig
+
 import ai.sol.next.core.net.SolSharedHttp
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
@@ -459,7 +461,7 @@ class SolGitHubManager(context: Context) {
             .url(url)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "SolNext-Android/9.5.0")
+            .header("User-Agent", "SolNext-Android/${BuildConfig.VERSION_NAME}")
         if (token.isNotBlank()) b.header("Authorization", "Bearer $token")
         return b
     }

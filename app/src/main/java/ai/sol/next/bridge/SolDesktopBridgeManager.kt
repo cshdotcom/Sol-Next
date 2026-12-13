@@ -505,6 +505,17 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
         }
     }
 
+    /** Explicitly confirmed handoff; one transport attempt, no automatic resubmission. */
+    suspend fun sendTrackedPrompt(requestId:String, machineId:String, prompt:String, cli:DesktopCliKind, workspace:String):Boolean {
+        require(requestId.matches(Regex("handoff_[a-f0-9-]{36}")))
+        require(prompt.isNotBlank() && workspace.isNotBlank() && cli != DesktopCliKind.SHELL)
+        val owner=app.auth.account.value?.uid.orEmpty()
+        val journal=DesktopHandoffJournal(app)
+        if(!journal.claim(requestId,machineId,workspace,cli.id,prompt)) return false
+        return sendCommand(buildBridgeCmdJson(requestId,"run_command",buildCliRunCommandArgs(cli,prompt),workspace,DEFAULT_RUN_TIMEOUT_MS),
+            expectedMachineId=machineId,allowRelayFallback=false,expectedOwnerUid=owner)
+    }
+
     fun sendInterrupt() {
         _state.update { it.copy(busy = false) }
         appendLine("system", "⏹ 已请求刷新电脑端状态（Rust sol-bridge 按单命令超时隔离执行）")
@@ -994,12 +1005,24 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
             return // Reject duplicate/replayed desktop_to_mobile event outside/seen in 64-slot window
         }
         lastHeartbeatMs = System.currentTimeMillis()
+        val requestId=(evObj["cmd_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        if(requestId.startsWith("handoff_") && evObj.containsKey("ok")) runCatching {
+            DesktopHandoffJournal(app).receipt(requestId,machineId,
+                (evObj["ok"] as? JsonPrimitive)?.booleanOrNull==true,
+                (evObj["exit_code"] as? JsonPrimitive)?.intOrNull,
+                (evObj["stdout"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                (evObj["stderr"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                (evObj["truncated"] as? JsonPrimitive)?.booleanOrNull==true)
+        }
         ingestEvent(evObj, transportLabel)
     }
 
-    private suspend fun sendCommand(payload: JsonObject): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun sendCommand(payload: JsonObject, expectedMachineId:String? = null, allowRelayFallback:Boolean = true, expectedOwnerUid:String? = null): Boolean = withContext(Dispatchers.IO) {
         initialHydrationDone.await()
         val cur = _state.value.activeMachine ?: return@withContext false
+        if(expectedMachineId!=null && cur.machineId!=expectedMachineId) return@withContext false
+        if(expectedOwnerUid!=null && app.auth.account.value?.uid!=expectedOwnerUid) return@withContext false
+        val commandClient=if(allowRelayFallback) fastClient else fastClient.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build()
         val rawKey = unsealKey(cur.keyEnc)
         val secret32 = decodeSecret32(rawKey)
         if (secret32 == null) {
@@ -1025,7 +1048,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
             val validatedLan = SolExternalApiBridge.validatePrivateLanUrl(cur.lanUrl)
             if (validatedLan != null) {
                 val (lanHttpUrl, lanAddrs) = validatedLan
-                val lanClient = buildPinnedClient(fastClient, lanHttpUrl.host, lanAddrs)
+                val lanClient = buildPinnedClient(commandClient, lanHttpUrl.host, lanAddrs)
                 val lanBody = buildJsonObject {
                     put("room_id", cur.roomId)
                     put("room", cur.roomId)
@@ -1045,6 +1068,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                     _state.update { it.copy(online = true, transportLabel = "局域网直连", lastError = null) }
                     return@withContext true
                 }
+                if(!allowRelayFallback) return@withContext false
             }
         }
 
@@ -1056,7 +1080,7 @@ class SolDesktopBridgeManager(private val app: SolNextApp) {
                 return@withContext false
             }
             val (relayHttpUrl, relayAddrs) = validatedRelay
-            val relayClient = buildPinnedClient(fastClient, relayHttpUrl.host, relayAddrs)
+            val relayClient = buildPinnedClient(commandClient, relayHttpUrl.host, relayAddrs)
             val relayBody = buildJsonObject {
                 put("room_id", cur.roomId)
                 put("room_auth_mac", roomAuthMac)

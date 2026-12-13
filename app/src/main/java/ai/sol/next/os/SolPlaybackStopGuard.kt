@@ -333,7 +333,7 @@ class SolPlaybackStopGuard(
             val snippet = previewText.trim().take(54).ifBlank { "摇晃手机、挥手遮挡听筒或按音量键可随时停止" }
             val notif = NotificationCompat.Builder(app, STOP_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-                .setContentTitle("正在语音播报 · 摇晃 / 挥手 / 音量键可立即停止")
+                .setContentTitle(ai.sol.next.i18n.SolLabels.show("正在语音播报 · 摇晃 / 挥手 / 音量键可立即停止"))
                 .setContentText(snippet)
                 .setOngoing(true)
                 .setSilent(true)

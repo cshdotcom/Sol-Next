@@ -84,6 +84,14 @@ class SolLocalNeuralAsr(context: Context) {
     fun openSession(autoTranscribeOnEndpoint: Boolean = true): StreamSession? =
         StreamSession(autoTranscribeOnEndpoint = autoTranscribeOnEndpoint)
 
+    /** User-imported speech stays on-device. Never use the normal cloud fallback here. */
+    internal suspend fun transcribeDeviceOnly(pcm16: ShortArray, language: String): String {
+        check(isOnDeviceProReady) { "SenseVoice model not installed" }
+        val id = SolSenseVoiceOnDeviceEngine.languageIdForCode(language)
+        val result = onDeviceEngine.transcribeAsync(pcm16 = pcm16, languageId = id, withItn = true)
+        return cleanDecodedText(result.text)
+    }
+
     /** Transcribes a PCM16 WAV file on disk via On-Device SenseVoice Pro or [SolCloudAsrEngine]. */
     fun transcribeWavFileForTest(wavPath: String): String {
         val file = File(wavPath)

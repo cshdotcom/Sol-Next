@@ -95,12 +95,12 @@ fun SolSoftwareBuilderSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "做软件专用模型与全权限工作台",
+                text = ai.sol.next.i18n.SolLabels.show("做软件专用模型与全权限工作台"),
                 style = SolType.LargeTitle.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
                 color = palette.ink,
             )
             Text(
-                text = "在普通对话中开发软件、写网页/脚本、调用全权限终端与生图生视频时优先使用此处模型。若未单独配置，将自动强制使用你模型列表中的最强模型与最高推理深度。",
+                text = ai.sol.next.i18n.SolLabels.show("在普通对话中开发软件、写网页/脚本、调用全权限终端与生图生视频时优先使用此处模型。若未单独配置，将自动强制使用你模型列表中的最强模型与最高推理深度。"),
                 style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                 color = palette.ink2,
             )
@@ -142,7 +142,7 @@ fun SolSoftwareBuilderSheet(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("配置生图/生视频", fontSize = 12.5.sp)
+                            Text(ai.sol.next.i18n.SolLabels.show("配置生图/生视频"), fontSize = 12.5.sp)
                         }
                         OutlinedButton(
                             onClick = {
@@ -152,7 +152,7 @@ fun SolSoftwareBuilderSheet(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("添加更多模型", fontSize = 12.5.sp)
+                            Text(ai.sol.next.i18n.SolLabels.show("添加更多模型"), fontSize = 12.5.sp)
                         }
                     }
                 }
@@ -191,7 +191,7 @@ fun SolSoftwareBuilderSheet(
 
             // Explicit model choices from user's configured list
             if (candidates.isNotEmpty()) {
-                Text("或指定专属做软件模型（按能力排序）", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
+                Text(ai.sol.next.i18n.SolLabels.show("或指定专属做软件模型（按能力排序）"), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
                 candidates.forEach { c ->
                     val chosen = selectedProfileId == c.profileId
                     val score = SolBuilderModelSelector.scoreModelCapability(c.modelId, c.displayName)
@@ -241,7 +241,7 @@ fun SolSoftwareBuilderSheet(
 
             // Reasoning depth selector (only editable when explicit model selected; Auto always forces max!)
             if (!isAuto) {
-                Text("推理深度", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
+                Text(ai.sol.next.i18n.SolLabels.show("推理深度"), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.ink2)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -265,7 +265,7 @@ fun SolSoftwareBuilderSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = Color.White),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("完成", fontWeight = FontWeight.Bold)
+                Text(ai.sol.next.i18n.SolLabels.show("完成"), fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(10.dp))
         }

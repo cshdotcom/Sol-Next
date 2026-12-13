@@ -15,6 +15,8 @@ import kotlin.coroutines.CoroutineContext
 
 /** Owns the authorized app set and observed effects for one task coroutine. */
 internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement(Key) {
+    val pendingTap=ai.sol.next.core.agent.PendingTap()
+    val observations=ai.sol.next.core.agent.ReadProgress()
     companion object Key : CoroutineContext.Key<SolTaskRun> {
         private val quoted = Regex("""「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"""")
         private val clauses = Regex(
@@ -231,6 +233,7 @@ internal class SolTaskRun(initialGoal: String) : AbstractCoroutineContextElement
     @Volatile private var dispatchedSensitiveAction = false
 
     fun updateGoalWithUserSteer(text: String) {
+        observations.clear()
         val next = targets(text)
         if (next.isNotEmpty() && switchClause.containsMatchIn(text.trim())) {
             allowed = next
@@ -515,6 +518,11 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
         delegate.openApp(query).also { scope?.recordLaunch(it) }
     }
 
+    override suspend fun launchSearch(appName:String, packageName:String, query:String) = guarded { scope ->
+        if(scope!=null && !scope.allowsTarget(appName)) return@guarded false
+        delegate.launchSearch(appName,packageName,query).also { if(it)scope?.recordLaunch("已打开 $appName") }
+    }
+
     override suspend fun openDeepLink(target: String, query: String): String = guarded { scope ->
         if (scope != null && !scope.allowsTarget(target)) return@guarded scope.block(target)
         delegate.openDeepLink(target, query).also { scope?.recordLaunch(it) }
@@ -593,6 +601,9 @@ internal class SolScopedOsDriver(private val delegate: OsDriverPort) : OsDriverP
 
     override suspend fun pinch(cxNorm: Int, cyNorm: Int, scale: Float, durationMs: Long) =
         write { delegate.pinch(cxNorm, cyNorm, scale, durationMs) }
+
+    override suspend fun advanceFeed(frame: ai.sol.next.core.agent.UiSnapshot, track: MultiTouchTrack) =
+        writeGrounded { delegate.advanceFeed(frame,track) }
 
     override suspend fun multiTouch(tracks: List<MultiTouchTrack>) =
         write { delegate.multiTouch(tracks) }
