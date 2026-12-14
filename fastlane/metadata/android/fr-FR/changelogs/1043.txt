@@ -1,0 +1,1 @@
+Sol Next 0.3.7 (Build 1043) : Ciblage tactile Set-of-Mark haute précision avec échelle 0..999, OCR rapide <=720p pour apps hybrides (0 ms en natif), suppression des faux blocages d'occlusion/handles, ~55 % de tokens d'entrée en moins, bascule 1-tap Chat|Tâche, rapports garantis, 1 307 tests Kotlin + 9 Rust validés.

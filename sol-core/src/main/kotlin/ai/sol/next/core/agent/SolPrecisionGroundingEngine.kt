@@ -118,6 +118,16 @@ object SolPrecisionGroundingEngine {
         RegexOption.IGNORE_CASE,
     )
 
+    private val FRESH_APP_PRIVACY_CONTEXT_REGEX = Regex(
+        """(用户协议|隐私政策|隐私保护指引|隐私权政策|服务协议|隐私声明|privacy\s+policy|terms\s+of\s+(?:service|use))""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val FRESH_APP_PRIVACY_ACCEPT_REGEX = Regex(
+        """^(?:同意并继续|同意并进入|同意并使用|同意并开启|已阅读并同意|同意|agree\s+and\s+continue|accept\s+and\s+continue|accept|agree)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val RISKY_OR_ERROR_DIALOG_REGEX = Regex(
         """(失败|异常|错误|余额不足|无权限|确定要|是否确认|确认关闭|确认取消|是否退出|是否删除|确认删除|删除|清空|退出登录|卸载|登录|注册|验证|绑定|解绑|授权|扣款|续费|风险|警告|error|failed|confirm|delete|logout)""",
         RegexOption.IGNORE_CASE,
@@ -303,6 +313,9 @@ object SolPrecisionGroundingEngine {
                 screenH = 1000,
             )
             val dist = abs(safe.x - x) + abs(safe.y - y)
+            if (bestInsideTextScore < 65 && bestInside.bounds.area > 35_000 && dist > 60) {
+                return MagneticSnapResult(snapped = false, xNorm = x, yNorm = y)
+            }
             return MagneticSnapResult(
                 snapped = true,
                 element = bestInside,
@@ -533,6 +546,21 @@ object SolPrecisionGroundingEngine {
             }
             if (ack != null) {
                 return PopupReflexHit(ack, "引导提示弹窗自动关闭")
+            }
+        }
+
+        // Priority 4: Freshly installed app cold-start Privacy Policy / Terms onboarding modal
+        // (strictly gated on explicit privacy/terms context, <= 16 elements, and ZERO payment/login/delete/error cues)
+        if (snapshot.elements.size <= 16 &&
+            FRESH_APP_PRIVACY_CONTEXT_REGEX.containsMatchIn(allText) &&
+            !RISKY_OR_ERROR_DIALOG_REGEX.containsMatchIn(allText)
+        ) {
+            val accept = snapshot.elements.firstOrNull { el ->
+                el.enabled && (el.clickable || el.role == "btn") &&
+                    FRESH_APP_PRIVACY_ACCEPT_REGEX.matches(el.displayName.trim())
+            }
+            if (accept != null) {
+                return PopupReflexHit(accept, "新装应用隐私协议自动同意")
             }
         }
         return null

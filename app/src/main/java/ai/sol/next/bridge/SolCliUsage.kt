@@ -4,8 +4,6 @@ import ai.sol.next.core.net.LiveUsage
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.util.UUID
@@ -24,42 +22,6 @@ internal class SolCliUsage(
     private var turnId = ""
     private data class ItemKey(val thread:String,val turn:String,val agent:String,val item:String)
     private val completedItems=HashSet<ItemKey>()
-
-    // A translated invocation may have several provider calls. Keep only numbers.
-    // The CLI can turn absent fields into zero, or omit cache writes and the total.
-    // Use one combined receipt in place of its echo, never in addition to it.
-    internal data class Translated(
-        val input: Long?, val output: Long?, val total: Long?, val read: Long?, val written: Long?,
-    ) {
-        operator fun plus(other: Translated): Translated {
-            fun sum(a: Long?, b: Long?) =
-                if (a != null && b != null && a <= Long.MAX_VALUE - b) a + b else null
-            return Translated(sum(input, other.input), sum(output, other.output),
-                sum(total, other.total), sum(read, other.read), sum(written, other.written))
-        }
-
-        fun json() = buildJsonObject {
-            input?.let { put("input_tokens", it) }
-            output?.let { put("output_tokens", it) }
-            total?.let { put("total_tokens", it) }
-            read?.let { put("cached_input_tokens", it) }
-            written?.let { put("cache_creation_input_tokens", it) }
-        }
-    }
-
-    private var translated: Translated? = null
-    private var nativeResponse = false
-
-    @Synchronized fun recordTranslation(value: Translated) {
-        if (!closed && terminal == null && !nativeResponse) translated = translated?.plus(value) ?: value
-    }
-
-    // A mixed run needs the CLI's combined receipt, since the raw Responses stream
-    // bypasses translation and the local subtotal would miss those requests.
-    @Synchronized fun nativeResponseForwarded() {
-        nativeResponse = true
-        translated = null
-    }
 
     @Synchronized fun event(obj: JsonObject) {
         if (closed || terminal != null) return
@@ -92,19 +54,12 @@ internal class SolCliUsage(
             }
             else -> return
         }
-        val source = translated
-        val usage = source?.json() ?: obj["usage"] as? JsonObject ?: return
-        fun count(key: String) = (usage[key] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0L }
-        val input = count("input_tokens")
-        val outputTokens = count("output_tokens")
-        val explicit = count("total_tokens") != null || count("prompt_tokens") != null ||
-            count("completion_tokens") != null ||
-            (count("prompt_cache_hit_tokens") != null && count("prompt_cache_miss_tokens") != null)
-        // A bare CLI 0/0 is also the placeholder for a missing receipt. Preserve
-        // explicit provider zeros, including zero output and a real zero cache read.
-        if (!explicit && input == null && outputTokens == null) return
-        if (!explicit && source == null && input == 0L && outputTokens == 0L) return
-        observe(JsonObject(mapOf("usage" to usage)))
+        val usage = obj["usage"] as? JsonObject ?: return
+        // Translation adapters sometimes emit a synthetic zero pair when the provider
+        // supplied no usage. Never turn that into a measured zero or cache miss.
+        if (listOf("input_tokens","output_tokens").any {
+                ((usage[it] as? JsonPrimitive)?.longOrNull ?: 0L) > 0L
+            }) observe(JsonObject(mapOf("usage" to usage)))
     }
 
     @Synchronized fun close(ok: Boolean) {

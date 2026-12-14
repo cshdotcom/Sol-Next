@@ -54,7 +54,8 @@ class TouchCalibration(private val app:SolNextApp) {
             kotlin.math.hypot((x-sample.targetX).toDouble(),(y-sample.targetY).toDouble())
         }
         val baseline=kotlin.math.sqrt(errors.sumOf {it*it}/errors.size)
-        return if(next.after<baseline && next.maxAfter<=errors.max())
+        val maxSlack=kotlin.math.max(0.5,0.25*density.coerceIn(0.5f,8f).toDouble())
+        return if(next.after<baseline && next.maxAfter<=errors.max()+maxSlack)
             next.copy(before=baseline,maxBefore=errors.max())
         else next.copy(accepted=false,before=baseline,after=baseline,maxBefore=errors.max(),
             maxAfter=errors.max(),reason="existing_profile_better")
@@ -88,7 +89,7 @@ class TouchCalibration(private val app:SolNextApp) {
     }
     fun forInjection(display:Int,width:Int,height:Int,rotation:Int,x:Float,y:Float):Pair<Float,Float> {
         val (tx,ty)=correct(key(display,width,height,rotation,"accessibility"),x,y)
-        val max=4f*app.resources.displayMetrics.density
+        val max=TouchAdaptationPolicy.maxShiftPx(app.resources.displayMetrics.density)
         if(tx !in 1f..(width-1f) || ty !in 1f..(height-1f) || kotlin.math.hypot(tx-x,ty-y)>max)return x to y
         return tx to ty
     }

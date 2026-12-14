@@ -105,7 +105,7 @@ object SolOnDeviceVoiceBrain {
         val lower = text.lowercase(Locale.ROOT)
 
         // 0. Instant Hands-Free Notification Voice Readout Control (`开车 / 休息通知语音朗读`)
-        if (allowDeviceControl && containsAny(lower, "开启通知朗读", "打开通知朗读", "开启通知播报", "打开通知播报", "开启开车播报", "朗读新通知", "帮我读通知")) {
+        if (containsAny(lower, "开启通知朗读", "打开通知朗读", "开启通知播报", "打开通知播报", "开启开车播报", "朗读新通知", "帮我读通知")) {
             app.settings.setNotificationVoiceReadout(true)
             return if (app.notificationReader.isNotificationAccessEnabled()) {
                 LocalVoiceResult(true, "已为你开启通知语音朗读，开车或休息时收到微信和重要消息我都会直接念给你听。")
@@ -114,7 +114,7 @@ object SolOnDeviceVoiceBrain {
                 LocalVoiceResult(true, "已打开通知语音朗读开关，请在刚打开的系统页面中勾选 Sol Next 的通知读取权限。")
             }
         }
-        if (allowDeviceControl && containsAny(lower, "关闭通知朗读", "停止通知朗读", "关闭通知播报", "停止通知播报", "别读通知了", "不用读通知")) {
+        if (containsAny(lower, "关闭通知朗读", "停止通知朗读", "关闭通知播报", "停止通知播报", "别读通知了", "不用读通知")) {
             app.settings.setNotificationVoiceReadout(false)
             app.notificationReader.stop()
             return LocalVoiceResult(true, "好的，已为你关闭通知语音朗读。")
@@ -171,7 +171,7 @@ object SolOnDeviceVoiceBrain {
         }
 
         // 5. On-Device Titans Memory Write & Recall
-        if (allowDeviceControl) REMEMBER_REGEX.matchEntire(text)?.let { m ->
+        REMEMBER_REGEX.matchEntire(text)?.let { m ->
             val content = m.groupValues[1].trim()
             if (content.length >= 2) {
                 val storableContent = if (content.length < 6) "语音备忘：$content" else content

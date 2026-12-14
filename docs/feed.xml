@@ -3,22 +3,15 @@
   <title>Sol Next Releases — 重阳 (Chongyang)</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-13T12:23:42Z</updated>
+  <updated>2026-12-14T01:45:00Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
   <entry>
-    <title>Sol Next 0.3.7 for Android · Build 1038 · Chat and Task modes</title>
-    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038" />
-    <id>tag:solnext.app,2026-12-13:v0.3.7-build.1038</id>
-    <updated>2026-12-13T12:23:42Z</updated>
-    <summary>Choose Chat for advice or Task to use apps. Run a single request without changing your default. Resume unfinished trip checks across apps. 想先听建议就选「对话」，要操作 App 就选「任务」。也可以只执行这一次，保留原来的选择。</summary>
-  </entry>
-  <entry>
-    <title>Sol Next 0.3.7 for Android · Build 1037 · Virtual-screen pointer effects</title>
-    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1037" />
-    <id>tag:solnext.app,2026-12-13:v0.3.7-build.1037</id>
-    <updated>2026-12-13T08:21:24Z</updated>
-    <summary>Pointer effects on virtual screens follow corrected touch positions and require less rendering work during rapid input. You can update an earlier official installation in place. 虚拟屏上的鼠标特效跟随校正后的触点，连续操作时渲染开销更低。旧版正式用户可直接覆盖升级。</summary>
+    <title>Sol Next 0.3.7 for Android · Build 1043 · Precision touch grounding, fast execution &amp; guaranteed reports</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043" />
+    <id>tag:solnext.app,2026-12-14:v0.3.7-build.1043</id>
+    <updated>2026-12-14T01:45:00Z</updated>
+    <summary>A mobile productivity agent for everyone, right in your pocket. Build 1043 upgrades Set-of-Mark inner-corner touch grounding with 0..999 vernier ticks, fast single-pass &lt;=720p OCR on hybrid super-apps (0ms on clean native A11y), eliminates false occlusion/stale-handle/submit errors, cuts input tokens ~55% via epoch-safe screen folding, restores 1-tap Chat|Task switching and guaranteed task report synthesis, and passes 1,307 Kotlin + 9 Rust unit tests. 全世界人民口袋里的生产力手机智能体：Build 1043 全面精校 SoM 触控与视觉定位、根除执行期高频误拦截、全链路降延迟提速并补齐任务总结报告必出，支持全渠道原地 OTA 自动升级。Watch demos: https://solnext.app/demo.html · Discussion: https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17</summary>
   </entry>
   <entry>
     <title>Sol Next 0.3.7 for Android · Task execution and adaptive touch</title>

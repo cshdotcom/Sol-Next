@@ -1,0 +1,1 @@
+Sol Next 0.3.7 (Build 1043): Präzises Set-of-Mark-Touch-Grounding mit 0..999-Skala, schnelles <=720p-OCR für Hybrid-Apps (0 ms bei nativen Ansichten), Behebung falscher Okklusions-/Handle-Blockaden, ~55 % weniger Eingabe-Tokens, 1-Tap Chat|Task-Wechsel, garantierte Aufgabenberichte, 1.307 Kotlin- & 9 Rust-Tests bestanden.

@@ -96,6 +96,26 @@ class SolPrecisionAndGoalGraphTest {
         assertFalse(rawGame.snapped)
         assertEquals(455, rawGame.xNorm)
         assertEquals(340, rawGame.yNorm)
+
+        // Explicit VLM tap inside a large unmatched card wrapper must NOT be warped to the card's distant center!
+        val cardSnap = UiSnapshot(
+            snapshotId = 11L,
+            pkg = "com.example.shop",
+            activity = "Feed",
+            structuralHash = "h_card",
+            elements = listOf(
+                UiElement(1, "btn", "商品卡片", bounds = UiBounds(50, 200, 500, 400), clickable = true), // area=90000
+            ),
+        )
+        val cornerTap = SolPrecisionGroundingEngine.magneticSnapCoordinate(
+            rawX = 460,
+            rawY = 370,
+            snapshot = cardSnap,
+            reasonHint = "点击右下角收藏图标",
+        )
+        assertFalse("Unmatched large card must not hijack explicit corner tap", cornerTap.snapped)
+        assertEquals(460, cornerTap.xNorm)
+        assertEquals(370, cornerTap.yNorm)
     }
 
     @Test

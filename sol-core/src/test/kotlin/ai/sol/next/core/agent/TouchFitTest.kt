@@ -133,4 +133,25 @@ class TouchFitTest {
         assertEquals(original,restored)
         assertEquals(TouchFit.correct(original,900f,1200f),TouchFit.correct(restored,900f,1200f))
     }
+    @Test fun regularizedThinPlateSplineCapturesNonlinearCurvedEdgeDistortion() {
+        // Curved/barrel edge distortion where linear affine leaves large residual error.
+        val warp:(Float,Float)->Pair<Float,Float> = {x,y->
+            val u=(x-480f)/480f;val v=(y-730f)/730f
+            val r2=u*u+v*v
+            (6f*u*r2+2.5f*sin(v*3f)) to (7f*v*r2-3f*cos(u*2.5f))
+        }
+        val report=TouchFit.fit(samples(seed=19,n=48,offset=warp),1f)
+        assertTrue(report.reason,report.accepted)
+        assertEquals("tps",report.mode)
+        var raw=0.0;var fixed=0.0
+        for(s in samples(seed=219,n=2000,offset=warp)) {
+            raw+=hypot((s.x-s.targetX).toDouble(),(s.y-s.targetY).toDouble())
+            fixed+=magnitude(TouchFit.correct(report,s.x,s.y),s.targetX,s.targetY)
+        }
+        assertTrue("Expected TPS to slash nonlinear warp error: raw=$raw fixed=$fixed",fixed<raw*0.25)
+        // Serialization round-trip + outside-domain taper remain exact and bounded
+        val restored=Json.decodeFromString<TouchFit.Report>(Json.encodeToString(report))
+        assertEquals(TouchFit.correct(report,250f,900f),TouchFit.correct(restored,250f,900f))
+        assertEquals(50000f to 50000f,TouchFit.correct(report,50000f,50000f))
+    }
 }

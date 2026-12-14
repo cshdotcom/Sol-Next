@@ -2,7 +2,7 @@
 
 <p align="center" dir="rtl"><strong>مساعدك على أندرويد</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038">تنزيل · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">أرشيف عروض الإصدارات السابقة</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">تنزيل · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">أرشيف عروض الإصدارات السابقة</a></p>
 
 <table>
   <tr>
@@ -45,15 +45,15 @@
 
 ## تنزيل
 
-[ARM64 · 200.8 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) · [ARM64 + x86_64 · 353.6 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p dir="rtl">احفظ مسوداتك ثم ثبّت التحديث فوق النسخة الحالية من دون إزالتها. تحتاج بعض الميزات إلى أذونات أو إلى إعداد نموذج ذكاء اصطناعي.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1038 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[ملاحظات الإصدار](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038) · [نتائج الاختبارات والقيود](../guides/v036-verification.md) · [المجتمع](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/16) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[ملاحظات الإصدار](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [نتائج الاختبارات والقيود](../guides/v036-verification.md) · [المجتمع](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>أرشيف عروض الإصدارات السابقة</summary>

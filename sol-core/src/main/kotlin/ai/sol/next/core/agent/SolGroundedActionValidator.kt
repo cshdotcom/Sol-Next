@@ -139,18 +139,37 @@ object SolGroundedActionValidator {
             fun reject() = Verdict.Rejected(RejectCode.SEMANTIC_MISMATCH,
                 "控件编号、文字或所在行无法唯一对应，未点击。请核对当前可见的目标行与编号。")
             if (original != null && textHint.isNotBlank() && original.label.isNotBlank() &&
+                !isSearchOrInputAliasMatch(original, textHint) &&
                 labelMatchScore(original, textHint) < 40) return reject()
             val multiple = query.isNotBlank() && snapshot.elements.count {
                 it.enabled && it.bounds.isValid && it.displayName.equals(query,true)
             } > 1
             if (nearText.isNotBlank() || multiple && (original == null || x != null && y != null)) {
-                val selected = SolPrecisionGroundingEngine.disambiguateElementByText(query,snapshot,x,y,nearText)
-                    ?: return reject()
-                if (original != null && original.id != selected.id) return reject()
-                if (x != null && y != null && snapshot.elements.any {
-                        it.id != selected.id && it.enabled && it.displayName.equals(query,true) &&
+                if (original != null && nearText.isBlank() && multiple && x != null && y != null) {
+                    // Explicit valid #id on a duplicate-label list: reject ONLY if (x, y) explicitly lands inside
+                    // a DIFFERENT matching button (conflicting target!), OR drifts far outside `original`'s region.
+                    // Never reject because VLM (x, y) had ±15..55px jitter near `original`!
+                    val landsInOtherSameLabel = snapshot.elements.any {
+                        it.id != original.id && it.enabled && it.displayName.equals(query, true) &&
                             x in it.bounds.left..it.bounds.right && y in it.bounds.top..it.bounds.bottom
-                    }) return reject()
+                    }
+                    if (landsInOtherSameLabel) return reject()
+                    val distToOriginal = kotlin.math.abs(x - original.bounds.centerX) +
+                        kotlin.math.abs(y - original.bounds.centerY)
+                    val nearestOtherDist = snapshot.elements
+                        .filter { it.id != original.id && it.enabled && it.displayName.equals(query, true) }
+                        .minOfOrNull { kotlin.math.abs(x - it.bounds.centerX) + kotlin.math.abs(y - it.bounds.centerY) }
+                        ?: Int.MAX_VALUE
+                    if (distToOriginal > 120 && nearestOtherDist < distToOriginal) return reject()
+                } else {
+                    val selected = SolPrecisionGroundingEngine.disambiguateElementByText(query, snapshot, x, y, nearText)
+                        ?: return reject()
+                    if (original != null && original.id != selected.id) return reject()
+                    if (x != null && y != null && snapshot.elements.any {
+                            it.id != selected.id && it.enabled && it.displayName.equals(query, true) &&
+                                x in it.bounds.left..it.bounds.right && y in it.bounds.top..it.bounds.bottom
+                        }) return reject()
+                }
             }
         } else if (snapshot == null && nearText.isNotBlank()) {
             return Verdict.Rejected(RejectCode.SEMANTIC_MISMATCH,"缺少当前页面，无法核对目标行。")
@@ -158,7 +177,14 @@ object SolGroundedActionValidator {
 
         // 1. Pre-check negative dead-tap blacklist for raw coordinate taps (NEVER blacklist game/canvas coords!)
         if (id == null && x != null && y != null && snapshot != null && !snapshot.isGameOrCanvas && negativeStore != null) {
-            if (negativeStore.isTapBlacklisted(snapshot.pkg, snapshot.activity, screenBucket, x, y)) {
+            val pageAct = when {
+                snapshot.structuralHash.isNotBlank() -> "${snapshot.activity.ifBlank { "unknown" }}#${snapshot.structuralHash}"
+                snapshot.frameDHash.isNotBlank() -> "${snapshot.activity.ifBlank { "unknown" }}#f:${snapshot.frameDHash.takeLast(16)}"
+                else -> snapshot.activity
+            }
+            if (negativeStore.isTapBlacklisted(snapshot.pkg, pageAct, screenBucket, x, y) ||
+                (pageAct != snapshot.activity && negativeStore.isTapBlacklisted(snapshot.pkg, snapshot.activity, screenBucket, x, y))
+            ) {
                 val topLegal = snapshot.elements.filter { it.clickable && it.enabled }.take(5)
                 val listText = topLegal.joinToString(", ") { "#${it.id}「${it.displayName.take(14)}」" }
                 return Verdict.Rejected(
@@ -252,7 +278,9 @@ object SolGroundedActionValidator {
             val idMissing = el == null
             val idDisabled = el != null && !el.enabled
             val hasVisibleLabel = el != null && (el.label.isNotBlank() || el.hint.isNotBlank() || el.value.isNotBlank())
-            val semanticMismatch = el != null && textHint.isNotBlank() && idMatchScore < 40
+            val semanticMismatch = el != null && textHint.isNotBlank() &&
+                !isSearchOrInputAliasMatch(el, textHint) &&
+                idMatchScore < 40
             val confirmedSemanticMismatch = semanticMismatch && hasVisibleLabel
 
             if (idMissing || idDisabled || semanticMismatch) {
@@ -630,6 +658,19 @@ object SolGroundedActionValidator {
     }
 
     private val WORD_SPLIT_REGEX = Regex("""[^\p{L}\p{Nd}]+""")
+
+    private val SEARCH_HINT_RE = Regex("""(?:搜索|搜一下|搜一搜|输入框|输入|查找|search|query|find|input)""", RegexOption.IGNORE_CASE)
+    private val SEARCH_PLACEHOLDER_RE = Regex("""(?:大家都在搜|搜一搜|请输入|搜索|输入目的地|输入关键词|找酒店|找商品|search|find)""", RegexOption.IGNORE_CASE)
+
+    private fun isSearchOrInputAliasMatch(el: UiElement, hint: String): Boolean {
+        if (!SEARCH_HINT_RE.containsMatchIn(hint)) return false
+        return el.editable ||
+            el.role == "input" ||
+            el.resourceId.contains("search", ignoreCase = true) ||
+            el.resourceId.contains("edit", ignoreCase = true) ||
+            SEARCH_PLACEHOLDER_RE.containsMatchIn(el.label) ||
+            SEARCH_PLACEHOLDER_RE.containsMatchIn(el.hint)
+    }
 
     private fun findBestSemanticCandidate(
         snapshot: UiSnapshot,

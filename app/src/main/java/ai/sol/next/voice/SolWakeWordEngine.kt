@@ -255,7 +255,6 @@ class SolWakeWordController(private val app: SolNextApp) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lifecycleLock = Any()
     private val runGeneration = AtomicLong(0L)
-    private val pendingCommand = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     private val micRouteVersion = AtomicLong(0L)
     @Volatile private var listenJob: Job? = null
     @Volatile private var lastTriggeredAtMs = 0L
@@ -341,7 +340,6 @@ class SolWakeWordController(private val app: SolNextApp) {
     fun stop() {
         synchronized(lifecycleLock) {
             runGeneration.incrementAndGet()
-            pendingCommand.getAndSet(null)?.cancel()
             listenJob?.cancel()
             listenJob = null
             _state.value = _state.value.copy(
@@ -981,61 +979,51 @@ class SolWakeWordController(private val app: SolNextApp) {
     private fun triggerWakeSuccess(alias: String, followUpCommand: String) {
         val normalizedFollowUp = SolLiveVoiceEngine.normalizeVoiceUtterance(followUpCommand)
             .ifBlank { followUpCommand.trim() }
-        Log.i(TAG, "Wake triggered, followUp=${normalizedFollowUp.isNotBlank()}")
+        Log.i(TAG, "Wake triggered! alias='$alias', followUp='${normalizedFollowUp.take(30)}', mic='${_state.value.activeMicLabel}'")
         _state.value = _state.value.copy(
             lastWakeAtMs = System.currentTimeMillis(),
             lastHeardPreview = if (normalizedFollowUp.isNotBlank()) "$alias · $normalizedFollowUp" else alias,
         )
         _events.tryEmit(WakeEvent(alias = alias, followUpCommand = normalizedFollowUp))
 
-        // The companion should only claim work has started after the voice choice is accepted.
-        runCatching { app.starPet.onWakeTriggered("") }
+        runCatching { app.starPet.onWakeTriggered(normalizedFollowUp) }
 
-        pendingCommand.getAndSet(null)?.cancel()
         if (normalizedFollowUp.isNotBlank()) {
-            val job = app.liveVoice.routeWakeCommand(normalizedFollowUp) { executeWakeCommand(normalizedFollowUp) }
-            pendingCommand.set(job)
-            job.invokeOnCompletion { pendingCommand.compareAndSet(job, null) }
+            val petReply = runCatching { app.starPet.tryHandleCommand(normalizedFollowUp) }.getOrNull()
+            if (!petReply.isNullOrBlank()) {
+                runCatching { app.tokenSaver.recordExternalZeroTokenSave(720L) }
+                app.voiceSpeaker.speak(petReply, force = true)
+                return
+            }
+            val quickHubReply = runCatching {
+                app.superHub.tryQuickCaptureNote(normalizedFollowUp)
+                    ?: app.tokenSaver.tryZeroTokenAnswer(normalizedFollowUp)
+            }.getOrNull()
+            if (!quickHubReply.isNullOrBlank()) {
+                app.voiceSpeaker.speak(quickHubReply, force = true)
+                return
+            }
+            val local = runCatching {
+                SolOnDeviceVoiceBrain.tryHandleInstantLocal(
+                    app = app,
+                    rawUtterance = normalizedFollowUp,
+                    allowDeviceControl = true,
+                )
+            }.getOrNull()
+            if (local != null && local.handled && local.replyText.isNotBlank()) {
+                runCatching { app.tokenSaver.recordExternalZeroTokenSave(840L) }
+                app.voiceSpeaker.speak(local.replyText, force = true)
+                return
+            }
+
+            app.session.submitIntent(
+                text = normalizedFollowUp,
+                laneAlias = ai.sol.next.core.net.SolMeshClient.DEFAULT_MODEL,
+                speakReply = true,
+            )
         } else {
             app.liveVoice.start(continuous = true)
         }
-    }
-
-    private fun executeWakeCommand(normalizedFollowUp: String) {
-        runCatching { app.starPet.onWakeTriggered(normalizedFollowUp) }
-        val petReply = runCatching { app.starPet.tryHandleCommand(normalizedFollowUp) }.getOrNull()
-        if (!petReply.isNullOrBlank()) {
-            runCatching { app.tokenSaver.recordExternalZeroTokenSave(720L) }
-            app.voiceSpeaker.speak(petReply, force = true)
-            return
-        }
-        val quickHubReply = runCatching {
-            app.superHub.tryQuickCaptureNote(normalizedFollowUp)
-                ?: app.tokenSaver.tryZeroTokenAnswer(normalizedFollowUp)
-        }.getOrNull()
-        if (!quickHubReply.isNullOrBlank()) {
-            app.voiceSpeaker.speak(quickHubReply, force = true)
-            return
-        }
-        val local = runCatching {
-            SolOnDeviceVoiceBrain.tryHandleInstantLocal(
-                app = app,
-                rawUtterance = normalizedFollowUp,
-                allowDeviceControl = true,
-            )
-        }.getOrNull()
-        if (local != null && local.handled && local.replyText.isNotBlank()) {
-            runCatching { app.tokenSaver.recordExternalZeroTokenSave(840L) }
-            app.voiceSpeaker.speak(local.replyText, force = true)
-            return
-        }
-
-        app.session.submitIntent(
-            text = normalizedFollowUp,
-            laneAlias = ai.sol.next.core.net.SolMeshClient.DEFAULT_MODEL,
-            speakReply = true,
-            cancelRunning = false,
-        )
     }
 
     private fun playWakeFeedback(useBluetoothVoiceStream: Boolean = false) {

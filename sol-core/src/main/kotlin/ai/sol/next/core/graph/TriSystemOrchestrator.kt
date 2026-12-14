@@ -2857,17 +2857,13 @@ class TriSystemOrchestrator(
         for (i in 1 until cutoff) {
             val m = messages[i]
             if (m.role == "tool" && m.content.length > 360) {
-                val excerpt = m.content.take(340) + "\n…(已压缩历史屏幕)"
-                messages[i] = m.copy(content = excerpt,
-                    measuredSource = ai.sol.next.core.net.TextBaseline.reduced(m.content, excerpt))
+                messages[i] = m.copy(content = m.content.take(340) + "\n…(已压缩历史屏幕)")
             } else if (m.role == "user" && m.imageBase64Png != null) {
                 messages[i] = m.copy(imageBase64Png = null, content = m.content.take(260) + " [历史视觉帧已释放]")
             } else if (m.role == "user" && m.content.startsWith("[实时引导更新") && i != lastSteerIdx) {
                 val screenPos = m.content.indexOf("\n[当前最新屏幕]")
                 if (screenPos > 0) {
-                    val text = m.content.substring(0, screenPos)
-                    messages[i] = m.copy(content = text,
-                        measuredSource = ai.sol.next.core.net.TextBaseline.of(m.content, text))
+                    messages[i] = m.copy(content = m.content.substring(0, screenPos))
                 }
             }
         }

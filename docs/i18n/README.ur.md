@@ -2,7 +2,7 @@
 
 <p align="center" dir="rtl"><strong>آپ کا اینڈرائیڈ معاون</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038">ڈاؤن لوڈ کریں · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">پرانے ورژنز کے ڈیمو کا ذخیرہ</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">ڈاؤن لوڈ کریں · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">پرانے ورژنز کے ڈیمو کا ذخیرہ</a></p>
 
 <table>
   <tr>
@@ -45,15 +45,15 @@
 
 ## ڈاؤن لوڈ کریں
 
-[ARM64 · 200.8 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) · [ARM64 + x86_64 · 353.6 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p dir="rtl">پہلے اپنے مسودے محفوظ کریں، پھر موجودہ ورژن کو ہٹائے بغیر اسی پر اپ ڈیٹ انسٹال کریں۔ بعض سہولتوں کے لیے اجازت دینا یا اے آئی ماڈل کی ترتیبات مکمل کرنا ضروری ہے۔</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1038 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[اس ورژن میں تبدیلیاں](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038) · [آزمائش کے نتائج اور حدود](../guides/v036-verification.md) · [کمیونٹی](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/16) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[اس ورژن میں تبدیلیاں](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [آزمائش کے نتائج اور حدود](../guides/v036-verification.md) · [کمیونٹی](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>پرانے ورژنز کے ڈیمو کا ذخیرہ</summary>

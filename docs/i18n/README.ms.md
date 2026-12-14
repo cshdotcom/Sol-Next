@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Pembantu Android anda</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038">Muat turun · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Arkib demo versi terdahulu</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">Muat turun · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Arkib demo versi terdahulu</a></p>
 
 <table>
   <tr>
@@ -45,15 +45,15 @@
 
 ## Muat turun
 
-[ARM64 · 200.8 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) · [ARM64 + x86_64 · 353.6 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p>Simpan draf dahulu, kemudian pasang kemas kini tanpa membuang versi sedia ada. Sesetengah ciri memerlukan kebenaran atau persediaan model AI.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1038 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[Nota keluaran](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038) · [Keputusan ujian dan batasan](../guides/v036-verification.md) · [Komuniti](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/16) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Nota keluaran](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Keputusan ujian dan batasan](../guides/v036-verification.md) · [Komuniti](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Arkib demo versi terdahulu</summary>

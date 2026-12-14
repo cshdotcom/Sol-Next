@@ -55,6 +55,7 @@ internal class PersonalTouchCoordinates(
 ) {
     var layout:LayoutCoordinates?=null
     fun correctDown(point:Offset):Offset {
+        if (!TouchAdaptationPolicy.ADAPTIVE_CALIBRATION_ENABLED) return point
         val placed=layout?.takeIf {it.isAttached} ?: return point
         val service=app?.touchCalibration ?: return point
         val raw=placed.localToScreen(point)
@@ -104,13 +105,23 @@ private data class FingerScreen(val display:Int,val width:Int,val height:Int,val
 }
 
 @Composable fun PersonalTouchPanel(app:SolNextApp) {
+    val language=LocalSolLanguage.current
+    val strings=LocalSolStrings.current
+    fun tr(c:String,e:String)=SolZeroBlindspotLocalizer.tr(language,c,e,strings)
+    if (!TouchAdaptationPolicy.ADAPTIVE_CALIBRATION_ENABLED) {
+        Text(tr("原生 1:1 精准触控","Native 1:1 precision touch"),style=MaterialTheme.typography.titleMedium)
+        Text(
+            tr(
+                "已关闭触控偏移自适应校准，全程采用原生 1:1 像素坐标、遮挡避让安全点与亚像素轨迹引擎，避免校准误差偏移。",
+                "Adaptive touch warp is disabled. Using pure 1:1 native pixel coordinates, occlusion-safe hit points, and sub-pixel gesture trajectories.",
+            ),
+        )
+        return
+    }
     val screen=fingerScreen()
     val density=LocalDensity.current.density
     val account by app.auth.account.collectAsState()
     val key=remember(screen,account?.uid){app.touchCalibration.key(screen.display,screen.width,screen.height,screen.rotation,"finger")}
-    val language=LocalSolLanguage.current
-    val strings=LocalSolStrings.current
-    fun tr(c:String,e:String)=SolZeroBlindspotLocalizer.tr(language,c,e,strings)
     val scope=rememberCoroutineScope()
     var open by remember(key){mutableStateOf(false)}
     var revision by remember(key){mutableIntStateOf(0)}

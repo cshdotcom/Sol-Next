@@ -15,7 +15,7 @@
 
 Sol Next opens Android apps, reads the screen and brings the results back to your conversation. Halfway through, you can say “Only include official stores” or ask “Which shop is still pending?” If a shop asks you to sign in, take over that screen while the other search continues.
 
-**[ARM64 APK](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk)** — recommended · **[Universal APK](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk)** · **[GitHub download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk)** · **[Latest release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
+**[ARM64 APK](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk)** — recommended · **[Universal APK](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk)** · **[GitHub download](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk)** · **[Latest release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
 
 <p align="center"><img src="docs/media/v035/home.png" width="29%" alt="Sol Next · home"> <img src="docs/media/v035/night.png" width="29%" alt="Sol Next · night"> <img src="docs/media/v035/workspace.png" width="29%" alt="Sol Next · workspace"></p>
 
@@ -98,8 +98,6 @@ For the shopping request above, Sol shows which searches can run independently a
 - Open `/screens` to enlarge a preview, reconnect it, pause one task or take control of a display.
 - Check `/status` for verified results, unanswered questions and blocked steps. Keep successful work and retry eligible unfinished searches.
 - Use the floating panel to answer a question for one screen. Double-tap the companion to speak, or drop text or a picture into a draft for review.
-
-**Choose how to handle each message.** Ask for advice in Chat, or choose Task to use tools and operate apps. A one-time action keeps your default mode. For a revised itinerary, Sol can reuse recent checks that still apply and pick up unfinished queries.
 
 <!-- sol037-workflows -->
 Use `/hub` to find work tools, `/handoff` to review task handoffs and `/recall` to inspect reusable memory and its sources. Touch checks cover taps, holds, changing drag direction and multiple pointers. Calibration is enabled only after independent samples and real replays improve the result. Requested hold and movement durations are preserved, and an unhelpful fit leaves the original coordinates in use.
@@ -222,16 +220,14 @@ Virtual screens run on your phone. If you connect a remote model, the provider m
 
 ## Get Sol Next for Android
 
-Choose Chat for advice or Task to use apps. Run a single request without changing your default.
-
 | Build | Size | Device | Download |
 | --- | --- | --- | --- |
-| **ARM64** | 200.8 MiB | Most Android phones | [Direct](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) |
-| **Universal** | 353.6 MiB | ARM64 and basic x86_64 support | [Direct](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) |
+| **ARM64** | 200.7 MiB | Most Android phones | [Direct](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) |
+| **Universal** | 353.5 MiB | ARM64 and basic x86_64 support | [Direct](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) |
 
 Updating an official build? Open **Settings → Check for Updates**. You can install the public build over your current public installation. Android may ask you to confirm.
 
-**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038).
+**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043).
 
 <details>
 <summary>Archived release banner</summary>

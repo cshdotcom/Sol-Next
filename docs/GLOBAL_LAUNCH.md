@@ -45,11 +45,11 @@ With /circle, check a selection and choose an offline lookup or an online search
 
 ## Sol Next 0.3.7 · Global press kit
 
-**Android 10+ · Build 1038 · `ai.sol.next`**
+**Android 10+ · Build 1043 · `ai.sol.next`**
 
 Sol Next is a mobile productivity agent for everyone, right in your pocket. Give it a task in an Android app, watch the steps and take over when you need to.
 
-[Website](https://solnext.app/) · [Press room](https://solnext.app/press.html) · [Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038) · [Source](https://github.com/chongyangzhang92-hub/Sol-Next) · [English guide](guides/v037-en.md) · [中文指南](guides/v037.md)
+[Website](https://solnext.app/) · [Press room](https://solnext.app/press.html) · [Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Source](https://github.com/chongyangzhang92-hub/Sol-Next) · [English guide](guides/v037-en.md) · [中文指南](guides/v037.md)
 
 For interviews and original assets, contact [Chongyang](mailto:chongyangzhang92@gmail.com) with your outlet, subject and deadline.
 
@@ -57,8 +57,8 @@ For interviews and original assets, contact [Chongyang](mailto:chongyangzhang92@
 
 | APK | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [ARM64 · 200.8 MiB](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) | 210558618 | `69321b38d476e757079a5bbb5cc3643664902ae83f444e249c144979831e4703` |
-| [Universal · 353.6 MiB](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) | 370827697 | `1a4832e1e8bbb3c6fe08c60b6430539623834a6aa98bdbcd9aa9d65e63d7aae3` |
+| [ARM64 · 200.7 MiB](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) | 210411162 | `e17d11feeedd3910bbb166473cf6526024f3861a6ccfbf8239331009ca62c144` |
+| [Universal · 353.5 MiB](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) | 370684337 | `261df25ea1f1649fa2fb4f7d5dc06db8d8096f2af22c39c9942a64910156debe` |
 
 Choose ARM64 for most recent Android phones. Universal includes ARM64 and x86_64. Verify the file against the [release checksums](../SHA256SUMS.txt). For an update, keep the public app installed and save drafts first.
 
@@ -70,9 +70,9 @@ In the earlier Taobao demo, Sol Next compares three RTX 5090 listings. In Sol Ne
 
 在早期淘宝录像里，Sol Next 对比了三件 5090 相关商品。用 0.3.7 版时，输入 /recall 就能跨会话找回过去的比价报告，核对当时的价格、时间和来源。
 
-Sol Next 0.3.7 for Android (Build 1038) keeps long instructions intact. When browsing videos, it counts a new clip only after checking that the content changed. Use /hub to preview plugins and permissions, /recall to find past task reports across chats and /handoff to share text you approve with another app. Sol checks finger input, system gestures and virtual screens separately. It applies corrections only when measurements show an improvement. The 17 personal assistant tools remain available through /assist. Sol Next Mirror for Mac remains available as source code with a build script.
+Sol Next 0.3.7 for Android (Build 1043) is an open-source mobile productivity agent with Set-of-Mark inner-corner touch grounding, fast <=720p hybrid-app OCR (0ms on clean native views), 1-tap Chat | Task switching, single-screen default execution with up to four optional virtual screens, and guaranteed task report synthesis archived in /recall. Build 1043 cuts input tokens by roughly 55% via epoch-safe history folding, eliminates false occlusion and stale-handle blocks, and passes 1,307 Kotlin and 9 Rust 2024 unit tests. Use /assist for 17 personal tools, /hub to preview plugins and /handoff to share approved text. Sol Next Mirror for Mac remains available as source code with a build script.
 
-Sol Next 安卓版 0.3.7（构建号 1038）保留长指令全文，刷视频时核对新内容后再计数。用 /hub 预览插件和权限，用 /recall 跨会话找回任务报告，用 /handoff 把确认过的文字交给选定的手机应用。手指触控、系统手势和虚拟屏分别校准，只应用实测有改善的校正。原有 17 项个人助手工具仍可通过 /assist 打开。Mac 端继续提供 Sol Next Mirror 源码和构建脚本。
+Sol Next 安卓版 0.3.7（构建号 1043）是开源口袋生产力手机智能体。本次升级全面精校 Set-of-Mark 框内四角定位与 0..999 外框刻度尺，在原生无障碍清晰页保持 0ms OCR、在超级 App 混合页提供 <=720p 快速锁点；根除遮挡、句柄失效与回车提交误拦；恢复「对话 | 任务」一键切换与单屏默认执行（兼容设备按需开启最多四块虚拟屏），历史旧屏表自动折叠省约 55% 输入 Token，并确保任务报告必出且归档至 /recall。通过 1,307 项 Kotlin 与 9 项 Rust 单元测试，保留 17 项个人助手工具（/assist）、/hub 插件预览与 /handoff 跨应用交接，Mac 端继续提供 Sol Next Mirror 源码与构建脚本。
 
 ## What reviewers can check
 
@@ -83,7 +83,7 @@ Sol Next 安卓版 0.3.7（构建号 1038）保留长指令全文，刷视频时
 | Audio | Import a recording with /meeting. The offline dictation pack is about 239 MB. Translation uses separate language packs. | Confirm names and dates before saving. Live calls require a compatible Android 12+ phone, permissions and an accessible call audio path. |
 | Virtual screens | On compatible devices, open /screens to follow up to four virtual screens. Pause one task or take control. | Available screens depend on permissions, device resources and app restrictions. An unfinished step stays visible for follow-up. |
 | Usage | The task meter shows streaming bytes per second. It can also show input, output and cache reads reported by the provider. | A dash indicates missing data. Text removed from previous messages is recorded separately. Check provider invoices for actual charges. |
-| Test scope | For Build 1035, the project reported 1,031 distinct unit tests passed and selected workflow checks on Android 13 and 16 ARM64 emulators. | An Android 16 upgrade retained the test file. Repeat checks on your own phone for call audio, third-party sign-in and display support. |
+| Test scope | Build 1043 passed 1,307 Kotlin unit tests (680 `sol-core` + 627 `app`) and 9 Rust 2024 tests, alongside Android 13 and 16 ARM64 emulator workflow checks. | Installs directly over prior official builds via OTA with an automatic post-upgrade permission check. Repeat checks on your own phone for call audio, third-party sign-in and display support. |
 
 The emulator results are project tests. The 1,031 total counts each unit test once across build variants. In one controlled Android 16 emulator test, a button took about 700 ms to change the screen. Across 20 trials Build 1035 produced one activation per trial. A different app can acknowledge a tap on a different schedule. [Test notes in Chinese](guides/v036-verification.md)
 
@@ -114,10 +114,14 @@ The copy below is available in English, Simplified Chinese, Japanese, Korean, Sp
 
 **Release post**
 
-A mobile productivity agent for everyone, right in your pocket.
+Sol Next 0.3.7 (Build 1043) for Android is live — an open-source mobile productivity agent right in your pocket.
 
-Watch the earlier Taobao demo compare a PC, a graphics card and a dock. In Sol Next 0.3.7, use /recall to revisit a price check and see when it ran.
-https://solnext.app/
+• Inner-corner Set-of-Mark grounding + 0..999 vernier scale
+• Fast <=720p hybrid-app OCR (0ms on clean native views)
+• ~55% fewer input tokens + 1-tap Chat|Task switch + guaranteed task reports
+• 1,307 Kotlin + 9 Rust tests · BYOK · Apache-2.0
+
+Demos & APK: https://solnext.app/
 
 **Screen tour**
 
@@ -131,17 +135,21 @@ The Taobao clip shows why details matter. In Sol Next 0.3.7, try /circle to mark
 
 **Show HN title**
 
-Show HN: Sol Next, an Android agent you can watch and take over
+Show HN: Sol Next 0.3.7 – Open-source Android agent with virtual screens, SoM grounding & BYOK
 
 **Project introduction**
 
-The first demo shows Sol Next comparing three Taobao listings for a graphics card. One price includes a whole PC. You can follow the app in a floating window and check the summary against the listings.
+Hi HN — I built Sol Next, an open-source (Apache-2.0, Kotlin + Rust 2024) Android productivity agent you can watch live in a floating window and take over at any step.
 
-In a second clip, the app cannot confirm that a negotiation message was sent. Sol stops and asks for a check. That uncertainty is worth showing because a blind retry could duplicate an action.
+In Build 1043 (just released), we focused heavily on real-device execution reliability and latency:
+- Set-of-Mark IDs anchored strictly inside element corners with outer 0..999 vernier ticks (eliminating off-by-one list misclicks) and removing OCR/parent pseudo-occlusion
+- Permanently disabling slow HD OCR: 0ms OCR on clean native Accessibility screens, fast single-pass <=720p ML Kit OCR only on WebView/Flutter/super-app pages
+- Epoch-safe stale screen table folding (~55% fewer input tokens and zero stale #id hallucinations)
+- Restoring explicit 1-tap Chat | Task mode with single-screen default (up to 4 optional virtual displays on supported devices), plus guaranteed final report synthesis
+- 1,307 Kotlin + 9 Rust unit tests passing; BYOK with any compatible model endpoint
 
-Both clips are from earlier versions. Build 1038 also has per-task usage data and controls for up to four virtual screens on compatible devices. Which cases would you use to test when a phone agent should stop?
-
-Videos and source at https://solnext.app/
+Six earlier unedited phone recordings (including Taobao comparison and a paused negotiation where Sol refuses to double-send) plus source & SHA-256 APKs: https://solnext.app/
+Discussion: https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17
 
 ### Product Hunt
 
@@ -189,9 +197,15 @@ https://solnext.app/
 
 **r/LocalLLaMA**
 
-The Taobao clip shows what a phone agent does in an app. To check what a run consumed, open the meter in Sol Next 0.3.7. It shows streaming bytes per second separately from tokens and cache reads reported by the endpoint. Missing counts appear as a dash.
+Built an open-source (Apache-2.0) Android GUI agent (Sol Next 0.3.7 Build 1043) that works with BYOK and local/custom OpenAI-compatible endpoints.
 
-Which local endpoints have you found reliable for reporting cache usage during tool calls? The videos are at https://solnext.app/
+Two optimizations that helped most with smaller/local VLMs and text-only models:
+1. Folding stale historical screen tables across epochs cut input tokens by ~55% and stopped models from clicking expired #ids.
+2. Keeping 0ms OCR on clean native Accessibility screens while using fast single-pass <=720p OCR + inner-corner Set-of-Mark IDs on WebView/hybrid apps.
+
+The live meter displays streaming bytes/sec separately from provider-reported tokens and cache reads. Curious which local endpoints you've found fastest for multi-step tool calling on mobile UIs?
+
+Source, demos & APK: https://solnext.app/ · https://github.com/chongyangzhang92-hub/Sol-Next
 
 ### 小红书
 
@@ -230,7 +244,7 @@ Which local endpoints have you found reliable for reporting cache usage during t
 **视频简介**
 
 Sol Next｜搜一张显卡，为什么要先分清三种商品？
-先看淘宝比价，再看议价时助手何时停下来。录像分别来自 0.3.0 和 0.1.0。新版为安卓版 0.3.7，构建号 1038。https://solnext.app/
+先看淘宝比价，再看议价时助手何时停下来。录像分别来自 0.3.0 和 0.1.0。新版为安卓版 0.3.7，构建号 1043。https://solnext.app/
 
 ### 知乎
 

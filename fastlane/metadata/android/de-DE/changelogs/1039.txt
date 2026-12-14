@@ -1,0 +1,5 @@
+Sol Next 0.3.7 · Build 1039
+Bessere Aufgabensteuerung, App-Suche, Video-Gesten und Spielbedienung. Wiederholte OCR gilt nicht als Fortschritt. Lange Texte bleiben vollständig.
+/recall findet frühere Ergebnisse. /hub importiert geprüfte Erweiterungen, /handoff übergibt Text an Apps.
+Kalibrierung nach Berechtigungen, getrennt für Finger, System und virtuelle Displays. Nur gemessene Verbesserungen werden übernommen.
+Der bisherige Mac-Spiegelungsquellcode bleibt verfügbar.

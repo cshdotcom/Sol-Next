@@ -1,0 +1,5 @@
+Sol Next 0.3.7 · Build 1039
+Tâches, recherches, défilement vidéo et jeux améliorés. Relire le même OCR ne compte plus comme progrès. Les textes longs restent complets.
+/recall retrouve les résultats. /hub importe des outils après examen et /handoff échange du texte avec des apps.
+Calibration selon les autorisations, séparée pour le doigt, le système et les écrans virtuels. Seules les améliorations mesurées sont appliquées.
+Le miroir Mac reste disponible en code source.

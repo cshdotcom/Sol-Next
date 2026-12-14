@@ -1,2 +1,0 @@
-Sol Next 0.3.7 · Build 1037
-En las pantallas virtuales, los efectos del puntero siguen el punto de contacto corregido. Las acciones rápidas y seguidas requieren menos recursos gráficos. Puedes actualizar directamente desde una versión oficial anterior.

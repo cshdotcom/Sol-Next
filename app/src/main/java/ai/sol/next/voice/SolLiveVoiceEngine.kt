@@ -16,13 +16,11 @@ import ai.sol.next.calls.VolcRealtimeEvent
 import ai.sol.next.calls.VolcRealtimeException
 import ai.sol.next.calls.VolcRealtimeProtocol
 import ai.sol.next.calls.VolcRealtimeSession
-import ai.sol.next.core.graph.ExplicitSubmission
 import ai.sol.next.core.graph.SolInstantIntentLauncher
 import ai.sol.next.core.graph.SolSystemReadIntent
 import ai.sol.next.core.graph.SemanticIntent
 import ai.sol.next.core.graph.UnifiedInput
 import ai.sol.next.core.net.SolMeshClient
-import ai.sol.next.interaction.SolTaskInteractionHub
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -49,7 +47,6 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -61,11 +58,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -200,7 +194,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             runCatching { app.starPet.updateVoiceAmplitude(0f) }
             val st = _state.value
             if (st.active && currentTier == SolVoiceTier.SYSTEM_RECOGNIZER) {
-                nextVoiceToken()
+                runToken.incrementAndGet()
                 mainHandler.removeCallbacksAndMessages(recognizerCallbackToken)
                 destroyRecognizer()
                 _state.update {
@@ -255,7 +249,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             tts.previewVoice(targetSid, onDone)
             return
         }
-        val token = nextVoiceToken()
+        val token = runToken.incrementAndGet()
         rearmJob?.cancel()
         rearmJob = null
         cancelAndTrackVoiceJob()
@@ -332,13 +326,6 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
     /** Incremented on every tier start / re-arm / stop; async callbacks only act while their token is current. */
     private val runToken = AtomicInteger(0)
-    private val routingJob = AtomicReference<Job?>(null)
-    private val taskMode = VoiceTaskMode()
-    @Volatile private var taskScreenFocused = false
-
-    private fun nextVoiceToken(): Int = runToken.incrementAndGet().also {
-        routingJob.getAndSet(null)?.cancel()
-    }
 
     @Volatile private var pendingSpokenTurnId: String? = null
     @Volatile private var commitRequested = false
@@ -361,22 +348,18 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     private val unsupportedCloudTargets = java.util.Collections.synchronizedSet(HashSet<String>())
     private val chatHistory = ArrayDeque<SolMeshClient.ChatMessage>()
 
-    fun setTaskScreenActive(active: Boolean) {
-        taskScreenFocused = active
-    }
+    // Compatibility hooks for previously compiled hosts. Voice routing follows the utterance.
+    @Suppress("UNUSED_PARAMETER")
+    fun setTaskScreenActive(active: Boolean) = Unit
 
-    fun setChatOnlyMode(chatOnly: Boolean) {
-        if (taskMode.enabled == !chatOnly) return
-        taskMode.select(!chatOnly)
-        routingJob.get()?.cancel()
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun setChatOnlyMode(chatOnly: Boolean) = Unit
 
     private fun currentTask() = app.session.liveTurn.value?.takeIf {
         !it.conversational && it.threadId == app.conversations.activeThreadId.value
     }
 
     private fun hasActiveAppTaskContext(): Boolean {
-        if (taskScreenFocused) return true
         val latest = currentTask() ?: return false
         val vs = app.session.virtualScreenStatus.value
         return latest.active || (vs.active && vs.topAppLabel.isNotBlank() && vs.topPackage != app.packageName)
@@ -581,7 +564,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             enterIdle("已取消 · 轻点光球再说一次")
             return
         }
-        val token = nextVoiceToken()
+        val token = runToken.incrementAndGet()
         currentTier = SolVoiceTier.SYSTEM_RECOGNIZER
         _state.update { it.copy(active = true, tier = SolVoiceTier.SYSTEM_RECOGNIZER.level, engineTag = "系统语音输入") }
         observeCompletedTasksForVoiceReport()
@@ -717,7 +700,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     }
 
     fun stop() {
-        nextVoiceToken()
+        runToken.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(recognizerCallbackToken)
         rearmJob?.cancel()
         rearmJob = null
@@ -1032,7 +1015,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     }
 
     private fun showVoiceError(prompt: String, message: String, needsApiKeyConfig: Boolean) {
-        nextVoiceToken()
+        runToken.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(recognizerCallbackToken)
         rearmJob?.cancel()
         rearmJob = null
@@ -1077,7 +1060,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     }
 
     private fun enterIdle(prompt: String) {
-        nextVoiceToken()
+        runToken.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(recognizerCallbackToken)
         rearmJob?.cancel()
         rearmJob = null
@@ -1127,7 +1110,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
     @SuppressLint("MissingPermission")
     private fun startFullDuplexRealtime(target: RealtimeTarget, continuous: Boolean) {
-        val token = nextVoiceToken()
+        val token = runToken.incrementAndGet()
         val protocol = target.protocol
         val engineName = if (protocol == CallVoiceProtocol.OPENAI_REALTIME) "OpenAI Realtime 全双工" else "Seeduplex 3.0 全双工"
         _state.update {
@@ -1346,7 +1329,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                     }
                     dropAiAudio = false
                     _state.update { it.copy(partialUserText = "", lastUserText = text) }
-                    if (go) routeRealtimeUtterance(text, token)
+                    if (go) routeRealtimeUtterance(text)
                 }
 
                 fun scheduleSemanticCommitOrDispatch(segment: String, fromFinalEvent: Boolean) {
@@ -1561,7 +1544,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                                         },
                                     )
                                 }
-                                if (!_state.value.continuousDuplex && !taskActive && routingJob.get()?.isActive != true) {
+                                if (!_state.value.continuousDuplex && !taskActive) {
                                     mainHandler.post { if (token == runToken.get()) stop() }
                                 }
                             }
@@ -1709,7 +1692,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 _state.update { it.copy(phase = VoicePhase.LISTENING, aiAmplitude = 0f, statusPrompt = "正在聆听…") }
             }
             else -> {
-                nextVoiceToken()
+                runToken.incrementAndGet()
                 tts.stop()
                 ttsPulseJob?.cancel()
                 publishAiAmplitude(0f, force = true)
@@ -1718,176 +1701,68 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
         }
     }
 
-    private suspend fun resolveVoiceRoute(text: String, local: UtteranceRoute): UtteranceRoute {
-        // A selected task is not subject to a second, length-limited intent classification.
-        if (taskMode.enabled || currentTask()?.active == true) return local
-        val route = when (local) {
+    private val semanticGeneration=java.util.concurrent.atomic.AtomicLong()
+    private fun resolveUtterance(text:String,token:Int,route:UtteranceRoute,deliver:(UtteranceRoute)->Unit) {
+        val generation=semanticGeneration.incrementAndGet()
+        val live=currentTask()
+        val local=when(route) {
             UtteranceRoute.CHAT -> UnifiedInput.Route.CHAT
             UtteranceRoute.STEER_TASK -> UnifiedInput.Route.STEER
-            else -> return local
+            else -> return deliver(route)
         }
-        val input = app.session.semanticContext(text, currentTask()?.active == true)
-        if (!SemanticIntent.needsModel(input, route) || !app.hasConfiguredModelApi()) return local
-        return when (withContext(Dispatchers.Default) { app.session.resolveIntent(input, route) }) {
-            UnifiedInput.Route.TASK -> UtteranceRoute.DEVICE_TASK
-            UnifiedInput.Route.STEER -> UtteranceRoute.STEER_TASK
-            UnifiedInput.Route.ADD -> UtteranceRoute.ADD_TASK
-            UnifiedInput.Route.CHAT -> UtteranceRoute.CHAT
-        }
-    }
-
-    private suspend fun confirmVoiceTask(): VoiceTaskMode.Choice {
-        val language = ai.sol.next.i18n.SolI18n.resolveForContext(app, app.settings.appLanguage.value).code
-        val prompt = taskMode.prompt(language)
-        // Never expose the raw transcript in a system notification or reuse a live task's owner.
-        val reply = SolTaskInteractionHub.awaitUserReply(
-            context = app, turnId = "voice_mode_${java.util.UUID.randomUUID()}",
-            taskTitle = prompt.title, question = prompt.question,
-            options = prompt.options, allowFreeText = false, immediateChoice = true,
-            isAppInForeground = { app.session.appInForeground.value }, timeoutMs = 30_000L,
-        )
-        return prompt.answer(reply.text, reply.cancelled)
-    }
-
-    private fun answerCurrentQuestion(text: String, route: UtteranceRoute): Boolean {
-        val current = currentTask()?.takeIf { it.active } ?: return false
-        val question = SolTaskInteractionHub.activePrompt.value ?: return false
-        if (question.turnId != current.id || question.immediateChoice || question.needManualAction ||
-            app.session.pendingConfirmation.value != null) return false
-        val answer = text.trim().trimEnd('。', '.', '！', '!')
-        val option = question.options.firstOrNull { it.equals(answer, ignoreCase = true) }
-        if (option == null && (!question.allowFreeText || route == UtteranceRoute.ADD_TASK ||
-                route == UtteranceRoute.DEVICE_TASK || UnifiedInput.independent(text))) return false
-        return SolTaskInteractionHub.deliverReply(option ?: text, question.id, source = "voice")
-    }
-
-    /** Both live pipelines and one-shot wake commands share a single cancellable decision. */
-    private fun routeTranscript(
-        text: String,
-        token: Int,
-        realtime: Boolean = false,
-        wakeCommand: (() -> Unit)? = null,
-    ): Job {
-        val account = app.auth.account.value?.uid
-        val thread = app.conversations.activeThreadId.value
-        val live = app.session.liveTurn.value
-        val snapshot = app.session.pendingSnapshot.value
-        val confirmation = app.session.pendingConfirmation.value?.id
-        val job = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
-            val owner = coroutineContext.job
-            fun stillCurrent(): Boolean {
-                val now = app.session.liveTurn.value
-                return owner.isActive && routingJob.get() === owner && token == runToken.get() &&
-                    account == app.auth.account.value?.uid && thread == app.conversations.activeThreadId.value &&
-                    live?.id == now?.id && live?.active == now?.active &&
-                    snapshot === app.session.pendingSnapshot.value && confirmation == app.session.pendingConfirmation.value?.id
-            }
-            if (!stillCurrent()) return@launch
-            val monitor = launch {
-                merge(app.auth.account, app.conversations.activeThreadId, app.session.liveTurn,
-                    app.session.pendingSnapshot, app.session.pendingConfirmation).first { !stillCurrent() }
-                owner.cancel()
-            }
-            var delivered = false
-            try {
-                val running = currentTask()?.active == true
-                val local = classifyUtterance(text, running, onTaskScreen = hasActiveAppTaskContext(),
-                    installed = app.session.deviceLabels(), explicitTask = taskMode.enabled,
-                    taskPaused = app.session.paused.value)
-                if (running && local !in URGENT_ROUTES && answerCurrentQuestion(text, local)) {
-                    delivered = true
-                    return@launch
-                }
-                val route = resolveVoiceRoute(text, local)
-                val approved = taskMode.authorize(route, ::stillCurrent, ::confirmVoiceTask) ?: return@launch
-                if (!stillCurrent()) return@launch
-                monitor.cancel()
-                delivered = true
-                when (approved) {
-                    UtteranceRoute.STOP_TASK -> {
-                        app.session.stopCurrent()
-                        pendingSpokenTurnId = null
-                        if (realtime) _state.update { it.copy(phase = VoicePhase.LISTENING, statusPrompt = "已停止执行 · 随时说出新指令") }
-                        else if (wakeCommand == null) speakThenContinue("好的，已停止。", token)
-                    }
-                    UtteranceRoute.PAUSE_TASK, UtteranceRoute.RESUME_TASK -> {
-                        if (approved == UtteranceRoute.PAUSE_TASK) app.session.pauseExecution()
-                        else app.session.resumeExecution()
-                        reportProgress()
-                    }
-                    UtteranceRoute.PROGRESS -> reportProgress()
-                    UtteranceRoute.ADD_TASK -> if (wakeCommand == null) addVoiceRequest(text)
-                        else app.session.submitIntent(text, speakReply = true, cancelRunning = false)
-                    UtteranceRoute.STEER_TASK -> {
-                        if (currentTask()?.active != true) return@launch
-                        app.session.steerCurrent(text, laneAlias = SolMeshClient.DEFAULT_MODEL)
-                        pendingSpokenTurnId = currentTask()?.id ?: pendingSpokenTurnId
-                        if (wakeCommand == null) _state.update {
-                            it.copy(phase = VoicePhase.EXECUTING, statusPrompt = "已实时引导：${text.take(18)}")
-                        }
-                    }
-                    UtteranceRoute.DEVICE_TASK -> when {
-                        wakeCommand != null -> wakeCommand()
-                        realtime -> submitVoiceTask(text)
-                        else -> deliverUtterance(text, token, approved)
-                    }
-                    UtteranceRoute.CHAT -> when {
-                        wakeCommand != null -> {
-                            if (app.hasConfiguredModelApi()) {
-                                app.session.converse(text = text, speakReply = true, voiceMode = true,
-                                    chatOnlyMode = true, textReplyOnly = true)
-                            } else app.voiceSpeaker.speak(localConversationReply(text), force = true)
-                        }
-                        realtime && route != UtteranceRoute.CHAT -> answerRealtimeSelection(text, token)
-                        realtime -> Unit // Ordinary conversation is already handled by the duplex service.
-                        route != UtteranceRoute.CHAT -> answerConversationally(text, token)
-                        else -> deliverUtterance(text, token, approved)
-                    }
-                    UtteranceRoute.IGNORE -> if (!realtime && wakeCommand == null) onNoSpeech(_state.value.continuousDuplex, token)
-                }
-            } finally {
-                monitor.cancel()
-                if (!delivered && routingJob.get() === owner && token == runToken.get() && wakeCommand == null) {
-                    if (realtime) {
-                        _state.update { it.copy(phase = VoicePhase.LISTENING, statusPrompt = "正在聆听…") }
-                    } else afterTurnFinished(token)
-                }
+        val input=app.session.semanticContext(text,live?.active==true)
+        if(!SemanticIntent.needsModel(input,local) || !app.hasConfiguredModelApi())return deliver(route)
+        val account=app.auth.account.value?.uid
+        val thread=app.conversations.activeThread().id
+        scope.launch {
+            val result=app.session.resolveIntent(input,local)
+            mainHandler.post {
+                if(generation!=semanticGeneration.get() || token!=runToken.get() ||
+                    account!=app.auth.account.value?.uid || thread!=app.conversations.activeThread().id ||
+                    live?.id!=currentTask()?.id || input.running!=(currentTask()?.active==true))return@post
+                deliver(when(result) {
+                    UnifiedInput.Route.TASK -> UtteranceRoute.DEVICE_TASK
+                    UnifiedInput.Route.STEER -> UtteranceRoute.STEER_TASK
+                    UnifiedInput.Route.ADD -> UtteranceRoute.ADD_TASK
+                    UnifiedInput.Route.CHAT -> UtteranceRoute.CHAT
+                })
             }
         }
-        routingJob.getAndSet(job)?.cancel()
-        job.invokeOnCompletion { routingJob.compareAndSet(job, null) }
-        job.start()
-        return job
     }
 
-    internal fun routeWakeCommand(text: String, execute: () -> Unit): Job =
-        routeTranscript(text, runToken.get(), wakeCommand = execute)
-
-    private fun routeRealtimeUtterance(utterance: String, token: Int) {
-        if (token == runToken.get()) routeTranscript(utterance.trim(), token, realtime = true)
+    private fun routeRealtimeUtterance(utterance: String) {
+        val clean = utterance.trim()
+        val taskRunning = currentTask()?.active == true
+        val route = classifyUtterance(clean, taskRunning, onTaskScreen = hasActiveAppTaskContext(), installed=app.session.deviceLabels())
+        resolveUtterance(clean,runToken.get(),route) { resolved -> deliverRealtimeUtterance(clean,resolved) }
     }
-
-    /** A duplex provider may only acknowledge an apparent command. After "Chat only",
-     * answer the original request with tools disabled and keep the existing audio session. */
-    private fun answerRealtimeSelection(text: String, token: Int) {
-        val call = activeSession.get() ?: return
-        val account = app.auth.account.value?.uid
-        val thread = app.conversations.activeThreadId.value
-        fun speak(reply: String) {
-            if (token != runToken.get() || activeSession.get() !== call || account != app.auth.account.value?.uid ||
-                thread != app.conversations.activeThreadId.value || _state.value.lastUserText.trim() != text ||
-                _state.value.partialUserText.isNotBlank()) return
-            val answer = sanitizeForSpeech(reply.ifBlank { localConversationReply(text) }, 400)
-            _state.update { it.copy(liveAiText = answer) }
-            runCatching { call.sendGreeting(answer) }
+    private fun deliverRealtimeUtterance(clean:String,route:UtteranceRoute) {
+        val taskRunning=currentTask()?.active==true
+        when (route) {
+            UtteranceRoute.PROGRESS -> reportProgress()
+            UtteranceRoute.ADD_TASK -> addVoiceRequest(clean)
+            UtteranceRoute.STOP_TASK -> {
+                app.session.stopCurrent()
+                pendingSpokenTurnId = null
+                _state.update { it.copy(phase = VoicePhase.LISTENING, statusPrompt = "已停止执行 · 随时说出新指令") }
+            }
+            UtteranceRoute.STEER_TASK -> {
+                app.session.steerCurrent(clean, laneAlias = SolMeshClient.DEFAULT_MODEL)
+                pendingSpokenTurnId = app.session.liveTurn.value?.id ?: pendingSpokenTurnId
+                _state.update { it.copy(phase = VoicePhase.EXECUTING, statusPrompt = "已实时引导：${clean.take(18)}") }
+            }
+            UtteranceRoute.DEVICE_TASK -> {
+                _state.update { it.copy(phase = VoicePhase.EXECUTING, statusPrompt = "正在执行：${clean.take(20)}") }
+                app.session.submitIntent(
+                    text = clean,
+                    laneAlias = SolMeshClient.DEFAULT_MODEL,
+                    cancelRunning = false,
+                    speakReply = false, // Concise verified result is spoken once through the live duplex channel.
+                    onTurnAssigned = { turnId -> pendingSpokenTurnId = turnId },
+                )
+            }
+            UtteranceRoute.CHAT, UtteranceRoute.IGNORE -> Unit
         }
-        if (!app.hasConfiguredModelApi()) return speak("")
-        runCatching {
-            app.session.converse(
-                text = text, voiceMode = true, chatOnlyMode = true, textReplyOnly = true, speakReply = false,
-                onFinished = { reply, error -> mainHandler.post { speak(if (error == null) reply else "") } },
-            )
-        }.onFailure { speak("") }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1896,7 +1771,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
     @SuppressLint("MissingPermission")
     private fun startCloudAsrTurn(target: CloudAsrTarget, continuous: Boolean) {
-        val token = nextVoiceToken()
+        val token = runToken.incrementAndGet()
         currentTier = SolVoiceTier.CLOUD_ASR
         commitRequested = false
         heardSpeechInTurn = false
@@ -2188,7 +2063,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             return
         }
 
-        val token = nextVoiceToken()
+        val token = runToken.incrementAndGet()
         currentTier = SolVoiceTier.LOCAL_NEURAL_ASR
         commitRequested = false
         heardSpeechInTurn = false
@@ -2526,14 +2401,23 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 statusPrompt = "已识别：${spoken.take(20)}",
             )
         }
-        mainHandler.post { if (token == runToken.get()) routeTranscript(spoken, token) }
+        mainHandler.post { dispatchUtterance(spoken, token) }
     }
 
-    private fun deliverUtterance(spoken: String, token: Int, route: UtteranceRoute) {
-        val execute = route == UtteranceRoute.DEVICE_TASK
-        // Pure math and time queries stay local, but chat must not mutate notes, pets or settings.
-        if (currentTask()?.active != true && !EXPLAIN_ONLY.containsMatchIn(spoken)) {
-            val petReply = if (execute) runCatching { app.starPet.tryHandleCommand(spoken) }.getOrNull() else null
+    private fun dispatchUtterance(spoken: String, token: Int) {
+        if (token != runToken.get()) return
+        val liveTurn = currentTask()
+        val taskRunning = liveTurn?.active == true
+        val route = classifyUtterance(spoken, taskRunning, onTaskScreen = hasActiveAppTaskContext(), installed=app.session.deviceLabels())
+        resolveUtterance(spoken,token,route) { resolved -> deliverUtterance(spoken,token,resolved) }
+    }
+    private fun deliverUtterance(spoken:String,token:Int,route:UtteranceRoute) {
+        val liveTurn=currentTask()
+        val taskRunning=liveTurn?.active==true
+
+        // 0. Ultra-fast <30ms Built-In On-Device Instant Voice Brain + Starling Pet + Zero-Token Utils (0 cloud API calls!)
+        if (!taskRunning && route != UtteranceRoute.PROGRESS && route != UtteranceRoute.IGNORE && !EXPLAIN_ONLY.containsMatchIn(spoken)) {
+            val petReply = runCatching { app.starPet.tryHandleCommand(spoken) }.getOrNull()
             if (!petReply.isNullOrBlank()) {
                 app.tokenSaver.recordExternalZeroTokenSave(720L)
                 _state.update { it.copy(liveAiText = petReply, engineTag = "星光小星人 · 0 Token 瞬时响应") }
@@ -2541,7 +2425,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 return
             }
             val zeroTokUtility = runCatching {
-                (if (execute) app.superHub.tryQuickCaptureNote(spoken) else null) ?: app.tokenSaver.tryZeroTokenAnswer(spoken)
+                app.superHub.tryQuickCaptureNote(spoken) ?: app.tokenSaver.tryZeroTokenAnswer(spoken)
             }.getOrNull()
             if (!zeroTokUtility.isNullOrBlank()) {
                 _state.update { it.copy(liveAiText = zeroTokUtility, engineTag = "零 Token 本地瞬算") }
@@ -2551,7 +2435,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             val local = SolOnDeviceVoiceBrain.tryHandleInstantLocal(
                 app = app,
                 rawUtterance = spoken,
-                allowDeviceControl = execute,
+                allowDeviceControl = route == UtteranceRoute.DEVICE_TASK,
             )
             if (local.handled && local.replyText.isNotBlank()) {
                 app.tokenSaver.recordExternalZeroTokenSave(840L)
@@ -2561,18 +2445,31 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             }
         }
 
-        if (!execute) return answerConversationally(spoken, token)
-        val hasCloud = runCatching { app.hasConfiguredModelApi() }.getOrDefault(false)
-        if (hasCloud || ai.sol.next.core.agent.FeedBrowse.parse(spoken) != null ||
-            ai.sol.next.core.graph.SharedLookup.parse(spoken) != null ||
-            ai.sol.next.core.graph.TravelWorkflow.matches(spoken) ||
-            ai.sol.next.personal.AssistantBriefing.kind(spoken) != null ||
-            ai.sol.next.personal.AssistantPreferences.matches(spoken)) {
-            submitVoiceTask(spoken)
-        } else {
-            val localReply = SolOnDeviceVoiceBrain.converseLocally(app, spoken, inTaskMode = true)
-            _state.update { it.copy(liveAiText = localReply, engineTag = "内置端侧实时语音 · 免配 API") }
-            speakThenContinue(localReply, token)
+        when (route) {
+            UtteranceRoute.PROGRESS -> reportProgress()
+            UtteranceRoute.ADD_TASK -> addVoiceRequest(spoken)
+            UtteranceRoute.STOP_TASK -> {
+                app.session.stopCurrent()
+                pendingSpokenTurnId = null
+                speakThenContinue("好的，已停止。", token)
+            }
+            UtteranceRoute.STEER_TASK -> {
+                app.session.steerCurrent(spoken, laneAlias = SolMeshClient.DEFAULT_MODEL)
+                pendingSpokenTurnId = liveTurn?.id ?: pendingSpokenTurnId
+                _state.update { it.copy(phase = VoicePhase.EXECUTING, statusPrompt = "已实时引导：${spoken.take(18)}") }
+            }
+            UtteranceRoute.DEVICE_TASK -> {
+                val hasCloud = runCatching { app.hasConfiguredModelApi() }.getOrDefault(false)
+                if (hasCloud || ai.sol.next.core.agent.FeedBrowse.parse(spoken)!=null || ai.sol.next.core.graph.SharedLookup.parse(spoken)!=null || ai.sol.next.core.graph.TravelWorkflow.matches(spoken) || ai.sol.next.personal.AssistantBriefing.kind(spoken)!=null || ai.sol.next.personal.AssistantPreferences.matches(spoken)) {
+                    submitVoiceTask(spoken)
+                } else {
+                    val localReply = SolOnDeviceVoiceBrain.converseLocally(app, spoken, inTaskMode = true)
+                    _state.update { it.copy(liveAiText = localReply, engineTag = "内置端侧实时语音 · 免配 API") }
+                    speakThenContinue(localReply, token)
+                }
+            }
+            UtteranceRoute.CHAT -> answerConversationally(spoken, token)
+            UtteranceRoute.IGNORE -> onNoSpeech(_state.value.continuousDuplex, token)
         }
     }
 
@@ -2674,8 +2571,6 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
                 text = spoken,
                 speakReply = false,
                 voiceMode = true,
-                chatOnlyMode = true,
-                textReplyOnly = true,
                 onToken = if (!useStreamingTts) null else onToken@{ chunk ->
                     if (token != runToken.get()) return@onToken
                     synchronized(clauseLock) {
@@ -2845,9 +2740,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             }
             if (reply.isEmpty()) {
                 abortDirectStream()
-                mainHandler.post {
-                    if (token == runToken.get()) speakThenContinue(localConversationReply(spoken), token)
-                }
+                mainHandler.post { if (token == runToken.get()) submitVoiceTask(spoken) }
                 return@launch
             }
             val (activeHandle, tail, hadStreamed) = synchronized(clauseLock) {
@@ -2918,7 +2811,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
     private fun rearmListening(immediate: Boolean, postTts: Boolean = false) {
         val tier = currentTier ?: return
         val continuous = _state.value.continuousDuplex || immediate
-        val token = nextVoiceToken()
+        val token = runToken.incrementAndGet()
         rearmJob?.cancel()
         cancelAndTrackVoiceJob()
         publishAiAmplitude(0f, force = true)
@@ -3305,7 +3198,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             return
         }
         if (SolVoiceTiers.canAutoLaunchVoiceSheet(active, inForeground, elapsedMs) && canResolveVoiceSheet(null)) {
-            nextVoiceToken()
+            runToken.incrementAndGet()
             tier3TimerJob?.cancel()
             tier3TimerJob = null
             currentTier = SolVoiceTier.SYSTEM_RECOGNIZER
@@ -3490,7 +3383,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
 
     private class MicUnavailableException(message: String) : IllegalStateException(message)
 
-    enum class UtteranceRoute { STOP_TASK, PAUSE_TASK, RESUME_TASK, STEER_TASK, DEVICE_TASK, CHAT, IGNORE, PROGRESS, ADD_TASK }
+    enum class UtteranceRoute { STOP_TASK, STEER_TASK, DEVICE_TASK, CHAT, IGNORE, PROGRESS, ADD_TASK }
 
     companion object {
         private const val TAG = "SolLiveVoice"
@@ -3521,13 +3414,13 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             "你是 Sol Next，用户的全双工实时语音 AI 行动伙伴。风格干练、极简、自然。" +
                 "如果用户只说了半句引子（例如「打开抖音」「帮我打开淘宝」「那个……」），请先耐心倾听，等用户说出后续动作再行动。" +
                 "当用户要求你操作手机、打开 App、在应用内找商品/商家、搜索、点按滑动、查电量/存储、发微信、设闹钟、拨打电话、读屏翻译或玩游戏，或补充正在执行的要求时，" +
-                "简短确认听到请求，不得声称已开始或完成。对话只回答问题，不操作手机。用户可以单独授权本次任务，执行进度以应用实际反馈为准。" +
+                "只回复 4~8 个字极简确认（例如「好的，马上找」「收到，正在打开」「明白，马上处理」），绝不啰嗦、不展开科普、不重复指令，实际操控会由 Sol Next 行动引擎同步执行并汇报简洁结果；" +
                 "只有纯闲聊或知识问答时，才用 1~2 句简洁自然地回答。"
 
         internal const val VOICE_CHAT_SYSTEM_PROMPT =
             "你是 Sol Next，用户的语音 AI 伙伴，你的回答会被直接朗读出来。用自然口语化的语言回答，" +
                 "简洁有温度（通常 1~2 句，不超过 60 字），不要使用 Markdown、列表、表情符号、代码或链接。" +
-                "只给出回答、建议或操作方法，不操作手机，不声称已打开应用、查询或执行任务。"
+                "如果用户的问题需要操作手机，就简短告诉他你可以帮他去做。"
 
         internal fun buildVoiceChatSystemPrompt(language: ai.sol.next.i18n.SolLanguage): String =
             "$VOICE_CHAT_SYSTEM_PROMPT\n${ai.sol.next.i18n.SolI18n.llmLanguageDirective(language)}"
@@ -3618,12 +3511,7 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             """微星(?=\s*(?:发消息|发给|聊天|好友|群|朋友圈|语音|视频通话|公众号|小程序|支付|红包|转账|扫一扫|收款码|付款码|消息|联系))""",
         )
 
-        private val URGENT_ROUTES = setOf(UtteranceRoute.STOP_TASK, UtteranceRoute.PAUSE_TASK,
-            UtteranceRoute.RESUME_TASK, UtteranceRoute.PROGRESS)
-        private val STOP_VOICE_REGEX = Regex("""(?i)^(?:停|停下|停止|停止任务|停止执行|别点了|先别动|取消任务|中止|别弄了|不用了|stop|stop the task|cancel the task|стоп|останови задачу|отмени задачу)[。.!！,，]?$""")
-        private val PAUSE_VOICE_REGEX = Regex("""(?i)^(?:先?暂停(?:一下|任务|执行)?|pause(?: the task)?|пауза|приостанови задачу)[。.!！,，]?$""")
-        private val RESUME_VOICE_REGEX = Regex("""(?i)^(?:恢复(?:任务|执行)|继续(?:任务|执行)?|resume(?: the task)?|продолжи задачу)[。.!！,，]?$""")
-        private val NOTE_REQUEST = Regex("""^(?:帮我|请)?(?:记住|记一下|记个笔记|记一条|存为闪念|写闪念|备忘|记录一下|记个灵感).+""")
+        private val STOP_VOICE_REGEX = Regex("""(?i)^(?:停|停下|停止|别点了|先别动|取消任务|中止|暂停|别弄了|不用了|stop|stop the task|cancel the task|стоп|останови задачу|отмени задачу)[。.!！,，]?$""")
 
         /** Explicit user commands asking Sol to act on the phone (overrides casual-question detection). */
         private val EXPLICIT_ACTION_REQUEST_REGEX = Regex(
@@ -3662,28 +3550,16 @@ class SolLiveVoiceEngine(private val app: SolNextApp) {
             taskRunning: Boolean,
             onTaskScreen: Boolean = false,
             installed:Set<String> = emptySet(),
-            explicitTask: Boolean = false,
-            taskPaused: Boolean = false,
         ): UtteranceRoute {
             val clean = utterance.trim()
             if (clean.isEmpty()) return UtteranceRoute.IGNORE
             if (taskRunning && STOP_VOICE_REGEX.containsMatchIn(clean)) return UtteranceRoute.STOP_TASK
-            if (taskRunning && PAUSE_VOICE_REGEX.containsMatchIn(clean)) return UtteranceRoute.PAUSE_TASK
-            if (taskRunning && taskPaused && RESUME_VOICE_REGEX.containsMatchIn(clean)) return UtteranceRoute.RESUME_TASK
             if (clean.length < 2) return UtteranceRoute.IGNORE
             if (UnifiedInput.progress(clean)) return UtteranceRoute.PROGRESS
             if (EXPLAIN_ONLY.containsMatchIn(clean) || UnifiedInput.explanation(clean)) return UtteranceRoute.CHAT
-            if (explicitTask && !taskRunning && !UnifiedInput.social(clean) && !CASUAL_QUESTION_REGEX.containsMatchIn(clean)) {
-                return UtteranceRoute.DEVICE_TASK
-            }
-            if (NOTE_REQUEST.containsMatchIn(clean)) return if (taskRunning) UtteranceRoute.ADD_TASK else UtteranceRoute.DEVICE_TASK
-            return when (ExplicitSubmission.classify(clean, taskRunning, installed)) {
+            return when (UnifiedInput.route(clean, taskRunning, installed)) {
                 UnifiedInput.Route.ADD -> if (taskRunning) UtteranceRoute.ADD_TASK else UtteranceRoute.DEVICE_TASK
-                UnifiedInput.Route.STEER -> when {
-                    !taskRunning -> UtteranceRoute.DEVICE_TASK
-                    explicitTask || UnifiedInput.control(clean) -> UtteranceRoute.STEER_TASK
-                    else -> UtteranceRoute.CHAT
-                }
+                UnifiedInput.Route.STEER -> if (taskRunning) UtteranceRoute.STEER_TASK else UtteranceRoute.DEVICE_TASK
                 UnifiedInput.Route.TASK -> if (taskRunning) UtteranceRoute.STEER_TASK else UtteranceRoute.DEVICE_TASK
                 UnifiedInput.Route.CHAT -> when {
                     taskRunning || CASUAL_QUESTION_REGEX.containsMatchIn(clean) -> UtteranceRoute.CHAT

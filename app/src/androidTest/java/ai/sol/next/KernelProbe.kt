@@ -28,7 +28,6 @@ class KernelProbe : Instrumentation() {
     private var assigned=false
     private var sharedTest=false
     private var consentProbe=false
-    private var modeChoiceProbe=false
     private var centerProbe=false
     private var centerRussian=false
     private var codexProbe=false
@@ -53,7 +52,6 @@ class KernelProbe : Instrumentation() {
         extensionsProbe=arguments?.getString("extensions")=="true"
         codexProbe=arguments?.getString("codex")=="true"
         centerRussian=arguments?.getString("centerRussian")=="true"
-        modeChoiceProbe=arguments?.getString("modeChoice")=="true"
         centerProbe=centerRussian || arguments?.getString("center")=="true"
         touches=arguments?.getString("touches")=="true"
         queueProbe=arguments?.getString("queue")=="true"
@@ -123,10 +121,6 @@ class KernelProbe : Instrumentation() {
             if(codexProbe) {
                 check(targetContext.packageName=="ai.sol.next.coretest" && !app.hasConfiguredModelApi())
                 result.putAll(ai.sol.next.bridge.SolCodexPlannerProbe.run(app))
-                return@runBlocking
-            }
-            if(modeChoiceProbe) {
-                ModeChoiceProbe.run(this@KernelProbe,app,result)
                 return@runBlocking
             }
             if(centerProbe) {

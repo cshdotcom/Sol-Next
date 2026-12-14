@@ -1,5 +1,6 @@
 package ai.sol.next.os
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.core.agent.TouchFit
 import ai.sol.next.i18n.solTr
@@ -28,19 +29,19 @@ internal class CalibrationPad(context:Context):View(context) {
     private var pending:CompletableDeferred<Pair<Float,Float>>?=null
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val origin=IntArray(2)
-    private var point:Pair<Int,Int>?=null
+    private var point:Pair<Float,Float>?=null
     private val hits=mutableListOf<Pair<Float,Float>>()
-    fun accepts(x:Int,y:Int):Boolean {
-        if(!isAttachedToWindow || !isShown || !hasWindowFocus() || width<=0 || height<=0)return false
+    fun accepts(x:Float,y:Float):Boolean {
+        if(!isAttachedToWindow || !isShown || !hasWindowFocus() || width<=0 || height<=0 || !x.isFinite() || !y.isFinite())return false
         getLocationOnScreen(origin)
         val margin=12*resources.displayMetrics.density
-        return (x-origin[0]).toFloat() in margin..(width-margin) && (y-origin[1]).toFloat() in margin..(height-margin)
+        return (x-origin[0]) in margin..(width-margin) && (y-origin[1]) in margin..(height-margin)
     }
     override fun onTouchEvent(e:MotionEvent):Boolean {
         val target=point
         if(e.actionMasked==MotionEvent.ACTION_DOWN && target!=null) {
             val error=hypot(e.rawX-target.first,e.rawY-target.second)
-            if(e.pointerCount==1 && error<=resources.displayMetrics.density*12 &&
+            if(e.pointerCount==1 && error<=TouchAdaptationPolicy.maxSampleErrorPx(resources.displayMetrics.density) &&
                 (e.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED)==0)
                 {
                     hits.add(e.x to e.y)
@@ -62,14 +63,14 @@ internal class CalibrationPad(context:Context):View(context) {
         for(hit in hits)canvas.drawCircle(hit.first,hit.second,3.8f*d,paint)
         val p=point ?: return
         getLocationOnScreen(origin)
-        val x=(p.first-origin[0]).toFloat()
-        val y=(p.second-origin[1]).toFloat()
+        val x=p.first-origin[0]
+        val y=p.second-origin[1]
         paint.color=0x336891FF
         canvas.drawCircle(x,y,14f*d,paint)
         paint.color=0xff486ED9.toInt()
         canvas.drawCircle(x,y,5f*d,paint)
     }
-    suspend fun receive(x:Int,y:Int):Pair<Float,Float> {
+    suspend fun receive(x:Float,y:Float):Pair<Float,Float> {
         check(accepts(x,y))
         val result=CompletableDeferred<Pair<Float,Float>>()
         pending=result
@@ -89,23 +90,28 @@ private fun profile(app:SolNextApp,view:View):String? {
     return app.touchCalibration.key(display.displayId,size.x,size.y,display.rotation,"accessibility")
 }
 
-private fun rms(errors:List<Double>)=sqrt(errors.sumOf{it*it}/errors.size)
 private fun px(value:Double)=String.format(Locale.ROOT,"%.2f px",value)
 
-@Composable internal fun AutomaticTouchCheck(app:SolNextApp,afterPermissions:Boolean=false) {
+@Composable internal fun AutomaticTouchCheck(
+    app:SolNextApp,
+    afterPermissions:Boolean=false,
+    accessibilityReady:Boolean=true,
+) {
+    if (!TouchAdaptationPolicy.ADAPTIVE_CALIBRATION_ENABLED) return
     val view=LocalView.current
     val account by app.auth.account.collectAsState()
     val config=androidx.compose.ui.platform.LocalConfiguration.current
     val key=remember(view,account?.uid,config){profile(app,view)} ?: return
     val prefs=remember{ app.getSharedPreferences("input_checks_v1",Context.MODE_PRIVATE) }
-    var open by remember(key){mutableStateOf(false)}
-    var proceed by remember(key){mutableStateOf(prefs.getBoolean(key,false))}
-    VirtualTouchCheck(app,afterPermissions,mainReady=!afterPermissions || (proceed && !open))
+    val currentBuild=BuildConfig.VERSION_CODE
+    var open by remember(key,currentBuild){mutableStateOf(false)}
+    var proceed by remember(key,currentBuild){mutableStateOf(TouchAdaptationPolicy.isCompletedForBuild(prefs,key,currentBuild))}
+    VirtualTouchCheck(app,afterPermissions,mainReady=!afterPermissions || !accessibilityReady || (proceed && !open))
     var result by remember(key){mutableStateOf("")}
     val scope=rememberCoroutineScope()
     if(afterPermissions) {
-        LaunchedEffect(key) {
-            if(!prefs.getBoolean(key,false) && !app.session.isActiveTaskRunning())open=true
+        LaunchedEffect(key,currentBuild,accessibilityReady) {
+            if(accessibilityReady && !TouchAdaptationPolicy.isCompletedForBuild(prefs,key,currentBuild) && !app.session.isActiveTaskRunning())open=true
         }
     } else {
         Text(solTr("系统触点自适应","Device touch calibration"),style=MaterialTheme.typography.titleMedium)
@@ -132,9 +138,10 @@ private fun px(value:Double)=String.format(Locale.ROOT,"%.2f px",value)
     val verify=solTr("比较原配置与候选配置","Comparing with the current profile")
     val noChange=solTr("保留原配置","Kept current profile")
     val saved=solTr("验证改善，已在此屏应用","Verified improvement applied")
+    val resetStale=solTr("已清除过期偏移，恢复原坐标","Cleared stale offset and restored original coordinates")
     val paused=solTr("检测中止，原配置未变。可以在触控体检重试。","Check interrupted. Original settings retained. Retry in Touch accuracy.")
     fun close() {
-        if(!finished && afterPermissions)prefs.edit().putBoolean(key,true).apply()
+        if(!finished && afterPermissions)TouchAdaptationPolicy.markCompletedForBuild(prefs,key,currentBuild)
         // Skipping or interrupting the main pad never disables the independent virtual check.
         proceed=true
         open=false
@@ -174,37 +181,57 @@ private fun px(value:Double)=String.format(Locale.ROOT,"%.2f px",value)
             val raw=ArrayList<TouchFit.Sample>()
             repeat(20) {i->
                 check(owns())
-                val x=origin[0]+(w*((i%5)+.5f)/5).roundToInt()
-                val y=origin[1]+(h*((i/5)+.5f)/4).roundToInt()
+                val x=(origin[0]+w*((i%5)+.5f)/5f)
+                val y=(origin[1]+h*((i/5)+.5f)/4f)
                 val got=target.receive(x,y)
-                raw+=TouchFit.Sample(got.first,got.second,x.toFloat(),y.toFloat())
+                raw+=TouchFit.Sample(got.first,got.second,x,y)
                 steps++
             }
+            val hasExisting=withContext(Dispatchers.IO){service.has(key)}
             val proposal=withContext(Dispatchers.Default){service.measure(key,raw,scale)}
+            val maxShift=TouchAdaptationPolicy.maxShiftPx(scale)+1f
             val old=ArrayList<Double>()
             val trial=ArrayList<Double>()
             for(i in 0 until 8) {
-                val x=origin[0]+(w*(.15f+(i%4)*.225f)).roundToInt()
-                val y=origin[1]+(h*(.29f+(i/4)*.42f)).roundToInt()
-                val base=service.correct(key,x.toFloat(),y.toFloat())
-                val candidate=if(proposal.accepted)TouchFit.correct(proposal,x.toFloat(),y.toFloat()) else x.toFloat() to y.toFloat()
+                val x=origin[0]+w*(.15f+(i%4)*.225f)
+                val y=origin[1]+h*(.29f+(i/4)*.42f)
+                val base=service.correct(key,x,y)
+                val candidate=if(proposal.accepted)TouchFit.correct(proposal,x,y) else x to y
                 for(isCandidate in listOf(i%2==0,i%2!=0)) {
                     check(owns())
                     val tap=if(isCandidate)candidate else base
-                    check(hypot(tap.first-x,tap.second-y)<=scale*4f)
-                    val got=target.receive(tap.first.roundToInt(),tap.second.roundToInt())
+                    check(hypot(tap.first-x,tap.second-y)<=maxShift)
+                    val got=target.receive(tap.first,tap.second)
                     val errors=if(isCandidate)trial else old
                     errors+=hypot((got.first-x).toDouble(),(got.second-y).toDouble())
                     steps++
                 }
             }
             check(owns())
-            val better=proposal.accepted && rms(trial)+0.1<rms(old) && trial.max()<=old.max() &&
-                trial.indices.all{trial[it]<=old[it]+0.001}
-            val committed=better && withContext(Dispatchers.IO){service.save(key,proposal)}
-            summary=(if(committed)saved else noChange)+" · RMS "+px(rms(old))+" → "+px(if(committed)rms(trial) else rms(old))
+            val verdict=TouchAdaptationPolicy.evaluateTapCheck(
+                proposalAccepted = proposal.accepted,
+                hasExistingProfile = hasExisting,
+                baselineErrors = old,
+                candidateErrors = trial,
+                density = scale,
+            )
+            val outcomeNote=when(verdict.action) {
+                TouchAdaptationPolicy.CalibrationAction.APPLY_CANDIDATE -> {
+                    val committed=withContext(Dispatchers.IO){service.save(key,proposal)}
+                    if(committed) saved+" · RMS "+px(verdict.baselineRms)+" → "+px(verdict.candidateRms)
+                    else noChange+" · RMS "+px(verdict.baselineRms)+" → "+px(verdict.baselineRms)
+                }
+                TouchAdaptationPolicy.CalibrationAction.RESET_STALE_PROFILE -> {
+                    withContext(Dispatchers.IO){service.reset(key)}
+                    resetStale+" · RMS "+px(verdict.baselineRms)+" → "+px(verdict.candidateRms)
+                }
+                TouchAdaptationPolicy.CalibrationAction.KEEP_EXISTING -> {
+                    noChange+" · RMS "+px(verdict.baselineRms)+" → "+px(verdict.baselineRms)
+                }
+            }
+            summary=outcomeNote
             result=summary
-            prefs.edit().putBoolean(key,true).apply()
+            TouchAdaptationPolicy.markCompletedForBuild(prefs,key,currentBuild)
             steps=38
             finished=true
             proceed=true

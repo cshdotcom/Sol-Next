@@ -44,6 +44,10 @@ object SolBlockerStateMachine {
         "(请先登录|登录已过期|手机号验证码登录|短信验证码登录|扫码登录|一键登录|sign in to continue|log in required)",
         RegexOption.IGNORE_CASE,
     )
+    private val DISMISSIBLE_LOGIN_ESCAPE_RE = Regex(
+        "(暂不登录|跳过登录|跳过此步|先逛逛|随便逛逛|随便看看|游客浏览|游客体验|以后再说|稍后再说|(?:^|[\\s\"「『\\[])跳过(?:$|[\\s\"」』\\]])|\\b(?:continue\\s+as\\s+guest|skip|not\\s+now|maybe\\s+later)\\b)",
+        RegexOption.IGNORE_CASE,
+    )
     private val PAYMENT_RE = Regex(
         "(请输入支付密码|验证指纹支付|刷脸支付|人脸支付|确认支付\\s*[¥￥$€£]?|输入交易密码|enter\\s+(?:payment\\s+)?password|confirm\\s+payment|authorize\\s+payment)",
         RegexOption.IGNORE_CASE,
@@ -116,11 +120,17 @@ object SolBlockerStateMachine {
             }
         }
         // Dense non-modal feeds/lists (e.g. > 14 interactive elements) may contain passive "请先登录" banners;
-        // require 2 consecutive hits ONLY for non-payment LOGIN_OR_AUTH on dense feeds.
-        val loginModalConfirmed = elementCount <= 14 || consecutiveBlockerHits >= 2
+        // AND dismissible cold-start login modals that expose an explicit skip/guest escape ("暂不登录/跳过/先逛逛")
+        // should NOT prematurely halt and nag the user on hit 1 — let the agent wisely skip them first!
+        val hasDismissibleEscape = DISMISSIBLE_LOGIN_ESCAPE_RE.containsMatchIn(sample)
+        val loginModalConfirmed = (elementCount <= 14 && !hasDismissibleEscape) || consecutiveBlockerHits >= 2
         if (!isGameOrCanvas) {
             LOGIN_RE.find(sample)?.let { m ->
-                val msg = "检测到需要登录鉴权（${m.value}），请先在设备上完成登录后继续。"
+                val msg = if (hasDismissibleEscape && !loginModalConfirmed) {
+                    "检测到可跳过登录弹窗（${m.value}），优先点击「暂不登录/跳过/先逛逛」继续任务。"
+                } else {
+                    "检测到需要登录鉴权（${m.value}），请先在设备上完成登录后继续。"
+                }
                 if (loginModalConfirmed) {
                     return Assessment(
                         kind = BlockerKind.LOGIN_OR_AUTH,

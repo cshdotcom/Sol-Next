@@ -88,7 +88,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -147,9 +146,6 @@ fun SolOrbitLiveVoiceScreen(
 ) {
     val app = LocalContext.current.applicationContext as? SolNextApp
     val reduceMotion = SolTheme.reduceMotion
-    val language = ai.sol.next.i18n.LocalSolLanguage.current
-    val copy = remember(language) { ai.sol.next.i18n.SolGlobalEqualityCopy.forLanguage(language) }
-    val modeLabel = if (mode == SolOrbitMode.TASK) copy.modeTask else copy.modeChat
 
     val appVoiceSidFlow = app?.settings?.neuralVoiceSid
     val collectedSid = if (appVoiceSidFlow != null) {
@@ -317,9 +313,8 @@ fun SolOrbitLiveVoiceScreen(
                     )
                 }
 
-                // Voice mode shares the same selection as the composer.
+                // Right: Voice settings and timbre button + dropdown menu
                 Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                    val settingsLabel = ai.sol.next.i18n.SolLabels.show("模型与语音设置")
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -328,10 +323,10 @@ fun SolOrbitLiveVoiceScreen(
                             .border(0.75.dp, Color(0x20FFFFFF), CircleShape)
                             .dawnPressable(
                                 onClick = { optionsMenuOpen = true },
-                                label = settingsLabel,
+                                label = "语音选项与设置",
                                 pressedScale = 0.92f,
                             )
-                            .semantics { contentDescription = "$settingsLabel · $modeLabel · $activeVoiceLabel" }
+                            .semantics { contentDescription = "切换音色与语音设置，当前 $activeVoiceLabel" }
                             .testTag("orbit-live-voice-sid"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -349,30 +344,6 @@ fun SolOrbitLiveVoiceScreen(
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             color = Color(0xFF93C5FD),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-
-                        SolOrbitMode.entries.forEach { target ->
-                            val isTask = target == SolOrbitMode.TASK
-                            val isSelected = mode == target
-                            DropdownMenuItem(
-                                modifier = Modifier
-                                    .testTag(if (isTask) "orbit-live-mode-task" else "orbit-live-mode-chat")
-                                    .semantics { selected = isSelected },
-                                text = {
-                                    OrbitVoiceMenuRow(
-                                        label = if (isTask) copy.modeTask else copy.modeChat,
-                                        selected = isSelected,
-                                    )
-                                },
-                                onClick = {
-                                    optionsMenuOpen = false
-                                    if (!isSelected) onSelectMode(target)
-                                },
-                            )
-                        }
-                        HorizontalDivider(
-                            color = Color(0x18FFFFFF),
-                            modifier = Modifier.padding(vertical = 4.dp),
                         )
 
                         // Speakerphone & Virtual Screen quick switches

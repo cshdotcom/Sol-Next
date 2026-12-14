@@ -11,7 +11,7 @@ Use your Mac keyboard and mouse on an Android phone’s main display. Watch Sol 
 | Take over one task | 在手机上打开 (Open on phone) → 多屏工作台 (Multi-screen workspace) | The physical phone or its controllable main-screen mirror |
 | Compare before and after | 主屏预览 (Main screen preview) → 标记这帧以便核对 (Mark frame) → 与现在核对 (Compare now) | Two snapshots of the main display |
 
-**Versions.** The Mac companion is version 0.3.6 Build 1032 for Apple silicon and macOS 14 or later. Its six shortcuts target [Sol Next for Android 0.3.7 Build 1038](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038). Install each separately. The Mac interface is primarily in Chinese. This guide pairs the actual labels with English translations. The Mac release is provided as source with a local build script. No Apple-notarized installer is provided.
+**Versions.** The Mac companion is version 0.3.6 Build 1032 for Apple silicon and macOS 14 or later. Its six shortcuts target [Sol Next for Android 0.3.7 Build 1043](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043). Install each separately. The Mac interface is primarily in Chinese. This guide pairs the actual labels with English translations. The Mac release is provided as source with a local build script. No Apple-notarized installer is provided.
 
 ## 1. Build and open the Mac app
 

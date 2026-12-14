@@ -11,7 +11,7 @@
 | 人工接手某个任务 | 在手机上打开 → 多屏工作台 → 选择目标屏 | 在手机或可控制的主屏镜像中操作 |
 | 看一次操作前后发生了什么 | 主屏预览 → 标记这帧以便核对 → 与现在核对 | 两次主屏截图，保存时自行指定路径 |
 
-**版本与范围**　Mac 端为 0.3.6 Build 1032，支持 Apple 芯片和 macOS 14 或以上。配套手机端为 [Sol Next Android 0.3.7 Build 1038](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038)。两者独立安装。Mac 端目前主要使用中文，仓库提供源码和本地构建脚本，未提供经 Apple 公证的安装包。
+**版本与范围**　Mac 端为 0.3.6 Build 1032，支持 Apple 芯片和 macOS 14 或以上。配套手机端为 [Sol Next Android 0.3.7 Build 1043](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043)。两者独立安装。Mac 端目前主要使用中文，仓库提供源码和本地构建脚本，未提供经 Apple 公证的安装包。
 
 ## 1. 从源码启动
 

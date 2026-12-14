@@ -2056,8 +2056,17 @@ private fun PipLiveFrameViewport(
                                     }
                                     val bw = size.width.toFloat()
                                     val bh = size.height.toFloat()
-                                    val normStart = SolPipSizing.normalizeTouch(startPos.x, startPos.y, bw, bh)
-                                        ?: return@awaitEachGesture
+                                    val iw = preview.inputWidth.coerceAtLeast(1).toFloat()
+                                    val ih = preview.inputHeight.coerceAtLeast(1).toFloat()
+                                    val normStart = SolPipSizing.mapViewportTouchToFraction(
+                                        x = startPos.x,
+                                        y = startPos.y,
+                                        contentW = iw,
+                                        contentH = ih,
+                                        containerW = bw,
+                                        containerH = bh,
+                                        requireInside = true,
+                                    ) ?: return@awaitEachGesture
                                     val (x1, y1) = normStart
                                     val upTime = SystemClock.uptimeMillis()
                                     val totalDur = (upTime - downTime).coerceAtLeast(1L)
@@ -2084,8 +2093,15 @@ private fun PipLiveFrameViewport(
                                             )
                                         }
                                     } else {
-                                        val (x2, y2) = SolPipSizing.normalizeTouch(endPos.x, endPos.y, bw, bh)
-                                            ?: return@awaitEachGesture
+                                        val (x2, y2) = SolPipSizing.mapViewportTouchToFraction(
+                                            x = endPos.x,
+                                            y = endPos.y,
+                                            contentW = iw,
+                                            contentH = ih,
+                                            containerW = bw,
+                                            containerH = bh,
+                                            requireInside = false,
+                                        ) ?: return@awaitEachGesture
                                         val initialHoldMs = if (firstMovedAt > downTime) (firstMovedAt - downTime) else 0L
                                         if (initialHoldMs >= 320L) {
                                             val moveMs = (upTime - firstMovedAt).coerceIn(180L, 2_500L)
@@ -2639,6 +2655,7 @@ internal suspend fun PointerInputScope.runUniversalLiveMultiTouch(
         awaitFirstDown(requireUnconsumed = false)
         val trackedSlots = LinkedHashMap<Long, Int>(SOL_MAX_LIVE_POINTERS)
         val personalOffsets = ai.sol.next.os.PersonalFingerOffsets()
+        val touchFilter = ai.sol.next.os.OneEuroTouchFilter(density = this.density)
         val activeNormX = HashMap<Long, Float>(SOL_MAX_LIVE_POINTERS)
         val activeNormY = HashMap<Long, Float>(SOL_MAX_LIVE_POINTERS)
         val releaseIds = IntArray(SOL_MAX_LIVE_POINTERS)
@@ -2701,10 +2718,11 @@ internal suspend fun PointerInputScope.runUniversalLiveMultiTouch(
             for (ch in changes) {
                 val key = ch.id.value
                 seenKeys.add(key)
-                val position = personalOffsets.point(key, ch.position)
+                val rawPosition = personalOffsets.point(key, ch.position)
                 if (ch.pressed) {
                     val existingSlot = trackedSlots[key]
                     if (existingSlot != null) {
+                        val position = touchFilter.move(key, rawPosition, ch.uptimeMillis)
                         val norm = SolPipSizing.mapViewportTouchToFraction(
                             x = position.x,
                             y = position.y,
@@ -2734,7 +2752,7 @@ internal suspend fun PointerInputScope.runUniversalLiveMultiTouch(
                                 requireInside = true,
                             )
                             if (norm != null) {
-                                val corrected = personalOffsets.down(key, ch.position, correctDown)
+                                val corrected = touchFilter.down(key, personalOffsets.down(key, ch.position, correctDown), ch.uptimeMillis)
                                 val fixedNorm = SolPipSizing.mapViewportTouchToFraction(
                                     corrected.x, corrected.y, contentW, contentH, containerW, containerH,
                                     requireInside = false,
@@ -2752,6 +2770,7 @@ internal suspend fun PointerInputScope.runUniversalLiveMultiTouch(
                 } else {
                     val removedSlot = trackedSlots.remove(key)
                     if (removedSlot != null) {
+                        val position = touchFilter.up(key, rawPosition, ch.uptimeMillis)
                         val norm = SolPipSizing.mapViewportTouchToFraction(
                             x = position.x,
                             y = position.y,
@@ -2794,6 +2813,7 @@ internal suspend fun PointerInputScope.runUniversalLiveMultiTouch(
                     val ny = activeNormY.remove(entry.key) ?: 0.5f
                     iter.remove()
                     personalOffsets.remove(entry.key)
+                    touchFilter.remove(entry.key)
                     if (releaseCount < SOL_MAX_LIVE_POINTERS) {
                         releaseIds[releaseCount] = slot
                         releaseXs[releaseCount] = nx
@@ -2837,6 +2857,7 @@ internal suspend fun PointerInputScope.runUniversalLiveMultiTouch(
         } finally {
             keepaliveJob.cancel()
             personalOffsets.clear()
+            touchFilter.clear()
             if (trackedSlots.isNotEmpty()) {
                 trackedSlots.clear()
                 activeNormX.clear()

@@ -25,8 +25,18 @@ internal class VirtualInputProfile(private val store:TouchCalibration,private va
         fun pixels(x:Int,y:Int)=point(x.toFloat(),y.toFloat()).let{it.first.roundToInt() to it.second.roundToInt()}
     }
     fun map(width:Int,height:Int,rotation:Int,kind:Kind):Map? {
-        val fit=if(testing)trial else store.active(key(width,height,rotation,kind))
+        val fit=if(testing) {
+            trial
+        } else {
+            store.active(key(width,height,rotation,kind))
+                ?: when(kind) {
+                    Kind.TAP -> null
+                    Kind.PATH -> store.active(key(width,height,rotation,Kind.TAP))
+                    Kind.MULTI -> store.active(key(width,height,rotation,Kind.PATH))
+                        ?: store.active(key(width,height,rotation,Kind.TAP))
+                }
+        }
         if(fit==null || !fit.accepted || width<=1 || height<=1)return null
-        return Map(fit,width,height,(dpi/160f*3f).coerceIn(1f,10f))
+        return Map(fit,width,height,TouchAdaptationPolicy.virtualMaxShiftPx(dpi))
     }
 }

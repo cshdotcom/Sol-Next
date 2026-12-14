@@ -27,6 +27,7 @@ object LocalScreenAgent {
     private val check=Regex("""^(?:确认显示|检查是否有|查看是否有|确认页面包含|verify\s+|check for\s+)(.{1,64})$""",RegexOption.IGNORE_CASE)
     private val read=Regex("""^(?:读屏|识别当前屏幕|(?:读取|查看)(?:当前)?(?:页面|屏幕|界面)(?:文字|内容)?|提取(?:当前)?(?:页面|屏幕)文字|read (?:the )?(?:page|screen)|extract text)$""",RegexOption.IGNORE_CASE)
     private val search=Regex("""^(?:搜索|搜一下|搜|检索|search (?:for )?)(.{1,72})$""",RegexOption.IGNORE_CASE)
+    private val complexSearchTail=Regex("""找(?:个|一家|几家|一下)?(?:商家|店铺|店家|客服|老板)|询(?:询)?价|问(?:一下|问)?(?:价格|报价|价钱|客服|商家)|咨询|联系(?:商家|客服)|聊(?:一)?聊|比价|对比|筛选|排序|挑(?:一个|选)|选(?:一个|择)|看(?:评价|评论|详情)|加(?:入)?购|下单|预订|预定|规划|安排|帮我|并且|并(?=找|问|看|买|发|聊|查|对比|筛选)|(?:inquire|ask\s+(?:price|seller)|compare|contact\s+seller|order|book|plan\b)""",RegexOption.IGNORE_CASE)
     private val restricted=Regex("""密码|验证码|授权|付款|支付|登录|转账|购买|取消订单|发送|移除|清空|重置|卸载|允许|确认订单|订阅|充值|兑换|分享|领取|保存|[Pp]assword|pin code|one.time|passcode|sign in|permission|checkout|allow|subscribe|erase|reset|install|confirm|save|share""",RegexOption.IGNORE_CASE)
     private val splitApp=Regex("""^((?:打开|进入|启动)[\p{L}\d._-]{2,26}?)(?:里|中|并)?((?:搜索|搜一下|检索|点击|查找|读取|查看(?=(?:当前)?(?:页面|屏幕|界面)(?:文字|内容)?$)|找到).+)$""")
     private val ordinal=Regex("""^(?:第?[一二三四五六七八九十\d]+个|这[个里]|它|任意|随便|全部|first|any|it)$""",RegexOption.IGNORE_CASE)
@@ -51,6 +52,7 @@ object LocalScreenAgent {
                         Verb.FIND to find,Verb.SEARCH to search).firstOrNull { it.second.matches(part) } ?: return null
                     val target=regex.matchEntire(part)!!.groupValues[1].trim().trim('「','」','“','”','"','\'').trim()
                     if (target.isBlank() || ordinal.matches(target) || target.contains("://")) return null
+                    if (verb == Verb.SEARCH && (target.length > 28 || complexSearchTail.containsMatchIn(target))) return null
                     Step(verb,target)
                 }
             }

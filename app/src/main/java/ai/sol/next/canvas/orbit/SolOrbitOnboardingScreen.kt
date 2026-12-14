@@ -10,6 +10,7 @@ import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SolPermissionBootstrap
+import ai.sol.next.os.UpgradePermissionReview
 import ai.sol.next.ui.theme.SolType
 import android.content.ComponentName
 import android.content.Intent
@@ -78,6 +79,8 @@ fun SolOrbitOnboardingScreen(
     onSwitchAccount: () -> Unit,
     onEnterWorkspace: () -> Unit,
     onSkipWirelessStep: () -> Unit,
+    updateReview: Boolean = false,
+    serviceConnected: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberOrbitPalette(isDark)
@@ -95,7 +98,9 @@ fun SolOrbitOnboardingScreen(
 
     val micGranted = permAudit.allRuntimeGranted
     val step1Granted = micGranted && notifGranted && callPermsGranted
-    val a11yGranted = permAudit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
+    val a11yEnabled = permAudit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
+    val a11yGranted = if (updateReview) serviceConnected else a11yEnabled
+    val a11yNeedsReconnect = updateReview && a11yEnabled && !serviceConnected
     val overlayGranted = permAudit.specialItems.firstOrNull { it.id == "overlay" }?.granted == true
     val batteryGranted = permAudit.specialItems.firstOrNull { it.id == "battery" }?.granted == true
     val step3Granted = overlayGranted && batteryGranted
@@ -113,8 +118,8 @@ fun SolOrbitOnboardingScreen(
     // Once core permissions AND wireless helper are both satisfied during onboarding,
     // record onboarding completion so subsequent cold starts (before ADB socket reconnects)
     // or outdoor 5G sessions NEVER re-trap the user in onboarding!
-    LaunchedEffect(coreDone, bgConnected) {
-        if (coreDone && bgConnected) {
+    LaunchedEffect(coreDone, bgConnected, updateReview) {
+        if (!updateReview && coreDone && bgConnected) {
             if (!app.settings.mandatoryPermsVerified.value) app.settings.setMandatoryPermsVerified(true)
             if (!app.settings.onboardingWirelessSkipped.value) app.settings.setOnboardingWirelessSkipped(true)
             if (!app.settings.onboardingCompletedOnce.value) app.settings.setOnboardingCompletedOnce(true)
@@ -137,6 +142,20 @@ fun SolOrbitOnboardingScreen(
         )
     }
 
+    fun openRuntimeOrAppPermissions() {
+        if (!step1Granted) {
+            onRequestAllRuntimePermissions()
+        } else {
+            val details = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(details) }
+                .onFailure { onRequestAllRuntimePermissions() }
+            onManualRefresh()
+        }
+    }
+
     fun openAccessibilitySettings() {
         val component = ComponentName(context.packageName, SolOsAccessibilityService::class.java.name).flattenToString()
         val highlight = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
@@ -152,8 +171,10 @@ fun SolOrbitOnboardingScreen(
     fun openOverlayOrBattery() {
         if (!overlayGranted) {
             SolPermissionBootstrap.launchSpecialPermission(context, "overlay")
-        } else {
+        } else if (!batteryGranted) {
             SolPermissionBootstrap.launchSpecialPermission(context, "battery")
+        } else {
+            SolPermissionBootstrap.launchSpecialPermission(context, "overlay")
         }
         onManualRefresh()
     }
@@ -184,7 +205,28 @@ fun SolOrbitOnboardingScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .verticalScroll(rememberScrollState()).padding(top = 14.dp, bottom = 22.dp),
             ) {
-                OrbitArrivalTitle(copy.stepPermissions, palette)
+                OrbitArrivalTitle(
+                    if (updateReview) solTr("版本已更新 · 请重新设置权限", "App updated · Re-configure permissions") else copy.stepPermissions,
+                    palette,
+                )
+                if (updateReview) {
+                    Text(
+                        text = if (a11yGranted) {
+                            solTr(
+                                "版本已更新，请顺手复查下方各项权限，确认无障碍、悬浮窗与后台副屏均正常连接，也可点击任意项重新设置。",
+                                "Sol Next was updated. Review the permissions below to confirm accessibility, overlay, and background display are active, or tap any item to reconfigure.",
+                            )
+                        } else {
+                            solTr(
+                                "每次更新后，系统可能断开无障碍服务或重置后台与副屏权限。请依次检查下方权限；若无障碍开关显示已开但未连接，请先关闭再重新开启。",
+                                "After an update, Android may disconnect accessibility or reset background permissions. Review each item below; if accessibility is toggled on but disconnected, turn it off and back on.",
+                            )
+                        },
+                        color = palette.ink2,
+                        style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                        modifier = Modifier.padding(top = 4.dp, bottom = 12.dp).testTag("update-permission-review"),
+                    )
+                }
                 if (currentAccount != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -218,21 +260,31 @@ fun SolOrbitOnboardingScreen(
                     granted = step1Granted,
                     requiredBadge = solTr("推荐", "Recommended"),
                     actionLabel = solTr("一键授权", "Grant"),
-                    onAction = onRequestAllRuntimePermissions,
+                    allowReconfigure = updateReview,
+                    reconfigureLabel = solTr("重新检查", "Recheck"),
+                    onAction = ::openRuntimeOrAppPermissions,
                 )
 
                 OrbitOnboardingStepCard(
                     palette = palette,
                     index = 2,
                     title = solTr("跨应用智能代办（无障碍服务）", "Cross-App Automation (Accessibility)"),
-                    subtitle = solTr(
-                        "让助手读懂屏幕内容，代你自动完成比价、查路线、点餐与日常繁琐操作",
-                        "Lets Sol Next understand screen context and automate multi-app workflows for you",
-                    ),
+                    subtitle = if (a11yNeedsReconnect) {
+                        solTr("开关已开，服务尚未连接 · 请关闭后重新开启", "Enabled, but service is disconnected · Toggle off and back on")
+                    } else if (updateReview) {
+                        solTr("更新后请重新开启无障碍服务，确保跨应用操作正常连接", "Re-enable accessibility after updating so cross-app tasks stay connected")
+                    } else {
+                        solTr(
+                            "让助手读懂屏幕内容，代你自动完成比价、查路线、点餐与日常繁琐操作",
+                            "Lets Sol Next understand screen context and automate multi-app workflows for you",
+                        )
+                    },
                     grantedLabel = solTr("已就绪 · 跨应用自动操作已启用", "Ready · Cross-app automation enabled"),
                     granted = a11yGranted,
                     requiredBadge = solTr("推荐", "Recommended"),
-                    actionLabel = solTr("去开启", "Enable"),
+                    actionLabel = if (a11yNeedsReconnect) solTr("重新连接", "Reconnect") else solTr("去开启", "Enable"),
+                    allowReconfigure = updateReview,
+                    reconfigureLabel = solTr("重新设置", "Reconfigure"),
                     onAction = ::openAccessibilitySettings,
                 )
 
@@ -245,6 +297,8 @@ fun SolOrbitOnboardingScreen(
                     granted = step3Granted,
                     requiredBadge = solTr("可选", "Optional"),
                     actionLabel = if (!overlayGranted) solTr("开悬浮窗", "Overlay") else solTr("允许后台", "Keep-Alive"),
+                    allowReconfigure = updateReview,
+                    reconfigureLabel = solTr("重新检查", "Recheck"),
                     onAction = ::openOverlayOrBattery,
                 )
 
@@ -268,6 +322,8 @@ fun SolOrbitOnboardingScreen(
                         granted = wirelessGranted,
                         requiredBadge = solTr("推荐", "Recommended"),
                         actionLabel = if (wirelessState.paired) solTr("一键连接", "Connect") else solTr("去配对", "Pair"),
+                        allowReconfigure = updateReview,
+                        reconfigureLabel = solTr("重新配对", "Re-pair"),
                         onAction = ::triggerWireless,
                     )
                 }
@@ -315,27 +371,71 @@ fun SolOrbitOnboardingScreen(
             HorizontalDivider(color = palette.hairline, thickness = .8.dp)
             Spacer(Modifier.height(12.dp))
 
-            val primaryLabel = when {
-                allDone -> solTr("全部就绪 · 进入 Sol Next", "All Ready · Enter Sol Next")
-                !step1Granted -> solTr("第 1 步：一键开启语音、通知与通话权限", "Step 1: Grant Voice, Notifications & Calls")
-                !a11yGranted -> solTr("第 2 步：开启跨应用智能代办（无障碍）", "Step 2: Enable Cross-App Accessibility")
-                !overlayGranted -> solTr("第 3 步：开启跨应用悬浮窗显示", "Step 3: Allow Floating Overlay")
-                !batteryGranted -> solTr("第 3 步：允许后台稳定运行（省电白名单）", "Step 3: Allow Background Keep-Alive")
-                else -> if (wirelessState.paired) {
-                    solTr("一键连接独立后台副屏", "Connect Virtual Display")
-                } else {
-                    solTr("配对独立后台副屏（推荐）", "Pair Virtual Display (Recommended)")
+            val guideStep = UpgradePermissionReview.nextGuideStep(
+                runtimeGranted = step1Granted,
+                accessibilityConnected = a11yGranted,
+                overlayGranted = overlayGranted,
+                batteryGranted = batteryGranted,
+                wirelessNeeded = wirelessNeeded,
+                wirelessConnected = wirelessGranted,
+            )
+            val primaryLabel = if (updateReview) {
+                when (guideStep) {
+                    UpgradePermissionReview.GuideStep.RUNTIME ->
+                        solTr("第 1 步：重新授权语音、通知与通话权限", "Step 1: Grant Voice, Notifications & Calls")
+                    UpgradePermissionReview.GuideStep.ACCESSIBILITY ->
+                        if (a11yNeedsReconnect) {
+                            solTr("第 2 步：重新连接无障碍服务（关后再开）", "Step 2: Reconnect Accessibility (Toggle Off/On)")
+                        } else {
+                            solTr("第 2 步：重新开启跨应用无障碍服务", "Step 2: Enable Cross-App Accessibility")
+                        }
+                    UpgradePermissionReview.GuideStep.OVERLAY ->
+                        solTr("第 3 步：重新开启跨应用悬浮窗显示", "Step 3: Allow Floating Overlay")
+                    UpgradePermissionReview.GuideStep.BATTERY ->
+                        solTr("第 3 步：重新允许后台省电白名单", "Step 3: Allow Background Keep-Alive")
+                    UpgradePermissionReview.GuideStep.WIRELESS ->
+                        if (wirelessState.paired) {
+                            solTr("第 4 步：重新连接独立后台副屏", "Step 4: Reconnect Virtual Display")
+                        } else {
+                            solTr("第 4 步：配对独立后台副屏", "Step 4: Pair Virtual Display")
+                        }
+                    UpgradePermissionReview.GuideStep.COMPLETE ->
+                        solTr("权限已确认 · 进入 Sol Next", "Permissions Ready · Enter Sol Next")
+                }
+            } else {
+                when {
+                    allDone -> solTr("全部就绪 · 进入 Sol Next", "All Ready · Enter Sol Next")
+                    !step1Granted -> solTr("第 1 步：一键开启语音、通知与通话权限", "Step 1: Grant Voice, Notifications & Calls")
+                    !a11yGranted -> solTr("第 2 步：开启跨应用智能代办（无障碍）", "Step 2: Enable Cross-App Accessibility")
+                    !overlayGranted -> solTr("第 3 步：开启跨应用悬浮窗显示", "Step 3: Allow Floating Overlay")
+                    !batteryGranted -> solTr("第 3 步：允许后台稳定运行（省电白名单）", "Step 3: Allow Background Keep-Alive")
+                    else -> if (wirelessState.paired) {
+                        solTr("一键连接独立后台副屏", "Connect Virtual Display")
+                    } else {
+                        solTr("配对独立后台副屏（推荐）", "Pair Virtual Display (Recommended)")
+                    }
                 }
             }
-            val primaryAction: () -> Unit = when {
-                allDone -> ({
-                    app.settings.setOnboardingWirelessSkipped(true)
-                    onEnterWorkspace()
-                })
-                !step1Granted -> onRequestAllRuntimePermissions
-                !a11yGranted -> ::openAccessibilitySettings
-                !step3Granted -> ::openOverlayOrBattery
-                else -> ::triggerWireless
+            val primaryAction: () -> Unit = if (updateReview) {
+                when (guideStep) {
+                    UpgradePermissionReview.GuideStep.RUNTIME -> ::openRuntimeOrAppPermissions
+                    UpgradePermissionReview.GuideStep.ACCESSIBILITY -> ::openAccessibilitySettings
+                    UpgradePermissionReview.GuideStep.OVERLAY,
+                    UpgradePermissionReview.GuideStep.BATTERY -> ::openOverlayOrBattery
+                    UpgradePermissionReview.GuideStep.WIRELESS -> ::triggerWireless
+                    UpgradePermissionReview.GuideStep.COMPLETE -> onEnterWorkspace
+                }
+            } else {
+                when {
+                    allDone -> ({
+                        app.settings.setOnboardingWirelessSkipped(true)
+                        onEnterWorkspace()
+                    })
+                    !step1Granted -> onRequestAllRuntimePermissions
+                    !a11yGranted -> ::openAccessibilitySettings
+                    !step3Granted -> ::openOverlayOrBattery
+                    else -> ::triggerWireless
+                }
             }
 
             Button(
@@ -359,6 +459,24 @@ fun SolOrbitOnboardingScreen(
 
             // Allow users who decline optional permissions to enter cleanly without permanent soft-lock
             when {
+                updateReview -> {
+                    if (!allDone) {
+                        TextButton(
+                            onClick = onSkipWirelessStep,
+                            modifier = Modifier
+                                .padding(top = 4.dp, bottom = 10.dp)
+                                .testTag("update-review-later"),
+                        ) {
+                            Text(
+                                text = solTr("稍后设置，先进入工作台 ›", "Set up later and continue ›"),
+                                style = SolType.Micro.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                                color = palette.blue,
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.height(14.dp))
+                    }
+                }
                 !mandatoryDone -> {
                     Text(
                         text = solTr(
@@ -452,6 +570,8 @@ private fun OrbitOnboardingStepCard(
     granted: Boolean,
     requiredBadge: String,
     actionLabel: String,
+    allowReconfigure: Boolean = false,
+    reconfigureLabel: String = solTr("重新设置", "Reconfigure"),
     onAction: () -> Unit,
 ) {
     val icon = when (index) {
@@ -462,7 +582,7 @@ private fun OrbitOnboardingStepCard(
     }
     HorizontalDivider(color = palette.hairline, thickness = .8.dp)
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = !granted, onClick = onAction).padding(vertical = 15.dp),
+        Modifier.fillMaxWidth().clickable(enabled = !granted || allowReconfigure, onClick = onAction).padding(vertical = 15.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
@@ -475,20 +595,36 @@ private fun OrbitOnboardingStepCard(
                 style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
                 color = if (granted) palette.green else palette.ink2
             )
-            if (!granted) {
+            if (!granted || allowReconfigure) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(requiredBadge, style = SolType.Micro.copy(fontSize = 13.sp),
-                        color = palette.ink2, modifier = Modifier.weight(1f))
-                    Surface(onClick = onAction, color = palette.blueContainer, shape = RoundedCornerShape(10.dp)) {
+                    Text(
+                        if (granted) solTr("已就绪 · 可点击重设", "Ready · Tap to reconfigure") else requiredBadge,
+                        style = SolType.Micro.copy(fontSize = 13.sp),
+                        color = palette.ink2,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        onClick = onAction,
+                        color = if (granted) palette.surfaceHigh else palette.blueContainer,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
                         Row(
                             Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Text(actionLabel, color = palette.onBlueContainer, style = SolType.BodyStrong.copy(fontSize = 14.sp))
-                            OrbitIcon(OrbitIconKind.CHEVRON_RIGHT, palette.onBlueContainer, 13.dp)
+                            Text(
+                                if (granted) reconfigureLabel else actionLabel,
+                                color = if (granted) palette.blue else palette.onBlueContainer,
+                                style = SolType.BodyStrong.copy(fontSize = 14.sp),
+                            )
+                            OrbitIcon(
+                                OrbitIconKind.CHEVRON_RIGHT,
+                                if (granted) palette.blue else palette.onBlueContainer,
+                                13.dp,
+                            )
                         }
                     }
                 }

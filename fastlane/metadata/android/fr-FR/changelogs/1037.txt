@@ -1,2 +1,0 @@
-Sol Next 0.3.7 · Build 1037
-Sur les écrans virtuels, les effets du pointeur suivent le point de contact corrigé. Les gestes rapprochés demandent moins de ressources graphiques. Vous pouvez mettre à jour une version officielle antérieure sans la désinstaller.

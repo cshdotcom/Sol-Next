@@ -1,22 +1,19 @@
 package ai.sol.next.canvas
 
+import ai.sol.next.core.graph.MultiTouchPoint
+import ai.sol.next.core.graph.MultiTouchTrack
 import ai.sol.next.ui.theme.SolTheme
-import android.os.Build
-import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
-import android.view.ViewTreeObserver
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -32,130 +29,77 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.isActive
 
-private class PointerGesture(event: SolPointerEvents.Gesture) {
-    val strokes = Array(event.paths.size) { SolPointerStroke(event.paths[it]) }
-    val maxX = (event.width - 1).coerceAtLeast(1).toFloat()
-    val maxY = (event.height - 1).coerceAtLeast(1).toFloat()
-}
+/** All times refer to the actual dispatch clock, including staggered fingers and holds. */
+internal class SolPointerStroke(val track: MultiTouchTrack) {
+    val points: List<MultiTouchPoint> = track.timedPoints()
+    val moves = points.any { it.x != track.x1 || it.y != track.y1 }
 
-/** Share one thermal callback across screen tiles. All access is on the UI thread. */
-private object PointerThermal {
-    private var observers = 0
-    private var registered: PowerManager? = null
-    var status = PowerManager.THERMAL_STATUS_NONE
-        private set
-    private val listener = PowerManager.OnThermalStatusChangedListener { status = it }
-
-    fun attach(view: View) {
-        if (++observers != 1) return
-        registered = runCatching {
-            view.context.applicationContext.getSystemService(PowerManager::class.java)
-                ?.also { it.addThermalStatusListener(listener) }
-        }.getOrNull()
+    fun opacity(t: Long, reduced: Boolean): Float = when {
+        t < track.startMs || t >= track.endMs + TAIL -> 0f
+        reduced -> 1f
+        else -> ((track.endMs + TAIL - t) / 230f).coerceIn(0f, 1f)
     }
 
-    fun detach() {
-        if (--observers != 0) return
-        runCatching { registered?.removeThermalStatusListener(listener) }
-        registered = null
-        status = PowerManager.THERMAL_STATUS_NONE
+    /** Zero asks for a vsync, positive delays skip static intervals, MAX means fully expired. */
+    fun nextWake(t: Long, reduced: Boolean): Long {
+        if (t < track.startMs) return track.startMs - t
+        if (t >= track.endMs + TAIL) return Long.MAX_VALUE
+        if (reduced) return if (t < track.endMs) track.endMs - t else track.endMs + TAIL - t
+        if (t < track.startMs + PULSE || t >= track.endMs) return 0L
+        for (i in 1 until points.size) {
+            val b = points[i]
+            if (b.atMs <= t) continue
+            val a = points[i - 1]
+            if (a.x != b.x || a.y != b.y) return (a.atMs - t).coerceAtLeast(0L)
+        }
+        return track.endMs - t
+    }
+
+    companion object {
+        const val PULSE = 255L
+        const val TAIL = 390L
     }
 }
-
-private fun View.pointerVisible() = isAttachedToWindow && isShown && windowVisibility == View.VISIBLE && alpha > 0f
 
 /**
- * A transparent sibling inside the fitted input rectangle. No input modifier or accessibility
- * action. Only the draw phase observes the animation clock. Hidden tiles unsubscribe entirely.
+ * A transparent drawing sibling in the fitted input rectangle. There is deliberately no
+ * input modifier or accessibility action here. Only drawing reads the animation clock.
  */
 @Composable
 internal fun SolActionPointer(displayId: Int, modifier: Modifier = Modifier) {
     val view = LocalView.current
     val reduced = SolTheme.reduceMotion
     val ink = remember { PointerInk() }
-    var onScreen by remember(view) { mutableStateOf(false) }
-    var hostVisible by remember(view) { mutableStateOf(false) }
-
-    DisposableEffect(view) {
-        val lifecycle = view.findViewTreeLifecycleOwner()?.lifecycle
-        fun checkVisibility() {
-            hostVisible = view.pointerVisible() && lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
-        }
-        val observer = LifecycleEventObserver { _, _ -> checkVisibility() }
-        val layout = ViewTreeObserver.OnGlobalLayoutListener { checkVisibility() }
-        val tree = view.viewTreeObserver
-        val window = if (Build.VERSION.SDK_INT >= 34) {
-            ViewTreeObserver.OnWindowVisibilityChangeListener { checkVisibility() }
-                .also { tree.addOnWindowVisibilityChangeListener(it) }
-        } else null
-        lifecycle?.addObserver(observer)
-        tree.addOnGlobalLayoutListener(layout)
-        checkVisibility()
-        onDispose {
-            lifecycle?.removeObserver(observer)
-            if (tree.isAlive) {
-                tree.removeOnGlobalLayoutListener(layout)
-                if (Build.VERSION.SDK_INT >= 34 && window != null) tree.removeOnWindowVisibilityChangeListener(window)
-            }
-        }
-    }
-
-    var gesture by remember(displayId, view, reduced) { mutableStateOf<PointerGesture?>(null) }
-    var elapsed by remember { mutableLongStateOf(0L) }
-    var detail by remember { mutableStateOf(PointerDetail.FULL) }
+    var onScreen by remember { mutableStateOf(false) }
+    var tracks by remember(displayId, reduced) { mutableStateOf(emptyList<SolPointerStroke>()) }
+    var elapsed by remember(displayId, reduced) { mutableLongStateOf(0L) }
 
     LaunchedEffect(displayId, view, reduced) {
-        // Observe outside composition so ON_STOP can release the feed even while frames are paused.
-        snapshotFlow { onScreen && hostVisible }.collectLatest { visible ->
-            if (!visible) return@collectLatest
-            val policy = PointerRenderPolicy(view.display?.refreshRate ?: 60f)
-            val onFrame = policy::frame
-            if (!reduced) PointerThermal.attach(view)
+        fun visible() = onScreen && view.isAttachedToWindow && view.isShown &&
+            view.windowVisibility == View.VISIBLE && view.alpha > 0f
+        SolPointerEvents.events.filter { it.displayId == displayId }.conflate().collectLatest { gesture ->
+            tracks = emptyList()
+            if (!visible() || gesture.tracks.isEmpty()) return@collectLatest
+            val active = gesture.tracks.take(5).map(::SolPointerStroke)
+            val start = gesture.startMs
             try {
-                SolPointerEvents.events(displayId).collectLatest action@ { event ->
-                    if (!view.pointerVisible() || event.width <= 0 || event.height <= 0 ||
-                        event.paths.size !in 1..5 || event.paths.any { it.points.isEmpty() }
-                    ) return@action
-                    val start = event.startMs
-                    if (SystemClock.uptimeMillis() - start >= event.paths.maxOf { it.end } + SolPointerStroke.TAIL) {
-                        return@action
-                    }
-                    val point = event.paths.singleOrNull()
-                    val rapid = policy.rapidTap(start, point != null && point.points.size == 2 &&
-                        point.end - point.start <= 50L && point.points.first().x == point.points.last().x &&
-                        point.points.first().y == point.points.last().y)
-                    val active = PointerGesture(event)
-                    policy.beginGesture()
-                    try {
-                        while (currentCoroutineContext().isActive && view.pointerVisible()) {
-                            val t = SystemClock.uptimeMillis() - start
-                            val level = if (reduced || rapid) PointerDetail.TIP else policy.detail(
-                                SolPointerEvents.visibleDisplays, active.strokes.size, PointerThermal.status,
-                            )
-                            val wait = active.strokes.minOf { it.nextWake(t, reduced, level) }
-                            if (wait == Long.MAX_VALUE) break
-                            detail = level
-                            elapsed = t
-                            if (gesture !== active) gesture = active
-                            if (wait > 0L) {
-                                policy.pause()
-                                delay(wait)
-                            } else withFrameNanos(onFrame)
-                        }
-                    } finally {
-                        gesture = null
-                    }
+                while (currentCoroutineContext().isActive && visible()) {
+                    val t = SystemClock.uptimeMillis() - start
+                    val wait = active.minOf { it.nextWake(t, reduced) }
+                    if (wait == Long.MAX_VALUE) break
+                    if (tracks !== active) tracks = active
+                    elapsed = t
+                    if (wait > 0L) delay(wait) else withFrameNanos { }
                 }
             } finally {
-                if (!reduced) PointerThermal.detach()
+                tracks = emptyList()
             }
         }
     }
@@ -165,43 +109,44 @@ internal fun SolActionPointer(displayId: Int, modifier: Modifier = Modifier) {
             onScreen = coordinates.isAttached && !coordinates.boundsInWindow().isEmpty
         },
     ) {
-        val active = gesture ?: return@Canvas
-        if (!onScreen || !hostVisible || size.minDimension < 2f) return@Canvas
+        if (!onScreen || tracks.isEmpty() || size.minDimension < 2f) return@Canvas
         val t = elapsed
-        val level = detail
-        val tracks = active.strokes
         val arrow = minOf(25.dp.toPx(), size.minDimension * .15f)
-        val sx = (size.width - 1f) / active.maxX
-        val sy = (size.height - 1f) / active.maxY
-        ink.prepare(arrow)
         // Paths go below every pointer so crossing fingers retain their identities.
+        ink.prepare(arrow)
         for (i in tracks.indices) {
             val stroke = tracks[i]
-            val alpha = stroke.opacity(t, level == PointerDetail.TIP)
+            val alpha = stroke.opacity(t, reduced)
             ink.alphas[i] = alpha
             if (alpha <= 0f) continue
-            val time = if (reduced && t < stroke.end) stroke.start else t
-            val index = stroke.indexAt(time)
-            val point = stroke.tipAt(time, index)
-            val tip = Offset(point.x * sx, point.y * sy)
+            val track = stroke.track
+            val time = if (reduced && t < track.endMs) track.startMs else t
+            val tip = if (stroke.moves) {
+                val (x, y) = track.sampleAt(time)
+                screenPoint(x, y)
+            } else screenPoint(track.x1.toFloat(), track.y1.toFloat())
             ink.heads[i * 2] = tip.x
             ink.heads[i * 2 + 1] = tip.y
-            if (level.trailSegments > 0) ink.trail(this, stroke, i, index, tip, alpha, sx, sy, level)
+            if (!reduced && stroke.moves) ink.trail(this, stroke, i, t, tip, alpha)
         }
         for (i in tracks.lastIndex downTo 0) {
             val alpha = ink.alphas[i]
             if (alpha <= 0f) continue
-            val stroke = tracks[i]
+            val track = tracks[i].track
             val tip = Offset(ink.heads[i * 2], ink.heads[i * 2 + 1])
-            if (level == PointerDetail.FULL) {
-                val first = stroke.points.first()
-                ink.pulse(this, Offset(first.x * sx, first.y * sy), i, t - stroke.start, arrow)
-                if (t >= stroke.end) ink.pulse(this, tip, i, t - stroke.end, arrow)
+            if (!reduced) {
+                ink.pulse(this, screenPoint(track.x1.toFloat(), track.y1.toFloat()), i, t - track.startMs, arrow)
+                if (t >= track.endMs) ink.pulse(this, tip, i, t - track.endMs, arrow)
             }
-            ink.pointer(this, tip, i, arrow, alpha, level)
+            ink.pointer(this, tip, i, arrow, alpha)
         }
     }
 }
+
+private fun DrawScope.screenPoint(x: Float, y: Float) = Offset(
+    x.coerceIn(0f, 999f) / 999f * (size.width - 1f),
+    y.coerceIn(0f, 999f) / 999f * (size.height - 1f),
+)
 
 /** Paths and colors belong to this canvas, not to the input producer. */
 private class PointerInk {
@@ -247,21 +192,19 @@ private class PointerInk {
     private val edge = Stroke(width = 2.65f, join = StrokeJoin.Round)
     private val outline = Stroke(width = 4.4f, join = StrokeJoin.Round)
 
-    fun trail(
-        scope: DrawScope, stroke: SolPointerStroke, finger: Int, index: Int,
-        tip: Offset, alpha: Float, sx: Float, sy: Float, level: PointerDetail,
-    ) = with(scope) {
-        val from = (index + 1 - level.trailSegments).coerceAtLeast(0)
-        val first = stroke.points[from]
-        if (from == index && first.x * sx == tip.x && first.y * sy == tip.y) return@with
+    fun trail(scope: DrawScope, stroke: SolPointerStroke, finger: Int, t: Long, tip: Offset, alpha: Float) = with(scope) {
+        val first = stroke.points.first()
+        val origin = screenPoint(first.x.toFloat(), first.y.toFloat())
         trace.reset()
-        trace.moveTo(first.x * sx, first.y * sy)
-        for (i in from + 1..index) {
+        trace.moveTo(origin.x, origin.y)
+        for (i in 1 until stroke.points.size) {
             val point = stroke.points[i]
-            trace.lineTo(point.x * sx, point.y * sy)
+            if (point.atMs > t) break
+            val p = screenPoint(point.x.toFloat(), point.y.toFloat())
+            trace.lineTo(p.x, p.y)
         }
         trace.lineTo(tip.x, tip.y)
-        if (level == PointerDetail.FULL) drawPath(trace, Color.White, alpha * .74f, traceOutline)
+        drawPath(trace, Color.White, alpha * .74f, traceOutline)
         drawPath(trace, palette[finger], alpha * .85f, traceInk)
     }
 
@@ -274,13 +217,13 @@ private class PointerInk {
         drawCircle(palette[finger], r, at, remaining, pulseInk)
     }
 
-    fun pointer(scope: DrawScope, tip: Offset, finger: Int, unit: Float, alpha: Float, level: PointerDetail) = with(scope) {
+    fun pointer(scope: DrawScope, tip: Offset, finger: Int, unit: Float, alpha: Float) = with(scope) {
         val color = palette[finger]
         if (finger > 0) {
-            if (level == PointerDetail.FULL) drawCircle(shadow, unit * .31f, tip, alpha * .34f)
+            drawCircle(shadow, unit * .31f, tip, alpha * .34f)
             drawCircle(Color.White, unit * .27f, tip, alpha)
             drawCircle(color, unit * .20f, tip, alpha)
-            if (level == PointerDetail.FULL) drawCircle(Color.White, unit * .062f, tip, alpha)
+            drawCircle(Color.White, unit * .062f, tip, alpha)
         } else {
             // Mirror the tail at a boundary. The point itself is never shifted off the actual target.
             val sx = if (tip.x + unit > size.width) -1f else 1f
@@ -289,10 +232,10 @@ private class PointerInk {
                 translate(tip.x, tip.y)
                 scale(sx * unit / 24f, sy * unit / 24f, pivot = Offset.Zero)
             }) {
-                if (level == PointerDetail.FULL) drawPath(arrow, shadow, alpha * .32f, outline)
+                drawPath(arrow, shadow, alpha * .32f, outline)
                 drawPath(arrow, Color.White, alpha, edge)
                 drawPath(arrow, color, alpha)
-                if (level == PointerDetail.FULL) drawPath(facet, Color.White, alpha * .23f)
+                drawPath(facet, Color.White, alpha * .23f)
             }
         }
     }

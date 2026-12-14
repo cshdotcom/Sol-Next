@@ -2348,10 +2348,11 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         val protoLow = llm.protocol.trim().lowercase()
         val urlLow = llm.baseUrl.trim().lowercase()
         val mLower = llm.model.trim().lowercase()
+        val configuredEffort = app.settings.deepseekEffort.value.trim().lowercase().ifBlank { "low" }
         val wireThinking = ai.sol.next.core.v2.SolAnyModelMasterEngine.resolveWireThinking(
             baseUrl = llm.baseUrl,
             model = llm.model,
-            userThinkingIntensity = "minimal",
+            userThinkingIntensity = configuredEffort,
             protocol = llm.protocol,
         )
         val isOpenAiReasoning = wireThinking.useMaxCompletionTokens ||
@@ -2401,7 +2402,13 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                         (mLower.contains("gemini-2.5") || mLower.contains("gemini-3") ||
                             mLower.contains("flash") || mLower.contains("pro") || mLower.contains("thinking"))
                     if (isGeminiThinkingCapable) {
-                        val budget = if (mLower.contains("pro") && !mLower.contains("flash")) 128 else 0
+                        val budget = when (wireThinking.effectiveLevel) {
+                            "max" -> 8192
+                            "high" -> 4096
+                            "medium" -> 1024
+                            "none" -> if (mLower.contains("pro") && !mLower.contains("flash")) 128 else 0
+                            else -> if (mLower.contains("pro") && !mLower.contains("flash")) 256 else 0
+                        }
                         put("thinkingConfig", buildJsonObject { put("thinkingBudget", budget) })
                     }
                 })
@@ -2481,7 +2488,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 if (sys.isNotBlank()) put("instructions", sys)
                 put("max_output_tokens", effectiveMaxTokens)
                 if (isReasoningModel) {
-                    put("reasoning", buildJsonObject { put("effort", "low") })
+                    val responsesEffort = wireThinking.responsesReasoningEffort
+                        ?: wireThinking.effectiveLevel.takeUnless { it == "none" }
+                        ?: "low"
+                    put("reasoning", buildJsonObject { put("effort", responsesEffort) })
                 }
                 put("input", buildJsonArray {
                     add(buildJsonObject {

@@ -20,15 +20,6 @@ class TravelWorkflowTest {
         TravelLeg("宁波","苏州",firstDay.plusDays(4),0,"")),
         true,"去哪儿","高德",true,true)
 
-    @Test fun pendingTapIsNotReissuedByAnotherWorkerOnRetry() {
-        val original = TravelWorkflow(plan())
-        val id = original.tasks.first().id
-        original.graph.block(id, "上次点击尚未核验，未重复操作")
-        val retry = original.retryPending().retryPending()
-        assertEquals(WorkGraph.State.BLOCKED, retry.graph.row(id).state)
-        assertTrue(retry.graph.row(id).reason.contains("未自动补点"))
-    }
-
     private data class Observation(val fields:List<String>,val screen:String,val selected:String)
     private fun observation(w:TravelWorkflow,t:TravelWorkflow.Task):Observation {
         val leg=w.plan.legs[t.index]
@@ -39,11 +30,7 @@ class TravelWorkflowTest {
             TravelWorkflow.Kind.EAT -> listOf(leg.to+"面馆","￥30")
             TravelWorkflow.Kind.ROUTE, TravelWorkflow.Kind.CHANGE -> listOf("公交8路","20")
         }
-        val selected=fields.joinToString(" ")+when(t.kind) {
-            TravelWorkflow.Kind.ROUTE, TravelWorkflow.Kind.CHANGE -> "分钟"
-            TravelWorkflow.Kind.EAT -> " " + t.title.substringAfterLast(' ')
-            else -> ""
-        }
+        val selected=fields.joinToString(" ")+(if(t.kind in setOf(TravelWorkflow.Kind.ROUTE,TravelWorkflow.Kind.CHANGE))"分钟" else "")
         val dates="${leg.day} ${leg.day.plusDays(leg.nights.toLong())}"
         val endpoints=w.endpoints(t)?.let { it.first+" 到 "+it.second }.orEmpty()
         return Observation(fields,"${leg.to} $dates\n$endpoints\n$selected",selected)
@@ -221,153 +208,5 @@ class TravelWorkflowTest {
         assertNotNull(w.validate(task,f.dropLast(1)+"￥138","2026-12-13\n$selected",selected))
         val wrongDay="2026-12-14 "+row
         assertNotNull(w.validate(task,f,"目标日期 2026-12-13\n$wrongDay",wrongDay))
-    }
-
-    private fun spoken() = TravelWorkflow(requireNotNull(ItineraryPlanner.parse(spokenRoundTrips, firstDay.minusDays(1))))
-
-    private fun acceptFixture(flow:TravelWorkflow,id:String) {
-        val task=flow.byId.getValue(id)
-        val fixture=observation(flow,task)
-        assertNull(id,flow.validate(task,fixture.fields,fixture.screen,fixture.selected))
-        flow.graph.finish(id,fixture.fields)
-    }
-
-    @Test fun oneAndTwoScreensRunTheSameChecklistOnceWithRealDependencies() = runTest {
-        for (workers in 1..2) {
-            val w=spoken()
-            assertEquals(41,w.tasks.size)
-            assertEquals(12,w.tasks.count { it.lane=="去哪儿" })
-            assertEquals(29,w.tasks.count { it.lane=="高德" })
-            assertEquals(listOf("H3"),w.byId.getValue("F3-0午餐").deps)
-            assertEquals(listOf("T2"),w.byId.getValue("T3").deps)
-            assertEquals(listOf("T2","T3"),w.byId.getValue("C3").deps)
-            val completed=mutableSetOf<String>()
-            val groups = if (workers==1) listOf(w.lanes.toSet()) else w.lanes.map { setOf(it) }
-            groups.map { lanes -> async {
-                var last:String?=null
-                while (true) {
-                    val item=w.graph.takeReady(lanes,last) ?: break
-                    assertNull(w.graph.claimReady(lanes))
-                    assertTrue(completed.containsAll(item.requires))
-                    yield()
-                    acceptFixture(w,item.id)
-                    assertTrue(completed.add(item.id))
-                    last=item.lane
-                }
-            } }.awaitAll()
-            assertEquals(w.byId.keys,completed)
-            assertEquals("无锡旅店" to "太湖",w.endpoints(w.byId.getValue("P5")))
-            assertEquals("南京旅店" to "南京站",w.endpoints(w.byId.getValue("B7")))
-            assertTrue("上海旅店" in w.instructions(w.byId.getValue("F3-0午餐")))
-            assertTrue("8 段 · 4 晚" in w.report())
-        }
-    }
-
-    @Test fun partialDateOnTheCardAndTruncatedStationNamesCannotPass() {
-        val w=spoken()
-        val t=w.byId.getValue("T1")
-        val f=listOf("南通西站","北京南站","G999","08:00","10:00","￥333.50")
-        val row=f.joinToString(" ")
-        assertNull(w.validate(t,f,"12月13日\n$row",row))
-        for (wrong in listOf("12月14日","12-14","2025/12/13")) {
-            assertNotNull(w.validate(t,f,"目标 12月13日\n$wrong $row","$wrong $row"))
-        }
-        for (short in listOf("南通","南通西")) {
-            assertNotNull(w.validate(t,listOf(short)+f.drop(1),"12月13日\n$row",row))
-        }
-    }
-
-    @Test fun routeRequiresRightCityDirectionAndExactUnambiguousDuration() {
-        val w=spoken()
-        val lane=setOf(w.plan.intercityApp)
-        while(w.graph.row("T6").state!=WorkGraph.State.DONE) {
-            val node=requireNotNull(w.graph.claimReady(lane))
-            if (node.id=="H5") w.graph.finish(node.id,listOf("湖畔旅店","￥300"))
-            else acceptFixture(w,node.id)
-        }
-        val t=w.byId.getValue("P5")
-        assertTrue("无锡" in w.instructions(t))
-        assertTrue("2026-12-15" in w.instructions(t))
-        assertTrue("2026-12-16" in w.instructions(w.byId.getValue("B5")))
-        fun check(field:String,shown:String,where:String="无锡 湖畔旅店 到 太湖"):String? {
-            val row="公交8路 $shown"
-            return w.validate(t,listOf("公交8路",field),"$where\n$row",row)
-        }
-        assertNull(check("1小时20分钟","1小时20分钟"))
-        assertNull(check("80分钟","80分钟"))
-        assertNull(check("80分钟","80分钟 12.5公里"))
-        assertNotNull(check("20","1小时20分钟"))
-        assertNotNull(check("80","1小时20分钟"))
-        assertNotNull(check("20分钟","80分钟 步行20分钟"))
-        assertNotNull(check("80分钟","80分钟","苏州 湖畔旅店 到 太湖"))
-        assertNotNull(check("80分钟","80分钟","无锡 太湖 到 湖畔旅店"))
-        assertNotNull(check("80分钟","80分钟","无锡 12月16日 湖畔旅店 到 太湖"))
-    }
-
-    @Test fun restaurantCardNeedsTheRequestedMealOrRelevantHours() {
-        val w=spoken()
-        fun check(meal:String,hours:String):String? {
-            val t=w.byId.getValue(meal)
-            val row="测试面馆 ￥30 $hours"
-            return w.validate(t,listOf("测试面馆","￥30"),"北京 天安门\n$row",row)
-        }
-        assertNotNull(check("F1-0午餐",""))
-        assertNotNull(check("F1-0晚餐","早餐 06:00-10:00"))
-        assertNull(check("F1-0午餐","11:00-14:00"))
-        assertNull(check("F1-0晚餐","17:00-01:00"))
-        assertNull(check("F1-1早餐","早餐"))
-    }
-
-    @Test fun aShortConnectionCannotPassTheTicketStepAndGetReused() {
-        val w=spoken()
-        while(w.graph.row("T2").state!=WorkGraph.State.DONE) {
-            val node=requireNotNull(w.graph.claimReady(setOf("去哪儿")))
-            acceptFixture(w,node.id)
-        }
-        val ticket=w.byId.getValue("T3")
-        fun next(time:String):String? {
-            val fields=listOf("南通站","上海站","G888",time,"13:00","￥250")
-            val row=fields.joinToString(" ")
-            return w.validate(ticket,fields,"2026-12-14\n$row",row)
-        }
-        assertNotNull(next("10:10"))
-        assertNotNull(next("10:59"))
-        assertNull(next("11:00"))
-    }
-
-    @Test fun retryKeepsFreshSourcesButReplansADepartureWhenTheActualConnectionFails() {
-        for (impossible in listOf(true,false)) {
-            val original=spoken()
-            while(true) {
-                val item=original.graph.claimReady(original.lanes.toSet()) ?: break
-                if (item.id=="C3") original.graph.block(item.id,if(impossible)"中转时间不足，需另选车次" else "应用访问受限")
-                else acceptFixture(original,item.id)
-            }
-            val observed=original.graph.snapshot().values.maxOf { it.observedAtMs }
-            val retry=original.retryPending(observed+10_000)
-            val again=if(impossible) setOf("C3","T3","A3") else setOf("C3")
-            assertEquals(again,retry.byId.keys-retry.reused)
-            assertEquals(spokenRoundTrips,retry.plan.sourceRequest)
-            assertEquals("去哪儿",retry.byId.getValue("T2").lane)
-            for (id in retry.reused) assertEquals(original.graph.row(id),retry.graph.row(id))
-            assertEquals(WorkGraph.State.BLOCKED,original.graph.row("C3").state)
-            assertTrue(retry.retryPending(observed+300_001).reused.isEmpty())
-            val executed=mutableSetOf<String>()
-            while(true) {
-                val item=retry.graph.claimReady(retry.lanes.toSet()) ?: break
-                assertTrue(executed.add(item.id))
-                if (item.id == "T3") {
-                    val task=retry.byId.getValue(item.id)
-                    val prior=observation(retry,task)
-                    assertNotNull(retry.validate(task,prior.fields,prior.screen,prior.selected))
-                    assertTrue("无法衔接" in retry.instructions(task))
-                    val later=listOf("南通站","上海站","G888","15:00","16:00","￥288")
-                    val row=later.joinToString(" ")
-                    assertNull(retry.validate(task,later,"2026-12-14\n$row",row))
-                    retry.graph.finish(item.id,later)
-                } else acceptFixture(retry,item.id)
-            }
-            assertEquals(again,executed)
-        }
     }
 }

@@ -80,7 +80,7 @@ internal fun SolParisHome(
             }
             val nav=listOf(
                 LaunchItem(OrbitIconKind.GRID_LIBRARY,tr("工作区","Workspace","Рабочая область"),onWorkspace),
-                LaunchItem(OrbitIconKind.LAYERS,tr("任务中心","Tasks","Задачи"),onDesk),
+                LaunchItem(OrbitIconKind.LAYERS,tr("任务","Tasks","Задачи"),onDesk),
                 LaunchItem(OrbitIconKind.FILE,tr("成果","Results","Результаты"),onResults),
                 LaunchItem(OrbitIconKind.MORE_HORIZ,tr("更多","More","Ещё"),onMore))
             BoxWithConstraints(Modifier.fillMaxWidth()) {

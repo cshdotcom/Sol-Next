@@ -737,10 +737,25 @@ class SolOsAccessibilityService : AccessibilityService() {
                 val root=runCatching {window.root}.getOrNull()
                 try {
                     val pkg=root?.packageName?.toString().orEmpty()
-                    entries+=TouchOcclusion.Window(window.id,window.layer,pkg,
-                        window.type==AccessibilityWindowInfo.TYPE_APPLICATION,region.contains(x,y),
-                        window.type==AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && pkg==packageName,
-                        window.title?.toString().orEmpty())
+                    val title=window.title?.toString().orEmpty()
+                    // Exclude Sol Next's own overlays (Floating Capsule, TouchGuard, PiP — reported as TYPE_SYSTEM or
+                    // TYPE_ACCESSIBILITY_OVERLAY) which are automatically toggled pass-through during touch dispatch,
+                    // as well as thin OS chrome strips (status/nav bars, OEM sidebars) that should never block app taps.
+                    val isOwnNonAppOverlay = pkg == packageName && window.type != AccessibilityWindowInfo.TYPE_APPLICATION
+                    val isPassiveSystemChrome = window.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                        pkg != targetPackage &&
+                        (title.contains("StatusBar", ignoreCase = true) ||
+                            title.contains("NavigationBar", ignoreCase = true) ||
+                            title.contains("Taskbar", ignoreCase = true) ||
+                            title.contains("Sidebar", ignoreCase = true) ||
+                            title.contains("EdgePanel", ignoreCase = true) ||
+                            pkg in PASSIVE_CHROME_PACKAGES)
+                    if (!isPassiveSystemChrome) {
+                        entries+=TouchOcclusion.Window(window.id,window.layer,pkg,
+                            window.type==AccessibilityWindowInfo.TYPE_APPLICATION,region.contains(x,y),
+                            isOwnNonAppOverlay,
+                            title)
+                    }
                 } finally {safeRecycleNode(root)}
             }
         } finally {windows.forEach {safeRecycleWindow(it)}}
@@ -1170,11 +1185,18 @@ class SolOsAccessibilityService : AccessibilityService() {
                 label = label,
                 bounds = bounds,
             )
+            val isCompactAction = clickable && areaPct <= 18L && (
+                HIGH_VALUE_ACTION_LABEL_REGEX.containsMatchIn(label) ||
+                    HIGH_VALUE_ACTION_RESID_REGEX.containsMatchIn(resId)
+                )
             val priority = when {
                 editable -> 100
                 checkable -> 95
+                isCompactAction -> 94
+                clickable && label.isNotBlank() && areaPct > 22L -> 84
                 clickable && label.isNotBlank() -> 90
-                clickable -> 75
+                clickable && areaPct <= 12L -> 78
+                clickable -> 72
                 scrollable -> 65
                 label.isNotBlank() -> 55
                 else -> 10
@@ -1247,9 +1269,12 @@ class SolOsAccessibilityService : AccessibilityService() {
             true
         }
 
-        // Keep up to 80 highest-signal elements, ordered naturally top-to-bottom, left-to-right!
+        // Keep up to 80 highest-signal elements (breaking priority ties by smaller area so surgical buttons,
+        // search bars, and bottom action controls never get evicted by giant outer feed cards), then sort top-to-bottom!
         val kept = if (pruned.size > 80) {
-            val interactiveTop = pruned.sortedByDescending { it.priority }.take(80)
+            val interactiveTop = pruned
+                .sortedWith(compareByDescending<RawCand> { it.priority }.thenBy { it.bounds.area })
+                .take(80)
             interactiveTop.sortedWith(compareBy<RawCand> { it.bounds.top / 24 }.thenBy { it.bounds.left })
         } else {
             pruned.sortedWith(compareBy<RawCand> { it.bounds.top / 24 }.thenBy { it.bounds.left })
@@ -1359,7 +1384,16 @@ class SolOsAccessibilityService : AccessibilityService() {
         val effectiveHash = structuralHash.ifBlank { liveHash }
         val effectiveAct = activity.ifBlank { liveAct }
         for (el in elements) {
-            if (!el.fromOcr || current.containsKey(el.id)) continue
+            if (!el.fromOcr) {
+                // Keep live handle labels synchronized when SolVisionEngine enriches an unlabeled
+                // native A11y button with OCR text so groundedClick never falsely blocks it as stale.
+                val prev = current[el.id]
+                if (prev != null && prev.element.label.isBlank() && el.label.isNotBlank() && prev.element.bounds == el.bounds) {
+                    current[el.id] = prev.copy(element = el)
+                }
+                continue
+            }
+            if (current.containsKey(el.id)) continue
             val l = ((el.bounds.left / 999f) * (widthPx - 1)).roundToInt()
             val t = ((el.bounds.top / 999f) * (heightPx - 1)).roundToInt()
             val r = ((el.bounds.right / 999f) * (widthPx - 1)).roundToInt()
@@ -1576,6 +1610,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                 // Re-locate by closest live screen Rect + matching resId/label (supports vertical layout shift up to 380px!)
                 var best: Pair<AccessibilityNodeInfo, Rect>? = null
                 var bestDist = Int.MAX_VALUE
+                var secondBestDist = Int.MAX_VALUE
                 var matchCount = 0
                 val r = Rect()
                 val q = ArrayDeque<AccessibilityNodeInfo>()
@@ -1610,12 +1645,17 @@ class SolOsAccessibilityService : AccessibilityService() {
                     if (dist <= maxAllowedDist) {
                         matchCount++
                         if (dist < bestDist) {
+                            secondBestDist = bestDist
                             bestDist = dist
                             best = n to Rect(r)
+                        } else if (dist < secondBestDist) {
+                            secondBestDist = dist
                         }
                     }
                 }
-                if (best != null && matchCount == 1) {
+                // Accept either a unique match OR a dominant closest match on a multi-row list (e.g., multiple "预订"/"查看" buttons)
+                // when the closest button sits virtually at the exact original coordinates (`bestDist <= 64px` and well separated)!
+                if (best != null && (matchCount == 1 || (bestDist <= 64 && secondBestDist - bestDist >= 48))) {
                     keptFreshNode = best.first
                     return ResolvedGroundedHandle(best.first, best.second, handle, ownedByCaller = true)
                 }
@@ -1623,20 +1663,24 @@ class SolOsAccessibilityService : AccessibilityService() {
                 return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
             }
             // OCR / Visual handle validation:
+            // Verify same package, same activity (when both known), fresh snapshot window, and valid on-screen bounds.
+            // Do NOT fail on volatile `liveHash` ticks (clocks, ad countdowns, carousels, map pulses, loading spinners)!
             val curTopPkg = topRoot?.packageName?.toString().orEmpty()
                 .ifBlank { foregroundPackageForDisplay(displayId) }
             if (handle.pkg.isNotBlank() && curTopPkg.isNotBlank() && !curTopPkg.equals(handle.pkg, ignoreCase = true)) {
                 return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
             }
             val age = SystemClock.uptimeMillis() - handle.capturedAtMs
-            if (age !in 0L..5000L || handle.boundsPx.isEmpty || handle.boundsPx.centerX() !in 0 until dw ||
-                handle.boundsPx.centerY() !in 0 until dh) {
+            if (age !in 0L..GroundedClickSafety.SNAPSHOT_FRESH_WINDOW_MS || handle.boundsPx.isEmpty ||
+                handle.boundsPx.centerX() !in 0 until dw || handle.boundsPx.centerY() !in 0 until dh
+            ) {
                 return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
             }
-            val (_, liveAct, liveHash) = readActivityAndHierarchyHash(displayId, bypassCache = true)
-            if ((handle.activity.isNotBlank() && liveAct != handle.activity) ||
-                (handle.structuralHash.isNotBlank() && liveHash != handle.structuralHash)) {
-                return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
+            if (handle.activity.isNotBlank()) {
+                val (_, liveAct, _) = readActivityAndHierarchyHash(displayId, bypassCache = false)
+                if (liveAct.isNotBlank() && liveAct != handle.activity) {
+                    return ResolvedGroundedHandle(null, Rect(), handle, ownedByCaller = false)
+                }
             }
             return ResolvedGroundedHandle(null, Rect(handle.boundsPx), handle, ownedByCaller = false)
         } finally {
@@ -1652,7 +1696,10 @@ class SolOsAccessibilityService : AccessibilityService() {
             val (w,h) = displaySizeFor(displayId)
             val visible = Rect(resolved.liveRect)
             if (!visible.intersect(0,0,w,h)) return null
-            if (point != null && !visible.contains(point.first,point.second)) return null
+            if (point != null) {
+                val expanded = Rect(visible).apply { inset(-6, -6) }
+                if (!expanded.contains(point.first, point.second)) return null
+            }
             return visible.centerX() to visible.centerY()
         } finally {
             if (resolved.ownedByCaller) resolved.node?.let { safeRecycleNode(it) }
@@ -1686,12 +1733,26 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
             val (dw, dh) = displaySizeFor(displayId)
             // Compute occlusion-aware interior safe tap point avoiding sibling clickable controls / delete buttons / edges!
+            // CRITICAL: NEVER treat OCR text boxes (`fromOcr = true`, which sit directly on button labels!) or
+            // larger enclosing parent wrappers (covering >= 75% of `liveRect`) as physical occluders — otherwise
+            // `computeSafeTapPoint` pushes taps OFF the center of the button onto a 1px rounded corner!
+            val targetAreaPx = liveRect.width().toLong().coerceAtLeast(1L) * liveRect.height().toLong().coerceAtLeast(1L)
             val siblingOccluders = groundedHandlesByDisplay[displayId]?.values
                 ?.asSequence()
                 ?.filter { other ->
                     other.element.id != id &&
+                        !other.element.fromOcr &&
                         !other.boundsPx.isEmpty &&
-                        (other.element.clickable || other.element.checkable || other.element.editable || other.element.longClickable)
+                        (other.element.clickable || other.element.checkable || other.element.editable || other.element.longClickable) &&
+                        run {
+                            val ob = other.boundsPx
+                            val interW = (minOf(liveRect.right, ob.right) - maxOf(liveRect.left, ob.left)).coerceAtLeast(0).toLong()
+                            val interH = (minOf(liveRect.bottom, ob.bottom) - maxOf(liveRect.top, ob.top)).coerceAtLeast(0).toLong()
+                            val interArea = interW * interH
+                            val otherArea = ob.width().toLong().coerceAtLeast(1L) * ob.height().toLong().coerceAtLeast(1L)
+                            val isParentWrapper = otherArea >= targetAreaPx && interArea * 100L >= targetAreaPx * 75L
+                            interArea > 0L && !isParentWrapper
+                        }
                 }
                 ?.map {
                     ai.sol.next.core.agent.SolPrecisionGroundingEngine.IntBox(
@@ -1901,10 +1962,11 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Raw 0.0px precision tap on [displayId] (zero normalized quantization drift!). */
+    /** Raw 0.0px precision 1:1 coordinate on [displayId] (adaptive calibration disabled to eliminate warp drift). */
     private fun calibratedPoint(displayId:Int,w:Int,h:Int,x:Float,y:Float):Pair<Float,Float> {
         val px=x.coerceIn(1f,(w-1).coerceAtLeast(1).toFloat())
         val py=y.coerceIn(1f,(h-1).coerceAtLeast(1).toFloat())
+        if (!TouchAdaptationPolicy.ADAPTIVE_CALIBRATION_ENABLED) return px to py
         val calibration=(application as? SolNextApp)?.touchCalibration ?: return px to py
         val rotation=getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.getDisplay(displayId)?.rotation ?: return px to py
@@ -1912,28 +1974,40 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     /** Only the foreground, fully visible Sol calibration pad may request an uncorrected sample. */
-    internal suspend fun sampleCalibrationTap(pad:CalibrationPad,x:Int,y:Int):Boolean {
+    internal suspend fun sampleCalibrationTap(pad:CalibrationPad,x:Float,y:Float):Boolean {
         if(!pad.accepts(x,y))return false
         val id=pad.display?.displayId ?: return false
         if(!canDispatchGestureOnDisplay(id))return false
         val builder=newGestureBuilder(id) ?: return false
-        val path=Path().apply{moveTo(x.toFloat(),y.toFloat())}
+        val path=Path().apply{moveTo(x,y)}
         val desc=builder.addStroke(GestureDescription.StrokeDescription(path,0,34)).build()
         val token=pad.windowToken ?: return false
         val node=pad.createAccessibilityNodeInfo()
         val window=try {node.windowId} finally {safeRecycleNode(node)}
-        if(withContext(kotlinx.coroutines.Dispatchers.IO){touchObstruction(id,x,y,packageName,window)}!=null)return false
+        if(withContext(kotlinx.coroutines.Dispatchers.IO){touchObstruction(id,x.roundToInt(),y.roundToInt(),packageName,window)}!=null)return false
         return dispatchAsync(desc,targetDisplayId=id,beforeSend={
             pad.accepts(x,y) && pad.windowToken==token && pad.display?.displayId==id
         })
     }
 
-    suspend fun performTapPx(px: Int, py: Int, displayId: Int = Display.DEFAULT_DISPLAY): Boolean {
+    suspend fun performTapPx(
+        px: Int,
+        py: Int,
+        displayId: Int = Display.DEFAULT_DISPLAY,
+        targetPackage: String? = null,
+        targetWindow: Int? = null,
+        skipObstructionCheck: Boolean = false,
+    ): Boolean {
         if (!canDispatchGestureOnDisplay(displayId)) return false
         val builder = newGestureBuilder(displayId) ?: return false
         val (w, h) = displaySizeFor(displayId)
-        val (fx,fy)=calibratedPoint(displayId,w,h,px.toFloat(),py.toFloat())
-        if(touchObstruction(displayId,fx.roundToInt(),fy.roundToInt())!=null)return false
+        val rawX = px.toFloat().coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
+        val rawY = py.toFloat().coerceIn(1f, (h - 1).coerceAtLeast(1).toFloat())
+        if (!skipObstructionCheck) {
+            val pkg = targetPackage?.takeIf { it.isNotBlank() } ?: foregroundPackageForDisplay(displayId)
+            if (touchObstruction(displayId, rawX.roundToInt(), rawY.roundToInt(), pkg, targetWindow) != null) return false
+        }
+        val (fx,fy)=calibratedPoint(displayId,w,h,rawX,rawY)
         val path = Path().apply { moveTo(fx, fy) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 48L)
         return dispatchAsync(builder.addStroke(stroke).build(), targetDisplayId = displayId)
@@ -3165,6 +3239,8 @@ class SolOsAccessibilityService : AccessibilityService() {
         return b
     }
 
+    internal fun inputDisplaySize(displayId: Int): Pair<Int, Int> = displaySizeFor(displayId)
+
     private fun displaySizeFor(displayId: Int): Pair<Int, Int> {
         if (displayId > Display.DEFAULT_DISPLAY) {
             // Return registered upright virtual display dimensions directly without double-flipping on d.rotation,
@@ -3205,9 +3281,10 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
         val builder = newGestureBuilder(displayId) ?: return "手势分发失败：副屏(#$displayId)手势不可用"
         val (w, h) = displaySizeFor(displayId)
-        val (px,py)=calibratedPoint(displayId,w,h,
-            xNorm.coerceIn(0,999)*(w-1)/999f,yNorm.coerceIn(0,999)*(h-1)/999f)
-        touchObstruction(displayId,px.roundToInt(),py.roundToInt())?.let {return it}
+        val rawX = xNorm.coerceIn(0,999)*(w-1)/999f
+        val rawY = yNorm.coerceIn(0,999)*(h-1)/999f
+        touchObstruction(displayId,rawX.roundToInt(),rawY.roundToInt())?.let {return it}
+        val (px,py)=calibratedPoint(displayId,w,h,rawX,rawY)
         val path = Path().apply { moveTo(px, py) }
         val tapDurMs = ai.sol.next.core.hyper.SolHumanAntiRiskEngine.sampleTapDurationMs(foregroundPackageForDisplay(displayId))
         val stroke = GestureDescription.StrokeDescription(path, 0L, tapDurMs)
@@ -3247,7 +3324,8 @@ class SolOsAccessibilityService : AccessibilityService() {
         val (w,h)=displaySizeFor(displayId)
         if (w<2 || h<2 || px !in 0f..(w-1).toFloat() || py !in 0f..(h-1).toFloat()) return false
         val builder = newGestureBuilder(displayId) ?: return false
-        val path = Path().apply { moveTo(px, py) }
+        val (fx,fy)=calibratedPoint(displayId,w,h,px,py)
+        val path = Path().apply { moveTo(fx, fy) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         return dispatchAsync(builder.addStroke(stroke).build(), targetDisplayId = displayId)
     }
@@ -3366,20 +3444,26 @@ class SolOsAccessibilityService : AccessibilityService() {
         val b1 = newGestureBuilder(displayId) ?: return "双击失败：副屏(#$displayId)手势不可用"
         val b2 = newGestureBuilder(displayId) ?: return "双击失败：副屏(#$displayId)手势不可用"
         val (w, h) = displaySizeFor(displayId)
-        val px = (xNorm.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
-        val py = (yNorm.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
-        val p1 = Path().apply { moveTo(px, py); lineTo((px + 0.5f).coerceAtMost(w - 1f), py) }
-        val p2 = Path().apply { moveTo(px, py); lineTo((px + 0.5f).coerceAtMost(w - 1f), py) }
-        val g1 = b1.addStroke(GestureDescription.StrokeDescription(p1, 0L, 45L)).build()
-        val g2 = b2.addStroke(GestureDescription.StrokeDescription(p2, 0L, 45L)).build()
+        val rawX = (xNorm.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
+        val rawY = (yNorm.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
+        touchObstruction(displayId, rawX.roundToInt(), rawY.roundToInt())?.let { return it }
+        val (px, py) = calibratedPoint(displayId, w, h, rawX, rawY)
+        val p1 = Path().apply { moveTo(px, py) }
+        val p2 = Path().apply { moveTo(px, py) }
+        val g1 = b1.addStroke(GestureDescription.StrokeDescription(p1, 0L, 36L)).build()
+        val g2 = b2.addStroke(GestureDescription.StrokeDescription(p2, 0L, 36L)).build()
         val overlay = if (displayId == Display.DEFAULT_DISPLAY) capsuleOverlay else null
+        val guard = if (displayId == Display.DEFAULT_DISPLAY) touchGuardOverlay else null
         val runDouble: suspend () -> Boolean = {
             val ok1 = dispatchAsync(g1, skipOverlayHide = true, targetDisplayId = displayId)
-            kotlinx.coroutines.delay(80L)
+            kotlinx.coroutines.delay(62L)
             val ok2 = dispatchAsync(g2, skipOverlayHide = true, targetDisplayId = displayId)
             ok1 && ok2
         }
-        val ok = if (overlay != null) overlay.passThroughForGesture { runDouble() } else runDouble()
+        val guardedDouble: suspend () -> Boolean = {
+            if (guard != null) guard.passThroughForGesture(runDouble) else runDouble()
+        }
+        val ok = if (overlay != null) overlay.passThroughForGesture(guardedDouble) else guardedDouble()
         return if (ok) "已精准双击 ($xNorm,$yNorm)" else "双击被系统取消"
     }
 
@@ -3396,46 +3480,47 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
         val builder = newGestureBuilder(displayId) ?: return "滑动失败：副屏(#$displayId)手势不可用"
         val (w, h) = displaySizeFor(displayId)
-        val fx1 = (x1.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
-        val fy1 = (y1.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
-        val fx2 = (x2.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
-        val fy2 = (y2.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
-
-        val distPx = kotlin.math.hypot((fx2 - fx1).toDouble(), (fy2 - fy1).toDouble()).toFloat()
+        val rawX1 = (x1.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
+        val rawY1 = (y1.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
+        val rawX2 = (x2.coerceIn(0, 999) * (w - 1) / 999f).coerceIn(1f, (w - 1).toFloat())
+        val rawY2 = (y2.coerceIn(0, 999) * (h - 1) / 999f).coerceIn(1f, (h - 1).toFloat())
+        val distPx = kotlin.math.hypot((rawX2 - rawX1).toDouble(), (rawY2 - rawY1).toDouble()).toFloat()
         val (humanDurMs, humanArc) = ai.sol.next.core.hyper.SolHumanAntiRiskEngine.sampleSwipeDynamics(
             distancePx = distPx,
             requestedDurationMs = durationMs,
             pkg = foregroundPackageForDisplay(displayId),
         )
-        val curved = SolNativeKernel.generateHumanSwipe(
-            x1 = fx1,
-            y1 = fy1,
-            x2 = fx2,
-            y2 = fy2,
-            steps = 14,
-            arcRatio = humanArc,
-            maxX = (w - 1).toFloat(),
-            maxY = (h - 1).toFloat(),
-        )
-        val path = Path()
-        if (curved != null && curved.size >= 4) {
-            path.moveTo(curved[0].coerceIn(1f, w - 1f), curved[1].coerceIn(1f, h - 1f))
-            var idx = 2
-            while (idx + 1 < curved.size) {
-                path.lineTo(curved[idx].coerceIn(1f, w - 1f), curved[idx + 1].coerceIn(1f, h - 1f))
-                idx += 2
+        // Pure zero-drift exact vector swipe (no artificial lateral curvature!) for maximum touch precision
+        val steps = 14
+        val rawPoints: List<Pair<Float, Float>> = buildList(steps) {
+            for (i in 0 until steps) {
+                val u = i.toFloat() / (steps - 1)
+                val eased = ComplexTouchGeometry.minimumJerk(u)
+                val rx = (rawX1 + (rawX2 - rawX1) * eased).coerceIn(1f, w - 1f)
+                val ry = (rawY1 + (rawY2 - rawY1) * eased).coerceIn(1f, h - 1f)
+                add(rx to ry)
             }
-        } else {
-            path.moveTo(fx1, fy1)
-            path.lineTo(fx2, fy2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, humanDurMs.coerceIn(140L, 1200L))
+        val calibratedPoints = ComplexTouchGeometry.densifyAndCalibrateSpatialPath(
+            rawPoints = rawPoints,
+            maxSegmentPx = 48f,
+            maxPoints = 64,
+        ) { rx, ry ->
+            calibratedPoint(displayId, w, h, rx, ry)
+        }
+        val path = Path()
+        val firstPt = calibratedPoints.first()
+        path.moveTo(firstPt.first.coerceIn(1f, w - 1f), firstPt.second.coerceIn(1f, h - 1f))
+        for (i in 1 until calibratedPoints.size) {
+            val pt = calibratedPoints[i]
+            path.lineTo(pt.first.coerceIn(1f, w - 1f), pt.second.coerceIn(1f, h - 1f))
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, humanDurMs.coerceIn(110L, 900L))
         val ok = dispatchAsync(builder.addStroke(stroke).build(), targetDisplayId = displayId)
-        val mode = if (curved != null) "Rust弧线" else "直线"
-        return if (ok) "已滑动($mode) ($x1,$y1)->($x2,$y2)" else "滑动被取消"
+        return if (ok) "已精准滑动 ($x1,$y1)->($x2,$y2)" else "滑动被取消"
     }
 
-    /** Zero-ADB 2-finger pinch via native Accessibility GestureDescription (full HarmonyOS multi-display support!). */
+    /** Zero-ADB 2-finger pinch via native Accessibility GestureDescription (symmetric diagonal TPS-calibrated + settle). */
     suspend fun performPinchNorm(
         cxNorm: Int,
         cyNorm: Int,
@@ -3446,29 +3531,44 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (!canDispatchGestureOnDisplay(displayId)) {
             return "双指缩放失败：Android 10 不支持无障碍向副屏(#$displayId)派发手势"
         }
-        val builder = newGestureBuilder(displayId) ?: return "双指缩放失败：副屏(#$displayId)手势不可用"
-        val (w, h) = displaySizeFor(displayId)
-        val cx = (cxNorm.coerceIn(50, 950) * (w - 1) / 999f)
-        val cy = (cyNorm.coerceIn(50, 950) * (h - 1) / 999f)
-        val spanBase = minOf(w, h) * 0.19f
-        val startSpan = if (scale >= 1f) spanBase * 0.58f else spanBase * 1.65f
-        val effectiveScale = if (scale >= 1f) (scale * 1.40f).coerceAtMost(4.0f) else (scale * 0.72f).coerceAtLeast(0.20f)
-        val endSpan = (startSpan * effectiveScale).coerceIn(28f, minOf(w, h) * 0.46f)
+        val size = displaySizeFor(displayId)
+        val (w, h) = size
+        val cx = cxNorm.coerceIn(0, 999) * (w - 1) / 999f
+        val cy = cyNorm.coerceIn(0, 999) * (h - 1) / 999f
+        val requestedScale = if (scale.isFinite()) scale.coerceIn(0.25f, 4.0f) else 1.0f
         val dur = durationMs.coerceIn(140L, 2_000L)
-        val p1 = Path().apply {
-            moveTo((cx - startSpan).coerceIn(2f, w - 2f), cy.coerceIn(2f, h - 2f))
-            lineTo((cx - endSpan).coerceIn(2f, w - 2f), cy.coerceIn(2f, h - 2f))
-        }
-        val p2 = Path().apply {
-            moveTo((cx + startSpan).coerceIn(2f, w - 2f), cy.coerceIn(2f, h - 2f))
-            lineTo((cx + endSpan).coerceIn(2f, w - 2f), cy.coerceIn(2f, h - 2f))
-        }
-        val gesture = builder
-            .addStroke(GestureDescription.StrokeDescription(p1, 0L, dur))
-            .addStroke(GestureDescription.StrokeDescription(p2, 0L, dur))
-            .build()
-        val ok = dispatchAsync(gesture, targetDisplayId = displayId)
-        val dir = if (scale >= 1f) "放大 ${"%.2f".format(scale)}x" else "缩小 ${"%.2f".format(scale)}x"
+        val settleMs = 28L
+        val pinch = ComplexTouchGeometry.buildPinchPlan(
+            cx = cx,
+            cy = cy,
+            width = w,
+            height = h,
+            requestedScale = requestedScale,
+            durationMs = dur,
+            settleMs = 0L,
+            anchorMs = 0L,
+            staggerUpMs = 0L,
+        ) ?: return "双指缩放失败：屏幕尺寸或中心点不可用"
+        val f0Raw = pinch.finger0.map { AccessibilityTouchPlan.Pixel(it.x, it.y) }
+        val f1Raw = pinch.finger1.map { AccessibilityTouchPlan.Pixel(it.x, it.y) }
+        val movePhase = AccessibilityTouchPlan.Phase(
+            start = 0L,
+            end = dur,
+            strokes = listOf(
+                AccessibilityTouchPlan.Stroke(0, 0L, dur, f0Raw, fromPrevious = false, continues = true),
+                AccessibilityTouchPlan.Stroke(1, 0L, dur, f1Raw, fromPrevious = false, continues = true),
+            ),
+        )
+        val settlePhase = AccessibilityTouchPlan.Phase(
+            start = dur,
+            end = dur + settleMs,
+            strokes = listOf(
+                AccessibilityTouchPlan.Stroke(0, dur, dur + settleMs, listOf(f0Raw.last(), f0Raw.last()), fromPrevious = true, continues = false),
+                AccessibilityTouchPlan.Stroke(1, dur, dur + settleMs, listOf(f1Raw.last(), f1Raw.last()), fromPrevious = true, continues = false),
+            ),
+        )
+        val ok = performTouchPlan(AccessibilityTouchPlan.Plan(listOf(movePhase, settlePhase), 0.0), displayId, size)
+        val dir = if (requestedScale >= 1f) "放大 ${"%.2f".format(requestedScale)}x" else "缩小 ${"%.2f".format(requestedScale)}x"
         return if (ok) "已通过无障碍双指缩放（中心 $cxNorm,$cyNorm · $dir）" else "双指缩放被系统取消"
     }
 
@@ -3504,6 +3604,27 @@ class SolOsAccessibilityService : AccessibilityService() {
         if (instance !== this || displayId < 0 || !canDispatchGestureOnDisplay(displayId) ||
             size != displaySizeFor(displayId) || !complexTouchLock.tryLock()) return false
         try {
+            val (w, h) = size
+            val calibratedPlan = AccessibilityTouchPlan.Plan(
+                phases = plan.phases.map { phase ->
+                    phase.copy(
+                        strokes = phase.strokes.map { stroke ->
+                            val rawPts = stroke.path.map { it.x to it.y }
+                            val calPts = ComplexTouchGeometry.densifyAndCalibrateSpatialPath(
+                                rawPoints = rawPts,
+                                maxSegmentPx = 84f,
+                                maxPoints = 97,
+                            ) { rx, ry ->
+                                calibratedPoint(displayId, w, h, rx, ry)
+                            }
+                            stroke.copy(
+                                path = calPts.map { (cx, cy) -> AccessibilityTouchPlan.Pixel(cx, cy) },
+                            )
+                        },
+                    )
+                },
+                maxSkewMs = plan.maxSkewMs,
+            )
             val display = getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(displayId)
             val rotation = display?.rotation
             val targetPackage = foregroundPackageForDisplay(displayId)
@@ -3513,7 +3634,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             val guard = if (main) touchGuardOverlay else null
             val execute: suspend () -> Boolean = {
                 withContext(Dispatchers.Main.immediate) {
-                    runTimedGesture(plan,displayId) {
+                    runTimedGesture(calibratedPlan,displayId) {
                         instance === this@SolOsAccessibilityService && display?.isValid != false &&
                             rotation == display?.rotation && size == displaySizeFor(displayId) &&
                             foregroundPackageForDisplay(displayId) == targetPackage &&
@@ -3995,6 +4116,22 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private val HIGH_VALUE_ACTION_LABEL_REGEX = Regex(
+            "(搜索|搜一下|查询|查找|返回|关闭|确定|确认|完成|提交|发送|取消|跳过|允许|同意|继续|安装|下载|打开|客服|询价|联系|预订|立即|购买|下单|导航|路线|筛选|排序|我的|首页|search|close|back|send|submit|confirm|install|download|open|skip|allow)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val HIGH_VALUE_ACTION_RESID_REGEX = Regex(
+            "(search|query|edit|input|close|dismiss|back|nav_up|submit|send|confirm|ok|done|btn_buy|chat|service|filter|sort|install)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val PASSIVE_CHROME_PACKAGES = setOf(
+            "com.oplus.smartsidebar",
+            "com.coloros.smartsidebar",
+            "com.vivo.smartmultiwindow",
+            "com.huawei.HwMultiWindow",
+            "com.samsung.android.app.cocktailbarservice",
+            "com.miui.freeform",
+        )
         private const val SOL_CLIP_LABEL = "sol_input"
         private val INDEX_QUERY_REGEX = Regex("""^(?:#|\[)(\d+)\]?$""")
         private val DECORATIVE_ONLY_LABEL_REGEX = Regex("""^[\s·•|｜/\\\-_=+~<>›»….,:;!?()\[\]{}]+$""")

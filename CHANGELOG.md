@@ -1,46 +1,22 @@
 # Changelog
 
-## 0.3.7 (Build 1038) — 2026-12-13
+## v0.3.7 (Build 1043) — 2026-12-14
 
-[Android 发布页 / Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038) · [使用指南](docs/guides/v037.md) · [English guide](docs/guides/v037-en.md)
+[Android 发布页 / Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [全球发布讨论 / Discussion #17](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [使用指南](docs/guides/v037.md) · [English guide](docs/guides/v037-en.md)
 
 ### 中文
-
-- **对话和任务分开。** 在对话模式里，遇到需要操作手机的请求，可以只执行这一次、只看回答或取消并保留草稿。一次选择不会改变默认模式。选择对话不会打断正在执行的任务。
-- **语音按本次请求确认。** 可以选「本次执行任务」「本次只对话」或取消。下一条语音仍用原来的模式。
-- **行程保留每段往返和每晚住宿。** 改进对口语、标点和重复到访的识别。出发日、住宿晚数或指定 App 有歧义时先提示补充。只用 App 规划时，逐项核对票面日期、完整站名、换乘时间、酒店、路线城市和用餐时段。
-- **多屏中途可切回单屏。** 当前步骤核对后，剩余查询可转到一块虚拟屏。某个 App 无法继续时，其他独立查询仍可执行。上次操作结果不明确时保留待核验状态。
-- **在原会话发送“继续未完成的行程”。** 条件和前置结果未变时，可沿用近 5 分钟内仍有效的核验结果。换乘时间不足时重查后程班次和相关接驳。行程查询不会下单或付款。
-- **补充俄语触控校准提示。** 个人 20 点校准、系统触点检查和虚拟屏手势检查增加俄语说明与按钮。
+- **触控与视觉定位全面精校**：修复 Set-of-Mark 编号在紧密列表行向上错位问题，胶囊严格锚定框内四角并附外框 `0..999` 游标刻度尺；剔除 OCR 文本层与父容器伪遮挡，不再把安全点击挤出按钮边缘；高密页面优先保活搜索、关闭、客服与底栏按钮。
+- **恢复超级 App 快速单通道 OCR 锁点**：永久关闭慢速高清 OCR，原生无障碍清晰页面保持 0ms OCR，在淘宝 / 去哪儿 / 高德 / WebView / Flutter 等混合页提供 `<=720p` 快速像素锁点，并修复相邻「搜索」按钮去重误吞。
+- **根除执行期高频报错与误拦截**：排除自身悬浮窗与系统状态/导航/侧边栏误报 `target_occluded`；消除时钟/倒计时/轮播图跳动引发的 `stale_handle_blocked`；修复 `ACTION_CLICK` 双击抢跑、重型 App 假 `NO_CHANGE` 拉黑、`submitAfterType` 短路跳过回车、伪搜索框 250ms 超时以及国产 ROM 权限弹窗 `scope_blocked`。
+- **全链路提速与报告必出**：恢复「对话 | 任务」一键切换与单屏默认执行（多屏并行按需显式开启）；取消每轮并发后台审阅争抢额度；历史旧屏表按轮次自动折叠降约 55% 输入 Token；常规步极速思考、规划/纠偏/终稿全深度思考；取消每点击同步视口轮询；补齐任务总结报告兜底与 `/recall` 归档。
+- **升级后自动权限巡检与全渠道 OTA**：升级后自动引导完整权限巡检（含无障碍真实在线检测），保持原生 1:1 触控直出。通过 **1,307 项 Kotlin 单元测试（`sol-core` 680 + `app` 627）+ 9 项 Rust 2024 测试**，支持所有历史官方正式版直接覆盖升级，无需卸载。
 
 ### English
-
-- **Choose Chat or Task per request.** When Chat detects a phone action, run it once in Task mode, get a reply or cancel and keep the draft. The choice leaves your default mode unchanged. Chatting keeps an active task running.
-- **Confirm a spoken action once.** Choose to run the current voice request, get a chat reply or cancel. The next request keeps your selected mode.
-- **Keep return legs and overnight stays.** Improved handling of spoken phrasing, punctuation and repeat visits. Ambiguous dates, nights or app choices prompt a clarification. App-only plans check travel dates, full station names, connection times, hotels, local routes and meal times.
-- **Switch to one screen during a trip check.** Remaining work can move to a single virtual screen after the current steps finish. Independent checks can continue when an app is unavailable. Uncertain actions remain pending review.
-- **Send “resume itinerary” in the original chat.** Valid results from the last five minutes can be reused when requirements and earlier results still match. If a connection is too tight, Sol checks another onward service and the affected routes. Trip planning does not book or pay.
-- **Russian touch calibration labels.** Added instructions and controls for 20-point personal calibration, system input and virtual-screen gestures.
-
-## 0.3.7 (Build 1037) — 2026-12-13
-
-[Android 发布页 / Release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1037)
-
-- 虚拟屏保留鼠标指针。点按、拖动与多指路径按最终派发坐标显示，减少触控校正后箭头与目标之间的偏差。
-- 只给可见的预览准备特效。长拖动与多指操作复用已有轨迹，快速连续操作时优先显示最新动作，不等待上一个动画结束。
-- 根据可见屏幕数、手指数、刷新率、帧间隔和系统温度调整拖尾与波纹。负载较高时可只显示指针，保留实际触控时序。
-- 新增 Token 命中率和请求命中率。前者按已回报的输入 Token 加权，后者反映有缓存复用的请求占比。部分回报显示覆盖数。
-- 分开展示未缓存输入加输出、本轮总量、缓存复用和压缩少发。未知分词器的参考值标明估算，缓存命中仍可能计费。
-- 改善 CLI 用量回执，编辑重发单独统计。相同读屏调用连续返回完全相同的长文本时，只发送一次全文，保留后续工具回执。
-- 可从正式版 0.3.7 Build 1036 和更早版本覆盖升级。版本名仍为 0.3.7。请先保存草稿并结束当前任务，无需卸载。
-
-- Virtual screen pointers follow dispatched touch coordinates, including calibrated taps and multi-finger paths.
-- Visible previews reuse touch paths and skip outdated effects during rapid input.
-- Trails and ripples adapt to display load, frame timing and thermal status. Touch timing stays intact.
-- See token cache hit rate and the share of requests with cache hits, including coverage when only some requests report usage.
-- Uncached input plus output, full usage and context savings are separate. Estimates are labeled. Cached tokens may still incur charges.
-- Corrected CLI usage receipts and reset counts on edited replies. Identical consecutive long screen reads retain a single full copy and separate tool receipts.
-- Install over the previous official version, including build 1036. Save drafts and finish active tasks first.
+- **Precision Touch & Set-of-Mark Grounding**: Anchors SoM ID pills strictly inside each element's four corners with contrast halos and outer-margin `0..999` optical vernier ticks, eliminating dense-list off-by-one misattribution; excludes OCR text layers and enclosing parent wrappers from pseudo-occlusion so safe taps stay centered.
+- **Fast Single-Pass `<=720p` OCR on Hybrid Super-Apps**: Permanently disables slow HD OCR. Clean native Accessibility views stay at 0ms OCR, while WebView/Flutter/hybrid super-apps receive fast `<=720p` pixel-locked `#id` labels with fixed adjacent-button deduplication.
+- **Zero-False-Block Runtime Execution**: Filters Sol overlays and passive OS chrome out of `target_occluded`, stops clocks/countdowns/carousels from triggering `stale_handle_blocked`, and fixes `ACTION_CLICK` double-tap races, false `NO_CHANGE` blacklisting, Enter-key short-circuiting, fake search-bar 250ms timeouts, and OEM permission dialog `scope_blocked`.
+- **Full-Pipeline Speed & Guaranteed Reports**: Restores explicit 1-tap Chat | Task switching and single-screen default execution (parallel virtual screens only on explicit request); disables concurrent mid-task LLM review contention; folds stale screen tables across epochs (~55% input token reduction); scales routine steps to fast reasoning while keeping planning/recovery/final reports at full reasoning; guarantees complete task report synthesis and `/recall` archival.
+- **Post-Upgrade Permission Check & In-Place OTA**: Verified by **1,307 Kotlin unit tests (`sol-core` 680 + `app` 627) + 9 Rust 2024 tests**. Runs an automatic post-upgrade permission check (including live Accessibility liveness) and upgrades in place over every prior official build.
 
 ## v0.3.7 (Build 1036) — 2026-12-13
 

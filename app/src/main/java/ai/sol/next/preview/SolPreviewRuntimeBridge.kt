@@ -634,8 +634,9 @@ class SolPreviewRuntimeBridge(
             }
         }
         val localPlan = ai.sol.next.core.agent.LocalScreenAgent.parse(cleanTask)
+        val explicitOffline = cleanTask.startsWith("本地：") || cleanTask.startsWith("离线：")
         if (localPlan!=null && !app.browserAgent.isBrowserTask(cleanTask) &&
-            (localPlan.steps.size>1 || !app.hasConfiguredModelApi() || cleanTask.startsWith("本地："))) {
+            (localPlan.steps.size>1 || !app.hasConfiguredModelApi() || explicitOffline)) {
             val local=app.deviceExecution.execute(localPlan,app.dualDriver,gate={
                 app.session.awaitIfPaused()
                 app.session.liveTurn.value?.id==runId && !app.session.hasPendingSteer(runId)
@@ -643,9 +644,12 @@ class SolPreviewRuntimeBridge(
                 controller.updateStep(RunStepView(index=label.substringBefore('/').toIntOrNull() ?: 1,
                     state="active",op="local_action",target=label,durationMs=0L))
             })
-            if(local!=null) {
+            if(local!=null && (local.verified || !app.hasConfiguredModelApi() || explicitOffline)) {
                 controller.finish(if(local.verified)"done" else "incomplete",LocalizedText.literal(local.reply))
                 return true
+            }
+            if(local!=null && !local.verified) {
+                controller.updateSummary(LocalizedText.literal("本地快速路径未完整命中，自动移交多模态 AI 引擎继续完成…"))
             }
         }
         if (cleanTask.startsWith("使用内置浏览器，")) {

@@ -5,14 +5,14 @@ import java.util.regex.Pattern
 /**
  * Local text accounting for identified model families. Vocabulary entries are
  * length-prefixed byte strings in merge-rank order. See solusage/LICENSE-tiktoken.txt.
- * Never claim an exact tokenizer for a vendor alias. Unmatched model families may use
- * a separately labeled reference metric. This work never runs on the transport thread.
+ * Never infer a tokenizer for a vendor alias. Unknown and oversized fragments
+ * simply have no measurement. This work never runs on the transport thread.
  */
 internal class LocalEncoding private constructor(name:String) {
     companion object {
-        private val newer=Regex("""(?:gpt-4o(?:-mini)?|gpt-4\.1(?:-mini|-nano)?|gpt-5(?:\.\d+)?(?:-mini|-nano|-pro|-codex(?:-mini|-max)?|-chat-latest)?|o1(?:-mini)?|o3(?:-mini)?|o4-mini)(?:-\d{4}-\d{2}-\d{2})?""")
+        private val newer=Regex("""(?:gpt-4o(?:-mini)?|gpt-4\.1(?:-mini|-nano)?|gpt-5(?:-mini|-nano)?|o1(?:-mini)?|o3(?:-mini)?|o4-mini)(?:-\d{4}-\d{2}-\d{2})?""")
         private val earlier=Regex("""(?:gpt-4(?:-turbo)?|gpt-3\.5-turbo)(?:-\d{4}(?:-\d{2}-\d{2})?)?""")
-        fun forModel(model:String):String?=when(model.trim().lowercase().removePrefix("openai/")) {
+        fun forModel(model:String):String?=when(model.trim().lowercase()) {
             in newer -> "o200k_base"
             in earlier -> "cl100k_base"
             else -> null

@@ -1,2 +1,0 @@
-Sol Next 0.3.7 · Build 1038
-In Chat, choose to run a phone action once, get advice or cancel and keep the draft. Voice choices also apply to one request. Trip plans keep return legs and overnight stays. Check travel, hotels and meals in the apps you choose. Switch from multiple screens to one, or say “resume itinerary” in the same chat to reuse valid checks from the last five minutes. Added Russian touch calibration prompts.

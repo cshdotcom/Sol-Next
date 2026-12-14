@@ -19,6 +19,8 @@ object TouchFit {
     private const val MAX_SAMPLES=512
     private const val MAX_SAMPLE_DP=23f
     private const val MAX_SHIFT_DP=12f
+    private const val MAX_TPS_KNOTS=64
+    private const val TPS_LAMBDA=0.015
     private data class Basis(val cx:Double,val cy:Double,val scale:Double,val minX:Float,val maxX:Float,val minY:Float,val maxY:Float)
     private data class Model(val x:DoubleArray,val y:DoubleArray,val basis:Basis,val mode:String,val nodes:List<Node> = emptyList(),val bandwidth:Double=1.0)
     private fun median(v:List<Double>):Double {
@@ -46,6 +48,60 @@ object TouchFit {
         }
         return DoubleArray(3){a[it][3]}.takeIf{it.all(Double::isFinite)}
     }
+    private fun tpsKernel(r2:Double):Double = if(r2>1e-12) 0.5*r2*ln(r2) else 0.0
+    private fun solveLinearPair(matrix:Array<DoubleArray>,rhsX:DoubleArray,rhsY:DoubleArray):Pair<DoubleArray,DoubleArray>? {
+        val n=matrix.size
+        val a=Array(n){i->DoubleArray(n+2){j->when{j<n->matrix[i][j];j==n->rhsX[i];else->rhsY[i]}}}
+        for(i in 0 until n) {
+            var pivot=i;var best=abs(a[i][i])
+            for(r in i+1 until n){val v=abs(a[r][i]);if(v>best){best=v;pivot=r}}
+            if(best<1e-10)return null
+            if(pivot!=i){val swap=a[i];a[i]=a[pivot];a[pivot]=swap}
+            val div=a[i][i]
+            for(j in i until n+2)a[i][j]/=div
+            for(k in 0 until n)if(k!=i) {
+                val factor=a[k][i]
+                if(factor!=0.0)for(j in i until n+2)a[k][j]-=factor*a[i][j]
+            }
+        }
+        val x=DoubleArray(n){a[it][n]};val y=DoubleArray(n){a[it][n+1]}
+        return if(x.all(Double::isFinite) && y.all(Double::isFinite)) x to y else null
+    }
+    private fun trainTps(samples:List<Sample>,b:Basis,weights:DoubleArray,fallbackX:DoubleArray,fallbackY:DoubleArray):Model {
+        val inliers=samples.indices.filter{weights[it]>=0.35}.ifEmpty{samples.indices.toList()}
+        val chosen=if(inliers.size<=MAX_TPS_KNOTS) inliers else List(MAX_TPS_KNOTS){i->inliers[(i*inliers.size)/MAX_TPS_KNOTS]}
+        val m=chosen.size
+        if(m<6)return Model(fallbackX,fallbackY,b,"affine")
+        val invS=1.0/b.scale
+        val ux=DoubleArray(m){(samples[chosen[it]].x-b.cx)*invS}
+        val uy=DoubleArray(m){(samples[chosen[it]].y-b.cy)*invS}
+        val dim=m+3
+        val mat=Array(dim){DoubleArray(dim)}
+        val rhsX=DoubleArray(dim);val rhsY=DoubleArray(dim)
+        for(i in 0 until m) {
+            val s=samples[chosen[i]]
+            rhsX[i]=(s.targetX-s.x).toDouble();rhsY[i]=(s.targetY-s.y).toDouble()
+            val w=weights[chosen[i]].coerceIn(0.1,1.0)
+            mat[i][i]=TPS_LAMBDA/w
+            for(j in i+1 until m) {
+                val du=ux[i]-ux[j];val dv=uy[i]-uy[j]
+                val k=tpsKernel(du*du+dv*dv)
+                mat[i][j]=k;mat[j][i]=k
+            }
+            mat[i][m]=1.0;mat[i][m+1]=ux[i];mat[i][m+2]=uy[i]
+            mat[m][i]=1.0;mat[m+1][i]=ux[i];mat[m+2][i]=uy[i]
+        }
+        mat[m+1][m+1]=1e-6;mat[m+2][m+2]=1e-6
+        val solved=solveLinearPair(mat,rhsX,rhsY) ?: return Model(fallbackX,fallbackY,b,"affine")
+        val (solX,solY)=solved
+        val cx=doubleArrayOf(solX[m],solX[m+1],solX[m+2])
+        val cy=doubleArrayOf(solY[m],solY[m+1],solY[m+2])
+        val nodes=List(m){i->
+            val s=samples[chosen[i]]
+            Node(s.x,s.y,solX[i].toFloat(),solY[i].toFloat(),weights[chosen[i]].toFloat())
+        }
+        return Model(cx,cy,b,"tps",nodes,b.scale)
+    }
     private fun train(samples:List<Sample>,density:Float,mode:String):Model {
         val b=basis(samples,density)
         val dx=samples.map{(it.targetX-it.x).toDouble()};val dy=samples.map{(it.targetY-it.y).toDouble()}
@@ -72,6 +128,7 @@ object TouchFit {
                 for(j in 1..2){cx[j]=cx[j].coerceIn(-.03*b.scale,.03*b.scale);cy[j]=cy[j].coerceIn(-.03*b.scale,.03*b.scale)}
             }
         }
+        if(mode=="tps")return trainTps(samples,b,weights,cx,cy)
         val nodes=if(mode=="local")samples.indices.map{i->Node(samples[i].x,samples[i].y,
             (dx[i]-dot(cx,rows[i])).toFloat(),(dy[i]-dot(cy,rows[i])).toFloat(),weights[i].toFloat())} else emptyList()
         return Model(cx,cy,b,mode,nodes,max(48.0*density,b.scale*.32))
@@ -82,11 +139,24 @@ object TouchFit {
         shiftLimit=MAX_SHIFT_DP*density,xCoefficients=model.x.map{it.toFloat()},yCoefficients=model.y.map{it.toFloat()},
         bandwidth=model.bandwidth.toFloat(),nodes=model.nodes)
     private fun crossValidate(samples:List<Sample>,density:Float,mode:String):Double {
-        val errors=samples.indices.map{i->
-            val others=samples.filterIndexed{j,_->i!=j}
-            val r=report(train(others,density,mode),density)
-            error(samples[i],correct(r,samples[i].x,samples[i].y))
-        }.sorted()
+        val errors=if(mode=="tps" && samples.size>24) {
+            val folds=5
+            val out=ArrayList<Double>(samples.size)
+            for(fold in 0 until folds) {
+                val others=samples.filterIndexed{j,_->j%folds!=fold}
+                val r=report(train(others,density,mode),density)
+                for(j in samples.indices)if(j%folds==fold) {
+                    out+=error(samples[j],correct(r,samples[j].x,samples[j].y))
+                }
+            }
+            out.sorted()
+        } else {
+            samples.indices.map{i->
+                val others=samples.filterIndexed{j,_->i!=j}
+                val r=report(train(others,density,mode),density)
+                error(samples[i],correct(r,samples[i].x,samples[i].y))
+            }.sorted()
+        }
         // A few accidental training taps must not pick the regression model.
         return rms(errors.take(max(1,(errors.size*.8).toInt())))
     }
@@ -107,7 +177,7 @@ object TouchFit {
         if(domain.maxX-domain.minX<48*density || domain.maxY-domain.minY<48*density)return rejected.copy(reason="采样覆盖范围不足，保持原坐标")
         var mode="translation"
         var score=crossValidate(training,density,mode)
-        for(candidate in listOf("affine","local")) {
+        for(candidate in listOf("affine","local","tps")) {
             val alternative=crossValidate(training,density,candidate)
             if(score-alternative>max(.12*density,score*.12)){mode=candidate;score=alternative}
         }
@@ -132,7 +202,18 @@ object TouchFit {
         val nx=(x-report.centerX)/report.scale;val ny=(y-report.centerY)/report.scale
         var dx=report.xCoefficients[0]+report.xCoefficients[1]*nx+report.xCoefficients[2]*ny
         var dy=report.yCoefficients[0]+report.yCoefficients[1]*nx+report.yCoefficients[2]*ny
-        if(report.nodes.isNotEmpty() && report.nodes.size<=MAX_SAMPLES && report.bandwidth.isFinite() && report.bandwidth>0) {
+        if(report.mode=="tps" && report.nodes.isNotEmpty() && report.nodes.size<=MAX_SAMPLES) {
+            val invS=1.0/report.scale.toDouble()
+            val ux=(x-report.centerX)*invS;val uy=(y-report.centerY)*invS
+            var sx=0.0;var sy=0.0
+            for(node in report.nodes) {
+                val du=ux-(node.x-report.centerX)*invS
+                val dv=uy-(node.y-report.centerY)*invS
+                val u=tpsKernel(du*du+dv*dv)
+                sx+=node.dx*u;sy+=node.dy*u
+            }
+            dx+=sx.toFloat();dy+=sy.toFloat()
+        } else if(report.nodes.isNotEmpty() && report.nodes.size<=MAX_SAMPLES && report.bandwidth.isFinite() && report.bandwidth>0) {
             var wx=0.0;var wy=0.0;var sum=2.0
             val divisor=2.0*report.bandwidth*report.bandwidth
             for(node in report.nodes) {

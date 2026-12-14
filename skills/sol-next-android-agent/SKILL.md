@@ -17,8 +17,8 @@ Control a physical Android 10–17 handset directly from your AI agent using **S
 ## Prerequisites
 
 1. **Android 10–17 handset** with USB Debugging (or Wireless Debugging) enabled and authorized over `adb`.
-2. **Sol Next v0.3.7 Build 1038 (`ai.sol.next`)** installed on the phone from the official release:
-   - GitHub Releases: `https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038`
+2. **Sol Next v0.3.7 Build 1043 (`ai.sol.next`)** installed on the phone from the official release:
+   - GitHub Releases: `https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043`
    - Homepage: `https://solnext.app/`
 3. A POSIX shell with `adb` available in `PATH` for device commands, plus `shasum` or `sha256sum` for offline APK verification.
 
@@ -36,7 +36,7 @@ sh scripts/sol_next_ctl.sh status
 If multiple devices are connected, pass `--serial <device_id>`.
 
 - If `adb` is missing, instruct the user to install Android Platform Tools and authorize USB or Wireless Debugging.
-- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.7 Build 1038` APK from GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
+- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.7 Build 1043` APK from GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
 
 ### Step 2: Ensure Background Virtual Display Is Ready
 If the user asks for background execution (so their main screen stays completely free) and `virtual_displays` is empty in `status`, verify whether the phone's virtual display helper is active:
@@ -83,6 +83,6 @@ Always enforce every rule in `references/safety-and-guardrails.md`:
 
 ## Reference Files
 
-- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.7 Build 1038` SHA-256 digests, and native `sol-mcp` integration reference.
+- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.7 Build 1043` SHA-256 digests, and native `sol-mcp` integration reference.
 - `references/safety-and-guardrails.md` — Payment-only confirmation rules, CAPTCHA handoff policy, and privacy boundaries.
 - `references/voice-narration-workflows.md` — Best practices for pairing Sol Next background phone runs with Agensi voice tools (ElevenLabs, MiniMax, HeyGen).

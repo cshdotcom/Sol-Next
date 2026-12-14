@@ -1,0 +1,1 @@
+Sol Next 0.3.7 (Build 1043): Major touch & SoM grounding precision upgrades, eliminates occlusion/stale-handle/submit errors, restores 1-tap Chat|Task switching, guarantees task reports, and accelerates execution.

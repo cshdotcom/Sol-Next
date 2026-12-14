@@ -979,6 +979,12 @@ class SolBgShellService(
             return t
         }
 
+        val displayBounds = android.graphics.Point().also { pt ->
+            runCatching { synchronized(displays) { displays[displayId] }?.display?.getRealSize(pt) }
+        }
+        val maxBoundX = (displayBounds.x - 2).coerceAtLeast(320).toFloat()
+        val maxBoundY = (displayBounds.y - 2).coerceAtLeast(320).toFloat()
+
         fun makeTwoFingerEvent(
             eventTime: Long,
             action: Int,
@@ -998,8 +1004,8 @@ class SolBgShellService(
             }
             val coords = Array(count) { idx ->
                 MotionEvent.PointerCoords().apply {
-                    x = if (idx == 0) (cx - dx).coerceAtLeast(2f) else (cx + dx).coerceAtLeast(2f)
-                    y = if (idx == 0) (cy - dy).coerceAtLeast(2f) else (cy + dy).coerceAtLeast(2f)
+                    x = (if (idx == 0) cx - dx else cx + dx).coerceIn(2f, maxBoundX)
+                    y = (if (idx == 0) cy - dy else cy + dy).coerceIn(2f, maxBoundY)
                     val up = if (idx == 0) p0Up else p1Up
                     pressure = if (up) 0f else 1f
                     size = 0.12f

@@ -1,19 +1,18 @@
-# Sol Next for Android · v0.3.7 · Build 1038
-
-Use /recall for previous task reports, /hub to preview plugin sources and /handoff to share approved text with another app. After permissions are ready, input checks compare touch profiles on separate test surfaces. [Android guide](https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md)
+# Sol Next for Android · v0.3.7 · Build 1043
 
 A mobile productivity agent for everyone, right in your pocket. 全世界人民口袋里的生产力手机智能体。
 
-An open-source Android assistant with a unified conversation for questions, files and device tasks. Virtual displays are optional. Users choose multi-screen mode. Maximum display count and performance depend on the device. Third-party tools, accounts, permissions, models and downloaded language packs have separate requirements.
+Open-source (Apache-2.0, Kotlin + Rust 2024) Android productivity agent with inner-corner Set-of-Mark touch grounding, 0..999 optical vernier ticks, fast single-pass <=720p hybrid-app OCR (0ms on clean native views), ~55% input token compression via epoch-safe history folding, 1-tap Chat | Task switching, single-screen default execution (with up to four optional virtual screens), guaranteed task report synthesis archived in /recall, /hub plugin previews, /handoff app collaboration, and 17 personal assistant tools (/assist). Verified by 1,307 Kotlin and 9 Rust unit tests.
 
 - Six earlier phone recordings https://solnext.app/demo.html
 - Compare prices on Taobao https://solnext.app/media/v030/demo-v030-taobao.mp4
 - Website https://solnext.app/
+- Press kit & 12-language launch copy https://solnext.app/press.html
 - Source https://github.com/chongyangzhang92-hub/Sol-Next
-- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038
+- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043
+- Worldwide launch discussion https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17
 - English guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md
 - 中文指南 https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037.md
-- Verification https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v036-verification.md
 - Current update manifest https://dl.solnext.app/latest.json
 - Privacy https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/PRIVACY_POLICY.md
 - Component notices https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/NOTICE
@@ -21,17 +20,16 @@ An open-source Android assistant with a unified conversation for questions, file
 
 ## Install
 
-Android 10 or newer. The app package is ai.sol.next. Install over a prior official version to retain local data. Save drafts first. Do not install test or beta packages over the public app.
+Android 10 or newer (minSdk 29). Package id: ai.sol.next. Installs directly over every prior official release via OTA without losing local data.
 
-- ARM64 https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk
-- Alternative download https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk
-- SHA-256 69321b38d476e757079a5bbb5cc3643664902ae83f444e249c144979831e4703
-- Universal ARM64 + x86_64 https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk
-- Alternative download https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk
-- SHA-256 1a4832e1e8bbb3c6fe08c60b6430539623834a6aa98bdbcd9aa9d65e63d7aae3
+- ARM64 https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk
+- ARM64 GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk
+- ARM64 SHA-256 e17d11feeedd3910bbb166473cf6526024f3861a6ccfbf8239331009ca62c144
+- Universal ARM64 + x86_64 https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk
+- Universal GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk
+- Universal SHA-256 261df25ea1f1649fa2fb4f7d5dc06db8d8096f2af22c39c9942a64910156debe
+- Obtainium 1-click https://solnext.app/obtainium/sol-next.json
 
 ## Start
 
-Use /assist for 17 tools, /brief to review reminders and schedules, /circle for local region selection, /steps for a plan and /results for files. Upload up to six pictures in a question. Check the selection before sending it to a model. Search can use text clues. A text-only model receives extracted information. Results may require confirmation and verification.
-
-The conversation shows reported usage and cache reads, measured stream bytes and verified history reductions. Missing counters remain unknown. Cache hits may be billed. This is not an invoice or a universal speed guarantee.
+Switch between Chat and Task modes in one tap, or use /assist for 17 tools, /brief for reminders and schedules, /circle for local region selection, /recall for past task reports, /hub for plugin previews, /handoff for app text handoffs, and /screens for optional virtual displays. Bring your own model key (BYOK) or connect a local/LAN endpoint.

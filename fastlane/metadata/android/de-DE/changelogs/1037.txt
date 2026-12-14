@@ -1,2 +1,0 @@
-Sol Next 0.3.7 · Build 1037
-Auf virtuellen Bildschirmen folgen die Mauszeigereffekte dem korrigierten Berührungspunkt. Schnelle Eingaben in Folge erfordern weniger Rechenaufwand für die Darstellung. Frühere offizielle Versionen lassen sich direkt aktualisieren.

@@ -11,6 +11,6 @@
 - 本软件严格定位于合法合规的个人效率与无障碍辅助工具；我们坚决反对并禁止将本软件用于任何违反适用法律法规、侵犯他人隐私或合法权益、绕过安全防护机制或扰乱正常平台秩序的行为。用户须严格遵守所在地法律法规及第三方服务条款。
 
 ## 三、平台范围、授权协议与安全反馈
-- **平台范围**：正式版 `v0.3.7`（Build 1038）仅支持 **Android 10–17（API 29–37）**，当前不支持鸿蒙系统（HarmonyOS）与 iOS。
+- **平台范围**：正式版 `v0.3.7`（Build 1043）仅支持 **Android 10–17（API 29–37）**，当前不支持鸿蒙系统（HarmonyOS）与 iOS。
 - **许可协议与版权声明**：© 2026 重阳（Chongyang）。Sol Next 采用 Apache License 2.0 开源，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。 [LICENSE](LICENSE) · [NOTICE](NOTICE)
 - **漏洞反馈**：如发现任何安全或隐私问题，欢迎通过 `chongyangzhang92@gmail.com` 或 [GitHub Discussions](https://github.com/chongyangzhang92-hub/Sol-Next/discussions) 联系原作者 `重阳 (Chongyang)`。

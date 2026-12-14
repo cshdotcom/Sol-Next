@@ -20,10 +20,21 @@ object ScreenChoice {
         }
     }
     private val single = Regex("""(?:不要|别|不必|不用|禁止|关闭|不要开启|不要开|别开|不允许)(?:使用|开启|开|用)?(?:多屏|多窗口|并行|分屏)|单屏|只用(?:一个|一块|1个|1块|一|1)(?:虚拟)?屏|(?:只用|仅用)?主屏(?:操作|执行)|不要分身|single[- ]screen|one screen|no parallel|do not split""",RegexOption.IGNORE_CASE)
+    private val explicitMultiScreen = Regex("""(?:开启|打开|启用|用|使用|走)?(?:多(?:块|个)?虚拟屏|多屏(?:并行|协同|协作|同时|执行)?|分屏(?:并行|同时|执行)?|并行(?:多屏|虚拟屏|双屏|三屏|四屏)|双屏|三屏|四屏|同时开(?:多|两|三|四|\d+)(?:个|块)?(?:虚拟)?屏)|(?:multi[- ]?screen|multiple\s+(?:virtual\s+)?screens?|parallel\s+screens?|split[- ]?screen)""",RegexOption.IGNORE_CASE)
     private val order = Regex("""依次|按顺序|逐一|逐个|先后|串行|顺序执行|先.{1,60}再|one at a time|sequentially|in order""",RegexOption.IGNORE_CASE)
     private val prefix = Regex("""^(?:请|帮我|请帮我)?(?:单屏(?:执行|操作)?|不要多屏|不要并行|只用一个屏幕|只用一块屏幕|single screen)\s*[，,。：:；;]\s*""",RegexOption.IGNORE_CASE)
     private val explicitPackage=Regex("""(?i)\b[a-z][\w]*(?:\.[\w]+){1,}\b""")
     fun singleOnly(text:String) = single.containsMatchIn(text) || order.containsMatchIn(text)
+    /**
+     * Returns true ONLY when the user explicitly requests multi-screen / parallel virtual display execution.
+     * Mentioning multiple apps in a normal task (e.g. "用高德和去哪儿规划行程" or "在淘宝和京东比价")
+     * returns false so multi-app tasks execute reliably on a single screen without error-prone auto-splitting.
+     */
+    fun explicitlyRequestsMultiScreen(text:String):Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty() || single.containsMatchIn(clean)) return false
+        return explicitMultiScreen.containsMatchIn(clean)
+    }
     fun withoutMode(text:String)=text.replaceFirst(prefix,"").trim()
     fun offer(
         intent:String, goals:List<String>, available:Int, relay:Boolean=false, plan:AssignmentPlan?=null,

@@ -1386,11 +1386,9 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val usage = LiveUsage.capture().let {
             if (it === kotlin.coroutines.EmptyCoroutineContext) LiveUsage.scope("batch_${java.util.UUID.randomUUID()}") else it
         }
-        var limit=if(control?.single==true) 1 else screenLimit.coerceIn(1,MAX_SLOTS)
+        var limit=screenLimit.coerceIn(1,MAX_SLOTS)
         var serialSlot:String?=null
-        var capacityExhausted=false
         val scopeKey=teamMemory.scopeId(sourceThread)
-        val coordinator=kotlin.coroutines.coroutineContext[Job]
         val previous=checkpoints.firstOrNull()?.batch
         val group=if(previous==null) teamMemory.group(parentBus,sourceThread) else {
             if(checkpoints.map { it.goal } != subtasks ||
@@ -1410,7 +1408,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         val active=mutableListOf<Running>()
         val owned=mutableListOf<Running>()
         val batchScreens=mutableSetOf<String>()
-        var lastTravelRevision=-1L
+        var cursor=0
         fun pending(index:Int,reason:String,status:String="incomplete") = SlotView(
             id="pending_${group.id}_$index",index=index+1,title="任务 ${index+1}",
             task=subtasks[index],appPkg="",displayId=-1,backendMode="queued",status=status,
@@ -1433,19 +1431,13 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     SolOsAccessibilityService.resolveInstalledPackage(app,name,allowPartial=false)?.first.orEmpty()
                 } ?: if(travel!=null) travel.packageFor(subtasks[index]) else inferTargetAppPackage(subtasks[index])
         }
-        val executionPlan=if(travel==null) assignments ?: ai.sol.next.core.graph.AssignmentPlan(
+        val executionPlan=assignments ?: if(travel==null) ai.sol.next.core.graph.AssignmentPlan(
             subtasks.mapIndexed { index,goal -> ai.sol.next.core.graph.Assignment(goal,targets[index],
                 if(relay && index>0) listOf(index-1) else emptyList()) }
         ) else null
-        // A lost display does not reserve the user's concurrency budget. Never reclaim a
-        // human-controlled surface or destroy an earlier task's view to create capacity.
-        fun assignedScreens()=batchScreens.count { id ->
-            slots[id]?.let { it.vd?.aliveCached==true || it.job?.isCompleted==false || it.humanTakeover }==true
-        }
         fun allocationCapacity():Int=synchronized(lock) {
-            if(capacityExhausted && active.isNotEmpty()) return@synchronized 0
             minOf((MAX_SLOTS-order.size).coerceAtLeast(0),
-                (limit-assignedScreens()).coerceAtLeast(0))
+                (limit-batchScreens.count { slots.containsKey(it) }).coerceAtLeast(0))
         }
         fun collect(record:Running):SlotView=synchronized(lock) {
             val slot=record.slot
@@ -1468,13 +1460,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 terminal
             }
         }
-        fun publishProgress(updateWall:Boolean=true) {
+        fun publishProgress() {
             try {
-                if(updateWall) {
-                    publishSnapshot(forceVisible=true)
-                    scheduleCaptureThrottlingAndWake()
-                }
-                lastTravelRevision=travel?.progressRevision ?: -1L
+                publishSnapshot(forceVisible=true)
+                scheduleCaptureThrottlingAndWake()
                 onStarted(snapshot())
             } catch(error:Exception) {
                 // Rendering or observer failure cannot cancel otherwise independent device jobs.
@@ -1486,15 +1475,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             val before=synchronized(lock) { slots.keys.toSet() }
             val created=try {
                 startSlots(indices.map { subtasks[it] },null,parentBus,shared=group,
-                    recovery=indices.mapNotNull { checkpoints.getOrNull(it) },travel=travel,usage=usage,
-                    requiredDisplays=indices.filter { i -> travel!=null || lookup!=null || assignments!=null ||
-                        targets[i].isNotBlank() || isUnresolvedSimpleOpenGoal(subtasks[i]) }
-                        .mapTo(mutableSetOf()) { subtasks[it].trim() },
-                    admissionLimit={ when {
-                        coordinator?.isActive==false || group.thread!=teamMemory.scopeId(sourceThread) -> 0
-                        control?.single==true -> (1-active.size).coerceAtLeast(0)
-                        else -> indices.size
-                    } })
+                    recovery=indices.mapNotNull { checkpoints.getOrNull(it) },travel=travel,usage=usage)
             } catch(error:Exception) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 android.util.Log.w("SolMultiScreen","Batch allocation failed",error)
@@ -1505,47 +1486,36 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     }
                 }
             }
-            if(created.size<indices.size && (control?.single!=true || active.isEmpty())) capacityExhausted=true
-            // A device may refuse concurrent display creation but allow a single one.
-            // No worker was admitted, so this bounded retry cannot replay an app action.
-            if(created.isEmpty() && active.isEmpty() && indices.size>1 && app.bgHelper.connected.value &&
-                group.thread==teamMemory.scopeId(sourceThread) && parentBus?.hasPending()!=true &&
-                allocationCapacity()>0) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                return launchNew(indices.take(1))
-            }
             val remaining=indices.toMutableList()
             return created.mapNotNull { slot ->
                 val index=remaining.firstOrNull { subtasks[it].trim()==slot.task } ?: return@mapNotNull null
                 remaining.remove(index)
                 batchScreens+=slot.id
-                if(limit==1) serialSlot=slot.id
                 Running(index,slot,slot.worker,slot.job).also {
                     owned+=it
-                    if(travel==null) it.job?.start()
+                    it.job?.let { job -> if(!job.isActive && !job.isCompleted) job.start() }
                 }
             }
         }
         fun reuse(index:Int):Running? = synchronized(lock) {
             val wanted=targets.getOrNull(index).orEmpty()
-            if(serialSlot?.let { slots[it]?.vd?.aliveCached }!=true) serialSlot=null
             fun eligible(slot:LiveSlot)=(serialSlot==null || serialSlot==slot.id) && slot.vd?.aliveCached==true && !slot.humanTakeover &&
                 slot.job?.isCompleted!=false && slot.status in RECLAIMABLE_STATUSES && active.none { it.slot===slot }
             val same=if(wanted.isBlank()) null else slots.values.firstOrNull {
                 eligible(it) && it.appPkg==wanted && it.worker?.group?.thread==scopeKey &&
-                    (it.id in batchScreens || assignedScreens()<limit)
+                    (it.id in batchScreens || batchScreens.count { id -> slots.containsKey(id) } < limit)
             }
             val done=owned.firstOrNull { record ->
                 val slot=record.slot
                 slots[slot.id]===slot && slot.worker===record.worker &&
                     (slot.job===record.job || slot.job==null && record.job?.isCancelled==true && slot.status=="idle") && eligible(slot)
             }
-            val availableOld=if(assignedScreens()<limit) slots.values.firstOrNull {
+            val availableOld=if(batchScreens.count { slots.containsKey(it) }<limit) slots.values.firstOrNull {
                 eligible(it) && it.worker?.group?.thread==scopeKey
             } else null
             val slot=same ?: done?.slot ?: availableOld ?: slots.values.firstOrNull {
                 eligible(it) && it.worker==null && it.status in setOf("idle","standby") && it.appPkg.isBlank() &&
-                    (it.id in batchScreens || assignedScreens()<limit)
+                    (it.id in batchScreens || batchScreens.count { id -> slots.containsKey(id) } < limit)
             } ?: return@synchronized null
             val task=subtasks[index].trim()
             val worker=TeamWorker(group,"${slot.id}/$index",task,checkpoints.getOrNull(index))
@@ -1563,6 +1533,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             slot.nextFrameVersion()
             val job=scope.launch(usage,start=CoroutineStart.LAZY) { runSlotTask(slot,null) }
             job.invokeOnCompletion { error ->
+                travel?.close(task,if(error!=null) "任务已中断" else slot.resultSummary.ifBlank { "应用未完成" })
                 worker.finish(if(error is CancellationException) "cancelled" else "incomplete","")
             }
             slot.job=job
@@ -1576,8 +1547,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 if(jobs.map { it.goal }!=subtasks || assignments!=null && jobs.any { it.pkg.isBlank() } ||
                     jobs.indices.any { i -> jobs[i].dependsOn.any { it !in jobs.indices || it==i } })
                     return subtasks.indices.map { pending(it,"任务分配或前置引用无效，未执行") }
-                val queue=BatchDispatch(jobs) { results[it]?.status }
-                val waiting=queue.pending
+                val waiting=subtasks.indices.toMutableSet()
                 fun bind(index:Int) {
                     val upstream=jobs[index].dependsOn.joinToString("\n") { parent ->
                         "已核验任务 ${parent+1}（${subtasks[parent].take(120)}）："+
@@ -1586,7 +1556,16 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     if(assignments!=null && jobs[index].pkg.isNotBlank())
                         group.bindings[subtasks[index].trim()]=AppBinding(jobs[index].pkg,upstream)
                 }
-                fun ready()=queue.ready(active.map { it.ordinal })
+                fun ready():List<Int> {
+                    val packages=active.map { jobs[it.ordinal].pkg }.filter { it.isNotBlank() }.toMutableSet()
+                    val texts=active.map { subtasks[it.ordinal].trim() }.toMutableSet()
+                    return waiting.filter { index ->
+                        val job=jobs[index]
+                        job.dependsOn.all { results[it]?.status=="done" } &&
+                            (job.pkg.isBlank() || job.pkg !in packages) && subtasks[index].trim() !in texts &&
+                            (job.pkg.isBlank() || packages.add(job.pkg)) && texts.add(subtasks[index].trim())
+                    }
+                }
                 while(waiting.isNotEmpty() || active.isNotEmpty()) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     if(parentBus!=null) app.session.awaitIfPaused()
@@ -1600,24 +1579,31 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                         results[record.ordinal]=collect(record)
                         active.remove(record)
                     }
-                    val blocked=queue.blockDependants { i ->
-                        results[i]=pending(i,"前置任务未核验完成，此依赖链暂停")
-                    }
-                    var changed=completed.isNotEmpty() || blocked
+                    var changed=completed.isNotEmpty()
+                    // Failed prerequisites affect only their descendants, including transitive ones.
+                    do {
+                        val blocked=waiting.filter { i ->
+                            jobs[i].dependsOn.any { results[it]!=null && results[it]?.status!="done" }
+                        }
+                        blocked.forEach { i ->
+                            results[i]=pending(i,"前置任务未核验完成，此依赖链暂停")
+                            waiting.remove(i)
+                        }
+                        changed=changed || blocked.isNotEmpty()
+                    } while(blocked.isNotEmpty())
                     if(control?.single==true && limit>1) limit=1
                     for(index in ready()) {
-                        if(control?.single==true) limit=1
                         if(active.size>=limit) break
                         bind(index)
                         val reused=try { reuse(index) } catch(error:Exception) {
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             results[index]=pending(index,"该任务启动失败，其他任务继续","error")
-                            queue.admit(index)
+                            waiting.remove(index)
                             android.util.Log.w("SolMultiScreen","Worker reuse failed",error)
                             changed=true
                             null
                         } ?: continue
-                        queue.admit(index)
+                        waiting.remove(index)
                         active+=reused
                         if(limit==1) serialSlot=reused.slot.id
                         reused.job?.start()
@@ -1627,10 +1613,13 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     if(toCreate.isNotEmpty()) {
                         toCreate.forEach(::bind)
                         val created=launchNew(toCreate)
-                        created.forEach { record -> queue.admit(record.ordinal);active+=record }
-                        // Only admitted workers leave the queue. Surface creation failure is
-                        // independent of the intended app and has not dispatched an action.
-                        changed=changed || created.isNotEmpty()
+                        created.forEach { record -> waiting.remove(record.ordinal);active+=record }
+                        val missing=toCreate.filter { i -> created.none { it.ordinal==i } }
+                        missing.forEach { i ->
+                            results[i]=pending(i,"该任务没有取得可用执行屏，其他任务继续")
+                            waiting.remove(i)
+                        }
+                        changed=true
                     }
                     if(changed) publishProgress()
                     if(active.isEmpty() && waiting.isNotEmpty() && changed) continue
@@ -1649,36 +1638,27 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 }
                 return results.mapIndexed { i,result -> result ?: pending(i,"任务尚未执行") }
             }
-            checkNotNull(travel)
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if(parentBus!=null) app.session.awaitIfPaused()
-            if(group.thread!=teamMemory.scopeId(sourceThread)) return subtasks.indices.map { pending(it,"账号已切换") }
-            travel.beginBatch(subtasks,control,CoroutineScope(kotlin.coroutines.coroutineContext))
-            val needNew=mutableListOf<Int>()
-            for(index in subtasks.indices.take(limit)) {
-                if(control?.single==true && active.isNotEmpty()) break
-                val reused=try { reuse(index) } catch(error:Exception) {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    android.util.Log.w("SolMultiScreen","Travel worker reuse failed",error)
-                    null
+            if (travel!=null) {
+                // Travel lanes share prerequisites. Close every unavailable lane before joining any worker.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if(parentBus!=null) app.session.awaitIfPaused()
+                if(group.thread!=teamMemory.scopeId(sourceThread)) return subtasks.indices.map { pending(it,"账号已切换") }
+                val initial=subtasks.indices.take(limit)
+                val needNew=mutableListOf<Int>()
+                for(index in initial) {
+                    val reused=reuse(index)
+                    if(reused==null) needNew+=index
+                    else { active+=reused;reused.job?.start() }
                 }
-                if(reused==null) needNew+=index
-                else active+=reused
+                active+=launchNew(needNew.take(allocationCapacity()))
+                cursor=subtasks.size
+                for(i in subtasks.indices) if(active.none { it.ordinal==i }) {
+                    travel.close(subtasks[i],"没有可用虚拟屏")
+                    results[i]=pending(i,"没有可用虚拟屏")
+                }
+                publishProgress()
             }
-            val allowance=if(control?.single==true) (1-active.size).coerceAtLeast(0) else allocationCapacity()
-            active+=launchNew(needNew.take(minOf(allowance,allocationCapacity())))
-            // Reassign apps without a display before waiting for dependencies. A surviving
-            // worker can visit both apps, including when their nodes depend on one another.
-            for(i in subtasks.indices) if(active.none { it.ordinal==i }) {
-                travel.release(subtasks[i],"没有可用虚拟屏，尚未执行",allowTransfer=true)
-                results[i]=if(active.isEmpty()) pending(i,"没有可用虚拟屏，尚未执行")
-                    else pending(i,"已转入可用虚拟屏，等待核对","queued")
-            }
-            // Register every missing lane before a worker can decide to hand off or finish.
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            active.forEach { it.job?.start() }
-            publishProgress()
-            while(active.isNotEmpty()) {
+            while(cursor<subtasks.size || active.isNotEmpty()) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if(parentBus!=null) app.session.awaitIfPaused()
                 if(group.thread!=teamMemory.scopeId(sourceThread)) {
@@ -1687,42 +1667,56 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     break
                 }
                 val completed=active.filter { it.job==null || it.job.isCompleted }
-                for(record in completed) {
+                completed.forEach { record ->
                     val view=collect(record)
                     results[record.ordinal]=view
                     active.remove(record)
-                    val stopped=view.status=="cancelled" || record.job?.isCancelled==true ||
-                        record.worker?.bus?.hasPending()==true || parentBus?.hasPending()==true
-                    travel.release(subtasks[record.ordinal],when {
-                        stopped -> "任务已停止或要求已变化，未继续操作"
-                        view.status=="error" -> "执行屏中断，未核实的操作需复查"
-                        else -> "执行屏已不可用，剩余项目待核对"
-                    },allowTransfer=!stopped)
                 }
-                if(completed.isNotEmpty() || travel.progressRevision!=lastTravelRevision)
-                    publishProgress(updateWall=completed.isNotEmpty())
-                if(active.isNotEmpty()) kotlinx.coroutines.withTimeoutOrNull(250L) {
-                    kotlinx.coroutines.selects.select<Unit> {
-                        active.forEach { record -> record.job?.onJoin { } }
+                if(relay && cursor>0 && active.isEmpty() && results[cursor-1]?.status!="done") {
+                    for(i in cursor until subtasks.size) results[i]=pending(i,"前置步骤未核验，后续步骤待执行")
+                    break
+                }
+                var changed=completed.isNotEmpty()
+                if(travel==null) {
+                    val target=if(relay) 1 else limit
+                    while(cursor<subtasks.size && active.size<target) {
+                        val reused=reuse(cursor) ?: break
+                        active+=reused
+                        cursor++
+                        reused.job?.start()
+                        changed=true
+                    }
+                    val available=allocationCapacity()
+                    val count=minOf(available,target-active.size,subtasks.size-cursor)
+                    if(count>0) {
+                        val batch=startSlots(subtasks.subList(cursor,cursor+count),null,parentBus,
+                            shared=group,recovery=checkpoints,travel=travel,usage=usage)
+                        batch.forEachIndexed { i,slot ->
+                            Running(cursor+i,slot,slot.worker,slot.job).let { active+=it;owned+=it }
+                        }
+                        cursor+=batch.size
+                        changed=changed || batch.isNotEmpty()
+                    }
+                }
+                if(changed) {
+                    publishSnapshot(forceVisible=true)
+                    scheduleCaptureThrottlingAndWake()
+                    publishProgress()
+                }
+                if(active.isEmpty() && cursor<subtasks.size) {
+                    for(i in cursor until subtasks.size) results[i]=pending(i,"当前屏幕正由其他任务或用户使用")
+                    break
+                }
+                if(active.isNotEmpty()) {
+                    // Any completed worker frees its resource, including while peers wait for user input.
+                    kotlinx.coroutines.withTimeoutOrNull(250L) {
+                        kotlinx.coroutines.selects.select<Unit> {
+                            active.forEach { record -> record.job?.onJoin { } }
+                        }
                     }
                 }
             }
-            val finalViews=subtasks.indices.map { i ->
-                val view=results[i] ?: pending(i,"任务尚未执行")
-                if(view.status=="cancelled") return@map view
-                val task=subtasks[i]
-                val actual=travel.workerFor(task)?.let { results.getOrNull(subtasks.indexOf(it)) }
-                val summary=travel.summary(task)
-                (actual ?: view).copy(task=task,
-                    appPkg=if(actual!=null && actual!==view) travel.packageFor(task) else view.appPkg,
-                    status=if(travel.appComplete(task)) "done" else "incomplete",
-                    lastStep=if(actual==null) view.lastStep else summary,
-                    resultSummary=if(actual==null && view.resultSummary.isNotBlank() && view.status!="queued")
-                        view.resultSummary else summary)
-            }
-            finalViews.forEachIndexed { i,view -> results[i]=view }
-            publishProgress(updateWall=false)
-            return finalViews
+            return results.mapIndexed { i,result -> result ?: pending(i,"任务尚未执行") }
         } catch(cancel:CancellationException) {
             active.forEach { it.job?.cancel() }
             throw cancel
@@ -1733,8 +1727,6 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 if(results[record.ordinal]==null) results[record.ordinal]=pending(record.ordinal,"该任务执行被中断","error")
             }
             return results.mapIndexed { i,result -> result ?: pending(i,"调度中断，任务保留待执行") }
-        } finally {
-            travel?.endBatch(if(coordinator?.isCancelled==true) "已停止行程核对" else "当前执行屏不可用，尚未核对")
         }
     }
 
@@ -1744,8 +1736,6 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         recovery: List<ai.sol.next.core.graph.TeamEntry> = emptyList(),
         travel: TravelRun? = null,
         usage: kotlin.coroutines.CoroutineContext? = null,
-        requiredDisplays:Set<String> = emptySet(),
-        admissionLimit:()->Int = { MAX_SLOTS },
     ): List<LiveSlot> {
         if (subtasks.count { it.isNotBlank() } > MAX_SLOTS) return emptyList()
         val group = shared ?: teamMemory.group(parentBus)
@@ -1760,7 +1750,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 (shared==null || slot.worker?.group===shared) && !slot.humanTakeover && slot.job?.isActive != true && slot.status in RECLAIMABLE_STATUSES
             }
             val needed = (order.size + clean.size - MAX_SLOTS).coerceAtLeast(0)
-            needed <= reclaimable || shared!=null && order.size<MAX_SLOTS
+            needed <= reclaimable
         }
         if (!canFit) return emptyList()
 
@@ -1775,19 +1765,14 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 val slot = slots[id] ?: return@filter true
                 (shared==null || slot.worker?.group===shared) && !slot.humanTakeover && slot.job?.isActive != true && slot.status in RECLAIMABLE_STATUSES
             }
-            val capacity=if(shared==null) MAX_SLOTS else (MAX_SLOTS-order.size).coerceAtLeast(0)
-            val admitted=BatchDispatch.admittedIndices(clean,requiredDisplays,minOf(admissionLimit(),capacity)) {
-                preCreatedVds[it]?.aliveCached==true
-            }
-            val needed = (order.size + admitted.size - MAX_SLOTS).coerceAtLeast(0)
+            val needed = (order.size + clean.size - MAX_SLOTS).coerceAtLeast(0)
             if (needed > reclaimable.size) {
                 preCreatedVds.filterNotNull().forEach { vdsToDestroy += it }
             } else {
                 reclaimable.take(needed).forEach { id ->
                     detachSlotLocked(id)?.let { vdsToDestroy += it }
                 }
-                for (i in admitted) {
-                    val taskText=clean[i]
+                for ((i, taskText) in clean.withIndex()) {
                     if (order.size >= MAX_SLOTS) {
                         preCreatedVds[i]?.let { vdsToDestroy += it }
                         continue
@@ -1817,6 +1802,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     val binding = usage ?: LiveUsage.scope("worker_${checkNotNull(owner).controlId}")
                     val job = scope.launch(binding, start = CoroutineStart.LAZY) { runSlotTask(slot, onChanged) }
                     job.invokeOnCompletion { failure ->
+                        travel?.close(taskText, if(failure!=null) "任务已中断" else slot.resultSummary.ifBlank { "应用未完成" })
                         owner?.finish(if (failure is CancellationException) "cancelled" else "incomplete", "")
                     }
                     slot.job = job
@@ -1830,8 +1816,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
         if (created.isEmpty()) return emptyList()
         publishSnapshot(forceVisible = true)
         scheduleCaptureThrottlingAndWake()
-        // Batch ownership and ordinal must be recorded before a fast worker can change its goal.
-        if(shared==null) jobsToStart.forEach { it.start() }
+        jobsToStart.forEach { it.start() }
         onChanged?.invoke()
         return created
     }
@@ -2486,9 +2471,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 zeroAnimLease = app.dualDriver.acquireTaskZeroAnimationLease(zeroAnimToken)
             }
 
-            // TravelRun switches apps per ready node. A failed first app on a shared
-            // screen must not terminate the worker before it examines the other app.
-            if (vd != null && targetPkg.isNotBlank() && trip==null) {
+            if (vd != null && targetPkg.isNotBlank()) {
                 awaitNotHumanTakeover()
                 if (!isCurrentOwner()) return
                 val launchGen = slot.takeoverGeneration.get()
@@ -2527,7 +2510,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 val launchStartMs = android.os.SystemClock.uptimeMillis()
                 val preLaunchHash = vd.computeCurrentPixelHash()
                 val inTarget=vd.topPackage().equals(targetPkg,true)
-                if(!inTarget && binding==null && lookup==null && owner?.resumed!=true) {
+                if(!inTarget && binding==null && trip==null && lookup==null && owner?.resumed!=true) {
                     val plan=ai.sol.next.core.agent.LocalScreenAgent.parse(goal)
                     val query=plan?.directQuery
                     if(plan!=null && query!=null) {
@@ -2662,7 +2645,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     )
                     return
                 }
-            } else if (vd != null && missingAppSimpleOpen && trip==null) {
+            } else if (vd != null && missingAppSimpleOpen) {
                 writeTerminal(
                     status = "error",
                     summary = "本机未找到对应应用，请检查是否已安装",
@@ -2684,7 +2667,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 }
             }
             if (vd != null && (effectivePkg.isNotBlank() || app.hasConfiguredModelApi())) {
-                if (effectivePkg.isNotBlank() && trip==null) {
+                if (effectivePkg.isNotBlank()) {
                     synchronized(lock) {
                         if (slot.job === myJob && slots[slot.id] === slot && slot.appPkg.isBlank()) {
                             slot.appPkg = effectivePkg
@@ -2932,53 +2915,36 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
             return try {
                 val result=travel.process(goal,driver,vd.displayId,slot.id,gate={
                     awaitNotHumanTakeover()
-                    slots[slot.id]===slot && slot.worker===worker && slot.vd===vd && vd.isAlive() &&
-                        !slot.humanTakeover && worker?.bus?.hasPending()!=true
-                },progress={ label -> worker?.step(label); bump(label,null) },
-                generation={ slot.takeoverGeneration.get() },activate=activate@{ pkg ->
+                    slot.worker===worker && currentSlotVd()===vd && !slot.humanTakeover && worker?.bus?.hasPending()!=true
+                },progress={ label -> worker?.step(label); bump(label,null) },activate={ pkg ->
                     awaitNotHumanTakeover()
                     val generation=slot.takeoverGeneration.get()
                     fun ownsDisplay()=slots[slot.id]===slot && slot.worker===worker && slot.vd===vd && vd.aliveCached &&
                         !slot.humanTakeover && slot.takeoverGeneration.get()==generation &&
                         worker?.bus?.hasPending()!=true
-                    if(!ownsDisplay() || !SolDualDisplayDriver.SAFE_PACKAGE_REGEX.matches(pkg))
-                        return@activate "当前屏幕或目标应用已变化"
-                    val foreground=SolOsAccessibilityService.instance?.foregroundPackageOnDefaultDisplay()
-                        ?.takeIf { it.isNotBlank() } ?: SolOsAccessibilityService.foregroundPkg.value
-                    if(foreground.equals(pkg,true)) return@activate "应用正在主屏使用，未抢占主屏"
-                    val siblings=synchronized(lock) { slots.values.filter { it!==slot }.mapNotNull { other ->
-                        other.vd?.let { other to it }
-                    } }
-                    for((other,display) in siblings) {
-                        if(!display.isAlive() || !display.topPackage().equals(pkg,true)) continue
-                        // A released peer from this exact trip may hand its app to the surviving
-                        // worker. Never take it from another run or a user-controlled screen.
-                        val released=synchronized(lock) {
-                            slots[other.id]===other && other.vd===display && other.travel===travel &&
-                                other.worker?.group===worker?.group && !other.humanTakeover &&
-                                other.job?.isCompleted==true && other.status in RECLAIMABLE_STATUSES
+                    if(!ownsDisplay() || !SolDualDisplayDriver.SAFE_PACKAGE_REGEX.matches(pkg)) false
+                    else {
+                        val foreground=SolOsAccessibilityService.instance?.foregroundPackageOnDefaultDisplay()
+                            ?.takeIf { it.isNotBlank() } ?: SolOsAccessibilityService.foregroundPkg.value
+                        val siblings=synchronized(lock) { slots.values.filter { it!==slot }.mapNotNull { it.vd } }
+                        val occupied=foreground.equals(pkg,true) || siblings.any { other ->
+                            other.isAlive() && other.topPackage().equals(pkg,true)
                         }
-                        if(!released) return@activate "应用正在其他虚拟屏使用，未跨屏抢占"
-                    }
-                    if(!ownsDisplay()) return@activate "当前屏幕已变化"
-                    val already=vd.topPackage().equals(pkg,true)
-                    val requestedAt=android.os.SystemClock.uptimeMillis()
-                    if(!already) vd.startApp(pkg)
-                    // Even an unsuccessful launch acknowledgement can precede a real window.
-                    // Verify the actual foreground instead of issuing another launch.
-                    val verified=kotlinx.coroutines.withTimeoutOrNull(4500L) {
-                        while(ownsDisplay() && !vd.topPackage().equals(pkg,true)) delay(55L)
-                        ownsDisplay() && vd.topPackage().equals(pkg,true)
-                    }==true
-                    if(!verified) return@activate "指定应用未在该虚拟屏前台就绪"
-                    if(!already) vd.waitForFreshFrameSince(requestedAt,0L,650L)
-                    if(!ownsDisplay() || !vd.topPackage().equals(pkg,true))
-                        return@activate "切换后未能核实应用窗口"
-                    synchronized(lock) {
-                        if(!ownsDisplay()) "当前屏幕已变化" else {
-                            slot.appPkg=pkg
-                            slot.updatedAtMs=System.currentTimeMillis()
-                            null
+                        if(occupied || !ownsDisplay()) false
+                        else {
+                            val already=vd.topPackage().equals(pkg,true)
+                            val requestedAt=android.os.SystemClock.uptimeMillis()
+                            val switched=already || vd.startApp(pkg) || vd.topPackage().equals(pkg,true)
+                            var verified=if(!switched) false else kotlinx.coroutines.withTimeoutOrNull(4500L) {
+                                while(ownsDisplay() && !vd.topPackage().equals(pkg,true)) delay(40L)
+                                ownsDisplay() && vd.topPackage().equals(pkg,true)
+                            }==true
+                            if(verified && !already) verified=vd.waitForFreshFrameSince(requestedAt,0L,650L) && ownsDisplay()
+                            if(verified) synchronized(lock) {
+                                if(ownsDisplay()) { slot.appPkg=pkg;slot.updatedAtMs=System.currentTimeMillis() }
+                                else verified=false
+                            }
+                            verified
                         }
                     }
                 })
@@ -3017,7 +2983,12 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     bump(label,null)
                 }
             } finally { localDriver.shutdownIsolatedSlot() }
-            if (outcome!=null) return StepLoopOutcome(if(outcome.verified)"done" else "incomplete",outcome.reply)
+            if (outcome!=null && (outcome.verified || !app.hasConfiguredModelApi())) {
+                return StepLoopOutcome(if(outcome.verified)"done" else "incomplete",outcome.reply)
+            }
+            if (outcome!=null && !outcome.verified) {
+                bump("快速路径未命中目标，自动转由完整 AI 引擎接管…", null)
+            }
         }
         // Never infer a text-entry action from "find", "check", price inquiries or a follow-up clause.
         val searchKeyword=searchOnly?.target ?: goal.takeIf { isPureSearchGoal(it) &&
@@ -3045,8 +3016,11 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                         learning=app.deviceExecution.learnedContext(targetPkg),
                         enter={owns() && vd.topPackage()==targetPkg && owns() && vd.injectKey(KeyEvent.KEYCODE_ENTER)})
                     if(!owns())return StepLoopOutcome("incomplete","任务已变更，搜索结果待核对。")
-                    if(result.started && result.evidence==null)
+                    if(result.started && result.evidence==null && !app.hasConfiguredModelApi())
                         return StepLoopOutcome("incomplete",result.reason)
+                    if(result.started && result.evidence==null) {
+                        bump("搜索框未直接就绪，自动转由多模态 AI 引擎继续操作…", null)
+                    }
                     if(result.evidence!=null) {
                         didDeterministicSearch=true
                         if(pureSearch)return StepLoopOutcome("done","搜索结果 · "+
@@ -3458,8 +3432,10 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                 ocrCoordLines = ocrCoordLines,
                 ocrSummary = ocrSummary,
             )
-            val resp = runCatchingNonFatal {
-                withTimeout(28_000L) {
+            val configuredEffort = app.settings.deepseekEffort.value.trim().lowercase()
+            val safeSlotEffort = if (configuredEffort in setOf("none", "off", "0", "disabled", "minimal")) "none" else "low"
+            val rawResp = runCatchingNonFatal {
+                withTimeout(45_000L) {
                     app.mesh.chatDirect(
                         modelAlias = SolMeshClient.DEFAULT_MODEL,
                         messages = listOf(
@@ -3473,8 +3449,8 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                                 imageMime = snap?.imageMime ?: "image/jpeg",
                             ),
                         ),
-                        maxTokens = 900,
-                        reasoningEffort = "low",
+                        maxTokens = 2_048,
+                        reasoningEffort = safeSlotEffort,
                     )
                 }
             }.onFailure { err ->
@@ -3482,6 +3458,7 @@ class SolMultiVirtualScreenPool(private val app: SolNextApp) {
                     runCatching { app.mesh.evictIdleConnections() }
                 }
             }.getOrNull()?.text.orEmpty()
+            val resp = ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(rawResp).trim()
             // Re-check human takeover & generation AFTER LLM network latency! Never inject a pre-takeover plan!
             if (takeoverChangedSince(stepGen)) {
                 awaitNotHumanTakeover()

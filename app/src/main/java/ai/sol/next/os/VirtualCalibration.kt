@@ -1,5 +1,6 @@
 package ai.sol.next.os
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolVirtualDisplay
 import ai.sol.next.core.agent.MotionFit
@@ -56,6 +57,7 @@ internal object VirtualCalibration {
             val scale=vd.dpi/160f
             val mapper=checkNotNull(vd.adaptiveInput)
             val pending=linkedMapOf<String,TouchFit.Report>()
+            val resets=linkedSetOf<String>()
             var frame=CalibrationFrame(title,tr("确认独立屏幕","Checking the display"),1,TOTAL,width,height,vd.dpi)
             update(frame)
             fun key(k:VirtualInputProfile.Kind)=mapper.key(width,height,vp.rotation,k)
@@ -88,6 +90,7 @@ internal object VirtualCalibration {
                 raw+=visit(((.14+(i%5)*.18)*(width-1)).roundToInt(),((.16+(i/5)*.22)*(height-1)).roundToInt(),
                     tr("点按 · 采样与留出验证","Tap · sample and holdout"))
             }
+            val hasExistingTap=withContext(Dispatchers.IO){store.has(tapKey)}
             val fit=withContext(Dispatchers.Default){store.measure(tapKey,raw,scale)}
             fun rms(e:List<Double>)=sqrt(e.sumOf{it*it}/e.size)
             repeat(4) {i->
@@ -99,8 +102,11 @@ internal object VirtualCalibration {
                     (if(proposed)candidate else old).add(hypot(s.x-x,s.y-y).toDouble())
                 }
             }
-            if(fit.accepted && rms(candidate)+.1<rms(old) && old.indices.all {candidate[it]<=old[it]})
-                pending[tapKey]=fit
+            when(TouchAdaptationPolicy.evaluateTapCheck(fit.accepted,hasExistingTap,old,candidate,scale).action) {
+                TouchAdaptationPolicy.CalibrationAction.APPLY_CANDIDATE -> pending[tapKey]=fit
+                TouchAdaptationPolicy.CalibrationAction.RESET_STALE_PROFILE -> resets+=tapKey
+                TouchAdaptationPolicy.CalibrationAction.KEEP_EXISTING -> Unit
+            }
             val cases=receiver.standardCases()
             var validGroups=0
             for(kind in listOf(VirtualInputProfile.Kind.PATH,VirtualInputProfile.Kind.MULTI)) {
@@ -138,25 +144,37 @@ internal object VirtualCalibration {
                         (if(proposed)b else a).add(measure(i,if(proposed)"B" else "A"))
                     }
                 }
+                val kindKey=key(kind)
+                val hasExistingKind=withContext(Dispatchers.IO){store.has(kindKey)}
                 val spatial=model.spatial
                 if(complete)validGroups++
                 if(complete && model.accepted && spatial!=null && spatial.accepted && MotionFit.compare(a,b,scale)) {
-                    pending[key(kind)]=spatial
+                    pending[kindKey]=spatial
+                } else if(complete && !model.accepted && hasExistingKind && MotionFit.compare(a,b,scale)) {
+                    resets+=kindKey
                 }
             }
             ready()
+            var resetCount=0
+            for(id in resets) {
+                ready()
+                withContext(Dispatchers.IO){store.reset(id)}
+                resetCount++
+            }
             var saved=0
             for((id,report) in pending) {
                 ready()
                 if(withContext(Dispatchers.IO){store.save(id,report)})saved++
             }
+            val updated=saved+resetCount
             val note=when {
                 validGroups<2 -> tr("存在未完整接收的轨迹，该类保留原参数。","Incomplete traces kept their previous settings.")
-                saved==0 -> tr("未发现优于原配置的校正，保留原参数。","No better correction found. Kept original settings.")
+                updated==0 -> tr("未发现优于原配置的校正，保留原参数。","No better correction found. Kept original settings.")
+                resetCount>0 && saved==0 -> tr("已清除过期的旧校准参数，恢复精准原坐标。","Cleared stale calibration profiles and restored raw coordinates.")
                 else -> tr("通过对照的校正已启用，其余保留原参数。","Only improvements were applied.")
             }
             frame=frame.copy(step=TOTAL,stage=tr("实测结束","Checks complete"),finished=true,
-                outcome=note+"  "+saved+"/"+kinds.size)
+                outcome=note+"  "+updated+"/"+kinds.size)
             update(frame)
             return frame
         } finally {
@@ -172,6 +190,7 @@ internal object VirtualCalibration {
 
 /** Runs once per account/geometry after the wireless helper is ready. Failure never becomes a pass. */
 @Composable internal fun VirtualTouchCheck(app:SolNextApp,afterPermissions:Boolean=false,mainReady:Boolean=true) {
+    if (!TouchAdaptationPolicy.ADAPTIVE_CALIBRATION_ENABLED) return
     val connected by app.bgHelper.connected.collectAsState()
     val context=LocalContext.current
     val view=LocalView.current
@@ -181,8 +200,10 @@ internal object VirtualCalibration {
     fun t(zh:String,english:String)=if(en)english else zh
     var spec by remember(connected,account?.uid){mutableStateOf<Triple<Int,Int,Int>?>(null)}
     val prefs=remember {app.getSharedPreferences("vd_calibration_v2",Context.MODE_PRIVATE)}
+    val currentBuild=BuildConfig.VERSION_CODE
     var feedback by remember {mutableStateOf("")}
-    var show by remember(connected,account?.uid){mutableStateOf(false)}
+    var show by remember(connected,account?.uid,currentBuild){mutableStateOf(false)}
+    var sessionDismissed by remember(connected,account?.uid,currentBuild){mutableStateOf(false)}
     var current by remember(connected,account?.uid,spec) {mutableStateOf<CalibrationFrame?>(null)}
     val width=spec?.first ?: 0
     val height=spec?.second ?: 0
@@ -192,10 +213,11 @@ internal object VirtualCalibration {
         if(!connected || !mainReady)return@LaunchedEffect
         spec=withContext(Dispatchers.IO){app.dualDriver.calibrationSpec()}
     }
-    if(afterPermissions && connected && spec!=null && mainReady && !show && !prefs.getBoolean(marker,false)) {
+    if(afterPermissions && connected && spec!=null && mainReady && !show && !sessionDismissed &&
+        !TouchAdaptationPolicy.isCompletedForBuild(prefs,marker,currentBuild)) {
         val pool by app.vscreenPool.snapshot.collectAsState()
         val active by app.dualDriver.virtualPreviewSource.collectAsState()
-        LaunchedEffect(marker,pool.slots.isEmpty(),active) {
+        LaunchedEffect(marker,currentBuild,pool.slots.isEmpty(),active) {
             if(VirtualCalibration.empty(app))show=true
         }
     }
@@ -226,17 +248,20 @@ internal object VirtualCalibration {
     if(!show || spec==null)return
     val starting=CalibrationFrame(t("虚拟屏校准","Virtual display"),t("准备独立测试屏","Preparing test surface"),0,54,width,height,density)
     fun dismiss() {
-        if(afterPermissions)prefs.edit().putBoolean(marker,true).apply()
+        if(afterPermissions && current?.finished!=true) {
+            TouchAdaptationPolicy.markCompletedForBuild(prefs,marker,currentBuild)
+        }
+        sessionDismissed=true
         show=false
     }
     Dialog(onDismissRequest=::dismiss,properties=DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=false)) {
         CalibrationTelemetry(current ?: starting,::dismiss,Modifier.fillMaxWidth(.97f).fillMaxHeight(.94f))
     }
-    LaunchedEffect(show,marker) {
+    LaunchedEffect(show,marker,currentBuild) {
         try {
             val result=VirtualCalibration.run(app,context,{show && view.isAttachedToWindow},en){current=it}
             feedback=result.outcome
-            prefs.edit().putBoolean(marker,true).apply()
+            TouchAdaptationPolicy.markCompletedForBuild(prefs,marker,currentBuild)
             if(afterPermissions){delay(1350);show=false}
         } catch(_:Exception) {
             currentCoroutineContext().ensureActive()

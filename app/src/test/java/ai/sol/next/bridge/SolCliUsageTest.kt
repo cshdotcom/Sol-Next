@@ -11,103 +11,22 @@ class SolCliUsageTest {
     private fun event(json:String) = Json.parseToJsonElement(json).jsonObject
 
     @Test fun adaptersCarryProviderCacheWithoutTreatingUnknownAsZero() {
-        fun translated(raw:String, nativeMessages:Boolean = false):JsonObject {
-            val sse=SolEmbeddedAgentRuntime.translatedSse("ok",emptyList(),event(raw), nativeMessages)
+        fun translated(raw:String):JsonObject {
+            val sse=SolEmbeddedAgentRuntime.translatedSse("ok",emptyList(),event(raw))
             val completed=sse.lineSequence().last { it.startsWith("data: ") }
             return event(completed.removePrefix("data: "))["response"]!!.jsonObject["usage"]!!.jsonObject
         }
         listOf(
-            translated("""{"usage":{"prompt_tokens":14,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":10}}}"""),
-            translated("""{"usage":{"input_tokens":2,"cache_creation_input_tokens":2,"cache_read_input_tokens":10,"output_tokens":7}}""", nativeMessages = true),
-            translated("""{"usageMetadata":{"promptTokenCount":14,"cachedContentTokenCount":10,"candidatesTokenCount":5,"thoughtsTokenCount":2}}""")
-        ).forEach { stats ->
+            """{"usage":{"prompt_tokens":14,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":10}}}""",
+            """{"usage":{"input_tokens":2,"cache_creation_input_tokens":2,"cache_read_input_tokens":10,"output_tokens":7}}""",
+            """{"usageMetadata":{"promptTokenCount":14,"cachedContentTokenCount":10,"candidatesTokenCount":5,"thoughtsTokenCount":2}}"""
+        ).forEach {
+            val stats=translated(it)
             assertEquals(14,stats["input_tokens"]!!.jsonPrimitive.int)
             assertEquals(7,stats["output_tokens"]!!.jsonPrimitive.int)
             assertEquals(10,stats["input_tokens_details"]!!.jsonObject["cached_tokens"]!!.jsonPrimitive.int)
         }
         assertNull(translated("""{"usage":{"prompt_tokens":14,"completion_tokens":7}}""")["input_tokens_details"])
-    }
-
-    @Test fun gatewayCacheExtensionsDoNotIncreaseInclusiveInput() {
-        for (details in listOf("", ""","input_tokens_details":{"cached_tokens":800}""")) {
-            val response = event("""{"usage":{"input_tokens":1000,"cache_read_input_tokens":800,"cache_creation_input_tokens":90,"output_tokens":10,"total_tokens":1010$details}}""")
-            val sse = SolEmbeddedAgentRuntime.buildResponsesSseFromChat(response)
-            val line = sse.lineSequence().last { it.startsWith("data: ") }
-            val stats = event(line.removePrefix("data: "))["response"]!!.jsonObject["usage"]!!.jsonObject
-            assertEquals(1000, stats["input_tokens"]!!.jsonPrimitive.int)
-            assertEquals(1010, stats["total_tokens"]!!.jsonPrimitive.int)
-            assertEquals(800, stats["input_tokens_details"]!!.jsonObject["cached_tokens"]!!.jsonPrimitive.int)
-        }
-    }
-
-    @Test fun terminalUsageAcceptsAlternateNamesAndExplicitZerosExactlyOnce() {
-        for (raw in listOf(
-            """{"total_tokens":42}""", """{"total_tokens":0}""",
-            """{"prompt_tokens":14,"completion_tokens":0,"prompt_cache_hit_tokens":0}""",
-            """{"input_tokens":0,"output_tokens":7}""", """{"input_tokens":7,"output_tokens":0}""",
-            """{"prompt_cache_hit_tokens":10,"prompt_cache_miss_tokens":4,"completion_tokens":7}"""
-        )) {
-            val receipts = mutableListOf<JsonObject>()
-            val cli = SolCliUsage({ receipts += it }, {}, {})
-            repeat(2) { cli.event(event("""{"type":"turn.completed","usage":$raw}""")) }
-            cli.close(true)
-            assertEquals(event(raw), receipts.single()["usage"])
-        }
-    }
-
-    @Test fun proxyPreservesProviderZeroUnknownAndTotalOnlyWithoutCountingCliEcho() {
-        fun receipt(raw: String): JsonObject? {
-            val receipts = mutableListOf<JsonObject>()
-            val cli = SolCliUsage({ receipts += it }, {}, {})
-            SolEmbeddedAgentRuntime.translatedSse("ok", emptyList(), event(raw), cliUsage = cli)
-            assertTrue(receipts.isEmpty())
-            cli.event(event("""{"type":"turn.completed","usage":{"input_tokens":0,"output_tokens":0,"cached_input_tokens":0}}"""))
-            cli.close(true)
-            assertTrue(receipts.size <= 1)
-            return receipts.singleOrNull()?.get("usage")?.jsonObject
-        }
-        assertNull(receipt("""{}"""))
-        assertEquals(event("""{"total_tokens":43}"""), receipt("""{"usage":{"total_tokens":43}}"""))
-        val zero = checkNotNull(receipt("""{"usage":{"prompt_tokens":0,"completion_tokens":0,"prompt_cache_hit_tokens":0}}"""))
-        assertEquals(0, zero["total_tokens"]!!.jsonPrimitive.int)
-        assertEquals(0, zero["cached_input_tokens"]!!.jsonPrimitive.int)
-        val absent = checkNotNull(receipt("""{"usage":{"prompt_tokens":14,"completion_tokens":0}}"""))
-        assertNull(absent["cached_input_tokens"])
-    }
-
-    @Test fun translatedCallsMergeOnceAndRetainProviderTotalsAndCacheWrites() = runBlocking {
-        val id = UUID.randomUUID().toString()
-        withContext(LiveUsage.scope(id)) {
-            val cli = checkNotNull(SolCliUsage.begin())
-            SolEmbeddedAgentRuntime.translatedSse("first", emptyList(),
-                event("""{"usage":{"input_tokens":2,"cache_read_input_tokens":10,"cache_creation_input_tokens":2,"output_tokens":7}}"""),
-                nativeMessages = true, cliUsage = cli)
-            SolEmbeddedAgentRuntime.translatedSse("next", emptyList(),
-                event("""{"usage":{"input_tokens":20,"cache_read_input_tokens":6,"cache_creation_input_tokens":0,"output_tokens":3,"total_tokens":25}}"""),
-                cliUsage = cli)
-            repeat(2) { cli.event(event("""{"type":"turn.completed","usage":{"input_tokens":34,"output_tokens":10,"cached_input_tokens":16}}""")) }
-            cli.close(true)
-        }
-        val s = checkNotNull(LiveUsage.snapshots.value[id])
-        assertEquals(1, s.requests)
-        assertEquals(1, s.reported)
-        assertEquals(34L, s.input)
-        assertEquals(10L, s.output)
-        assertEquals(46L, s.total)
-        assertEquals(16L, s.cacheRead)
-        assertEquals(2L, s.cacheWrite)
-    }
-
-    @Test fun nativePassthroughUsesCombinedCliReceiptInsteadOfTranslationSubtotal() {
-        val receipts = mutableListOf<JsonObject>()
-        val cli = SolCliUsage({ receipts += it }, {}, {})
-        SolEmbeddedAgentRuntime.translatedSse("ok", emptyList(),
-            event("""{"usage":{"prompt_tokens":4,"completion_tokens":2}}"""), cliUsage = cli)
-        cli.nativeResponseForwarded()
-        val final = event("""{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":5}}""")
-        cli.event(final)
-        cli.close(true)
-        assertEquals(final["usage"], receipts.single()["usage"])
     }
     @Test fun finalReceiptAndAgentFragmentsCountOnce() {
         val receipts = mutableListOf<JsonObject>()
@@ -221,7 +140,7 @@ class SolCliUsageTest {
 
     @Test fun overflowingCacheComponentsCannotWrapIntoAReportedPositiveCount() {
         val raw=event("""{"usage":{"input_tokens":2000000000,"cache_read_input_tokens":2000000000,"cache_creation_input_tokens":2000000000,"output_tokens":7}}""")
-        val sse=SolEmbeddedAgentRuntime.translatedSse("ok",emptyList(),raw, nativeMessages = true)
+        val sse=SolEmbeddedAgentRuntime.translatedSse("ok",emptyList(),raw)
         val completed=event(sse.lineSequence().last {it.startsWith("data: ")}.removePrefix("data: "))
         val usage=completed["response"]!!.jsonObject["usage"]!!.jsonObject
         assertEquals(0,usage["input_tokens"]!!.jsonPrimitive.int)

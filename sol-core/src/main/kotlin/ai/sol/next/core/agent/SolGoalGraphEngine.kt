@@ -183,6 +183,35 @@ class SolGoalGraphEngine(
                 m.evidence = "observed_evidence_verified"
                 continue
             }
+            // Descriptive narrative clauses without an app target or tracked action keyword
+            // (e.g. "去北京天安门玩", "然后在那住一晚", "无锡到太湖") must not deadlock final report delivery
+            // once the final summary/evidence/notes substantively covers their entity bigrams!
+            if (m.targetPkg.isBlank() && m.requiredKeywords.isEmpty() && proof.length >= 36) {
+                val normalizedProof = normalizeChineseDigits(proof)
+                val normalizedDesc = normalizeChineseDigits(m.description.lowercase(Locale.ROOT))
+                val contentTokens = buildList {
+                    Regex("""[\p{IsHan}0-9]+""").findAll(normalizedDesc).forEach { run ->
+                        val s = run.value
+                        if (s.length == 2) {
+                            if (s !in DESCRIPTIVE_STOP_TOKENS) add(s)
+                        } else if (s.length > 2) {
+                            for (i in 0..(s.length - 2)) {
+                                val bg = s.substring(i, i + 2)
+                                if (bg !in DESCRIPTIVE_STOP_TOKENS) add(bg)
+                            }
+                        }
+                    }
+                    Regex("""[a-z]{3,}""").findAll(normalizedDesc).forEach { run ->
+                        if (run.value !in DESCRIPTIVE_STOP_TOKENS) add(run.value)
+                    }
+                }
+                val coveredByProof = contentTokens.isEmpty() || contentTokens.any { normalizedProof.contains(it) }
+                if (coveredByProof) {
+                    m.status = MilestoneStatus.DONE
+                    m.evidence = "narrative_clause_covered"
+                    continue
+                }
+            }
             return m
         }
         return null
@@ -258,6 +287,23 @@ class SolGoalGraphEngine(
         private val SYNTHESIS_CLAUSE_REGEX = Regex(
             """(对比|比价|汇总|统计|分类|总结|整理|计算|求总|总计|分析)""",
         )
+
+        private val DESCRIPTIVE_STOP_TOKENS = setOf(
+            "然后", "再去", "回到", "出发", "帮我", "规划", "一下", "一个", "那里", "地方", "晚上", "当天",
+            "来回", "不是", "也要", "都要", "的话", "这个", "那个", "在那", "再从", "然后", "and", "the", "then",
+        )
+
+        private fun normalizeChineseDigits(raw: String): String = raw
+            .replace('一', '1')
+            .replace('两', '2')
+            .replace('二', '2')
+            .replace('三', '3')
+            .replace('四', '4')
+            .replace('五', '5')
+            .replace('六', '6')
+            .replace('七', '7')
+            .replace('八', '8')
+            .replace('九', '9')
 
         private val TRACKED_KEYWORDS = listOf(
             "电量", "电池", "存储", "内存", "蓝牙", "深色", "亮度", "音量", "闹钟", "倒计时",

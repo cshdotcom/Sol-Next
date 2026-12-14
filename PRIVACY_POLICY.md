@@ -3,7 +3,7 @@
 **Effective Date:** December 4, 2026  
 **Last Updated:** December 13, 2026<br>
 **Application:** Sol Next (`ai.sol.next`)  
-**Version Covered:** v0.3.3 (Build 1014) and subsequent releases, including v0.3.7 (Build 1038)
+**Version Covered:** v0.3.3 (Build 1014) and subsequent releases, including v0.3.7 (Build 1043)
 **Developer / Data Controller:** 重阳 (Chongyang)  
 **Contact Email:** [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)  
 **Public Privacy Policy URL:** https://solnext.app/privacy.html

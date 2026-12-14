@@ -17,28 +17,7 @@ data class LiveStats(
     val cacheRead:Long?,val cacheWrite:Long?,val cachePercent:Double?,
     val bytes:Long,val bytesPerSecond:Double?,val tokensPerSecond:Double?,
     val savedTokens:Long?,val savedPercent:Double?,
-    val savedCharacters:Long?=null, val referenceSavedTokens:Long?=null,
-    val cacheSampleRequests:Int=if(cacheRead!=null && input!=null) requests else 0,
-    val cacheSampleInput:Long?=if(cacheRead!=null) input else null,
-    val cacheSampleRead:Long?=cacheRead, val cacheSamplePercent:Double?=cachePercent,
-    val reportedTotal:Long?=total, val totalSampleRequests:Int=if(total!=null) reported else 0,
-    val cacheEligibleRequests:Int=if(cacheSampleRequests==1 && (cacheSampleInput?:0)>0) 1 else 0,
-    val cacheHitRequests:Int=if(cacheEligibleRequests==1 && (cacheSampleRead?:0)>0) 1 else 0,
-) {
-    val cacheRequestPercent:Double? get()=if(cacheEligibleRequests>0 && cacheHitRequests in 0..cacheEligibleRequests)
-        cacheHitRequests*100.0/cacheEligibleRequests else null
-    val uncachedInput:Long? get() {
-        val n=input ?: return null
-        val hits=cacheRead ?: return null
-        if(incomplete || active>0 || requests==0 || reported!=requests || hits !in 0L..n)return null
-        return n-hits
-    }
-    val uncachedInputAndOutput:Long? get() {
-        val full=total ?: return null
-        if(add(input,output)!=full)return null
-        return add(uncachedInput,output)
-    }
-}
+)
 
 private class UsageOwner(val id:String):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<UsageOwner>
@@ -50,8 +29,6 @@ object LiveUsage {
     private val pump=CoroutineScope(SupervisorJob()+Dispatchers.Default)
     private val running=AtomicBoolean()
     val snapshots:StateFlow<Map<String,LiveStats>> = book.flow
-    /** A rewritten message keeps its UI id. Do not carry the superseded run into it. */
-    fun resetForEdit(turnId:String)=book.reset(turnId)
     fun scope(turnId:String):CoroutineContext.Element=UsageOwner(turnId)
     suspend fun capture():CoroutineContext=currentCoroutineContext()[UsageOwner] ?: EmptyCoroutineContext
     suspend fun begin(modelId:String="",messages:List<SolMeshClient.ChatMessage> = emptyList()):LiveRequest? =
@@ -60,8 +37,8 @@ object LiveUsage {
         val id=currentCoroutineContext()[UsageOwner]?.id?.takeIf {it.isNotBlank()} ?: return null
         val request=book.begin(id,protocol)
         tick()
-        TextEconomy.plan(modelId,messages)?.let { measurement ->
-            pump.launch { request.recordReduction(measurement()) }
+        TextEconomy.check(modelId,messages)?.let { measurement ->
+            pump.launch { measurement()?.let { (old,new) -> request.measured(old,new) } }
         }
         return request
     }
@@ -100,7 +77,6 @@ internal class Receipt(private val protocol:UsageProtocol=UsageProtocol.AUTO) {
     var successful=false
     var save:Long?=null
     var original:Long?=null
-    var reduction:TextEconomy.Reduction?=null
     private var emittedTotal=false
     private var explicitPrompt=false
     private var inclusivePrompt=protocol==UsageProtocol.OPENAI
@@ -164,17 +140,10 @@ class LiveRequest internal constructor(private val book:UsageBook,private val tu
             turn.close(receipt,now)
         }
     }
-    internal fun measured(original:Long,actual:Long) {
-        if(original>=actual && actual>=0)recordReduction(TextEconomy.Reduction(original to actual,null,null))
-    }
-
-    internal fun recordReduction(result:TextEconomy.Reduction) = book.change(turn,true) {
-        if(receipt.reduction==null) {
-            receipt.reduction=result
-            result.tokens?.let { (before,after) ->
-                receipt.save=before-after
-                receipt.original=before
-            }
+    internal fun measured(original:Long,actual:Long) = book.change(turn,true) {
+        if(original>=actual && actual>=0 && receipt.save==null) {
+            receipt.save=original-actual
+            receipt.original=original
             if(receipt.finished && receipt.successful) turn.savings(receipt)
         }
     }
@@ -189,23 +158,7 @@ private class UsageSum {
     var written:Long?=0L
     var reported=0
     var partial=false
-    var sampleCount=0
-    var eligible=0
-    var hitRequests=0
-    var sampleRead:Long?=0L
-    var sampleInput:Long?=0L
-    var totalCount=0
-    var knownTotal:Long?=0L
     fun include(r:Receipt) {
-        val hits=r.read
-        val prompt=r.input
-        if(hits!=null && prompt!=null && hits in 0L..prompt) {
-            sampleCount++
-            if(prompt>0) { eligible++; if(hits>0)hitRequests++ }
-            sampleRead=add(sampleRead,hits)
-            sampleInput=add(sampleInput,prompt)
-        }
-        r.total?.let { knownTotal=add(knownTotal,it);totalCount++ }
         if(r.reported) reported++
         if(!r.finished || !r.successful || r.total==null || r.input==null || r.output==null) partial=true
         input=add(input,r.input)
@@ -217,9 +170,6 @@ private class UsageSum {
     fun fork()=UsageSum().also {
         it.input=input;it.output=output;it.total=total;it.read=read;it.written=written
         it.reported=reported;it.partial=partial
-        it.sampleCount=sampleCount;it.sampleRead=sampleRead;it.sampleInput=sampleInput
-        it.totalCount=totalCount;it.knownTotal=knownTotal
-        it.eligible=eligible;it.hitRequests=hitRequests
     }
 }
 
@@ -234,8 +184,6 @@ internal class UsageTurn(val id:String) {
     private var activeNanos=0L
     private var saved:Long?=null
     private var baseline:Long?=null
-    private var characters:Long?=null
-    private var reference:Long?=null
     val active get()=open.isNotEmpty()
     var settled:LiveStats?=null
     fun start(receipt:Receipt,now:Long) {
@@ -244,11 +192,8 @@ internal class UsageTurn(val id:String) {
         open.add(receipt);count++
     }
     fun savings(receipt:Receipt) {
-        val reduction=receipt.reduction ?:return
-        settled=null
-        reduction.characters?.let {characters=add(characters?:0L,it)}
-        reduction.reference?.let {reference=add(reference?:0L,it)}
         val delta=receipt.save ?:return
+        settled=null
         saved=add(saved?:0L,delta)
         baseline=add(baseline?:0L,receipt.original)
     }
@@ -281,11 +226,7 @@ internal class UsageTurn(val id:String) {
             totals.total,totals.read,totals.written,ratio(totals.read,totals.input),
             bytes,if(active)rolling.toDouble() else average(bytes),
             if(active || totals.partial)null else average(totals.output),
-            saved,ratio(saved,baseline),characters,reference,
-            totals.sampleCount,totals.sampleInput.takeIf { totals.sampleCount>0 },
-            totals.sampleRead.takeIf { totals.sampleCount>0 },ratio(totals.sampleRead,totals.sampleInput),
-            totals.knownTotal.takeIf { totals.totalCount>0 },totals.totalCount,totals.eligible,totals.hitRequests
-        ).also { if(!active) settled=it }
+            saved,ratio(saved,baseline)).also { if(!active) settled=it }
     }
 }
 
@@ -293,9 +234,6 @@ internal class UsageBook(private val clock:()->Long) {
     private val turns=LinkedHashMap<String,UsageTurn>(32,0.75f,true)
     private val visible=MutableStateFlow<Map<String,LiveStats>>(emptyMap())
     val flow=visible.asStateFlow()
-    @Synchronized fun reset(id:String) {
-        if(turns.remove(id)!=null)publish()
-    }
     @Synchronized fun begin(id:String):LiveRequest=begin(id,UsageProtocol.AUTO)
     @Synchronized fun begin(id:String,protocol:UsageProtocol):LiveRequest {
         val t=turns.getOrPut(id){UsageTurn(id)}

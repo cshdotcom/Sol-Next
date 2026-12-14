@@ -15,7 +15,7 @@
 
 Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再把结果带回同一段对话。查到一半，你可以说“只看自营”，也可以直接问“哪家还没查完”。如果一个平台要求登录，你接手那一屏，另一边可以继续查。
 
-**[ARM64 安装包](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk)**（推荐）· **[通用安装包](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk)** · **[GitHub 下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk)** · **[正式版下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
+**[ARM64 安装包](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk)**（推荐）· **[通用安装包](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk)** · **[GitHub 下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk)** · **[正式版下载](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
 
 <p align="center"><img src="docs/media/v035/home.png" width="29%" alt="Sol Next · home"> <img src="docs/media/v035/night.png" width="29%" alt="Sol Next · night"> <img src="docs/media/v035/workspace.png" width="29%" alt="Sol Next · workspace"></p>
 
@@ -96,8 +96,6 @@ Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再�
 - `/screens` 打开多屏工作台。放大一屏看细节，单独暂停、接管、交还，或重新连接这块屏的预览。
 - `/status` 查看已经核实的结果、待答问题和卡住的步骤。某项没查到时，保留其他结果，可以只补做符合条件的未完成查询。
 - 在悬浮窗里按屏补充要求，双击悬浮球用语音插话，拖入文字或图片先放进草稿。需要亲自登录时，你可以接手，完成后再交还。
-
-**每条消息都能自己决定。** 用「对话」先听建议，选「任务」让 Sol 调用工具、按需操作 App。遇到需要执行的请求，也可以只执行这一次。行程变更时，保留近期核验且条件未变的结果，接着查未完成的部分。
 
 <!-- sol037-workflows -->
 通过 `/hub` 查看工作入口，`/handoff` 管理任务交接，`/recall` 核对可复用的记忆和来源。触控准备完成后，可以分别检查点击、保持、变向拖动与多指轨迹。校正需要独立样本和真实重放验证，保持原定的按住、移动时长；没有改善时沿用原坐标。
@@ -220,16 +218,14 @@ Mac 工作台提供源码和构建脚本，尚无经 Apple 公证的安装包。
 
 ## 下载 Sol Next 安卓版
 
-想先听建议就选「对话」，要操作 App 就选「任务」。也可以只执行这一次，保留原来的选择。
-
 | 版本 | 包大小 | 适用设备 | 下载 |
 | --- | --- | --- | --- |
-| **ARM64** | 200.8 MiB | 多数 64 位安卓手机 | [官网直连](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-arm64.apk) |
-| **通用包** | 353.6 MiB | ARM64 和 x86_64 基础支持 | [官网直连](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1038-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1038/Sol-Next-v0.3.7-build.1038-universal.apk) |
+| **ARM64** | 200.7 MiB | 多数 64 位安卓手机 | [官网直连](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) |
+| **通用包** | 353.5 MiB | ARM64 和 x86_64 基础支持 | [官网直连](https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) |
 
 已安装正式版？打开 **设置 → 检查更新**，可以原地升级，无需先卸载。部分设备需要按安卓系统提示确认安装。
 
-**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1038)。
+**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043)。
 
 <details>
 <summary>v0.3.0 版本横幅</summary>

@@ -1,2 +1,0 @@
-Sol Next 0.3.7 · Build 1038
-Im Chat kannst du eine Aktion einmal ausführen lassen, Rat einholen oder abbrechen und den Entwurf behalten. Auch bei Spracheingabe gilt die Wahl nur einmal. Reisepläne behalten Rückfahrten und Übernachtungen bei. Prüfe Verbindungen, Hotels und Mahlzeiten in den gewählten Apps. Wechsle zurück zu einem Bildschirm und fahre im selben Chat fort. Gültige Ergebnisse der letzten fünf Minuten bleiben erhalten. Neue russische Hinweise zur Touchkalibrierung.

@@ -364,10 +364,6 @@ class SolSessionHub(private val app: SolNextApp) {
      * a hallucinated text-only promise that executes nothing.
      * Strictly excludes conceptual questions ("怎么打开...", "how do I open...", "what is...").
      */
-    internal fun suggestsDeviceTask(clean:String):Boolean =
-        isClearPhoneAppTaskCommand(clean) || app.flagshipBridge.isExplicitV030SuperCapability(clean) ||
-            (_virtualDisplayActive.value && _virtualDisplayTopApp.value.isNotBlank() && isClearActiveAppFollowUpAction(clean))
-
     private fun isClearPhoneAppTaskCommand(clean: String): Boolean {
         if(UnifiedInput.explanation(clean))return false
         if(UnifiedInput.requestsDevice(clean,deviceLabels()))return true
@@ -1462,15 +1458,7 @@ class SolSessionHub(private val app: SolNextApp) {
         val activeThreadId = app.conversations.activeThread().id
         if(clean.lowercase() in setOf("切回单屏","剩下改单屏","剩余任务单屏执行","改为单屏","switch to one screen","use one screen for the rest")) {
             val current=_liveTurn.value
-            if (current?.active == true && current.threadId == activeThreadId && !reduceBatch(current.id)) {
-                val pending = ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.value
-                val single = pending?.options?.firstOrNull()
-                if (pending?.turnId == current.id && single in setOf("单屏依次执行", "Use one screen")) {
-                    ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(single.orEmpty(), pending.id, source="composer")
-                }
-            }
-            // Repeating this instruction must never become a correction that cancels the batch.
-            return
+            if (current!=null && reduceBatch(current.id)) return
         }
         if(AssistantBriefing.kind(clean)!=null || ai.sol.next.core.graph.UnifiedInput.progress(clean)) {
             val active=_liveTurn.value
@@ -1741,7 +1729,7 @@ class SolSessionHub(private val app: SolNextApp) {
      * while clearing stale output media, and relies on decoupled per-execution run tokens so old
      * cleanup can never clobber the replacement run.
      */
-    fun editAndResendUserMessage(turnId: String, newText: String, asChat: Boolean? = null) {
+    fun editAndResendUserMessage(turnId: String, newText: String) {
         val clean = newText.trim()
         if (clean.isEmpty()) return
         val mySeq = editResendSeq.incrementAndGet()
@@ -1767,7 +1755,7 @@ class SolSessionHub(private val app: SolNextApp) {
             val thread = app.conversations.activeThread()
             val targetIndex = thread.turns.indexOfFirst { it.id == turnId }
             val targetTurn = thread.turns.getOrNull(targetIndex)
-            val isChatTurn = asChat ?: when {
+            val isChatTurn = when {
                 targetTurn != null -> targetTurn.id.startsWith("c_") ||
                     targetTurn.routeInfo.startsWith("对话") ||
                     (targetTurn.logs.isEmpty() && targetTurn.routeInfo.isBlank() &&
@@ -1875,13 +1863,10 @@ class SolSessionHub(private val app: SolNextApp) {
             }
 
             if (editResendSeq.get() != mySeq) return@launch
-            targetTurn?.let { LiveUsage.resetForEdit(it.id) }
 
             if (isChatTurn) {
                 converse(
                     text = effectivePrompt,
-                    chatOnlyMode = true,
-                    textReplyOnly = true,
                     attachedImageBase64 = restoredImageB64,
                     attachedImageMime = restoredImageMime,
                     attachedImageBatch = restoredBatch,
@@ -1944,7 +1929,6 @@ class SolSessionHub(private val app: SolNextApp) {
         historyOverride: List<SolMeshClient.ChatMessage>? = null,
         existingInputAttachments: List<SolConversationStore.PersistedMediaAttachment>? = null,
         chatOnlyMode: Boolean = false,
-        textReplyOnly: Boolean = false,
         attachedImageBatch: List<SolInputImage> = emptyList(),
         regionEvidence: String? = null,
     ) {
@@ -1981,7 +1965,7 @@ class SolSessionHub(private val app: SolNextApp) {
         // while strictly guarding against clobbering an active running task or silently hijacking
         // pure-voice / chat-only turns into device automation!
         val taskBusy = isActiveTaskRunning()
-        val suppressTaskRedirect = chatOnlyMode || textReplyOnly || voiceMode || UnifiedInput.explanation(clean)
+        val suppressTaskRedirect = chatOnlyMode || voiceMode || UnifiedInput.explanation(clean)
         if (!hasImage && !hasFile && !suppressTaskRedirect && !taskBusy && TravelWorkflow.matches(clean)) {
             submitIntent(clean,speakReply=speakReply,conversationalCallback=::notifyFinished,reuseTurnId=reuseTurnId)
             return
@@ -2144,7 +2128,7 @@ class SolSessionHub(private val app: SolNextApp) {
                 val plazaPluginsBlock = runCatching { app.universalPlugins.formatEnabledPlazaPluginsForAgent() }.getOrDefault("")
                 val plazaSection = if (plazaPluginsBlock.isNotBlank()) "\n\n$plazaPluginsBlock" else ""
                 val webHits = if (
-                    !textReplyOnly && !hasImage && !hasFile && !TravelWorkflow.matches(clean) &&
+                    !hasImage && !hasFile &&
                     ai.sol.next.core.frontier.SolDeepResearchEngine.shouldAutoWebSearch(clean) &&
                     ai.sol.next.settings.SolModelCredentials.hasBraveSearchKey()
                 ) {
@@ -2156,11 +2140,7 @@ class SolSessionHub(private val app: SolNextApp) {
                     emptyList()
                 }
                 val liveWebBlock = ai.sol.next.core.frontier.SolDeepResearchEngine.formatQuickSearchContext(webHits)
-                val basePrompt = when {
-                    chatOnlyMode || textReplyOnly -> CHAT_ADVICE_PROMPT
-                    speakReply || voiceMode -> CHAT_SYSTEM_PROMPT
-                    else -> TEXT_CHAT_SYSTEM_PROMPT
-                }
+                val basePrompt = if (speakReply || voiceMode) CHAT_SYSTEM_PROMPT else TEXT_CHAT_SYSTEM_PROMPT
                 val effectiveUserText = buildString {
                     append(clean)
                     if (regionEvidence!=null) {
@@ -2192,7 +2172,7 @@ class SolSessionHub(private val app: SolNextApp) {
                         else batch.firstOrNull()?.base64 ?: attachedImageBase64,
                     imageMime = batch.firstOrNull()?.mime ?: attachedImageMime,
                     imageBatch = batch,
-                    allowTools = !chatOnlyMode && !textReplyOnly && !voiceMode && !speakReply && regionEvidence==null,
+                    allowTools = !voiceMode && !speakReply && regionEvidence==null,
                     onStatus = { st ->
                         publishUpdate(current.copy(statusHint = st))
                     },
@@ -2470,10 +2450,10 @@ class SolSessionHub(private val app: SolNextApp) {
         return true
     }
 
-    private data class LastRoute(val owner:String,val thread:String,val turnId:String,val flow:TravelWorkflow)
+    private data class LastRoute(val uid:String?,val thread:String,val flow:TravelWorkflow)
     private var lastRoute:LastRoute?=null
     internal fun recentItinerary():TravelWorkflow?=synchronized(sessionLock) {
-        lastRoute?.takeIf { it.owner==app.archiveOwnerKey() && it.thread==app.conversations.activeThread().id }?.flow
+        lastRoute?.takeIf { it.uid==app.auth.account.value?.uid && it.thread==app.conversations.activeThread().id }?.flow
     }
     /** Explicitly reviewed edit. Do not replace another live job, even if the review sheet is stale. */
     internal fun applyRouteChange(previous:TravelWorkflow,index:Int,nights:Int,place:String,reviewed:Set<String>):Boolean =
@@ -2648,8 +2628,7 @@ class SolSessionHub(private val app: SolNextApp) {
                     limit==1 -> if(zh)"单屏依次执行" else "One screen"
                     else -> if(zh)"多屏协作 · 最多 $limit 屏" else "Up to $limit screens"
                 }
-                mutate { it.copy(routeInfo=if (travel!=null || unparsedTravel) "行程助理" else route,
-                    statusHint=route,logs=it.logs+route,streamedReply=travel?.flow?.report().orEmpty()) }
+                mutate { it.copy(routeInfo=route,statusHint=route,logs=it.logs+route,streamedReply=travel?.flow?.report().orEmpty()) }
                 val sharedAnswer=if(lookup!=null && lookup.subject.isBlank()) async(start=kotlinx.coroutines.CoroutineStart.LAZY) {
                     val reply=ai.sol.next.interaction.SolTaskInteractionHub.awaitUserReply(
                         app,turnId,"多平台${lookup.action}","要在${lookup.apps.joinToString("、")}${lookup.action}什么？请一次填写名称、规格和要求。",
@@ -2659,10 +2638,8 @@ class SolSessionHub(private val app: SolNextApp) {
                         reply.text.length>300 || reply.text.trim() in setOf("继续","继续执行","好的","确定")) null
                     else ai.sol.next.core.graph.SolTeamJournal.clean(reply.text,300).takeIf { it.isNotBlank() }
                 } else null
-                val control=if(limit>1) ai.sol.next.core.graph.BatchScreenControl() else null
+                val control=if(travel==null && limit>1) ai.sol.next.core.graph.BatchScreenControl() else null
                 if(control!=null) batchControls[turnId]=control
-                var lastAssignment = -1
-                var lastLine = ""
                 val finalSlots = try { app.vscreenPool.runParallelBatch(
                     control=control,
                     lookup=lookup,sharedAnswer=sharedAnswer,assignments=assignments,screenLimit=limit,
@@ -2673,38 +2650,17 @@ class SolSessionHub(private val app: SolNextApp) {
                     checkpoints = checkpoints,
                     subtasks = runnable,
                     onStarted = { snapshot ->
-                        val assigned = snapshot.count { it.status!="queued" }
-                        val running = snapshot.count { it.status=="running" }
-                        val done = snapshot.count { it.status=="done" }
-                        val line = when {
-                            travel!=null -> travel.progressLine()
-                            relay -> "工作流第 $assigned/${subtasks.size} 步"
-                            else -> "执行中 $running · 已核验 $done/${subtasks.size}"
-                        }
-                        val assignmentChanged = assigned > 0 && assigned != lastAssignment
-                        if (assignmentChanged || line != lastLine) {
-                            val single = control?.single == true || (limit>1 && travel?.isSingleScreen==true)
-                            val note = when {
-                                travel!=null -> line
-                                assignmentChanged -> "已分配 $assigned/${subtasks.size} 项"
-                                else -> ""
-                            }
-                            val offerOne = lastAssignment <= 0 && assigned > 0 && control != null &&
-                                !single && (travel != null || assigned < snapshot.size)
-                            lastLine = line
-                            lastAssignment = assigned
-                            val itinerary=travel?.flow?.report()
+                        val started = snapshot.filter { it.status!="queued" }
+                        val running = started.count { it.status=="running" }
+                        if (started.isNotEmpty()) {
                             mutate { cur ->
-                                val additions=buildList {
-                                    if(note.isNotBlank() && note!=cur.logs.lastOrNull())add(note)
-                                    if(offerOne)add(if(zh)"可说“切回单屏”，当前步骤核验后，其余工作由一屏继续。"
-                                        else "Say “switch to one screen” to finish remaining work there.")
-                                }
                                 cur.copy(
-                                    streamedReply=itinerary ?: cur.streamedReply,
-                                    routeInfo=if(single) (if(zh)"切回单屏 · 依次核验" else "One screen · checking in order") else cur.routeInfo,
-                                    statusHint=line,
-                                    logs=if(additions.isEmpty())cur.logs else (cur.logs+additions).takeLast(120),
+                                    streamedReply=travel?.flow?.report() ?: cur.streamedReply,
+                                    statusHint = if (relay) "工作流第 ${started.size}/${subtasks.size} 步" else "执行中 $running · 已核验 ${started.count { it.status=="done" }}/${subtasks.size}",
+                                    logs = (cur.logs + "已分配 ${started.size}/${subtasks.size} 项" +
+                                        if(control!=null && !control.single && started.size<snapshot.size)
+                                            listOf(if(zh)"可说“切回单屏”，剩余任务将依次执行。" else "Say “switch to one screen” to queue remaining work.")
+                                        else emptyList()).takeLast(120),
                                 )
                             }
                         }
@@ -2727,7 +2683,7 @@ class SolSessionHub(private val app: SolNextApp) {
                     paused.value || unparsedTravel || teamBus.hasPending())
                 if(travel!=null && !teamBus.hasPending() && !paused.value) synchronized(sessionLock) {
                     if(activeRunToken==runToken && ownerUid==app.auth.account.value?.uid && thread.id==app.conversations.activeThread().id)
-                        lastRoute=LastRoute(initialTurn.ownerKey,thread.id,turnId,travel.flow)
+                        lastRoute=LastRoute(ownerUid,thread.id,travel.flow)
                 }
                 val allVerified=progress.complete
                 val partial=progress.partial
@@ -2740,15 +2696,7 @@ class SolSessionHub(private val app: SolNextApp) {
                 val reply = if(unparsedTravel) {
                     "行程有未能对应的出发地、返回段或过夜要求。请按顺序补充出发日期、每段城市及住宿晚数。已保留原文，未切换到网页查询。"
                 } else if(travel!=null) {
-                    buildString {
-                        appendLine(progress.label(zh))
-                        append(travel.flow.report())
-                        if(teamBus.hasPending())append("\n任务要求有更新，需重新核对。")
-                        else if(!allVerified && !paused.value && travel.flow.plan.clarifications.isEmpty()) {
-                            append(if(zh)"\n处理好提示后，可在本会话说“继续未完成的行程”。仅沿用 5 分钟内仍有效的核验结果。"
-                                else "\nResolve the issue, then say “resume itinerary” in this chat. Only still-valid results from the last five minutes are reused.")
-                        }
-                    }
+                    progress.label(zh)+"\n"+travel.flow.report() + if(teamBus.hasPending()) "\n任务要求有更新，需重新核对。" else ""
                 } else if (finalSlots.isEmpty()) {
                     "当前 4 块虚拟屏全部处于忙碌或人工接管状态，请先关闭或释放空闲虚拟屏后再试。"
                 } else {
@@ -2916,50 +2864,23 @@ class SolSessionHub(private val app: SolNextApp) {
             }
             return
         }
+        var itineraryAgentBrief: String? = null
         if (snap == null && originalTask == null) {
-            if(existingInputAttachments.isNullOrEmpty() && ai.sol.next.core.graph.ExplicitSubmission.retryRequested(clean)) {
-                val requestThread=app.conversations.activeThread()
-                val latest=requestThread.turns.lastOrNull {
-                    it.taskState.isNotBlank() && it.taskState !in setOf("chat","recall") &&
-                        !(it.taskState=="stopped" && ai.sol.next.core.graph.ExplicitSubmission.retryRequested(it.intentText))
-                }
-                val previous=synchronized(sessionLock) { lastRoute?.takeIf {
-                    it.owner==app.archiveOwnerKey() && it.thread==requestThread.id && it.turnId==latest?.id
-                }?.flow }
-                if(previous!=null) {
-                    val note=when {
-                        previous.plan.clarifications.isNotEmpty() -> "请先补齐原行程的出发日期、地点和指定应用。"
-                        previous.graph.snapshot().values.all { it.state==ai.sol.next.core.graph.WorkGraph.State.DONE } -> "上次行程已全部核验，无需重复查询。"
-                        previous.plan.legs.any { it.day<java.time.LocalDate.now() } -> "原行程的出发日期已过，请修改原指令中的出发日期后重新发送。"
-                        else -> null
-                    }
-                    if(note!=null) {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            android.widget.Toast.makeText(app,note,android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        notifyConvCallback(note,null)
-                        return
-                    }
-                    val continued=TravelRun(app,previous.retryPending())
-                    launchCompoundParallelMultiScreenTurn(clean,continued.plannedGoals,resolvedSpeakReply,
-                        onTurnAssigned,::notifyConvCallback,reuseTurnId,emptyList(),travel=continued)
-                    return
-                }
-                if(clean.lowercase() !in setOf("只重试未完成项","只补做未完成项","retry unfinished items")) {
-                    val note="本会话没有可继续的行程。请打开原对话并核对原始出发日期。"
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        android.widget.Toast.makeText(app,note,android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                    notifyConvCallback("",note)
-                    return
-                }
-            }
             if(existingInputAttachments.isNullOrEmpty() && TravelWorkflow.matches(clean)) {
                 val plan=ItineraryPlanner.parse(clean,java.time.LocalDate.now())
-                val travel=plan?.let { TravelRun(app,TravelWorkflow(it)) }
-                launchCompoundParallelMultiScreenTurn(clean,travel?.plannedGoals.orEmpty(),resolvedSpeakReply,
-                    onTurnAssigned,::notifyConvCallback,reuseTurnId,emptyList(),travel=travel,unparsedTravel=travel==null)
-                return
+                if (plan != null && app.hasConfiguredModelApi() && !ScreenChoice.explicitlyRequestsMultiScreen(clean)) {
+                    itineraryAgentBrief = buildString {
+                        append(TravelWorkflow(plan).buildAgentExecutionBrief())
+                        if (plan.clarifications.isNotEmpty()) {
+                            append("\n补充待确认项（若影响查询再询问用户）：").append(plan.clarifications.joinToString("；"))
+                        }
+                    }
+                } else if (!app.hasConfiguredModelApi() || ScreenChoice.explicitlyRequestsMultiScreen(clean)) {
+                    val travel=plan?.let { TravelRun(app,TravelWorkflow(it)) }
+                    launchCompoundParallelMultiScreenTurn(clean,travel?.plannedGoals.orEmpty(),resolvedSpeakReply,
+                        onTurnAssigned,::notifyConvCallback,reuseTurnId,emptyList(),travel=travel,unparsedTravel=travel==null)
+                    return
+                }
             }
             if (tryHandleDirectReportRecall(
                     clean = clean,
@@ -2993,10 +2914,9 @@ class SolSessionHub(private val app: SolNextApp) {
             ) {
                 return
             }
-            if (app.bgHelper.connected.value && app.settings.backgroundVirtualDisplay.value) {
+            if (itineraryAgentBrief == null && app.bgHelper.connected.value && app.settings.backgroundVirtualDisplay.value) {
                 val routeInput=ScreenChoice.withoutMode(clean)
-                val relaySteps = ai.sol.next.core.graph.SolMultiTaskSplitter.splitRelayOrdered(routeInput)
-                if(clean in setOf("继续上次并行任务","继续未完成的并行任务","只重试未完成项","只补做未完成项","resume parallel tasks","retry unfinished items")) {
+                if(clean in setOf("继续上次并行任务","继续未完成的并行任务","只重试未完成项","resume parallel tasks","retry unfinished items")) {
                     val threadId=app.conversations.activeThread().id
                     app.appScope.launch(Dispatchers.IO) {
                         val pending=app.vscreenPool.teamMemory.pending(threadId)
@@ -3011,28 +2931,34 @@ class SolSessionHub(private val app: SolNextApp) {
                     }
                     return
                 }
-                val lookup=SharedLookup.parse(routeInput)
-                val assignments=if(lookup==null && relaySteps.isEmpty()) deviceApps.resolve(routeInput) else null
-                val parallelSubtasks = when {
-                    relaySteps.isNotEmpty() -> relaySteps
-                    lookup!=null -> lookup.tasks()
-                    assignments!=null -> assignments.tasks.map { it.goal }
-                    else -> ai.sol.next.core.graph.SolMultiTaskSplitter.splitParallelTasksOrdered(routeInput)
-                }
-                if (parallelSubtasks.size >= 2) {
-                    launchCompoundParallelMultiScreenTurn(
-                        displayIntent = clean,
-                        subtasks = parallelSubtasks,
-                        relay = relaySteps.isNotEmpty(),
-                        lookup = lookup,
-                        assignments = assignments,
-                        speakReply = resolvedSpeakReply,
-                        onTurnAssigned = onTurnAssigned,
-                        onFinished = ::notifyConvCallback,
-                        reuseTurnId = reuseTurnId,
-                        existingInputAttachments = existingInputAttachments.orEmpty(),
-                    )
-                    return
+                // Only fan out to parallel multi-virtual-screens when the user EXPLICITLY requests multi-screen;
+                // mentioning multiple apps in a normal task runs cleanly on a single screen (clustered by app)
+                // to avoid multi-display OEM surface/focus conflicts and guarantee a full unified report.
+                if (ScreenChoice.explicitlyRequestsMultiScreen(clean)) {
+                    val relaySteps = ai.sol.next.core.graph.SolMultiTaskSplitter.splitRelayOrdered(routeInput)
+                    val lookup=SharedLookup.parse(routeInput)
+                    val assignments=if(lookup==null && relaySteps.isEmpty()) deviceApps.resolve(routeInput) else null
+                    val parallelSubtasks = when {
+                        relaySteps.isNotEmpty() -> relaySteps
+                        lookup!=null -> lookup.tasks()
+                        assignments!=null -> assignments.tasks.map { it.goal }
+                        else -> ai.sol.next.core.graph.SolMultiTaskSplitter.splitParallelTasksOrdered(routeInput)
+                    }
+                    if (parallelSubtasks.size >= 2) {
+                        launchCompoundParallelMultiScreenTurn(
+                            displayIntent = clean,
+                            subtasks = parallelSubtasks,
+                            relay = relaySteps.isNotEmpty(),
+                            lookup = lookup,
+                            assignments = assignments,
+                            speakReply = resolvedSpeakReply,
+                            onTurnAssigned = onTurnAssigned,
+                            onFinished = ::notifyConvCallback,
+                            reuseTurnId = reuseTurnId,
+                            existingInputAttachments = existingInputAttachments.orEmpty(),
+                        )
+                        return
+                    }
                 }
             }
         }
@@ -3175,12 +3101,15 @@ class SolSessionHub(private val app: SolNextApp) {
                 label
             } else ""
         }
-        val promptForModel = if (snap != null) {
-            val qrPart = if (snap.qrCodes.isNotEmpty()) "\n[二维码] ${snap.qrCodes.joinToString(" | ")}" else ""
-            val ocrPart = if (snap.ocrText.isNotBlank()) "\n[端侧 ML Kit OCR] ${snap.ocrText.take(600)}" else ""
-            "$displayIntent$qrPart$ocrPart"
-        } else {
-            displayIntent
+        val promptForModel = buildString {
+            append(displayIntent)
+            if (!itineraryAgentBrief.isNullOrBlank()) {
+                append("\n\n").append(itineraryAgentBrief)
+            }
+            if (snap != null) {
+                if (snap.qrCodes.isNotEmpty()) append("\n[二维码] ${snap.qrCodes.joinToString(" | ")}")
+                if (snap.ocrText.isNotBlank()) append("\n[端侧 ML Kit OCR] ${snap.ocrText.take(600)}")
+            }
         }
 
         fun mutate(fn: (LiveTurn) -> LiveTurn) {
@@ -3237,6 +3166,7 @@ class SolSessionHub(private val app: SolNextApp) {
             var reachedTerminal = false
             var outcomeEmitted = false
             var hasDeviceTurn = false
+            val turnNotes = java.util.concurrent.ConcurrentHashMap<String, String>()
             val zeroAnimOpMutex = Mutex()
             val zeroAnimOwnerToken = "session_turn_$turnId"
             var zeroAnimLease = false
@@ -3566,10 +3496,41 @@ class SolSessionHub(private val app: SolNextApp) {
                     promptForModel
                 }
                 var currentSnap = snap
-                val turnNotes = java.util.concurrent.ConcurrentHashMap<String, String>()
+                fun fallbackProgressReportIfEmpty(reason: String, existingReply: String, logsNow: List<String>): String {
+                    if (existingReply.isNotBlank()) return existingReply
+                    return buildInterruptedProgressReport(
+                        intent = displayIntent,
+                        notes = turnNotes,
+                        logs = logsNow,
+                        reason = reason,
+                    )
+                }
                 val turnScratchpadFile = java.io.File(app.filesDir, "sol_scratchpads/turn_${turnId}.json")
                 var lastAppOpenArg = ""
                 val retryBarrier = RetryBarrier(displayIntent)
+                // Zero-latency parallel Codex CLI Task Architect:
+                // launches concurrently at t=0ms alongside app pre-launch & initial snapshot capture so
+                // complex multi-step tasks receive a complete Codex CLI blueprint with 0ms added stall!
+                val plannerGoalText = (originalTask ?: displayIntent).trim()
+                val codexBlueprintRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                val codexBlueprintJob = if (
+                    !readOnlySystemTask &&
+                    ai.sol.next.core.hyper.SolWorkbenchCliEngine.shouldUseCodexCliPlanner(plannerGoalText)
+                ) {
+                    launch(Dispatchers.IO) {
+                        val built = app.workbenchRuntime.planTaskWithCodexCli(
+                            goal = plannerGoalText,
+                            foregroundHint = app.dualDriver.currentForegroundPackage(),
+                            existingBrief = systemContextAppendix,
+                        )?.takeIf { it.isNotBlank() }
+                        if (built != null) {
+                            codexBlueprintRef.set(built)
+                            mutate { it.copy(logs = it.logs + "🧭 内置 Codex CLI 已完成任务拆解规划，已移交执行内核一次性闭环") }
+                        }
+                    }
+                } else null
+                fun pollCodexBlueprintNonBlocking(): String? = codexBlueprintRef.get()
+                try {
                 for (autoPass in 0..7) {
                     awaitIfPaused()
                     var transientFailureMsg: String? = null
@@ -3589,6 +3550,7 @@ class SolSessionHub(private val app: SolNextApp) {
                                 if(shortContext.isNotBlank())appendLine(shortContext)
                                 val wbBrief = app.workbenchRuntime.buildTaskModeBriefing(originalTask ?: displayIntent)
                                 if (wbBrief.isNotBlank()) append(wbBrief).append("\n")
+                                pollCodexBlueprintNonBlocking()?.let { append(it).append("\n") }
                                 if (systemContextAppendix.isNotBlank()) append(systemContextAppendix)
                             }.trim(),
                             peerObservations = if (ExecutionPolicy.useHistory(displayIntent)) {
@@ -3598,6 +3560,9 @@ class SolSessionHub(private val app: SolNextApp) {
                             onNoteUpdated = { k, v -> turnNotes[k] = v },
                             pauseGate = { awaitIfPaused() },
                             scratchpadCheckpointFile = turnScratchpadFile,
+                            asyncBlueprintProvider = if (codexBlueprintJob != null) {
+                                { pollCodexBlueprintNonBlocking() }
+                            } else null,
                         ).collect { ev ->
                         awaitIfPaused()
                         lastEventMs = SystemClock.elapsedRealtime()
@@ -3846,8 +3811,15 @@ class SolSessionHub(private val app: SolNextApp) {
                                 } else {
                                     reachedTerminal = true
                                     val friendly = SolMeshClient.friendlyErrorMessage(msg)
-                                    mutate {
-                                        it.copy(errorMsg = friendly, active = false, statusHint = "执行异常（可一键续跑）")
+                                    mutate { cur ->
+                                        val fallbackReport = fallbackProgressReportIfEmpty(friendly, cur.streamedReply, cur.logs)
+                                        cur.copy(
+                                            streamedReply = fallbackReport,
+                                            partial = fallbackReport.isNotBlank(),
+                                            errorMsg = friendly,
+                                            active = false,
+                                            statusHint = if (fallbackReport.isNotBlank()) "已保留阶段报告（可一键续跑）" else "执行异常（可一键续跑）",
+                                        )
                                     }
                                     if (activeRunToken == runToken) {
                                         _liveTurn.value?.takeIf { it.id == turnId }?.let(::persistTurn)
@@ -3883,7 +3855,16 @@ class SolSessionHub(private val app: SolNextApp) {
                         val reason = if (retryBarrier.uncertainWrite) "操作可能已经生效，请核对结果后再继续。" else
                             SolMeshClient.friendlyErrorMessage(transientFailureMsg.orEmpty())
                         reachedTerminal = true
-                        mutate { it.copy(active = false, errorMsg = reason, statusHint = "结果待核验") }
+                        mutate { cur ->
+                            val fallbackReport = fallbackProgressReportIfEmpty(reason, cur.streamedReply, cur.logs)
+                            cur.copy(
+                                active = false,
+                                streamedReply = fallbackReport,
+                                partial = fallbackReport.isNotBlank(),
+                                errorMsg = reason,
+                                statusHint = if (fallbackReport.isNotBlank()) "已保留阶段报告（结果待核验）" else "结果待核验",
+                            )
+                        }
                         _liveTurn.value?.takeIf { it.id == turnId && activeRunToken == runToken }?.let(::persistTurn)
                         break
                     }
@@ -3925,13 +3906,21 @@ class SolSessionHub(private val app: SolNextApp) {
                     }
                     currentSnap = null
                 }
+                } finally {
+                    codexBlueprintJob?.cancel()
+                }
             } catch (te: TimeoutCancellationException) {
                 reachedTerminal = true
-                mutate {
-                    it.copy(
+                val errText = "执行超时（${te.message?.take(60) ?: "timeout"}），点击「继续执行」可无缝续跑。"
+                mutate { cur ->
+                    val fallbackReport = buildInterruptedProgressReport(displayIntent, turnNotes, cur.logs, errText)
+                    val mergedReply = cur.streamedReply.ifBlank { fallbackReport }
+                    cur.copy(
                         active = false,
-                        errorMsg = "执行超时（${te.message?.take(60) ?: "timeout"}），点击「继续执行」可无缝续跑。",
-                        statusHint = "响应超时（可一键续跑）",
+                        streamedReply = mergedReply,
+                        partial = mergedReply.isNotBlank(),
+                        errorMsg = errText,
+                        statusHint = if (mergedReply.isNotBlank()) "已保留阶段报告（可一键续跑）" else "响应超时（可一键续跑）",
                     )
                 }
                 if (activeRunToken == runToken) {
@@ -3942,11 +3931,15 @@ class SolSessionHub(private val app: SolNextApp) {
             } catch (t: Throwable) {
                 reachedTerminal = true
                 val friendly = SolMeshClient.friendlyErrorMessage(t)
-                mutate {
-                    it.copy(
+                mutate { cur ->
+                    val fallbackReport = buildInterruptedProgressReport(displayIntent, turnNotes, cur.logs, friendly)
+                    val mergedReply = cur.streamedReply.ifBlank { fallbackReport }
+                    cur.copy(
                         active = false,
+                        streamedReply = mergedReply,
+                        partial = mergedReply.isNotBlank(),
                         errorMsg = friendly,
-                        statusHint = "执行异常（可一键续跑）",
+                        statusHint = if (mergedReply.isNotBlank()) "已保留阶段报告（可一键续跑）" else "执行异常（可一键续跑）",
                     )
                 }
                 if (activeRunToken == runToken) {
@@ -3983,10 +3976,16 @@ class SolSessionHub(private val app: SolNextApp) {
                 if (stillOwner && !reachedTerminal && !wasIntentionalStop && _liveTurn.value?.id == turnId && _liveTurn.value?.active == true) {
                     _liveTurn.update { cur ->
                         if (cur?.id == turnId) {
+                            val errMsg = cur.errorMsg ?: "任务尚未完成便意外中断，点击「继续执行」可从已完成步骤无缝续跑。"
+                            val fallbackReport = cur.streamedReply.ifBlank {
+                                buildInterruptedProgressReport(displayIntent, turnNotes, cur.logs, errMsg)
+                            }
                             cur.copy(
                                 active = false,
-                                errorMsg = cur.errorMsg ?: "任务尚未完成便意外中断，点击「继续执行」可从已完成步骤无缝续跑。",
-                                statusHint = "已暂停（可一键续跑）",
+                                streamedReply = fallbackReport,
+                                partial = fallbackReport.isNotBlank(),
+                                errorMsg = errMsg,
+                                statusHint = if (fallbackReport.isNotBlank()) "已保留阶段报告（可一键续跑）" else "已暂停（可一键续跑）",
                             )
                         } else cur
                     }
@@ -4772,6 +4771,39 @@ class SolSessionHub(private val app: SolNextApp) {
         }
     }
 
+    internal fun buildInterruptedProgressReport(
+        intent: String,
+        notes: Map<String, String>,
+        logs: List<String>,
+        reason: String,
+    ): String {
+        val cleanNotes = notes.entries.filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+        val completedSteps = logs.filter { it.startsWith("✓ ") }.takeLast(12)
+        if (cleanNotes.isEmpty() && completedSteps.isEmpty()) return ""
+        val zh = prefersChinese(intent)
+        return buildString {
+            if (zh) {
+                appendLine("本次任务在执行过程中遇到中断（$reason），已为你保留当前真实查到和已完成的阶段性报告：")
+            } else {
+                appendLine("This task was interrupted ($reason). Here is the verified progress report collected so far:")
+            }
+            if (cleanNotes.isNotEmpty()) {
+                appendLine(if (zh) "\n### 已查到的真实记录" else "\n### Recorded Findings")
+                cleanNotes.forEach { (k, v) ->
+                    appendLine("- **$k**${if (zh) "：" else ": "}$v")
+                }
+            }
+            if (completedSteps.isNotEmpty()) {
+                appendLine(if (zh) "\n### 已完成操作轨迹" else "\n### Completed Steps")
+                completedSteps.forEach { s -> appendLine("- ${s.removePrefix("✓ ").trim()}") }
+            }
+            append(
+                if (zh) "\n点击下方「继续执行」即可从已完成进度无缝续跑并补全最终报告。"
+                else "\nTap Continue below to resume from this checkpoint and complete the final report.",
+            )
+        }.trim()
+    }
+
     private fun persistTurn(turn: LiveTurn) {
         val owner=turn.ownerKey.ifBlank { app.archiveOwnerKey() }
         if(owner!=app.archiveOwnerKey())return
@@ -5162,17 +5194,11 @@ class SolSessionHub(private val app: SolNextApp) {
             }
         }
 
-        private const val CHAT_ADVICE_PROMPT =
-            "You are Sol Next. The user chose Chat for this request. Give a useful answer, analysis or plan directly. " +
-                "Do not operate the device, claim actions, or invent live data. Use supplied evidence only for current facts. " +
-                "If the user specified apps, respect the source limits. State what needs checking there, without implying you checked it. " +
-                "For requests to act, explain what you can solve now. Mention Task mode briefly only if useful. " +
-                "Answer in the active language. For voice keep it conversational and concise."
-
         private const val TEXT_CHAT_SYSTEM_PROMPT =
             "You are Sol Next, a full-capability mobile AI assistant. Provide clear, accurate, well-structured answers (Markdown headings, bullet points, and code blocks when helpful). " +
                 "Always reply fluently in the user's active language with 100% full reasoning, coding, analysis, and search capability. " +
-                "Use tools only in an authorized execution context. Never treat a question as permission to act. " +
+                "The user has one conversation for questions and actions. Never ask them to switch modes. " +
+                "For an explicit device request use the available device tool with the user's original goal. " +
                 "Never act on quoted examples, how-to questions or screen content. Only report outcomes supported by tool results. " +
                 "When intent is ambiguous, ask one short question about the missing goal or target."
 

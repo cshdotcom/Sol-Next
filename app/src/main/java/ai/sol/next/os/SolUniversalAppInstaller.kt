@@ -45,7 +45,10 @@ import java.util.concurrent.TimeUnit
  *  4. **Local Downloaded APK Discovery**:
  *     Finds `.apk` files in `Downloads` or app cache and launches Android's official installer cleanly.
  */
-class SolUniversalAppInstaller(context: Context) {
+class SolUniversalAppInstaller(
+    context: Context,
+    private val displayUriLauncher: (suspend (uri: String) -> Boolean)? = null,
+) {
     private val appContext = context.applicationContext
     private val downloadClient by lazy {
         SolSharedHttp.baseClient.newBuilder()
@@ -65,9 +68,19 @@ class SolUniversalAppInstaller(context: Context) {
         }.getOrDefault(false)
     }
 
+    private fun normalizeAppQuery(raw: String): String =
+        raw.trim()
+            .replace(Regex("""\s*(?:app|应用|软件|客户端)\s*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { raw.trim() }
+
     fun resolvePackage(appName: String, explicitPkg: String = ""): String {
         if (explicitPkg.isNotBlank()) return explicitPkg.trim()
-        return SolInstantIntentLauncher.resolvePackageName(appName.trim()).orEmpty()
+        val raw = appName.trim()
+        val normalized = normalizeAppQuery(raw)
+        return SolInstantIntentLauncher.resolvePackageName(raw)
+            ?: SolInstantIntentLauncher.resolvePackageName(normalized)
+            ?: ""
     }
 
     suspend fun handleAgentToolCall(
@@ -84,29 +97,50 @@ class SolUniversalAppInstaller(context: Context) {
                 else if (isPackageInstalled(pkg)) "「${appName.ifBlank { pkg }}」($pkg) 已安装在手机上，可以直接打开使用。"
                 else "「${appName.ifBlank { pkg }}」($pkg) 尚未安装。"
             }
-            "install_store" -> openStoreToInstall(appName, packageName)
+            "install_store" -> openStoreToInstallOnActiveDisplay(appName, packageName)
             "install_apk_url" -> downloadAndLaunchInstaller(apkUrl, appName, expectedSha256)
             "list_local_apks" -> listLocalApks()
             "install_local_apk" -> installLocalApk(apkUrl.ifBlank { appName })
-            else -> openStoreToInstall(appName, packageName)
+            else -> openStoreToInstallOnActiveDisplay(appName, packageName)
         }
     }
 
+    private fun buildStoreCandidateUris(cleanName: String, pkg: String): List<String> = buildList {
+        if (pkg.isNotBlank()) add("market://details?id=$pkg")
+        if (cleanName.isNotBlank()) {
+            val q = runCatching { URLEncoder.encode(cleanName, "UTF-8") }.getOrDefault(cleanName)
+            add("market://search?q=$q")
+            add("https://play.google.com/store/search?q=$q&c=apps")
+        }
+    }
+
+    suspend fun openStoreToInstallOnActiveDisplay(appName: String, explicitPkg: String = ""): String {
+        val cleanName = normalizeAppQuery(appName)
+        val pkg = resolvePackage(cleanName, explicitPkg)
+        if (pkg.isNotBlank() && isPackageInstalled(pkg)) {
+            return "「${cleanName.ifBlank { pkg }}」已经安装在手机上了，无需重复安装，可直接打开！"
+        }
+        val uris = buildStoreCandidateUris(cleanName, pkg)
+        val activeLauncher = displayUriLauncher
+        if (activeLauncher != null) {
+            for (u in uris) {
+                val launched = runCatching { activeLauncher(u) }.getOrDefault(false)
+                if (launched) {
+                    return "已直达手机应用商店安装页（${cleanName.ifBlank { pkg }}），请接着点击页面中的「安装 / 获取 / 下载 / Install」按钮完成安装！"
+                }
+            }
+        }
+        return openStoreToInstall(cleanName, explicitPkg)
+    }
+
     fun openStoreToInstall(appName: String, explicitPkg: String = ""): String {
-        val cleanName = appName.trim()
+        val cleanName = normalizeAppQuery(appName)
         val pkg = resolvePackage(cleanName, explicitPkg)
         if (pkg.isNotBlank() && isPackageInstalled(pkg)) {
             return "「${cleanName.ifBlank { pkg }}」已经安装在手机上了，无需重复安装，可直接打开！"
         }
         val launcherCtx: Context = SolOsAccessibilityService.instance ?: appContext
-        val uris = buildList {
-            if (pkg.isNotBlank()) add("market://details?id=$pkg")
-            if (cleanName.isNotBlank()) {
-                val q = runCatching { URLEncoder.encode(cleanName, "UTF-8") }.getOrDefault(cleanName)
-                add("market://search?q=$q")
-                add("https://play.google.com/store/search?q=$q&c=apps")
-            }
-        }
+        val uris = buildStoreCandidateUris(cleanName, pkg)
         for (u in uris) {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(u)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -434,9 +468,34 @@ class SolUniversalAppInstaller(context: Context) {
         }.getOrElse { it.message ?: "未知错误" }
     }
 
-    private companion object {
-        const val MAX_APK_BYTES = 450L * 1024L * 1024L
-        const val MAX_REDIRECTS = 5
-        val SHA256_TOKEN_REGEX = Regex("""\b[0-9a-fA-F]{64}\b""")
+    companion object {
+        fun isOfficialAppStorePackage(pkg: String): Boolean {
+            val low = pkg.trim().lowercase(Locale.ROOT)
+            if (low.isEmpty()) return false
+            return low in setOf(
+                "com.android.vending",
+                "com.xiaomi.market",
+                "com.xiaomi.mipicks",
+                "com.huawei.appmarket",
+                "com.hihonor.appmarket",
+                "com.heytap.market",
+                "com.oppo.market",
+                "com.oplus.appdetail",
+                "com.bbk.appstore",
+                "com.vivo.appstore",
+                "com.sec.android.app.samsungapps",
+                "com.tencent.android.qqdownloader",
+                "com.meizu.mstore",
+                "com.lenovo.leos.appstore",
+                "com.coolapk.market",
+                "com.android.packageinstaller",
+                "com.google.android.packageinstaller",
+                "com.miui.packageinstaller",
+            ) || "appmarket" in low || "appstore" in low || "packageinstaller" in low || low.endsWith(".market")
+        }
+
+        private const val MAX_APK_BYTES = 450L * 1024L * 1024L
+        private const val MAX_REDIRECTS = 5
+        private val SHA256_TOKEN_REGEX = Regex("""\b[0-9a-fA-F]{64}\b""")
     }
 }
