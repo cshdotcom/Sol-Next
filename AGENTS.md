@@ -2,7 +2,7 @@
 
 ## Project Metadata
 - **Author**: `重阳 (Chongyang)` (`chongyangzhang92@gmail.com`)
-- **Official Release**: `v0.3.7` (Build 1043)
+- **Official Release**: `v0.3.8` (Build 1059). The public Android source remains at Build 1043. The official APK includes separately licensed components.
 - **Platform Scope**: Android 10–17 (API 29–37) only. HarmonyOS and iOS are not supported.
 - **License**: **Apache License 2.0** (see `LICENSE` and `NOTICE`). Copyright (c) 2026 重阳 (Chongyang).
 - Use, modification, redistribution, integration and commercial use are permitted under Apache-2.0. Retain applicable notices.

@@ -2,12 +2,12 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Sol Next",
-  "version": "0.3.7",
-  "softwareVersion": "0.3.7",
-  "versionCode": 1043,
-  "releaseStage": "v0.3.7 Official Release (Build 1043)",
+  "version": "0.3.8",
+  "softwareVersion": "0.3.8",
+  "versionCode": 1059,
+  "releaseStage": "v0.3.8 Official Release (Build 1059)",
   "applicationCategory": "ProductivityApplication",
-  "description": "Open-source Android agent for app tasks, plugin previews, task recall and text handoffs. Includes 17 personal assistant tools, region search and up to four virtual screens on supported phones.",
+  "description": "Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch.",
   "minSdk": 29,
   "operatingSystem": [
     "Android 10",
@@ -23,16 +23,16 @@
     "HarmonyOS",
     "iOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059",
   "privacyPolicy": "https://solnext.app/privacy.html",
   "obtainiumConfig": "https://solnext.app/obtainium/sol-next.json",
   "downloadUrl": [
-    "https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk",
-    "https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk"
+    "https://dl.solnext.app/fast/",
+    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk",
+    "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk"
   ],
-  "license": "Apache-2.0",
+  "license": "The previously published source code uses Apache-2.0. The new interface and components use their respective licenses.",
   "author": {
     "@type": "Person",
     "name": "重阳 (Chongyang)",
@@ -45,7 +45,7 @@
     "privacyFirst": "Virtual phones run directly on your physical Android handset. BYOK API keys stay hardware-encrypted on-device and are never uploaded to Sol Next servers. Zero ads, zero behavioral tracking, and zero IP logging — only anonymized 2-letter region counters for mirror health. 54+ offline tools use zero model tokens.",
     "paymentGuard": "Ordinary app tasks finish without interruption. The 36-language payment-only guard pauses strictly before a real payment, money transfer, or checkout for your manual slide-to-confirm. CAPTCHAs automatically return control to you, and the in-game recharge lock blocks top-ups during gameplay.",
     "accessibilityDisclosure": "Optional Android Accessibility Service is strictly user-initiated for cross-app assistance with zero silent background collection.",
-    "accountDeletion": "No account is required to install or use Sol Next. Optional cloud accounts can be permanently deleted anytime in-app or via DELETE /v1/auth/account.",
+    "accountDeletion": "Sign in to use the Android app. Accounts can be deleted in the app or via DELETE /v1/auth/account.",
     "globalInclusion": "Full 36-language interface with right-to-left (RTL) mirroring for Arabic and RTL locales, plus an 8-language auto-detecting web storefront."
   },
   "v032Highlights": [
@@ -89,27 +89,29 @@
   },
   "apk": {
     "package": "ai.sol.next",
-    "versionName": "0.3.7",
-    "versionCode": 1043,
+    "versionName": "0.3.8",
+    "versionCode": 1059,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "file": "Sol-Next-v0.3.7-build.1043-arm64.apk",
-      "url": "https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk",
+      "file": "Sol-Next-v0.3.8-build.1059-arm64.apk",
+      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "e17d11feeedd3910bbb166473cf6526024f3861a6ccfbf8239331009ca62c144",
-      "bytes": 210411162,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk"
+      "sha256": "3041ee5fc36d879c43886e0411e64f0926f4db2f8bc474536127e8cd6a53506c",
+      "bytes": 580571116,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk",
+      "fastUrl": "https://dl.solnext.app/fast/",
+      "automaticUpdates": true
     },
     "universal": {
-      "file": "Sol-Next-v0.3.7-build.1043-universal.apk",
-      "url": "https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk",
+      "file": "Sol-Next-v0.3.8-build.1059-universal.apk",
+      "url": "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "261df25ea1f1649fa2fb4f7d5dc06db8d8096f2af22c39c9942a64910156debe",
-      "bytes": 370684337,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk"
+      "sha256": "7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773",
+      "bytes": 817590278,
+      "automaticUpdates": false
     }
   },
   "desktopBridge": {
@@ -121,13 +123,13 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/sol-bridge-linux-x86_64"
       }
     }
   },
@@ -242,10 +244,21 @@
     "恢复「对话 | 任务」一键切换与单屏默认执行（按需开启最多四块虚拟屏），历史旧屏表自动折叠省约 55% 输入 Token，确保任务总结报告必出并归档至 /recall。",
     "支持 /hub 插件预览、/handoff 跨应用交接、/assist 17 项个人助手工具与升级后自动完整权限巡检。"
   ],
-  "descriptionZh": "开源安卓手机智能体，支持跨应用任务、插件预览、任务回查和文字交接。保留 17 项个人助手工具、圈搜和 Mac 端 Sol Next Mirror 源码，兼容设备最多支持四块虚拟屏。",
-  "dateModified": "2026-12-14",
+  "descriptionZh": "直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。",
+  "dateModified": "2026-12-15",
   "discussionUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17",
-  "verification": {
+  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1059 tag does not include all the source code for Build 1059. The new interface and components are distributed under their respective licenses.",
+  "v038Highlights": [
+    "Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch.",
+    "Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum.",
+    "Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android asks for confirmation before installation. Update the Universal APK manually from the website."
+  ],
+  "v038HighlightsZh": [
+    "直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。",
+    "ARM64 高速下载支持多线程、断点续传和 SHA-256 校验。",
+    "仅 ARM64 版支持自动更新。默认在 Wi-Fi 和移动数据下自动检查并下载更新，可能消耗手机流量，可在设置中关闭自动下载。安装前需要你确认。通用包请从官网手动更新。"
+  ],
+  "v037Verification": {
     "build": 1043,
     "kotlinUnitTestsPassed": 1307,
     "solCoreTestsPassed": 680,

@@ -3,9 +3,20 @@
   <title>Sol Next Releases — 重阳 (Chongyang)</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-14T01:45:00Z</updated>
+  <updated>2026-12-15T10:12:09Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>Sol Next 0.3.8 for Android · Build 1059 · Ask in your own words</title>
+    <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk" length="580571116" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk" title="ARM64 APK on GitHub" />
+    <link rel="related" href="https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk" title="Universal APK for manual installation" length="817590278" />
+    <id>tag:solnext.app,2026-12-15:v0.3.8-build.1059</id>
+    <updated>2026-12-15T10:12:09Z</updated>
+    <summary>Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch. 直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。 仅 ARM64 版支持自动更新。默认在 Wi-Fi 和移动数据下自动检查并下载更新，可能消耗手机流量，可在设置中关闭自动下载。安装前需要你确认。通用包请从官网手动更新。 GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1059 tag does not include all the source code for Build 1059. The new interface and components are distributed under their respective licenses.</summary>
+  </entry>
   <entry>
     <title>Sol Next 0.3.7 for Android · Build 1043 · Precision touch grounding, fast execution &amp; guaranteed reports</title>
     <link href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043" />

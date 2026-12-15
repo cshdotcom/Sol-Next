@@ -1,0 +1,50 @@
+:root{color-scheme:light;--paper:#faf9f5;--ink:#18263f;--muted:#425270;--accent:#354fa5;--on:#fff8fa;--line:rgba(27,18,22,.15);--wash:rgba(53,79,165,.085)}
+@media(prefers-color-scheme:dark){
+ :root{color-scheme:dark;--paper:#101726;--ink:#f4f3ed;--muted:#ced6e7;--accent:#adbeff;--on:#122154;--line:rgba(255,255,255,.17);--wash:rgba(173,190,255,.09)}
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:radial-gradient(ellipse 78% 60% at 72% 0,var(--wash),transparent),var(--paper);min-height:100vh;min-height:100svh;-webkit-font-smoothing:antialiased}
+a,button,summary{color:var(--accent);text-decoration:none;cursor:pointer;touch-action:manipulation}
+button{border:0;background:transparent;padding:0;font:inherit}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+header,nav,.brand,.actions,.numbers,.links,.primary,.secondary{display:flex;align-items:center}
+header,.numbers{justify-content:space-between}
+header{max-width:1130px;margin:auto;padding:calc(17px + env(safe-area-inset-top)) clamp(18px,4vw,40px) 17px}
+nav,.links{gap:20px;font-size:.875rem;font-weight:550}
+nav a,nav button,.links button,.links a,summary{line-height:44px}
+.brand{font-size:1.12rem;font-weight:750;letter-spacing:-.035em;gap:10px;color:var(--ink)}
+img{border-radius:24%;box-shadow:0 4px 14px -4px rgba(53,79,165,.33)}
+.app{box-shadow:0 12px 30px -10px rgba(53,79,165,.32);display:block;margin:auto}
+main{display:grid;justify-items:center;align-items:center;padding:clamp(22px,5vh,56px) 22px calc(55px + env(safe-area-inset-bottom));min-height:calc(94svh - 80px)}
+section{width:min(100%,460px);min-width:0;text-align:center}
+h1{margin:22px 0 4px;font-size:clamp(1.72rem,5.3vw,2.4rem);letter-spacing:-.045em;line-height:1.24}
+p{margin:0;color:var(--muted)}
+.version{font-size:.94rem}
+.meter{margin:36px 0 21px;line-height:1.45;text-align:left}
+.numbers{gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums;font-weight:570;font-size:.94rem}
+.numbers.sub{font-weight:450;font-size:.84rem;color:var(--muted);margin-top:8px}
+progress{display:block;appearance:none;height:7px;width:100%;margin-top:10px;border:0;background:var(--line);border-radius:10px;overflow:hidden;accent-color:var(--accent)}
+progress::-webkit-progress-bar{background:transparent}
+progress::-webkit-progress-value{background:var(--accent);border-radius:10px}
+progress::-moz-progress-bar{background:var(--accent)}
+.actions{gap:12px}
+.primary,.secondary{justify-content:center;min-height:52px;padding:11px 17px;border-radius:40px;font-weight:650;font-size:.96rem;line-height:1.3;gap:8px}
+.primary{background:var(--accent);color:var(--on);box-shadow:0 14px 34px -14px rgba(53,79,165,.45);flex:1}
+.secondary{border:1px solid var(--line);color:var(--ink);min-width:30%}
+button:disabled{opacity:.72;cursor:progress}
+svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;flex:none}
+#hint{font-size:.875rem;line-height:1.7;margin:17px auto 4px;text-wrap:pretty}
+.links{justify-content:center;flex-wrap:wrap;row-gap:0}
+details{margin-top:12px;font-size:.8rem}
+summary{color:var(--muted)}
+code{display:block;overflow-wrap:anywhere;user-select:all}
+@media(hover:hover){.primary:hover{filter:brightness(1.12)}.secondary:hover{background:var(--wash)}nav a:hover,nav button:hover,.links>*:hover,summary:hover{text-decoration:underline}}
+@media(max-width:510px){
+ nav{font-size:.82rem;gap:14px}.brand{font-size:1rem;gap:7px}
+ header{padding-top:calc(8px + env(safe-area-inset-top));padding-bottom:8px}
+ .meter{margin:29px 0 20px}.actions{gap:10px}.primary,.secondary{font-size:.9rem;padding-inline:13px}
+ .version,.numbers{font-size:.86rem}
+}
+@media(max-width:355px){header{padding-inline:12px}nav{gap:10px}.brand img{width:26px;height:26px}.actions{flex-direction:column}.actions>*{width:100%}main{padding-inline:16px}.numbers{font-size:.8rem}}
+@media(max-height:680px){main{padding-block:12px 24px}.app{width:64px;height:64px}h1{margin-top:15px}.meter{margin-top:20px}}

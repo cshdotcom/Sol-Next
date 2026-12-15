@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Tu asistente para Android</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">Descargar · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Archivo de demostraciones anteriores</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">Descargar · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Archivo de demostraciones anteriores</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p>En el mismo chat puedes hacer preguntas, encargarle una tarea a Sol y ajustar las instrucciones sobre la marcha. Con /assist accedes a 17 herramientas y con /circle seleccionas la parte de una imagen que quieres buscar. En dispositivos compatibles puedes elegir si quieres usar varias pantallas virtuales.</p>
 
-## Descargar
+## Descargar · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · solo actualización manual](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p>Guarda los borradores e instala la actualización sin desinstalar la aplicación. Algunas funciones requieren permisos o que configures un modelo de IA.</p>
+<p>Instala la actualización sin desinstalar la aplicación. Algunas funciones requieren permisos o que configures un modelo de IA.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[Notas de la versión](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Pruebas y limitaciones](../guides/v036-verification.md) · [Comunidad](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Notas de la versión](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Pruebas y limitaciones](../guides/v036-verification.md) · [Comunidad](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Archivo de demostraciones anteriores</summary>

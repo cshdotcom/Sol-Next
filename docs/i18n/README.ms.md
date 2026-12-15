@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Pembantu Android anda</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">Muat turun · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Arkib demo versi terdahulu</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">Muat turun · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Arkib demo versi terdahulu</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p>Tanya soalan, berikan tugasan dan ubah arahan semasa tugas dijalankan dalam perbualan yang sama. Taip /assist untuk membuka 17 alat atau /circle untuk memilih dan menyemak bahagian gambar sebelum membuat carian. Jika aplikasi mencadangkan pembahagian tugas, anda boleh memilih satu skrin atau beberapa skrin maya.</p>
 
-## Muat turun
+## Muat turun · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · kemas kini manual sahaja](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p>Simpan draf dahulu, kemudian pasang kemas kini tanpa membuang versi sedia ada. Sesetengah ciri memerlukan kebenaran atau persediaan model AI.</p>
+<p>Pasang kemas kini tanpa membuang versi sedia ada. Sesetengah ciri memerlukan kebenaran atau persediaan model AI.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[Nota keluaran](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Keputusan ujian dan batasan](../guides/v036-verification.md) · [Komuniti](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Nota keluaran](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Keputusan ujian dan batasan](../guides/v036-verification.md) · [Komuniti](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Arkib demo versi terdahulu</summary>

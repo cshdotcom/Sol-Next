@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Ang katuwang mo sa Android</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">I-download · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Mga demo ng dating bersyon</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">I-download · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Mga demo ng dating bersyon</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p>Magtanong, magpagawa at baguhin ang mga tagubilin habang tumatakbo ang gawain sa iisang chat. I-type ang /assist para sa 17 kasangkapan o ang /circle para pumili at magsuri ng bahagi ng larawan bago maghanap. Kapag iminungkahing hatiin ang gawain, ikaw ang pipili kung isa o higit pang virtual na screen ang gagamitin.</p>
 
-## I-download
+## I-download · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · manu-manong pag-update lang](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p>I-save muna ang mga draft, saka i-install ang update nang hindi inaalis ang kasalukuyang bersyon. Para sa ilang feature, kailangan mong magbigay ng pahintulot o mag-set up ng AI model.</p>
+<p>I-install ang update nang hindi inaalis ang kasalukuyang bersyon. Para sa ilang feature, kailangan mong magbigay ng pahintulot o mag-set up ng AI model.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[Mga pagbabago sa bersyong ito](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Mga resulta ng pagsubok at limitasyon](../guides/v036-verification.md) · [Komunidad](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Mga pagbabago sa bersyong ito](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Mga resulta ng pagsubok at limitasyon](../guides/v036-verification.md) · [Komunidad](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Mga demo ng dating bersyon</summary>

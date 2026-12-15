@@ -2,7 +2,7 @@
 
 <p align="center" dir="rtl"><strong>دستیار اندرویدی شما</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">دانلود · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">آرشیو ویدیوهای معرفی نسخه‌های پیشین</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">دانلود · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">آرشیو ویدیوهای معرفی نسخه‌های پیشین</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p dir="rtl">در همان گفت‌وگو سؤال بپرسید، کار بسپارید و در حین انجام کار دستورهایتان را تغییر دهید. با /assist به 17 ابزار دسترسی دارید و با /circle می‌توانید بخشی از عکس را انتخاب کنید و پیش از جست‌وجو آن را بررسی کنید. اگر برنامه تقسیم کار را پیشنهاد داد، انتخاب با شماست که از یک صفحه استفاده کنید یا چند صفحهٔ مجازی.</p>
 
-## دانلود
+## دانلود · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · فقط به‌روزرسانی دستی](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p dir="rtl">ابتدا پیش‌نویس‌هایتان را ذخیره کنید و سپس به‌روزرسانی را بدون حذف نسخهٔ فعلی روی آن نصب کنید. برخی قابلیت‌ها به مجوز یا پیکربندی مدل هوش مصنوعی نیاز دارند.</p>
+<p dir="rtl">به‌روزرسانی را بدون حذف نسخهٔ فعلی روی آن نصب کنید. برخی قابلیت‌ها به مجوز یا پیکربندی مدل هوش مصنوعی نیاز دارند.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[تغییرات این نسخه](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [نتایج آزمون‌ها و محدودیت‌ها](../guides/v036-verification.md) · [انجمن کاربران](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[تغییرات این نسخه](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [نتایج آزمون‌ها و محدودیت‌ها](../guides/v036-verification.md) · [انجمن کاربران](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>آرشیو ویدیوهای معرفی نسخه‌های پیشین</summary>

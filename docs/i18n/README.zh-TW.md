@@ -2,7 +2,7 @@
 
 <p align="center"><strong>在同一段對話裡提問、操作並核對結果</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">下載 · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">歷史版本示範</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">下載 · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">歷史版本示範</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p>輸入 /assist 使用 17 項個人助理工具，輸入 /circle 圈選要搜尋的區域。執行期間可補充要求、查看用量和快取命中率。多項獨立工作是否分配到不同螢幕由你決定。</p>
 
-## 下載
+## 下載 · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · 僅手動更新](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p>更新前請儲存草稿，直接安裝在原本的正式版上。部分功能需要系統權限、服務帳號、語言包或模型設定。</p>
+<p>請直接安裝在原本的正式版上。部分功能需要系統權限、服務帳號、語言包或模型設定。</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[版本說明](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [實測與限制](../guides/v036-verification.md) · [社群](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[版本說明](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [實測與限制](../guides/v036-verification.md) · [社群](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>歷史版本示範</summary>

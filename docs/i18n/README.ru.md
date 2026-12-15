@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Ваш помощник для Android</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">Скачать · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Архив демонстраций прошлых версий</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">Скачать · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Архив демонстраций прошлых версий</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p>В одном чате можно задавать вопросы, поручать задачи и уточнять инструкции по ходу работы. Команда /assist открывает 17 инструментов, а /circle позволяет выделить часть изображения для поиска. Если устройство поддерживает несколько виртуальных экранов, их можно задействовать по желанию.</p>
 
-## Скачать
+## Скачать · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · только ручное обновление](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p>Сохраните черновики и установите обновление поверх текущей версии, не удаляя приложение. Для некоторых функций нужно предоставить разрешения или настроить модель ИИ.</p>
+<p>Установите обновление поверх текущей версии, не удаляя приложение. Для некоторых функций нужно предоставить разрешения или настроить модель ИИ.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[Что нового](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Результаты тестов и ограничения](../guides/v036-verification.md) · [Сообщество](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Что нового](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Результаты тестов и ограничения](../guides/v036-verification.md) · [Сообщество](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Архив демонстраций прошлых версий</summary>

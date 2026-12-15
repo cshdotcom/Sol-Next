@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Dein Assistent für Android</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">Herunterladen · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Demos früherer Versionen</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">Herunterladen · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Demos früherer Versionen</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p>Im selben Chat kannst du Fragen stellen, Sol Aufgaben übertragen und deine Anweisungen während der Ausführung anpassen. Mit /assist öffnest du 17 Werkzeuge und mit /circle wählst du einen Bildausschnitt für die Suche aus. Auf unterstützten Geräten kannst du bei Bedarf mehrere virtuelle Bildschirme nutzen.</p>
 
-## Herunterladen
+## Herunterladen · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · nur manuelle Updates](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p>Speichere deine Entwürfe und installiere das Update, ohne die App zu deinstallieren. Für einige Funktionen musst du Berechtigungen erteilen oder ein KI-Modell einrichten.</p>
+<p>Installiere das Update, ohne die App zu deinstallieren. Für einige Funktionen musst du Berechtigungen erteilen oder ein KI-Modell einrichten.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[Versionshinweise](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Tests und Einschränkungen](../guides/v036-verification.md) · [Community](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Versionshinweise](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Tests und Einschränkungen](../guides/v036-verification.md) · [Community](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Demos früherer Versionen</summary>

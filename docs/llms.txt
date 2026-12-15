@@ -1,35 +1,44 @@
-# Sol Next for Android · v0.3.7 · Build 1043
+# Sol Next for Android · v0.3.8 · Build 1059
 
 A mobile productivity agent for everyone, right in your pocket. 全世界人民口袋里的生产力手机智能体。
 
-Open-source (Apache-2.0, Kotlin + Rust 2024) Android productivity agent with inner-corner Set-of-Mark touch grounding, 0..999 optical vernier ticks, fast single-pass <=720p hybrid-app OCR (0ms on clean native views), ~55% input token compression via epoch-safe history folding, 1-tap Chat | Task switching, single-screen default execution (with up to four optional virtual screens), guaranteed task report synthesis archived in /recall, /hub plugin previews, /handoff app collaboration, and 17 personal assistant tools (/assist). Verified by 1,307 Kotlin and 9 Rust unit tests.
+Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch.
+
+直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。
+
+GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1059 tag does not include all the source code for Build 1059. The new interface and components are distributed under their respective licenses.
 
 - Six earlier phone recordings https://solnext.app/demo.html
 - Compare prices on Taobao https://solnext.app/media/v030/demo-v030-taobao.mp4
 - Website https://solnext.app/
 - Press kit & 12-language launch copy https://solnext.app/press.html
-- Source https://github.com/chongyangzhang92-hub/Sol-Next
-- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043
+- Previously published source https://github.com/chongyangzhang92-hub/Sol-Next
+- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059
 - Worldwide launch discussion https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17
-- English guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md
-- 中文指南 https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037.md
-- Current update manifest https://dl.solnext.app/latest.json
+- 0.3.7 English guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md
+- 0.3.7 中文指南 https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037.md
+- ARM64 update manifest https://dl.solnext.app/latest.json
 - Privacy https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/PRIVACY_POLICY.md
 - Component notices https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/NOTICE
-- License https://www.apache.org/licenses/LICENSE-2.0
+- Published source license https://www.apache.org/licenses/LICENSE-2.0
 
 ## Install
 
-Android 10 or newer (minSdk 29). Package id: ai.sol.next. Installs directly over every prior official release via OTA without losing local data.
+Sol Next requires Android 10 or newer (minSdk 29). The official package ID is ai.sol.next. Install over your existing official build to keep your data.
 
-- ARM64 https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk
-- ARM64 GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk
-- ARM64 SHA-256 e17d11feeedd3910bbb166473cf6526024f3861a6ccfbf8239331009ca62c144
-- Universal ARM64 + x86_64 https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk
-- Universal GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk
-- Universal SHA-256 261df25ea1f1649fa2fb4f7d5dc06db8d8096f2af22c39c9942a64910156debe
-- Obtainium 1-click https://solnext.app/obtainium/sol-next.json
+- Fast ARM64 download https://dl.solnext.app/fast/
+- ARM64 https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk (580,571,116 bytes)
+- ARM64 GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk
+- ARM64 SHA-256 3041ee5fc36d879c43886e0411e64f0926f4db2f8bc474536127e8cd6a53506c
+- Universal ARM64 + x86_64, manual download only https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk (817,590,278 bytes)
+- Universal SHA-256 7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773
+- Checksums https://dl.solnext.app/SHA256SUMS.txt
+- Obtainium for ARM64 https://solnext.app/obtainium/sol-next.json
+
+Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum.
+
+Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android asks for confirmation before installation. Update the Universal APK manually from the website.
 
 ## Start
 
-Switch between Chat and Task modes in one tap, or use /assist for 17 tools, /brief for reminders and schedules, /circle for local region selection, /recall for past task reports, /hub for plugin previews, /handoff for app text handoffs, and /screens for optional virtual displays. Bring your own model key (BYOK) or connect a local/LAN endpoint.
+Sign in or register, review permissions, then configure the models you need in CC Switch. You can use your own provider key or a local endpoint.

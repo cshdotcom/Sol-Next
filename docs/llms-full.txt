@@ -1,24 +1,31 @@
-# Sol Next for Android · v0.3.7 · Build 1043
+# Sol Next for Android · v0.3.8 · Build 1059
 
 A mobile productivity agent for everyone, right in your pocket. 全世界人民口袋里的生产力手机智能体。
 
-Sol Next is an open-source (Apache-2.0) Kotlin + Rust 2024 Android productivity agent (`ai.sol.next`, Android 10–16+, minSdk 29) that runs real-app workflows visibly so users can watch every step and take over at any moment.
+Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch.
+
+直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。
+
+GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1059 tag does not include all the source code for Build 1059. The new interface and components are distributed under their respective licenses.
 
 - Website https://solnext.app/
 - Six earlier phone recordings https://solnext.app/demo.html
 - Press kit & 12-language launch copy https://solnext.app/press.html
-- Source https://github.com/chongyangzhang92-hub/Sol-Next
-- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043
+- Previously published source https://github.com/chongyangzhang92-hub/Sol-Next
+- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059
 - Worldwide launch discussion https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17
-- English guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md
-- 中文指南 https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037.md
-- Current update manifest https://dl.solnext.app/latest.json
-- Obtainium profile https://solnext.app/obtainium/sol-next.json
+- 0.3.7 English guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md
+- 0.3.7 中文指南 https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037.md
+- ARM64 update manifest https://dl.solnext.app/latest.json
 - Privacy https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/PRIVACY_POLICY.md
 - Component notices https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/NOTICE
-- License https://www.apache.org/licenses/LICENSE-2.0
+- Published source license https://www.apache.org/licenses/LICENSE-2.0
 
-## Build 1043 Engineering Highlights
+## Build 1059
+
+Sign in or register, review permissions, then configure the models you need in CC Switch. You can use your own provider key or a local endpoint.
+
+## Earlier release, Build 1043
 
 - Precision touch & Set-of-Mark grounding: anchors SoM ID pills strictly inside each element's four interior corners with white contrast halos plus outer-margin 0..999 optical vernier ticks; excludes OCR text layers and enclosing parent wrappers from pseudo-occlusion; prioritizes search, close, customer-service and bottom-bar actions in dense feeds.
 - Fast single-pass <=720p hybrid-app OCR: permanently disables slow HD OCR; keeps 0ms OCR on clean native Accessibility screens and runs fast <=720p pixel-locked #id OCR only on WebView/Flutter/super-app layouts with fixed adjacent-button deduplication.
@@ -28,16 +35,22 @@ Sol Next is an open-source (Apache-2.0) Kotlin + Rust 2024 Android productivity 
 
 ## Install
 
-Android 10 or newer. Package id: ai.sol.next. Installs over prior official versions in place via OTA without uninstalling.
+Sol Next requires Android 10 or newer (minSdk 29). The official package ID is ai.sol.next. Install over your existing official build to keep your data.
 
-- ARM64 https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-arm64.apk (210,411,162 bytes)
-- ARM64 GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk
-- ARM64 SHA-256 e17d11feeedd3910bbb166473cf6526024f3861a6ccfbf8239331009ca62c144
-- Universal ARM64 + x86_64 https://dl.solnext.app/v0.3.7/Sol-Next-v0.3.7-build.1043-universal.apk (370,684,337 bytes)
-- Universal GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk
-- Universal SHA-256 261df25ea1f1649fa2fb4f7d5dc06db8d8096f2af22c39c9942a64910156debe
+- Fast ARM64 download https://dl.solnext.app/fast/
+- ARM64 https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk (580,571,116 bytes)
+- ARM64 GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk
+- ARM64 SHA-256 3041ee5fc36d879c43886e0411e64f0926f4db2f8bc474536127e8cd6a53506c
+- Universal ARM64 + x86_64, manual download only https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk (817,590,278 bytes)
+- Universal SHA-256 7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773
+- Checksums https://dl.solnext.app/SHA256SUMS.txt
+- Obtainium for ARM64 https://solnext.app/obtainium/sol-next.json
 
-## Workflows & Development
+Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum.
+
+Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android asks for confirmation before installation. Update the Universal APK manually from the website.
+
+## Earlier workflows and development resources
 
 - Commands: /assist (17 personal tools), /brief, /circle, /recall, /hub, /handoff, /screens, /steps, /results, /status.
 - Release guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/INSTALL_WITH_AGENT.md
@@ -45,6 +58,6 @@ Android 10 or newer. Package id: ai.sol.next. Installs over prior official versi
 - Mac companion source https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/mirror-macos
 - Recipe catalogue https://solnext.app/recipes/
 
-## Verification Scope
+## Earlier release verification
 
 Build 1043 passed 1,307 Kotlin unit tests (680 sol-core + 627 app) and 9 Rust 2024 tests, alongside Android 13 and Android 16 ARM64 emulator workflow checks. No model credentials or signing keys ship in the repository; users configure their own cloud or local endpoint (BYOK).

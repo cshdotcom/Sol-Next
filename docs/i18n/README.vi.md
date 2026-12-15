@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Trợ lý Android của bạn</strong></p>
 
-<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043">Tải xuống · Android 0.3.7</a>　·　<a href="https://solnext.app/demo.html">Kho video giới thiệu các phiên bản trước</a></p>
+<p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">Tải xuống · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Kho video giới thiệu các phiên bản trước</a></p>
 
 <table>
   <tr>
@@ -43,17 +43,17 @@
 
 <p>Đặt câu hỏi, giao việc và điều chỉnh yêu cầu ngay khi công việc đang diễn ra trong cùng một cuộc trò chuyện. Nhập /assist để mở 17 công cụ hoặc /circle để chọn và kiểm tra một vùng ảnh trước khi tìm kiếm. Khi ứng dụng đề xuất chia việc, bạn có thể chọn dùng một màn hình hoặc nhiều màn hình ảo.</p>
 
-## Tải xuống
+## Tải xuống · v0.3.8 · Build 1059
 
-[ARM64 · 200.7 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk) · [ARM64 + x86_64 · 353.5 MiB](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · chỉ cập nhật thủ công](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
-<p>Hãy lưu bản nháp rồi cài bản cập nhật đè lên phiên bản hiện có mà không gỡ ứng dụng. Một số tính năng cần được cấp quyền hoặc cần cấu hình mô hình AI.</p>
+<p>Cài bản cập nhật đè lên phiên bản hiện có mà không gỡ ứng dụng. Một số tính năng cần được cấp quyền hoặc cần cấu hình mô hình AI.</p>
 
 [![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
 
-Android 10+ · Build 1043 · [Apache-2.0](../../LICENSE) · [Sol Next](https://solnext.app/)
+Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
 
-[Ghi chú phát hành](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043) · [Kết quả kiểm thử và giới hạn](../guides/v036-verification.md) · [Cộng đồng](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Ghi chú phát hành](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Kết quả kiểm thử và giới hạn](../guides/v036-verification.md) · [Cộng đồng](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Kho video giới thiệu các phiên bản trước</summary>

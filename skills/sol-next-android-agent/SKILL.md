@@ -1,24 +1,25 @@
 ---
 name: sol-next-android-agent
-description: Control a real Android 10-17 phone in the background through Sol Next v0.3.7 across up to four isolated 1080p virtual screens while keeping the phone's main display free. Use when the user asks their desktop AI agent to check connected Android devices, verify a Sol Next APK checksum, start the background virtual display helper, dispatch cross-app or mobile-game automation tasks to an Android handset, inspect virtual screen status, or generate optional spoken voice briefings of completed phone tasks using Agensi voice tools (ElevenLabs, MiniMax, HeyGen).
+description: Control a real Android 10-17 phone in the background through Sol Next v0.3.8 across up to four isolated 1080p virtual screens while keeping the phone's main display free. Use when the user asks their desktop AI agent to check connected Android devices, verify a Sol Next APK checksum, start the background virtual display helper, dispatch cross-app or mobile-game automation tasks to an Android handset, inspect virtual screen status, or generate optional spoken voice briefings of completed phone tasks using Agensi voice tools (ElevenLabs, MiniMax, HeyGen).
 ---
 
 # Sol Next — Background Android Agent Skill
 
-Control a physical Android 10–17 handset directly from your AI agent using **Sol Next v0.3.7** (`ai.sol.next`). Instead of taking over the phone's foreground screen or renting a cloud phone, Sol Next runs real Android apps and mobile games inside up to **four isolated 1080p hardware-accelerated background virtual screens** while the user keeps full control of their main screen.
+Control a physical Android 10–17 handset directly from your AI agent using **Sol Next v0.3.8** (`ai.sol.next`). Instead of taking over the phone's foreground screen or renting a cloud phone, Sol Next runs real Android apps and mobile games inside up to **four isolated 1080p hardware-accelerated background virtual screens** while the user keeps full control of their main screen.
 
 ## When to Use This Skill
 
 - The user wants to run real Android app workflows (shopping comparisons, message lookups, travel or map checks, document tasks, multi-app routines) from their computer without interrupting their phone screen.
 - The user wants to co-drive or automate a mobile game in an enlarged picture-in-picture virtual screen (with landscape/portrait rotation and multi-touch support).
-- The user wants to check ADB device readiness, verify an official Sol Next v0.3.7 APK digest, launch the background virtual display helper, or inspect 1:1 virtual display alignment.
+- The user wants to check ADB device readiness, verify an official Sol Next v0.3.8 APK digest, launch the background virtual display helper, or inspect 1:1 virtual display alignment.
 - The user wants a spoken status briefing or voice recap of completed phone tasks using Agensi's integrated voice models (such as ElevenLabs, MiniMax, or HeyGen).
 
 ## Prerequisites
 
 1. **Android 10–17 handset** with USB Debugging (or Wireless Debugging) enabled and authorized over `adb`.
-2. **Sol Next v0.3.7 Build 1043 (`ai.sol.next`)** installed on the phone from the official release:
-   - GitHub Releases: `https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043`
+2. **Sol Next v0.3.8 Build 1059 (`ai.sol.next`)** installed on the phone from the official release:
+   - [Fast ARM64 download](https://dl.solnext.app/fast/) with resume and SHA-256 verification
+   - GitHub Releases: `https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059`
    - Homepage: `https://solnext.app/`
 3. A POSIX shell with `adb` available in `PATH` for device commands, plus `shasum` or `sha256sum` for offline APK verification.
 
@@ -36,7 +37,7 @@ sh scripts/sol_next_ctl.sh status
 If multiple devices are connected, pass `--serial <device_id>`.
 
 - If `adb` is missing, instruct the user to install Android Platform Tools and authorize USB or Wireless Debugging.
-- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.7 Build 1043` APK from GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
+- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.8 Build 1059` APK from the official download page or GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
 
 ### Step 2: Ensure Background Virtual Display Is Ready
 If the user asks for background execution (so their main screen stays completely free) and `virtual_displays` is empty in `status`, verify whether the phone's virtual display helper is active:
@@ -83,6 +84,6 @@ Always enforce every rule in `references/safety-and-guardrails.md`:
 
 ## Reference Files
 
-- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.7 Build 1043` SHA-256 digests, and native `sol-mcp` integration reference.
+- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.8 Build 1059` SHA-256 digests, and native `sol-mcp` integration reference.
 - `references/safety-and-guardrails.md` — Payment-only confirmation rules, CAPTCHA handoff policy, and privacy boundaries.
 - `references/voice-narration-workflows.md` — Best practices for pairing Sol Next background phone runs with Agensi voice tools (ElevenLabs, MiniMax, HeyGen).
