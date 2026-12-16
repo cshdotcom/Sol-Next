@@ -1,0 +1,1 @@
+codex go 1066 bringt ein neues Symbol und überarbeitet die Anmeldung und die Modelleinstellungen. Alle Konten können den integrierten Dienst nutzen. Build 1064 lädt zuerst einen Patch von etwa 8,8 MiB und bei Bedarf die vollständige APK herunter.

@@ -1,6 +1,13 @@
-<h1 align="center">Sol Next</h1>
+<h1 align="center">codex go</h1>
+<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1067</sub></p>
 
-<p align="center"><strong>Je assistent voor Android</strong></p>
+<p align="center"><strong>Codex CLI draait rechtstreeks op je Android-telefoon</strong></p>
+
+<p>Vertel in je eigen woorden wat je wilt doen. Op geschikte telefoons kun je meerdere taken tegelijk volgen op aparte virtuele schermen en zelf de bediening van een scherm overnemen.</p>
+
+<p>Nieuwe en bestaande accounts kunnen gehoste modellen gebruiken. Elke opwaardering wordt handmatig gecontroleerd. Er is geen automatische verlenging. Je kunt ook je eigen modellen instellen via CC Switch.</p>
+
+<p><sub>De app heet nu codex go en gebruikt het Codex-pictogram. De pakketnaam en ondertekening zijn ongewijzigd. Chongyang geeft de app onafhankelijk uit. Een onafhankelijk project zonder banden met OpenAI. Je model kan internettoegang en een API-sleutel vereisen.</sub></p>
 
 <p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">Downloaden · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Eerdere demo’s</a></p>
 
@@ -41,25 +48,25 @@
   </tr>
 </table>
 
-<p>In hetzelfde gesprek kun je vragen stellen, Sol een opdracht geven en die tussendoor aanpassen. Met /assist open je 17 hulpmiddelen en met /circle selecteer je een deel van een afbeelding om ernaar te zoeken. Op ondersteunde apparaten kun je kiezen voor meerdere virtuele schermen.</p>
+<p>In hetzelfde gesprek kun je vragen stellen, codex go een opdracht geven en die tussendoor aanpassen. Met /assist open je 17 hulpmiddelen en met /circle selecteer je een deel van een afbeelding om ernaar te zoeken. Op ondersteunde apparaten kun je kiezen voor meerdere virtuele schermen.</p>
 
-## Downloaden · v0.3.8 · Build 1059
+## Downloaden · v0.3.8 · ARM64 Build 1067
 
-[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · alleen handmatig bijwerken](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 555.3 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) · [Universal · ARM64 + x86_64 · Oudere versie 1059 · 779.7 MiB · alleen handmatig bijwerken](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p>Installeer de update zonder de app te verwijderen. Voor sommige functies moet je toestemming geven of een AI-model instellen.</p>
 
-[![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
+Android 10+ · ARM64 APK 1067 · [Apache-2.0 · Build 1043](../../LICENSE) · [codex go](https://solnext.app/)
 
-Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
-
-[Versienotities](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Tests en beperkingen](../guides/v036-verification.md) · [Community](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Versienotities](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067) · [Tests en beperkingen](../guides/v036-verification.md) · [Community](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Eerdere demo’s</summary>
 
+[![codex go 0.3.6](../media/v036/overview.png)](../media/v036/overview.png)
+
 [![Android 17 · v0.3.0](../media/v030/demo-v030-walkthrough.gif)](../media/v030/demo-v030-walkthrough.gif)
 
-[Eerdere demo’s · 0.3.5](https://github.com/chongyangzhang92-hub/Sol-Next/blob/v0.3.5/docs/i18n/README.nl.md)
+[Eerdere demo’s · 0.3.5](https://github.com/chongyangzhang92-hub/codex-go/blob/v0.3.5/docs/i18n/README.nl.md)
 
 </details>

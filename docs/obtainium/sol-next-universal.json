@@ -2,11 +2,11 @@
   "apps": [
     {
       "id": "ai.sol.next",
-      "url": "https://github.com/chongyangzhang92-hub/Sol-Next",
+      "url": "https://github.com/chongyangzhang92-hub/codex-go",
       "author": "chongyangzhang92-hub",
-      "name": "Sol Next",
+      "name": "codex go",
       "preferredApkIndex": 0,
-      "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":false,\"filterReleaseTitlesByRegEx\":\"\",\"filterReleaseNotesByRegEx\":\"\",\"verifyLatestTag\":true,\"dontSortReleasesList\":false,\"useLatestAssetDateAsReleaseDate\":false,\"trackOnly\":false,\"versionExtractionRegEx\":\"^(?:v[0-9]+\\\\.[0-9]+\\\\.[0-9]+-build\\\\.)?([1-9][0-9]*)$\",\"matchGroupToUse\":\"1\",\"versionDetection\":true,\"releaseDateAsVersion\":false,\"useVersionCodeAsOSVersion\":true,\"apkFilterRegEx\":\"^Sol-Next-v[0-9]+\\\\.[0-9]+\\\\.[0-9]+(?:-build\\\\.[0-9]+)?-universal\\\\.apk$\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":true,\"appName\":\"Sol Next\",\"shizukuPretendOrGenerate\":false,\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false,\"about\":\"Android assistant with multi-app tasks, interruption recovery, daily briefings and up to four virtual screens.\",\"supportFixedAPKURL\":false,\"categories\":[\"Productivity\",\"AI\"],\"includeDrafts\":false,\"sortMethodChoice\":\"date\",\"releaseTitleAsVersion\":false}",
+      "additionalSettings": "{\"includePrereleases\":false,\"fallbackToOlderReleases\":false,\"filterReleaseTitlesByRegEx\":\"\",\"filterReleaseNotesByRegEx\":\"\",\"verifyLatestTag\":true,\"dontSortReleasesList\":false,\"useLatestAssetDateAsReleaseDate\":false,\"trackOnly\":false,\"versionExtractionRegEx\":\"^(?:v[0-9]+\\\\.[0-9]+\\\\.[0-9]+-build\\\\.)?([1-9][0-9]*)$\",\"matchGroupToUse\":\"1\",\"versionDetection\":true,\"releaseDateAsVersion\":false,\"useVersionCodeAsOSVersion\":true,\"apkFilterRegEx\":\"^Sol-Next-v[0-9]+\\\\.[0-9]+\\\\.[0-9]+(?:-build\\\\.[0-9]+)?-universal\\\\.apk$\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":true,\"appName\":\"codex go\",\"shizukuPretendOrGenerate\":false,\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false,\"about\":\"Legacy Universal Build 1059 for ARM64 and x86_64. Download manually from the website.\",\"supportFixedAPKURL\":false,\"categories\":[\"Productivity\",\"AI\"],\"includeDrafts\":false,\"sortMethodChoice\":\"date\",\"releaseTitleAsVersion\":false}",
       "overrideSource": "GitHub",
       "categories": [
         "Productivity",

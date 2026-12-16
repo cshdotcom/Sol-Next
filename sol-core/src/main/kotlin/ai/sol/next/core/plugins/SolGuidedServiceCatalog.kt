@@ -94,7 +94,7 @@ object SolGuidedServiceCatalog {
             guideSteps = listOf(
                 "点击「官方远程授权」将自动拉起 Notion 官方 OAuth 2.1 授权页",
                 "在 Notion 中选择要开放的工作区和页面并点击「允许访问」",
-                "授权后自动回跳 Sol Next，AES-256 加密保存并自动拉取全部 Notion 工具",
+                "授权后自动回跳 codex go，AES-256 加密保存并自动拉取全部 Notion 工具",
             ),
             tokenLabel = "Notion Integration Token（备选）",
             tokenPlaceholder = "ntn_... 或 secret_...",
@@ -113,7 +113,7 @@ object SolGuidedServiceCatalog {
             guideSteps = listOf(
                 "点击「官方远程授权」打开 Sentry 官方 OAuth 2.1 授权确认页",
                 "选择需要接入的 Sentry Organization 并授权只读/排障权限",
-                "回跳 Sol Next 后即可在对话中直接查线上崩溃、追踪 Release 与 Stacktrace",
+                "回跳 codex go 后即可在对话中直接查线上崩溃、追踪 Release 与 Stacktrace",
             ),
             tokenLabel = "Sentry Auth Token（备选）",
             tokenPlaceholder = "sntrys_...",
@@ -179,7 +179,7 @@ object SolGuidedServiceCatalog {
             docsUrl = "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
             guideSteps = listOf(
                 "点击「官方远程授权」拉起 Cloudflare 官方 OAuth 2.1 登录页",
-                "授权后自动回跳 Sol Next 并发现 Workers / KV / D1 / R2 管理工具",
+                "授权后自动回跳 codex go 并发现 Workers / KV / D1 / R2 管理工具",
                 "支持自然语言查询 Worker 日志、部署状态与边缘存储",
             ),
             tokenLabel = "Cloudflare Bearer Token（备选）",
@@ -217,7 +217,7 @@ object SolGuidedServiceCatalog {
             docsUrl = "https://help.figma.com/hc/en-us/articles/32132100833559",
             guideSteps = listOf(
                 "点击「官方远程授权」前往 Figma 官方账号 OAuth 授权页",
-                "确认读取设计文件与组件库权限并自动回跳 Sol Next",
+                "确认读取设计文件与组件库权限并自动回跳 codex go",
                 "发一个 Figma 链接即可直接还原界面布局与设计变量",
             ),
             tokenLabel = "Figma Personal Access Token（备选）",
@@ -255,7 +255,7 @@ object SolGuidedServiceCatalog {
             docsUrl = "https://vercel.com/docs/mcp/vercel-mcp",
             guideSteps = listOf(
                 "点击「官方远程授权」通过 Vercel 官方 OAuth 登录并授权团队",
-                "回跳 Sol Next 后即可随时查看构建日志与生产域名状态",
+                "回跳 codex go 后即可随时查看构建日志与生产域名状态",
             ),
             tokenLabel = "Vercel Access Token（备选）",
             tokenPlaceholder = "粘贴 Vercel Token",
@@ -317,7 +317,7 @@ object SolGuidedServiceCatalog {
             docsUrl = "https://docs.slack.dev/ai/mcp-server",
             guideSteps = listOf(
                 "点击「官方远程授权」拉起 Slack 官方工作区 OAuth 授权页",
-                "选择工作区并允许接入后，自动回跳 Sol Next 并同步 Slack 工具集",
+                "选择工作区并允许接入后，自动回跳 codex go 并同步 Slack 工具集",
             ),
             tokenLabel = "Slack User/Bot OAuth Token（备选）",
             tokenPlaceholder = "xoxp-... 或 xoxb-...",
@@ -697,7 +697,7 @@ object SolRemoteMcpOAuthClient {
                         put("protocolVersion", "2025-03-26")
                         put("capabilities", buildJsonObject {})
                         put("clientInfo", buildJsonObject {
-                            put("name", "SolNext")
+                            put("name", "codex go")
                             put("version", SolProductIdentity.versionName)
                         })
                     })
@@ -775,8 +775,8 @@ object SolRemoteMcpOAuthClient {
     ): RegisteredClient? {
         if (!isValidOAuthHttpUrl(registrationEndpoint, allowLoopback = allowLoopback)) return null
         val payload = buildJsonObject {
-            put("client_name", "Sol Next Android")
-            put("client_uri", "https://github.com/chongyangzhang92-hub/Sol-Next")
+            put("client_name", "codex go Android")
+            put("client_uri", "https://github.com/chongyangzhang92-hub/codex-go")
             put("redirect_uris", buildJsonArray { add(JsonPrimitive(redirectUri)) })
             put("grant_types", buildJsonArray {
                 add(JsonPrimitive("authorization_code"))

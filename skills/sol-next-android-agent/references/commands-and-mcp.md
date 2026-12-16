@@ -1,10 +1,10 @@
-# Sol Next Commands, Verification & MCP Reference
+# codex go Commands, Verification & MCP Reference
 
 ## 1. Bundled Controller Script (`scripts/sol_next_ctl.sh`)
 
 The POSIX shell controller uses `adb` for device commands and `shasum` or `sha256sum` for offline verification.
 
-### Inspect Connected Devices & Sol Next Status
+### Inspect Connected Devices & codex go Status
 ```bash
 sh scripts/sol_next_ctl.sh status
 sh scripts/sol_next_ctl.sh --serial <DEVICE_ID> status
@@ -15,23 +15,23 @@ Returns JSON with:
 - `devices`: list of authorized connected Android devices
 - `selected_serial`: target device serial
 - `installed`: whether `ai.sol.next` is installed
-- `version_name` / `version_code`: installed Sol Next build
+- `version_name` / `version_code`: installed codex go build
 - `virtual_displays`: active Sol virtual display metadata parsed from `dumpsys display`
 
 ### Verify Official v0.3.8 APK SHA-256 Digest (Offline)
-Use the [resumable ARM64 installer](https://dl.solnext.app/fast/) or the [GitHub release](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059). In-app updates deliver ARM64. The [universal installer](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) is available for manual installation. Verify each APK before installing it.
+Use the [resumable ARM64 installer](https://dl.solnext.app/fast/) or the [GitHub release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067). In-app updates deliver ARM64. The [universal installer](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) is available for manual installation. Verify each APK before installing it.
 
 ```bash
-sh scripts/sol_next_ctl.sh verify-sha256 --apk /path/to/Sol-Next-v0.3.8-build.1059-arm64.apk
+sh scripts/sol_next_ctl.sh verify-sha256 --apk /path/to/Sol-Next-v0.3.8-build.1067-arm64.apk
 ```
 
-Official **Sol Next v0.3.8 (Build 1059)** SHA-256 digests:
-- **ARM64 APK (`Sol-Next-v0.3.8-build.1059-arm64.apk`, recommended, 553.7 MiB)**:
-  `3041ee5fc36d879c43886e0411e64f0926f4db2f8bc474536127e8cd6a53506c`
-- **Universal APK (`Sol-Next-v0.3.8-build.1059-universal.apk`, 779.7 MiB)**:
+Official **codex go v0.3.8** SHA-256 digests:
+- **ARM64 APK (`Sol-Next-v0.3.8-build.1067-arm64.apk`, recommended, 555.3 MiB)**:
+  `c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e`
+- **Universal APK (legacy Build 1059, manual only, `Sol-Next-v0.3.8-build.1059-universal.apk`, 779.7 MiB)**:
   `7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773`
 
-### Launch Sol Next UI
+### Launch codex go UI
 ```bash
 sh scripts/sol_next_ctl.sh launch --tab chat
 sh scripts/sol_next_ctl.sh launch --open-virtual-phone
@@ -43,7 +43,7 @@ sh scripts/sol_next_ctl.sh launch --open-calls
 sh scripts/sol_next_ctl.sh start-helper
 ```
 
-Starts Sol Next and executes the app-generated local USB helper at `/sdcard/Android/data/ai.sol.next/files/usb-start.sh` via `adb shell` so isolated 1080p background virtual displays can run without occupying the phone's main screen.
+Starts codex go and executes the app-generated local USB helper at `/sdcard/Android/data/ai.sol.next/files/usb-start.sh` via `adb shell` so isolated 1080p background virtual displays can run without occupying the phone's main screen.
 
 ### Verify 1:1 Virtual Display Alignment
 ```bash
@@ -57,11 +57,11 @@ Parses `adb shell dumpsys display` and reports active physical and virtual displ
 sh scripts/sol_next_ctl.sh run --intent "<clear task description>"
 ```
 
-Launches `ai.sol.next/ai.sol.next.canvas.SolCanvasActivity` with `--es sol_next_initial_intent "<intent>"` so Sol Next executes the task on-device using its autonomous screen engine and virtual displays.
+Launches `ai.sol.next/ai.sol.next.canvas.SolCanvasActivity` with `--es sol_next_initial_intent "<intent>"` so codex go executes the task on-device using its autonomous screen engine and virtual displays.
 
 ## 2. Optional Native Stdio MCP Server (`sol-mcp`)
 
-For users who also want direct MCP tool calls alongside this skill, the official Sol Next repository (`https://github.com/chongyangzhang92-hub/Sol-Next`) includes a zero-dependency stdio MCP server exposing:
+For users who also want direct MCP tool calls alongside this skill, the official codex go repository (`https://github.com/chongyangzhang92-hub/codex-go`) includes a zero-dependency stdio MCP server exposing:
 - `sol_device_status`
 - `sol_install_public_apk`
 - `sol_start_virtual_display_helper`
@@ -69,7 +69,7 @@ For users who also want direct MCP tool calls alongside this skill, the official
 
 ## 3. Links & Licensing
 
-- **Repository**: `https://github.com/chongyangzhang92-hub/Sol-Next`
+- **Repository**: `https://github.com/chongyangzhang92-hub/codex-go`
 - **Website**: `https://solnext.app/`
-- **Releases**: `https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059`
-- Sol Next code uses Apache-2.0. Retain applicable copyright, license and NOTICE text. Third-party components retain their respective terms.
+- **Releases**: `https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067`
+- codex go code uses Apache-2.0. Retain applicable copyright, license and NOTICE text. Third-party components retain their respective terms.

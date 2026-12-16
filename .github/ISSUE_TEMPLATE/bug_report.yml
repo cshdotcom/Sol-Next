@@ -1,12 +1,12 @@
 name: Bug Report
-description: Report a reproducible issue in Sol Next
+description: Report a reproducible issue in codex go
 labels: ["bug"]
 body:
   - type: input
     id: version
     attributes:
-      label: Sol Next Version / Build
-      placeholder: e.g. v0.3.7 (Build 1043)
+      label: codex go Version / Build
+      placeholder: e.g. v0.3.8 (Build 1066)
     validations:
       required: true
   - type: input

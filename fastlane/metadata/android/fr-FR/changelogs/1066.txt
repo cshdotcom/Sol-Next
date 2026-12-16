@@ -1,0 +1,1 @@
+codex go 1066 renouvelle l’icône, la connexion et les paramètres des modèles. Le service intégré est accessible à tous les comptes. La version 1064 télécharge en priorité un correctif de 8,8 Mio, puis l’APK complet si nécessaire.

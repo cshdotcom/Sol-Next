@@ -1,10 +1,10 @@
-# Sol Next 插件开发工具包
+# codex go 插件开发工具包
 
 [English](README.md) · [原有插件说明](../README.md)
 
 这个工具包用 Node 22 或更新版本运行，没有 npm 依赖。创建插件、校验清单、生成请求预览、构建导入文件和汇总目录都在本机完成。CLI 不联网、不上传、不启动服务，也不修改手机。
 
-下列命令从 Sol Next 仓库根目录运行。现有 `plugins/registry.json` 和 `plugins/example-plugin` 保留原样。
+下列命令从 codex go 仓库根目录运行。现有 `plugins/registry.json` 和 `plugins/example-plugin` 保留原样。
 
 ```sh
 node plugins/sdk/sol.mjs help
@@ -40,7 +40,7 @@ node plugins/sdk/sol.mjs registry plugins/my-tool plugins/sdk/examples \
 
 SDK 还会检查常见密钥格式、敏感字段、私钥块及 URL 中的凭据。错误只显示字段位置，不打印疑似密钥值。它无法识别所有自定义凭据，发布前仍需审阅完整清单。把访问令牌留在用户端或托管平台的 Secret 配置中，不要放入 JSON、Agent 规则、README 或 GitHub Action 明文变量。
 
-本机检查不做 DNS 查询，也不证明远程服务已经在线。实际调用时，Sol 再验证 DNS 解析结果，拒绝非公网目标、跳转和超大响应。使用最终能直接返回 200 的 HTTPS 地址。
+本机检查不做 DNS 查询，也不证明远程服务已经在线。实际调用时，codex go 再验证 DNS 解析结果，拒绝非公网目标、跳转和超大响应。使用最终能直接返回 200 的 HTTPS 地址。
 
 ## HTTP 工具示例
 
@@ -81,7 +81,7 @@ GET 将输入编码为查询参数。POST 的请求体是一个 JSON 对象。�
 {"jsonrpc":"2.0","id":1,"result":{"utf16Length":5,"codePoints":5,"lines":1}}
 ```
 
-工具调用会复用当前 Sol HTTP 运行器。它不跟随重定向，不自动重试写请求，调用总超时为 15 秒，响应最多 256 KiB。JSON-RPC 响应必须包含 `result` 且没有 `error`。需要 Bearer 时，由用户在工具运行面板中填写，本次令牌不写入插件清单。
+工具调用会复用当前 codex go HTTP 运行器。它不跟随重定向，不自动重试写请求，调用总超时为 15 秒，响应最多 256 KiB。JSON-RPC 响应必须包含 `result` 且没有 `error`。需要 Bearer 时，由用户在工具运行面板中填写，本次令牌不写入插件清单。
 
 ## 通过自己的 HTTPS 服务运行
 
@@ -106,7 +106,7 @@ https://raw.githubusercontent.com/OWNER/REPOSITORY/COMMIT_SHA/sol-plugin.json
 
 把 OWNER、REPOSITORY 和 COMMIT_SHA 换成实际值。固定提交和校验值便于用户核对版本。也可以在 GitHub Pages 或自己的静态 HTTPS 站点托管单项清单及目录。清单地址应直接返回 UTF-8 JSON，不能跳到登录页或重定向。
 
-GitHub Release 或 Action Artifact 也能分享文件。遇到下载地址会跳转的情况，用户先下载 JSON，再从 Sol 选择文件导入。Artifact 成功上传只代表交付文件可下载，不代表自动进入官方插件广场。
+GitHub Release 或 Action Artifact 也能分享文件。遇到下载地址会跳转的情况，用户先下载 JSON，再从 codex go 选择文件导入。Artifact 成功上传只代表交付文件可下载，不代表自动进入官方插件广场。
 
 如果希望被官方目录收录，提交一份包含清单与说明的 Pull Request，由维护者审阅。开发者工具包不会自动改动原有官方目录，也不保证任何提交立即获得收录。
 

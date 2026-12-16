@@ -1,17 +1,17 @@
-# Sol Next Mirror 0.3.6 · Mac 镜像使用指南
+# codex go · Mac 镜像使用指南 0.3.6
 
 简体中文 · [English](README.en.md) · [Android 使用指南](../docs/guides/v036.md) · [返回仓库主页](../README.md)
 
-在 Mac 上用鼠标和键盘操作 Android 主屏，在独立窗口中观察手机上运行的 Sol Next 虚拟屏。比如在手机上启动双屏比价，在 Mac 上并排看两家店，遇到规格不清的商品，回到手机主屏的多屏工作台接管其中一屏。需要留存结果时，可以录制指定屏幕，也可以把主屏的前后两帧导出成一张 PNG。
+在 Mac 上用鼠标和键盘操作 Android 主屏，在独立窗口中观察手机上运行的 codex go 虚拟屏。比如在手机上启动双屏比价，在 Mac 上并排看两家店，遇到规格不清的商品，回到手机主屏的多屏工作台接管其中一屏。需要留存结果时，可以录制指定屏幕，也可以把主屏的前后两帧导出成一张 PNG。
 
 | 想做什么 | 操作入口 | 需要什么 |
 | --- | --- | --- |
 | 操作 Android 主屏 | 选设备 → 打开镜像 | 已授权调试的 Android 设备，基础镜像可独立使用 |
-| 同时观察多块虚拟屏 | 虚拟屏 → 观察 / 并排观察 | 手机端 Sol Next 已经启动相应屏幕 |
+| 同时观察多块虚拟屏 | 虚拟屏 → 观察 / 并排观察 | 手机端 codex go 已经启动相应屏幕 |
 | 人工接手某个任务 | 在手机上打开 → 多屏工作台 → 选择目标屏 | 在手机或可控制的主屏镜像中操作 |
 | 看一次操作前后发生了什么 | 主屏预览 → 标记这帧以便核对 → 与现在核对 | 两次主屏截图，保存时自行指定路径 |
 
-**版本与范围**　Mac 端为 0.3.6 Build 1032，支持 Apple 芯片和 macOS 14 或以上。配套手机端为 [Sol Next Android 0.3.7 Build 1043](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043)。两者独立安装。Mac 端目前主要使用中文，仓库提供源码和本地构建脚本，未提供经 Apple 公证的安装包。
+**版本与范围**　Mac 端为 0.3.6 Build 1032，支持 Apple 芯片和 macOS 14 或以上。配套手机端为 [codex go Android 0.3.7 Build 1043](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.7-build.1043)。两者独立安装。Mac 端目前主要使用中文，仓库提供源码和本地构建脚本，未提供经 Apple 公证的安装包。
 
 ## 1. 从源码启动
 
@@ -28,11 +28,11 @@ git --version
 
 确认终端以 `arm64` 运行、系统版本至少为 14、SDK 路径有效、Swift 版本为 6.x。若已安装 Xcode 但 Swift 仍显示 5.x，请在 Xcode 的 Settings → Locations → Command Line Tools 中选择带 Swift 6 的工具链，再重新检查。
 
-没有仓库时，从准备存放项目的目录运行前两行。已经在 **Sol-Next 仓库根目录** 时，直接从第三行开始。脚本除打包模式外会尝试退出这份源码目录先前启动的开发实例，重新构建前请先结束录制并确认文件已保存。
+没有仓库时，从准备存放项目的目录运行前两行。已经在 **codex-go 仓库根目录** 时，直接从第三行开始。脚本除打包模式外会尝试退出这份源码目录先前启动的开发实例，重新构建前请先结束录制并确认文件已保存。
 
 ```sh
-git clone https://github.com/chongyangzhang92-hub/Sol-Next.git
-cd Sol-Next
+git clone https://github.com/chongyangzhang92-hub/codex-go.git
+cd codex-go
 cd mirror-macos
 swift test
 ./script/build_and_run.sh --verify

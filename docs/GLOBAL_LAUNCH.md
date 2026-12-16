@@ -1,8 +1,42 @@
-# Sol Next
+# codex go
 
-**A mobile productivity agent for everyone, right in your pocket.**
+**Bring Codex to your phone. Run Codex CLI locally and watch it use Android apps on virtual screens.**
 
-**全世界人民口袋里的生产力手机智能体**
+**把 Codex 搬进手机。codex go 在安卓手机本机运行 Codex CLI，用虚拟屏操作应用。**
+
+Ask a question in your own words. When the answer depends on what is in an app, codex go can open it with your permission. On compatible phones, independent tasks can run in parallel on different virtual screens. Follow each one or take control of a screen to sign in.
+
+直接说出需求，codex go 会判断何时使用命令行工具，何时需要打开手机应用。兼容设备可以在不同虚拟屏上并行执行独立任务。你能核对每一屏的进度，也可以单独接管某一屏。
+
+**For existing users** — Install the update over your current version. Look for codex go and the Codex icon. The signing identity, package `ai.sol.next` and domain `solnext.app` stay the same. The CLI and virtual screens run on the phone without a computer. Your model may need an internet connection and API key. Chongyang (重阳) publishes codex go independently. The project is unaffiliated with OpenAI.
+
+**已安装旧版的用户**　更新后请认准新名称 codex go 和 Codex 图标。签名、包名和官网域名不变，直接更新即可，无需卸载。CLI 和虚拟屏均在手机上运行，无需连接电脑。所选模型可能需要联网和 API 密钥。本项目由重阳（Chongyang）独立发行，与 OpenAI 无隶属关系。
+
+## Try a task · 现在试试
+
+[English](https://solnext.app/try.html?lang=en&src=press) · [简体中文](https://solnext.app/try.html?lang=zh&src=press) · [日本語](https://solnext.app/try.html?lang=ja&src=press) · [한국어](https://solnext.app/try.html?lang=ko&src=press) · [Español](https://solnext.app/try.html?lang=es&src=press) · [Português](https://solnext.app/try.html?lang=pt&src=press)
+
+Choose two virtual screens, a shopping comparison, or an on-device calculation. Save a favorite on this device or send a friend a link to that exact task. [Connect a compatible desktop tool](API.md#english) after a verified top-up.
+
+选择双屏协作、商品比价或本机计算，可在本机收藏和分享任务。[加入小红书用户群](https://api.solnext.app/go/community)交流用法。核账后支持[电脑客户端共用余额](API.md)。用着顺手的话，欢迎在 [GitHub 仓库](https://github.com/chongyangzhang92-hub/codex-go) 点亮 Star。
+
+## DeepSeek V4.1 Flash · Token pricing · Token 单价
+
+For 1 million uncached input tokens, 1 million cached input tokens and 100,000 output tokens, the estimated token cost on codex go is **¥1.065** at any hour. At [DeepSeek’s published CNY rates](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) on 16 December 2026, the same usage costs **¥1.42 off-peak** or **¥2.84 at peak**. [Calculate your own example](https://solnext.app/model-pricing.html?lang=en).
+
+假设有 100 万普通输入 Token、100 万缓存命中输入 Token 和 10 万输出 Token，codex go 全天预估 Token 费用均为 **¥1.065**。按 2026 年 12 月 16 日的 [DeepSeek 官方人民币价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，相同用量在空闲时段为 **¥1.42**，高峰时段为 **¥2.84**。[按你的用量算一算](https://solnext.app/model-pricing.html?lang=zh)。
+
+| CNY per million tokens · 每百万 Token 人民币价格 | codex go · 全天 | DeepSeek off-peak · 空闲 | DeepSeek peak · 高峰 |
+| --- | ---: | ---: | ---: |
+| Uncached input · 普通输入（缓存未命中） | ¥0.75 | ¥1 | ¥2 |
+| Cached input · 缓存命中输入 | ¥0.015 | ¥0.02 | ¥0.04 |
+| Output · 输出 | ¥3 | ¥4 | ¥8 |
+
+For all three token types, codex go charges **0.75× the official off-peak rate (25% less)** or **0.375× the official peak rate (62.5% less)** for the same model. The comparison excludes separate tool fees. Actual bills depend on usage. Sign in to use the optional model service. For domestic CNY top-ups, each ¥1 adds US$0.14 in service credit after manual verification. There is no auto-renewal.
+
+按同款模型的人民币价格比较，三项 Token 单价均为 **0.75× 官方空闲价（省 25%）** 或 **0.375× 官方高峰价（省 62.5%）**。对比不含单独计费的工具费用，实际账单取决于用量。登录应用后可按需使用模型服务。国内人民币充值每 ¥1 兑换 US$0.14 站内额度，人工核账后到账，自愿充值，不自动续费。
+
+## Watch an earlier version · 旧版实录
 
 [Watch the Taobao price comparison · 28 seconds](https://solnext.app/media/v030/demo-v030-taobao.mp4) · [All six recordings with English and Chinese notes](https://solnext.app/press.html#demos)
 
@@ -14,11 +48,11 @@ What does an RTX 5090 cost? In the first video, a single search turns up a compl
 
 | Video | Recorded version | Length | What to look for |
 | --- | --- | --- | --- |
-| [Taobao price comparison · 淘宝比价](https://solnext.app/media/v030/demo-v030-taobao.mp4) | 0.3.0 | 0:28 | Sol opens Taobao, sorts RTX 5090 listings by sales and reports three prices. The summary flags a complete PC, a standalone card and an external graphics dock. Those prices cover different products. Sol 打开淘宝，按销量查看 5090 显卡相关商品，列出三个价格，并提示整机、单卡和外接显卡坞的区别。比较前先看清每个价格包含什么。 |
-| [Taobao negotiation · 淘宝议价](https://solnext.app/media/demo/sol-next-demo.mp4) | 0.1.0 | 0:27 | Sol finds a seller and attempts to send a message. Unable to verify delivery, it stops and asks the user to check the chat. The recording ends there. Sol 找到商家并尝试发送议价消息。未能核实消息是否发出时，它停下来请用户检查聊天界面。录像到此结束。 |
+| [Taobao price comparison · 淘宝比价](https://solnext.app/media/v030/demo-v030-taobao.mp4) | 0.3.0 | 0:28 | codex go opens Taobao, sorts RTX 5090 listings by sales and reports three prices. The summary flags a complete PC, a standalone card and an external graphics dock. Those prices cover different products. codex go 打开淘宝，按销量查看 5090 显卡相关商品，列出三个价格，并提示整机、单卡和外接显卡坞的区别。比较前先看清每个价格包含什么。 |
+| [Taobao negotiation · 淘宝议价](https://solnext.app/media/demo/sol-next-demo.mp4) | 0.1.0 | 0:27 | codex go finds a seller and attempts to send a message. Unable to verify delivery, it stops and asks the user to check the chat. The recording ends there. codex go 找到商家并尝试发送议价消息。未能核实消息是否发出时，它停下来请用户检查聊天界面。录像到此结束。 |
 | [Taobao and JD side by side · 淘宝与京东双屏](https://solnext.app/media/v030/demo-v030-multiscreen.mp4) | 0.3.0 | 0:10 | After a battery and storage check, two shopping apps appear side by side. Both screens have their own controls. 查询电量和存储空间后，淘宝和京东并排显示，每块屏都有独立的操作入口。 |
-| [Douyin video search · 抖音搜视频](https://solnext.app/media/v030/demo-v030-douyin.mp4) | 0.3.0 | 0:13 | A search for 5090 opens the first video. The picture-in-picture window stays visible beside Sol’s summary. 搜索 5090 并打开第一条视频。查看 Sol 的摘要时，画中画里仍然能看到视频。 |
-| [AskTao quest recording · 《问道》任务实录](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4) | 0.3.1 | 2:21 | A community recording follows a request to run available quests. The player can see the game in a floating window while Sol lists each step. 用户录制的《问道》任务过程。下达清任务的指令后，可一边看悬浮小窗中的游戏，一边核对操作记录。 |
+| [Douyin video search · 抖音搜视频](https://solnext.app/media/v030/demo-v030-douyin.mp4) | 0.3.0 | 0:13 | A search for 5090 opens the first video. The picture-in-picture window stays visible beside codex go’s summary. 搜索 5090 并打开第一条视频。查看 codex go 的摘要时，画中画里仍然能看到视频。 |
+| [AskTao quest recording · 《问道》任务实录](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4) | 0.3.1 | 2:21 | A community recording follows a request to run available quests. The player can see the game in a floating window while codex go lists each step. 用户录制的《问道》任务过程。下达清任务的指令后，可一边看悬浮小窗中的游戏，一边核对操作记录。 |
 | [AskTao in picture in picture · 《问道》画中画](https://solnext.app/media/v030/demo-v030-asktao.mp4) | 0.3.0 | 0:54 | An earlier session shows the landscape game inside a portrait conversation. Watch the floating preview move between the top and bottom of the screen. 早期录像中，横屏游戏出现在竖屏对话里。可以看到悬浮预览从屏幕上方移到下方。 |
 
 These are earlier Android recordings. Durations refer to video length. The shopping examples illustrate how to review a result. They give no current price or guarantee of a discount.
@@ -33,7 +67,7 @@ A price list can hide what each seller includes. In the first clip, Taobao stays
 
 ### Keep separate tasks in view · 分别看清任务进度
 
-Moving between apps by hand makes it easy to lose your place. On supported devices, Sol Next can show up to four virtual screens. You can pause or take over one while independent work continues.
+Moving between apps by hand makes it easy to lose your place. On supported devices, codex go can show up to four virtual screens. You can pause or take over one while independent work continues.
 
 手动来回切应用，容易忘了刚才查到哪一步。兼容设备上可查看最多四块虚拟屏，暂停或接管其中一块时，其他独立任务可以继续。
 
@@ -43,30 +77,115 @@ With /circle, check a selection and choose an offline lookup or an online search
 
 在 /circle 里核对选区后，可以选择离线查询或联网搜索。搜索服务可能收到关键词，视觉模型可能收到你确认的裁片。普通笔记无需模型。
 
-## Sol Next 0.3.7 · Global press kit
+## codex go 0.3.8 · Global press kit
 
-**Android 10+ · Build 1043 · `ai.sol.next`**
+[Eight-language media kit](https://solnext.app/media/codex-go-media.zip) · [Read the press brief](https://solnext.app/media/codex-go-press.pdf) · [Build 1066 on Android](https://solnext.app/media/codex-go-1066-en.png)
 
-Sol Next is a mobile productivity agent for everyone, right in your pocket. Give it a task in an Android app, watch the steps and take over when you need to.
+**Android 10+ · ARM64 Build 1067 · `ai.sol.next`**
 
-[Website](https://solnext.app/) · [Press room](https://solnext.app/press.html) · [Release · 0.3.8](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Source](https://github.com/chongyangzhang92-hub/Sol-Next) · [English guide](guides/v037-en.md) · [中文指南](guides/v037.md)
+The public repository includes the Android source through Build 1043 under Apache-2.0. The current APK includes separately licensed components. Its release tag does not contain all the source needed to reproduce that APK.
+
+[Website](https://solnext.app/) · [Launch announcement](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [Press room](https://solnext.app/press.html) · [Release · 0.3.8](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067) · [Source](https://github.com/chongyangzhang92-hub/codex-go) · [English guide](guides/v037-en.md) · [中文指南](guides/v037.md)
 
 For interviews and original assets, contact [Chongyang](mailto:chongyangzhang92@gmail.com) with your outlet, subject and deadline.
 
-## Distribution · Android 0.3.8 (Build 1059)
+## Distribution · Android 0.3.8 (Build 1067)
 
 [Fast ARM64 download](https://dl.solnext.app/fast/)
 
 | APK | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [ARM64 · 553.7 MiB](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) | 580571116 | `3041ee5fc36d879c43886e0411e64f0926f4db2f8bc474536127e8cd6a53506c` |
-| [Universal · 779.7 MiB](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) | 817590278 | `7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773` |
+| [ARM64 · 555.3 MiB](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) | 582325018 | `c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e` |
+| [Universal · Legacy Build 1059 · 779.7 MiB](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) | 817590278 | `7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773` |
 
-Choose ARM64 for most recent Android phones. Universal includes ARM64 and x86_64 and requires manual updates. Verify the file against the [release checksums](../SHA256SUMS.txt). For an update, install over the existing official version.
+Choose ARM64 for most recent Android phones. Universal includes ARM64 and x86_64 and requires manual updates. Verify the file against the [release checksums](../SHA256SUMS.txt). For an update, install over the existing public version.
 
-[Sol Next Mirror for Mac](../mirror-macos/) is an optional companion for Apple Silicon and macOS 14 or later. This release provides the source and [build script](../mirror-macos/script/build_and_run.sh) only. There is no Mac installer in this release.
+ARM64 Build 1064 supports in-app patch updates. Earlier public ARM64 versions can use the [optional updater](https://dl.solnext.app/fast/?lang=en#updater) for a direct upgrade. Pause any current download first. Future in-app updates prefer patches. Large changes may require most or all of the APK. Leave space for reconstruction and installation.
 
-## Short descriptions
+ARM64 版 1064 已支持应用内补丁更新。更早的 ARM64 正式版可选择[更新助手](https://dl.solnext.app/fast/?lang=zh#updater)直升最新版。请先暂停已有下载，避免重复消耗流量。后续应用内更新优先下载补丁，大版本更新仍可能需要下载完整包。请预留合成和安装空间。
+
+[Mac mirroring for codex go](../mirror-macos/) is an optional companion for Apple Silicon and macOS 14 or later. This release provides the source and [build script](../mirror-macos/script/build_and_run.sh) only. There is no Mac installer in this release.
+
+## Launch posts in 12 languages
+
+Choose a channel, disclose your connection to the project and label earlier recordings with the version shown. Pair the post with the [project site](https://solnext.app/) or the [Android download page](https://dl.solnext.app/fast/).
+
+### English
+
+“Check both stores. Which price is for the graphics card alone?” codex go runs Codex CLI on Android. On compatible phones you can watch both searches on separate virtual screens, add a condition or take over one to sign in. Look for the new Codex icon. Chongyang publishes the app independently of OpenAI. Model access may require internet and an API key.
+
+### 简体中文
+
+“帮我查两家店，分清单卡价和整机价。” codex go 在安卓手机本机运行 Codex CLI。兼容手机上可以在两块虚拟屏里同时查，随时补充条件或接手登录。更新后请认准 Codex 图标，原用户无需卸载。重阳独立发行，与 OpenAI 无隶属关系。模型可能需要联网和 API 密钥。
+
+### 日本語
+
+**codex go** · Android スマートフォン本体で Codex CLI を実行
+
+やりたいことを普段の言葉で伝えてください。対応機種では、複数の仮想画面で並行して進む作業を確認し、必要な画面だけ自分で操作できます。 重阳（Chongyang）が独自に配布しており、OpenAI との提携関係はありません。モデルによってはインターネット接続や API キーが必要です。 [↗ 日本語](i18n/README.ja.md)
+
+### 한국어
+
+**codex go** · 안드로이드 휴대폰에서 직접 실행하는 Codex CLI
+
+원하는 작업을 평소 쓰는 말로 알려 주세요. 지원 기기에서는 여러 가상 화면에서 동시에 진행되는 작업을 확인하고 원하는 화면만 직접 조작할 수 있습니다. Chongyang이 독립적으로 배포하며 OpenAI와 제휴 관계가 없습니다. 모델에 따라 인터넷 연결이나 API 키가 필요할 수 있습니다. [↗ 한국어](i18n/README.ko.md)
+
+### Español
+
+**codex go** · Codex CLI se ejecuta directamente en tu teléfono Android
+
+Describe la tarea con tus propias palabras. En teléfonos compatibles, puedes seguir varias tareas a la vez en pantallas virtuales separadas y tomar el control de cualquiera de ellas. Chongyang publica la aplicación de forma independiente, sin afiliación a OpenAI. El modelo puede requerir conexión a internet y una clave de API. [↗ Español](i18n/README.es.md)
+
+### Deutsch
+
+**codex go** · Codex CLI läuft direkt auf deinem Android-Smartphone
+
+Beschreibe die Aufgabe in deinen eigenen Worten. Auf kompatiblen Geräten kannst du mehrere Aufgaben parallel auf virtuellen Bildschirmen verfolgen und jederzeit selbst eingreifen. Chongyang veröffentlicht die App unabhängig von OpenAI. Je nach Modell brauchst du Internetzugang und einen API-Schlüssel. [↗ Deutsch](i18n/README.de.md)
+
+### Français
+
+**codex go** · Codex CLI s’exécute directement sur votre téléphone Android
+
+Décrivez votre demande avec vos propres mots. Sur les appareils compatibles, suivez plusieurs tâches en parallèle sur des écrans virtuels distincts et reprenez la main sur celui de votre choix. Chongyang publie l’application de façon indépendante, sans affiliation à OpenAI. Selon le modèle, une connexion Internet et une clé API peuvent être nécessaires. [↗ Français](i18n/README.fr.md)
+
+### العربية
+
+**codex go** · شغّل Codex CLI على هاتف أندرويد مباشرةً
+
+صف ما تحتاج إليه بكلماتك. على الأجهزة المتوافقة يمكنك متابعة مهام متزامنة على شاشات افتراضية منفصلة وتولّي التحكم في أي منها. ينشره Chongyang بشكل مستقل عن OpenAI. قد يتطلب النموذج اتصالاً بالإنترنت ومفتاح API. [↗ العربية](i18n/README.ar.md)
+
+### Русский
+
+**codex go** · Codex CLI работает прямо на вашем Android-смартфоне
+
+Опишите задачу своими словами. На совместимых устройствах можно следить за несколькими задачами на отдельных виртуальных экранах одновременно и в любой момент взять управление нужным экраном на себя. Независимый издатель Chongyang не связан с OpenAI. Для работы модели могут понадобиться интернет и ключ API. [↗ Русский](i18n/README.ru.md)
+
+### Português
+
+**codex go** · O Codex CLI roda diretamente no seu celular Android
+
+Descreva a tarefa com suas palavras. Em aparelhos compatíveis, acompanhe várias tarefas ao mesmo tempo em telas virtuais separadas e assuma o controle de qualquer uma delas. Chongyang publica o aplicativo de forma independente, sem vínculo com a OpenAI. O modelo pode exigir acesso à internet e uma chave de API. [↗ Português](i18n/README.pt.md)
+
+### Bahasa Indonesia
+
+**codex go** · Codex CLI berjalan langsung di ponsel Android Anda
+
+Jelaskan tugas dengan kata-kata Anda sendiri. Di ponsel yang mendukung, pantau beberapa tugas sekaligus di layar virtual terpisah dan ambil alih layar mana pun saat dibutuhkan. Chongyang menerbitkannya secara independen tanpa afiliasi dengan OpenAI. Model mungkin memerlukan internet dan kunci API. [↗ Bahasa Indonesia](i18n/README.id.md)
+
+### हिन्दी
+
+**codex go** · Codex CLI सीधे आपके Android फ़ोन पर चलता है
+
+अपने शब्दों में बताइए कि आप क्या करना चाहते हैं। संगत फ़ोन पर अलग-अलग वर्चुअल स्क्रीन में कई काम एक साथ होते देखिए और ज़रूरत पड़ने पर किसी भी स्क्रीन का नियंत्रण अपने हाथ में लीजिए। Chongyang इसे OpenAI से स्वतंत्र रूप से प्रकाशित करते हैं। मॉडल के लिए इंटरनेट और API कुंजी की ज़रूरत पड़ सकती है। [↗ हिन्दी](i18n/README.hi.md)
+
+## Historical materials
+
+<details>
+<summary>Android 0.3.7 · Build 1043 and earlier — archived captions, test figures and campaign drafts</summary>
+
+Use the release and test scope shown here when citing historical results. These figures and launch drafts refer to previous versions. The public repository and the current Android APK have different source coverage.
+
+### Earlier short descriptions
 
 In the earlier Taobao demo, Sol Next compares three RTX 5090 listings. In Sol Next 0.3.7, use /recall to find a past comparison across chats, check when it ran and trace the prices back to their sources.
 
@@ -104,11 +223,11 @@ The five images show Build 1035 on an Android emulator. The circle example uses 
 | [Personal assistant](https://solnext.app/media/v036/assist.png) | The tool picker opened from the conversation. |
 | [Checking a selection](https://solnext.app/media/v036/circle.png) | A synthetic example used to show how a search region is chosen. |
 | [Four task results](https://solnext.app/media/v036/wall.png) | The fourth task was deliberately left unfinished to show partial completion. |
-| [Sol Next icon](https://solnext.app/media/v030/sol-next-pink-logo-512.png) | Square PNG for an article or video credit. |
+| [Original Sol Next icon](https://solnext.app/media/v030/sol-next-pink-logo-512.png) | Historical artwork for coverage of earlier builds. |
 
 The archive contains earlier recordings. Use their original context if you include them in a retrospective. For current performance claims, record a fresh run and give the device, Android version, provider and task.
 
-## Posts in 12 languages
+## Earlier Sol Next posts in 12 languages
 
 The copy below is available in English, Simplified Chinese, Japanese, Korean, Spanish, German, French, Arabic, Russian, Brazilian Portuguese, Indonesian and Hindi. Choose a matching channel, identify any project affiliation and respect the community’s posting rules. The [interactive press page](https://solnext.app/press.html#copy) has a copy button for each block.
 
@@ -151,7 +270,7 @@ In Build 1043 (just released), we focused heavily on real-device execution relia
 - 1,307 Kotlin + 9 Rust unit tests passing; BYOK with any compatible model endpoint
 
 Six earlier unedited phone recordings (including Taobao comparison and a paused negotiation where Sol refuses to double-send) plus source & SHA-256 APKs: https://solnext.app/
-Discussion: https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17
+Discussion: https://github.com/chongyangzhang92-hub/codex-go/discussions/17
 
 ### Product Hunt
 
@@ -207,7 +326,7 @@ Two optimizations that helped most with smaller/local VLMs and text-only models:
 
 The live meter displays streaming bytes/sec separately from provider-reported tokens and cache reads. Curious which local endpoints you've found fastest for multi-step tool calling on mobile UIs?
 
-Source, demos & APK: https://solnext.app/ · https://github.com/chongyangzhang92-hub/Sol-Next
+Source, demos & APK: https://solnext.app/ · https://github.com/chongyangzhang92-hub/codex-go
 
 ### 小红书
 
@@ -330,6 +449,8 @@ Harga itu untuk kartu grafis saja atau satu PC lengkap? Dalam video Taobao, Sol 
 
 [安卓安装包与校验值](https://solnext.app/press.html?lang=zh#download) · [中文指南](guides/v037.md)
 
+</details>
+
 ## Credits
 
-Sol Next © 2026 重阳 (Chongyang). See the [Apache-2.0 license](../LICENSE) and [NOTICE](../NOTICE). Third-party components and the research manuscript retain their own terms.
+codex go © 2026 重阳 (Chongyang). See the [Apache-2.0 license](../LICENSE) and [NOTICE](../NOTICE). Third-party components and the research manuscript retain their own terms.

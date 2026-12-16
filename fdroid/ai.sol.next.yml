@@ -1,9 +1,9 @@
-# IzzyOnDroid / Apache-2.0 Reproducible Build Metadata Recipe for Sol Next (ai.sol.next)
+# IzzyOnDroid / Apache-2.0 Reproducible Build Metadata Recipe for codex go (ai.sol.next)
 # Recipe for checking official signed GitHub Release APKs.
 # Reproducibility and store inclusion must be verified separately for each tagged build.
 #
 # License note:
-# Sol Next source is licensed under Apache-2.0. Third-party components retain their licenses.
+# codex go source is licensed under Apache-2.0. Third-party components retain their licenses.
 # Store inclusion and reproducibility still require independent verification.
 #
 # Release APKs are signed with rotated v3/v3.1 certificate `solnova`:
@@ -16,38 +16,25 @@ License: Apache-2.0
 AuthorName: Chongyang
 AuthorEmail: chongyangzhang92@gmail.com
 WebSite: https://solnext.app/
-SourceCode: https://github.com/chongyangzhang92-hub/Sol-Next
-IssueTracker: https://github.com/chongyangzhang92-hub/Sol-Next/issues
-Changelog: https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/CHANGELOG.md
-Translation: https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/fastlane/metadata/android
+SourceCode: https://github.com/chongyangzhang92-hub/codex-go
+IssueTracker: https://github.com/chongyangzhang92-hub/codex-go/issues
+Changelog: https://github.com/chongyangzhang92-hub/codex-go/blob/main/CHANGELOG.md
+Translation: https://github.com/chongyangzhang92-hub/codex-go/tree/main/fastlane/metadata/android
 
-AutoName: Sol Next
-Summary: Four isolated background virtual phones & pocket productivity agent
+AutoName: codex go
+Summary: Android assistant for tasks across apps on virtual screens
 Description: |-
-    Sol Next turns your Android handset (Android 10–17, minSdk 29) into up to
-    four isolated 1080p background virtual phones while your main display and
-    keyboard stay completely free.
+    codex go helps you carry out tasks across Android apps. On supported
+    devices, you can follow separate tasks on virtual screens, pause a task
+    or take over the controls.
 
-    Key capabilities:
-    * More complete multi-step tasks with app choices and overnight stays preserved
-    * Independent tasks can continue while another task waits for your reply
-    * Daily briefings, personal preferences, and improved interruption recovery
-    * Up to 144Hz responsive control and direct virtual-screen live previews
-    * 200-step long-horizon cross-app planning with instant local re-planning
-    * Continuous on-device skill refinement that speeds up everyday apps
-    * Universal mobile game co-pilot with 5-finger PiP controls and recharge lock
-    * 36-language payment-only guard (only pauses for real payments/transfers;
-      CAPTCHAs automatically return control to you)
-    * Single-binary encrypted desktop bridge (sol-bridge for macOS and Linux)
-    * Live voice co-driving, local Office (DOCX/XLSX/PPTX/PDF), built-in browser,
-      Hi-Res audio, offline maps, car projection, Flash Mini-App Studio, and 54+
-      zero-token offline tools
-    * Hardware-encrypted BYOK API keys, zero ads, zero IP logging, and opt-in
-      Accessibility assistance
+    Chongyang publishes this independent project without affiliation with
+    OpenAI. This build recipe covers the published Android source through
+    Build 1043. The later Build 1066 APK includes separately licensed components.
 
 RepoType: git
-Repo: https://github.com/chongyangzhang92-hub/Sol-Next.git
-Binaries: https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v%v/Sol-Next-v%v-arm64.apk
+Repo: https://github.com/chongyangzhang92-hub/codex-go.git
+Binaries: https://github.com/chongyangzhang92-hub/codex-go/releases/download/v%v/Sol-Next-v%v-arm64.apk
 
 Builds:
   - versionName: 0.3.3
@@ -118,7 +105,7 @@ Builds:
   - versionName: 0.3.7
     versionCode: 1043
     commit: v0.3.7-build.1043
-    binary: https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk
+    binary: https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.7-build.1043/Sol-Next-v0.3.7-build.1043-arm64.apk
     subdir: app
     ndk: 29.0.13846066
     gradle:

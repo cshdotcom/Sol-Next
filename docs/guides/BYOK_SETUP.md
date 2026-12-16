@@ -1,6 +1,6 @@
-# 🔑 Sol Next 公开版模型与自带密钥（BYOK）配置指南
+# 🔑 codex go 公开版模型与自带密钥（BYOK）配置指南
 
-Sol Next 公开版（包名 `ai.sol.next`）完全支持 **BYOK（自带任意云端或本地兼容模型 API Key）**。你填写的个人 API Key 仅通过 Android KeyStore 加密保存在本机私有存储中，所有自带线路请求均从你的手机直连所选服务商接口，零广告、零追踪。
+codex go 公开版（包名 `ai.sol.next`）完全支持 **BYOK（自带任意云端或本地兼容模型 API Key）**。你填写的个人 API Key 仅通过 Android KeyStore 加密保存在本机私有存储中，所有自带线路请求均从你的手机直连所选服务商接口，零广告、零追踪。
 
 > 公益资助说明：16 岁以下困难儿童、在校学生与一线教师如确有学习与科研需要，可发送邮件至 `chongyangzhang92@gmail.com` 申请额外公益体验额度。
 
@@ -8,7 +8,7 @@ Sol Next 公开版（包名 `ai.sol.next`）完全支持 **BYOK（自带任意�
 
 ## 一、配置自有主推理模型（对话与手机操作，30 秒完成）
 
-1. 打开 Sol Next，点击首页顶部模型胶囊或侧边栏 **「模型与线路配置」**。
+1. 在 codex go 中登录并按需授权，从侧边栏打开 **「模型设置」**，在 CC Switch 中配置自己的模型。
 2. 选择预设服务商或手动填写任意兼容端点：
 
 | 服务商 | Base URL | 推荐模型（Model ID） | 特点 |
@@ -46,4 +46,4 @@ Sol Next 公开版（包名 `ai.sol.next`）完全支持 **BYOK（自带任意�
 - **为什么提示 HTTP 404？**
   请确认 Base URL 以 `/v1`（或服务商要求的兼容路径，如通义千问 `/compatible-mode/v1`）结尾，不要额外多写 `/chat/completions`。
 - **想看屏识别纯图片/游戏画面怎么选模型？**
-  填入支持视觉多模态（Vision / `image_url`）的模型 ID（例如 `gpt-4o-mini`、`qwen-vl-max`、`gemini-2.5-flash` 等）即可获得最佳看屏与游戏接管体验；即便使用纯文本模型，Sol Next 端侧也内置 1280p 视觉文字识别与页面定位能力，依然可顺畅操作绝大多数 App。
+  填入支持视觉多模态（Vision / `image_url`）的模型 ID（例如 `gpt-4o-mini`、`qwen-vl-max`、`gemini-2.5-flash` 等）即可获得最佳看屏与游戏接管体验；即便使用纯文本模型，codex go 端侧也内置 1280p 视觉文字识别与页面定位能力，依然可顺畅操作绝大多数 App。

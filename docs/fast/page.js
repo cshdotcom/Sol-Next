@@ -2,7 +2,11 @@ import {createDownload} from './engine.js';
 
 const el = id => document.getElementById(id);
 const size = el('progress').max;
+// The published filename remains the cache key and the server path used for resume.
 const filename = el('save').download;
+const saveAs = filename.replace(/^Sol-Next-/, 'codex-go-');
+el('save').download = saveAs;
+el('direct').download = saveAs;
 const mib = n => (n / 1048576).toFixed(1);
 const total = mib(size) + ' MiB';
 const params = new URLSearchParams(location.search);
@@ -14,7 +18,11 @@ const pauseIcon = 'M6 4h4v16H6zM14 4h4v16h-4z';
 const supported = () => state.phase !== 'unsupported';
 function title() {
   document.documentElement.lang = zh ? 'zh-CN' : 'en';
-  document.title = el('heading').textContent = t('Sol Next 高速下载','Sol Next for Android');
+  document.title = t('codex go · 高速下载','codex go · Android');
+  el('heading').textContent = t('codex go 高速下载','codex go for Android');
+  document.querySelectorAll('[data-lang]').forEach(node => {
+    node.hidden = node.dataset.lang !== (zh ? 'zh' : 'en');
+  });
   el('notes').textContent = t('更新说明','Release notes');
   el('mirror').textContent = t('GitHub 备用下载','GitHub mirror');
   el('language').textContent = t('English','中文');
@@ -105,7 +113,7 @@ function init() {
   };
 }
 if (location.hostname === 'solnext.app' || location.hostname.endsWith('.github.io')) {
-  location.replace('https://dl.solnext.app/fast/'+location.search);
+  location.replace('https://dl.solnext.app/fast/'+location.search+location.hash);
 } else {
   init();
 }

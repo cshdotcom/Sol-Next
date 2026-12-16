@@ -1,10 +1,10 @@
-# Sol Next plugin SDK
+# codex go plugin SDK
 
 [简体中文](README.zh-CN.md) · [Existing plugin documentation](../README.md)
 
 Use Node 22 or later. There are no npm dependencies. All CLI commands work offline. They create, validate, package and inspect files without making HTTP requests, uploading plugins, starting a server or changing a phone.
 
-Run these commands from the Sol Next repository root. The existing registry and example plugin remain intact.
+Run these commands from the codex go repository root. The existing registry and example plugin remain intact.
 
 ```sh
 node plugins/sdk/sol.mjs init plugins/my-tool \
@@ -36,11 +36,11 @@ Validation follows `SolPluginPlazaSpec.SolPluginManifest` and `SolHttpTool` in t
 | `permissions`, `slashCommands` | Up to 64 strings each |
 | HTTP tool input | One named string, up to 16384 characters |
 
-A manifest needs an agent rule, a quick action, a remote MCP endpoint or an HTTP tool. Permission declarations help users review the plugin. Actual execution still uses Sol's existing permissions and confirmation rules.
+A manifest needs an agent rule, a quick action, a remote MCP endpoint or an HTTP tool. Permission declarations help users review the plugin. Actual execution still uses codex go's existing permissions and confirmation rules.
 
-The SDK detects common API-key formats, credential fields, private keys and credentials embedded in URLs. Diagnostics identify the field without printing the secret. Custom secrets can escape pattern-based detection, so review the complete artifact before publishing. Store server credentials in your hosting platform's Secret configuration and let users supply any required bearer token in Sol's tool panel.
+The SDK detects common API-key formats, credential fields, private keys and credentials embedded in URLs. Diagnostics identify the field without printing the secret. Custom secrets can escape pattern-based detection, so review the complete artifact before publishing. Store server credentials in your hosting platform's Secret configuration and let users supply any required bearer token in codex go's tool panel.
 
-Offline validation performs no DNS lookups. Sol checks resolved addresses again when fetching manifests or calling tools. A successful validation does not prove endpoint availability. Use a final public HTTPS URL that returns the file directly.
+Offline validation performs no DNS lookups. codex go checks resolved addresses again when fetching manifests or calling tools. A successful validation does not prove endpoint availability. Use a final public HTTPS URL that returns the file directly.
 
 ## GET, POST and JSON-RPC examples
 
@@ -69,7 +69,7 @@ The response must return the same ID, include `result` and omit `error`.
 {"jsonrpc":"2.0","id":1,"result":{"utf16Length":5,"codePoints":5,"lines":1}}
 ```
 
-Sol's HTTP runner does not follow redirects or retry writes. Calls have a 15-second overall timeout and a 256 KiB response limit. Optional bearer authentication is entered by the user and is not stored in the plugin manifest.
+codex go's HTTP runner does not follow redirects or retry writes. Calls have a 15-second overall timeout and a 256 KiB response limit. Optional bearer authentication is entered by the user and is not stored in the plugin manifest.
 
 ## Host your own service
 
@@ -87,11 +87,11 @@ Commit the generated manifest to your public GitHub repository and share a raw f
 https://raw.githubusercontent.com/OWNER/REPOSITORY/COMMIT_SHA/sol-plugin.json
 ```
 
-Replace every placeholder with a real value. GitHub Pages or another static HTTPS host can also serve manifests and catalogs. URLs must return UTF-8 JSON directly. Redirecting download links can be used to download a file manually, followed by Sol's local-file import.
+Replace every placeholder with a real value. GitHub Pages or another static HTTPS host can also serve manifests and catalogs. URLs must return UTF-8 JSON directly. Redirecting download links can be used to download a file manually, followed by codex go's local-file import.
 
 GitHub Action artifacts and Release attachments can distribute JSON files. Uploading an artifact does not submit a plugin to the official catalog. For official discovery, open a pull request with the manifest and documentation and let maintainers review it. The SDK leaves the current official registry untouched.
 
-## Import into Sol
+## Import into codex go
 
 1. Enter `/hub` and choose **Import**.
 2. Paste a manifest, HTTPS URL, GitHub repository or registry URL and choose **Preview**. Use **Open file** for an offline JSON file.

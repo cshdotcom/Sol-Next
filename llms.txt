@@ -1,43 +1,49 @@
-# Sol Next for Android · v0.3.8 · Build 1059
+# codex go for Android · v0.3.8 · Build 1067
 
-A mobile productivity agent for everyone, right in your pocket. 全世界人民口袋里的生产力手机智能体。
+codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged. Models can run on a configured server or use an online provider.
 
-Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch.
+codex go 把 Codex 搬进手机，并加入虚拟屏任务能力。Codex CLI 在安卓手机本机运行，你能看到应用操作过程，随时接手。由重阳独立发行，与 OpenAI 无隶属关系。包名 ai.sol.next、应用签名和域名 solnext.app 保持不变。模型推理由所配置的服务提供。
 
-直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。
+After each virtual screen action, the next frame wakes the task. Build 1064 also improved handling of stalled tasks and helped locate controls on crowded pages. Describe the task. codex go runs Codex CLI on your phone and opens a virtual screen when it needs to use an app. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. In Build 1066, all users can opt in to the hosted model service after signing in with a new or existing account. Each top-up is verified manually. There is no automatic renewal. You can still use your own models through CC Switch.
 
-GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1059 tag does not include all the source code for Build 1059. The new interface and components are distributed under their respective licenses.
+虚拟屏操作后，新画面一到就会唤醒任务。1064 版改进了异常等待处理和复杂页面上的控件定位。直接用自然语言说出需求，codex go 会自行判断调用 CLI 或者虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。从 1066 版起，新老账号登录后均可自愿开通托管模型服务。充值由人工核账，不自动续费。你仍可在 CC Switch 中使用自行配置的模型。
+
+GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1067 tag does not include all the source code for Build 1067. The new interface and components are distributed under their respective licenses.
 
 - Six earlier phone recordings https://solnext.app/demo.html
 - Compare prices on Taobao https://solnext.app/media/v030/demo-v030-taobao.mp4
 - Website https://solnext.app/
-- Press kit & 12-language launch copy https://solnext.app/press.html
-- Previously published source https://github.com/chongyangzhang92-hub/Sol-Next
-- Release https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059
-- Worldwide launch discussion https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17
-- 0.3.7 English guide https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037-en.md
-- 0.3.7 中文指南 https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/docs/guides/v037.md
+- Current app icon https://solnext.app/media/codex-go.png
+- Press kit and launch copy in 12 languages https://solnext.app/press.html
+- Media kit in eight languages https://solnext.app/media/codex-go-media.zip
+- Previously published source https://github.com/chongyangzhang92-hub/codex-go
+- Release https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067
+- Worldwide launch discussion https://github.com/chongyangzhang92-hub/codex-go/discussions/19
+- 0.3.7 English guide https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/guides/v037-en.md
+- 0.3.7 中文指南 https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/guides/v037.md
 - ARM64 update manifest https://dl.solnext.app/latest.json
-- Privacy https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/PRIVACY_POLICY.md
-- Component notices https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/NOTICE
+- Privacy https://github.com/chongyangzhang92-hub/codex-go/blob/main/PRIVACY_POLICY.md
+- Component notices https://github.com/chongyangzhang92-hub/codex-go/blob/main/NOTICE
 - Published source license https://www.apache.org/licenses/LICENSE-2.0
 
 ## Install
 
-Sol Next requires Android 10 or newer (minSdk 29). The official package ID is ai.sol.next. Install over your existing official build to keep your data.
+codex go requires Android 10 or newer (minSdk 29). The official package ID is ai.sol.next. Install over your existing official build to keep your data.
 
 - Fast ARM64 download https://dl.solnext.app/fast/
-- ARM64 https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk (580,571,116 bytes)
-- ARM64 GitHub https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk
-- ARM64 SHA-256 3041ee5fc36d879c43886e0411e64f0926f4db2f8bc474536127e8cd6a53506c
-- Universal ARM64 + x86_64, manual download only https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk (817,590,278 bytes)
+- ARM64 https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk (582,325,018 bytes)
+- ARM64 GitHub https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk
+- ARM64 SHA-256 c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e
+- Universal ARM64 + x86_64, legacy Build 1059, manual download only https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk (817,590,278 bytes)
 - Universal SHA-256 7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773
 - Checksums https://dl.solnext.app/SHA256SUMS.txt
-- Obtainium for ARM64 https://solnext.app/obtainium/sol-next.json
+- Obtainium for ARM64 https://solnext.app/obtainium/codex-go.json
 
 Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum.
 
-Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android asks for confirmation before installation. Update the Universal APK manually from the website.
+ARM64 Build 1064 and later prefer in-app patches. Earlier public builds can use the optional updater on the fast download page. The download size depends on how much of the installed APK can be reused. A full download may be required.
+
+Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android 12 and later can try to install when idle and may still ask for confirmation. Android 10 and 11 require confirmation. Update the Universal APK manually from the website.
 
 ## Start
 

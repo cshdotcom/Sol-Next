@@ -1,8 +1,17 @@
-<h1 align="center">Sol Next</h1>
+<h1 align="center">codex go</h1>
+<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1067</sub></p>
 
-<p align="center"><strong>在同一段對話裡提問、操作並核對結果</strong></p>
+<p align="center"><strong>直接在 Android 手機上執行 Codex CLI</strong></p>
+
+<p>用平常的說法交代任務。在支援的手機上，多項工作可以在不同的虛擬螢幕上同時進行。你可以查看各自的進度，隨時接手其中一個畫面。</p>
+
+<p>新舊帳號登入後皆可啟用託管模型服務。儲值由人工核對，不會自動續訂。你也可以透過 CC Switch 自行設定模型。</p>
+
+<p><sub>codex go 由重陽（Chongyang）獨立發行。套件名稱和簽章不變，可直接更新，無須解除安裝。 這是獨立專案，與 OpenAI 沒有隸屬關係。選用的模型可能需要網路連線和 API 金鑰。</sub></p>
 
 <p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">下載 · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">歷史版本示範</a></p>
+
+<p align="center"><a href="https://solnext.app/try.html?src=repo&amp;lang=zh">複製任務試試</a> · <a href="https://api.solnext.app/go/community">小紅書使用者群</a><br><a href="https://github.com/chongyangzhang92-hub/codex-go">如果有幫助，歡迎在 GitHub 點 Star。</a></p>
 
 <table>
   <tr>
@@ -43,23 +52,23 @@
 
 <p>輸入 /assist 使用 17 項個人助理工具，輸入 /circle 圈選要搜尋的區域。執行期間可補充要求、查看用量和快取命中率。多項獨立工作是否分配到不同螢幕由你決定。</p>
 
-## 下載 · v0.3.8 · Build 1059
+## 下載 · v0.3.8 · ARM64 Build 1067
 
-[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · 僅手動更新](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 555.3 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) · [Universal · ARM64 + x86_64 · 舊版 1059 · 779.7 MiB · 僅手動更新](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p>請直接安裝在原本的正式版上。部分功能需要系統權限、服務帳號、語言包或模型設定。</p>
 
-[![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
+Android 10+ · ARM64 APK 1067 · [Apache-2.0 · Build 1043](../../LICENSE) · [codex go](https://solnext.app/)
 
-Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
-
-[版本說明](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [實測與限制](../guides/v036-verification.md) · [社群](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[版本說明](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067) · [實測與限制](../guides/v036-verification.md) · [社群](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>歷史版本示範</summary>
 
+[![codex go 0.3.6](../media/v036/overview.png)](../media/v036/overview.png)
+
 [![Android 17 · v0.3.0](../media/v030/demo-v030-walkthrough.gif)](../media/v030/demo-v030-walkthrough.gif)
 
-[歷史版本示範 · 0.3.5](https://github.com/chongyangzhang92-hub/Sol-Next/blob/v0.3.5/docs/i18n/README.zh-TW.md)
+[歷史版本示範 · 0.3.5](https://github.com/chongyangzhang92-hub/codex-go/blob/v0.3.5/docs/i18n/README.zh-TW.md)
 
 </details>

@@ -1,20 +1,26 @@
 cff-version: 1.2.0
-message: "If you reference Sol Next in research or engineering work, please cite it as below."
+message: "If you reference codex go in research or engineering work, please cite it as below."
 type: software
-title: "Sol Next: Native Rust 2024 + Kotlin Android AI Agent with Clean-Room On-Device Engines"
+abstract: >-
+  codex go runs Codex CLI on Android phones and uses virtual screens for app
+  tasks. Chongyang publishes it independently of OpenAI. The Apache-2.0
+  license covers the published source. The Android source is available
+  through Build 1043. Build 1066 includes separately licensed components.
+title: "codex go"
 authors:
   - alias: "Chongyang (重阳)"
     email: "chongyangzhang92@gmail.com"
-repository-code: "https://github.com/chongyangzhang92-hub/Sol-Next"
+repository-code: "https://github.com/chongyangzhang92-hub/codex-go"
 url: "https://solnext.app/"
 license: Apache-2.0
-license-url: "https://github.com/chongyangzhang92-hub/Sol-Next/blob/main/LICENSE"
-version: "0.3.7"
-date-released: "2026-12-14"
+license-url: "https://github.com/chongyangzhang92-hub/codex-go/blob/main/LICENSE"
+version: "0.3.8-build.1066"
+date-released: "2026-12-16"
 keywords:
   - android-ai-agent
   - mobile-agent
   - rust-2024
   - kotlin
   - on-device-ai
-  - open-source
+  - codex-cli
+  - virtual-screens

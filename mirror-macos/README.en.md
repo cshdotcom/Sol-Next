@@ -1,17 +1,17 @@
-# Sol Next Mirror 0.3.6 for Mac
+# Mac mirroring for codex go · 0.3.6
 
 [简体中文](README.md) · English · [Android guide](../docs/guides/v036-en.md) · [Repository home](../README.md)
 
-Use your Mac keyboard and mouse on an Android phone’s main display. Watch Sol Next virtual displays in separate windows. For example, start a two-screen shopping comparison on your phone, watch both stores on the Mac, then take over one task to check a product detail. You can record a specific screen or save two main-screen snapshots side by side.
+Use your Mac keyboard and mouse on an Android phone’s main display. Watch codex go virtual displays in separate windows. For example, start a two-screen shopping comparison on your phone, watch both stores on the Mac, then take over one task to check a product detail. You can record a specific screen or save two main-screen snapshots side by side.
 
 | Goal | Where to go | What you need |
 | --- | --- | --- |
 | Control the phone | Select the device → 打开镜像 (Open mirror) | An Android device authorized for debugging. Basic mirroring works independently of the Android app. |
-| Watch several virtual displays | 虚拟屏 (Virtual displays) → 并排观察 (Watch side by side) | A Sol Next task with active virtual displays |
+| Watch several virtual displays | 虚拟屏 (Virtual displays) → 并排观察 (Watch side by side) | A codex go task with active virtual displays |
 | Take over one task | 在手机上打开 (Open on phone) → 多屏工作台 (Multi-screen workspace) | The physical phone or its controllable main-screen mirror |
 | Compare before and after | 主屏预览 (Main screen preview) → 标记这帧以便核对 (Mark frame) → 与现在核对 (Compare now) | Two snapshots of the main display |
 
-**Versions.** The Mac companion is version 0.3.6 Build 1032 for Apple silicon and macOS 14 or later. Its six shortcuts target [Sol Next for Android 0.3.7 Build 1043](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.7-build.1043). Install each separately. The Mac interface is primarily in Chinese. This guide pairs the actual labels with English translations. The Mac release is provided as source with a local build script. No Apple-notarized installer is provided.
+**Versions.** The Mac companion is version 0.3.6 Build 1032 for Apple silicon and macOS 14 or later. Its six shortcuts target [codex go for Android 0.3.7 Build 1043](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.7-build.1043). Install each separately. The Mac interface is primarily in Chinese. This guide pairs the actual labels with English translations. The Mac release is provided as source with a local build script. No Apple-notarized installer is provided.
 
 ## 1. Build and open the Mac app
 
@@ -28,11 +28,11 @@ git --version
 
 Look for `arm64`, macOS 14 or newer, a valid macOS SDK path and Swift 6.x. If Xcode is installed but Swift still reports 5.x, select an Xcode installation with Swift 6 under Xcode → Settings → Locations → Command Line Tools, then check again.
 
-Start in the folder where you want to keep the repository. **Already at the Sol-Next repository root?** Start at line three. Finish any recordings before rebuilding. Except in packaging mode, the script attempts to close a previous development instance launched from this checkout.
+Start in the folder where you want to keep the repository. **Already at the codex-go repository root?** Start at line three. Finish any recordings before rebuilding. Except in packaging mode, the script attempts to close a previous development instance launched from this checkout.
 
 ```sh
-git clone https://github.com/chongyangzhang92-hub/Sol-Next.git
-cd Sol-Next
+git clone https://github.com/chongyangzhang92-hub/codex-go.git
+cd codex-go
 cd mirror-macos
 swift test
 ./script/build_and_run.sh --verify
@@ -70,7 +70,7 @@ The two ports can differ. If already paired, start at step 2. Check the current 
 
 - **Main screen.** Click 打开镜像 (Open mirror) to open the live window. Click, drag or type there. Right-click goes back and middle-click goes home. The console also offers 返回 (Back), 主页 (Home) and 最近 (Recents). To observe only, enable 只看主屏，停用控制 (View only) under 偏好 (Preferences) before opening the mirror. The console’s 主屏预览 (Main screen preview) shows snapshots.
 - **Phone shortcuts.** 在手机上打开 (Open on phone) offers 任务进度 (Task progress), 多屏工作台 (Multi-screen workspace), 成果与版本 (Results and versions), 等待跟进 (Pending follow-ups), 任务规划 (Task planning) and 消息值守 (Message monitoring). Each requests a page in the release Android app on the selected phone. Check the page and handle sign-in, initial permissions and confirmations yourself.
-- **Virtual displays.** Start a virtual-screen task in Sol Next on the phone. Under 虚拟屏 (Virtual displays), click 刷新 (Refresh). Click 观察 (Watch) next to one display, or 并排观察 (Watch side by side) when several are available. These windows are view-only with audio and automatic clipboard sync disabled.
+- **Virtual displays.** Start a virtual-screen task in codex go on the phone. Under 虚拟屏 (Virtual displays), click 刷新 (Refresh). Click 观察 (Watch) next to one display, or 并排观察 (Watch side by side) when several are available. These windows are view-only with audio and automatic clipboard sync disabled.
 - **Take over and hand back.** Use the physical phone or its controllable main-screen mirror. Open 多屏工作台 (Multi-screen workspace), check the task and screen contents, then select 接管 or 人工接管 (Take over). When finished, click 交回 or 交回 Sol (Hand back). Mac window numbers are Android display IDs. Check the actual task before taking control.
 
 Selecting another device clears the console’s preview and marked frame. Existing live windows stay attached to their original devices. Reopen the console from the Sol Next menu bar icon using 设备工作台 (Device console).

@@ -1,0 +1,1 @@
+codex go 1066 updates the icon, sign-in and model settings. All accounts can opt into hosted models. Build 1064 tries an 8.8 MiB patch first and can download the full APK if needed.

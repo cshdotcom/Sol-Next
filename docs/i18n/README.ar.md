@@ -1,6 +1,13 @@
-<h1 align="center">Sol Next</h1>
+<h1 align="center">codex go</h1>
+<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1067</sub></p>
 
-<p align="center" dir="rtl"><strong>مساعدك على أندرويد</strong></p>
+<p align="center" dir="rtl"><strong>شغّل Codex CLI على هاتف أندرويد مباشرةً</strong></p>
+
+<p dir="rtl">صف ما تحتاج إليه بكلماتك. على الأجهزة المتوافقة يمكنك متابعة مهام متزامنة على شاشات افتراضية منفصلة وتولّي التحكم في أي منها.</p>
+
+<p dir="rtl">يمكن للحسابات الجديدة والحالية تفعيل خدمة النماذج المستضافة. تُراجع عمليات الشحن يدويًا ولا يوجد تجديد تلقائي. يمكنك أيضًا إعداد نماذجك عبر CC Switch.</p>
+
+<p dir="rtl"><sub>أصبح اسم التطبيق codex go وأيقونته أيقونة Codex. لم يتغير اسم الحزمة ولا توقيع التطبيق. يتولى Chongyang نشره بشكل مستقل. مشروع مستقل عن OpenAI. قد يتطلب النموذج اتصالاً بالإنترنت ومفتاح API.</sub></p>
 
 <p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">تنزيل · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">أرشيف عروض الإصدارات السابقة</a></p>
 
@@ -43,23 +50,23 @@
 
 <p dir="rtl">اطرح أسئلتك واطلب تنفيذ المهام وعدّل تعليماتك أثناء العمل في المحادثة نفسها. اكتب /assist لفتح 17 أداة، أو /circle لتحديد جزء من صورة ومراجعة التحديد قبل البحث. إذا اقترح التطبيق تقسيم العمل، يمكنك اختيار شاشة واحدة أو عدة شاشات افتراضية.</p>
 
-## تنزيل · v0.3.8 · Build 1059
+## تنزيل · v0.3.8 · ARM64 Build 1067
 
-[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · تحديث يدوي فقط](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 555.3 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) · [Universal · ARM64 + x86_64 · إصدار سابق 1059 · 779.7 MiB · تحديث يدوي فقط](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p dir="rtl">ثبّت التحديث فوق النسخة الحالية من دون إزالتها. تحتاج بعض الميزات إلى أذونات أو إلى إعداد نموذج ذكاء اصطناعي.</p>
 
-[![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
+Android 10+ · ARM64 APK 1067 · [Apache-2.0 · Build 1043](../../LICENSE) · [codex go](https://solnext.app/)
 
-Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
-
-[ملاحظات الإصدار](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [نتائج الاختبارات والقيود](../guides/v036-verification.md) · [المجتمع](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[ملاحظات الإصدار](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067) · [نتائج الاختبارات والقيود](../guides/v036-verification.md) · [المجتمع](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>أرشيف عروض الإصدارات السابقة</summary>
 
+[![codex go 0.3.6](../media/v036/overview.png)](../media/v036/overview.png)
+
 [![Android 17 · v0.3.0](../media/v030/demo-v030-walkthrough.gif)](../media/v030/demo-v030-walkthrough.gif)
 
-[أرشيف عروض الإصدارات السابقة · 0.3.5](https://github.com/chongyangzhang92-hub/Sol-Next/blob/v0.3.5/docs/i18n/README.ar.md)
+[أرشيف عروض الإصدارات السابقة · 0.3.5](https://github.com/chongyangzhang92-hub/codex-go/blob/v0.3.5/docs/i18n/README.ar.md)
 
 </details>

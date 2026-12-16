@@ -1,7 +1,7 @@
 // Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
 // Licensed under the Apache License, Version 2.0 (see LICENSE and NOTICE).
 
-//! Sol Next Public Edition — Zero-Dependency Rust 2024 Non-Interactive CLI (`sol-cli`).
+//! codex go Public Edition — Zero-Dependency Rust 2024 Non-Interactive CLI (`sol-cli`).
 
 use sol_next_tools::{
     InstallOptions, JsonValue, RELEASE_TAG, cmd_install, cmd_launch, cmd_run, cmd_start_helper,
@@ -12,15 +12,15 @@ use std::process::ExitCode;
 
 fn print_help() {
     eprintln!(
-        "sol-cli ({RELEASE_TAG}) — Sol Next Public Edition non-interactive Rust 2024 CLI\n\n\
+        "sol-cli ({RELEASE_TAG}) — codex go Public Edition non-interactive Rust 2024 CLI\n\n\
          USAGE:\n\
            sol-cli [--serial <id>] [--json] <COMMAND> [OPTIONS]\n\n\
          COMMANDS:\n\
-           status                               Inspect ADB devices, Sol Next install state, and display specs\n\
+           status                               Inspect ADB devices, codex go install state, and display specs\n\
            install [--abi arm64|universal] [--mirror github|china|ghproxy|ghfast] [--apk <path>] [--grant-permissions]\n\
            launch [--tab chat|personal_twin|brain_cockpit|control] [--open-calls] [--open-virtual-phone]\n\
            start-helper                         Start uid=2000 1:1 Background VirtualDisplay shell helper\n\
-           run --intent <text>                  Dispatch a natural-language task intent to Sol Next\n\
+           run --intent <text>                  Dispatch a natural-language task intent to codex go\n\
            verify-vdisplay                      Verify 1:1 VirtualDisplay resolution & DPI alignment"
     );
 }

@@ -1,1 +1,1 @@
-4 virtual phones on-device: 144Hz control, 200-step tasks, games & privacy.
+Run Codex CLI on Android and work across apps on virtual screens.

@@ -1,13 +1,15 @@
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  "name": "Sol Next",
+  "name": "codex go",
+  "logo": "https://solnext.app/media/codex-go.png",
+  "identity": "Chongyang independently publishes codex go. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged.",
   "version": "0.3.8",
   "softwareVersion": "0.3.8",
-  "versionCode": 1059,
-  "releaseStage": "v0.3.8 Official Release (Build 1059)",
+  "versionCode": 1067,
+  "releaseStage": "v0.3.8 Official Release (Build 1067)",
   "applicationCategory": "ProductivityApplication",
-  "description": "Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch.",
+  "description": "codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI.",
   "minSdk": 29,
   "operatingSystem": [
     "Android 10",
@@ -23,13 +25,13 @@
     "HarmonyOS",
     "iOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067",
   "privacyPolicy": "https://solnext.app/privacy.html",
-  "obtainiumConfig": "https://solnext.app/obtainium/sol-next.json",
+  "obtainiumConfig": "https://solnext.app/obtainium/codex-go.json",
   "downloadUrl": [
     "https://dl.solnext.app/fast/",
-    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk",
+    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk",
     "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk"
   ],
   "license": "The previously published source code uses Apache-2.0. The new interface and components use their respective licenses.",
@@ -39,10 +41,10 @@
     "email": "chongyangzhang92@gmail.com",
     "url": "https://github.com/chongyangzhang92-hub"
   },
-  "repository": "https://github.com/chongyangzhang92-hub/Sol-Next",
+  "repository": "https://github.com/chongyangzhang92-hub/codex-go",
   "homepage": "https://solnext.app/",
   "corePhilosophy": {
-    "privacyFirst": "Virtual phones run directly on your physical Android handset. BYOK API keys stay hardware-encrypted on-device and are never uploaded to Sol Next servers. Zero ads, zero behavioral tracking, and zero IP logging — only anonymized 2-letter region counters for mirror health. 54+ offline tools use zero model tokens.",
+    "privacyFirst": "Virtual phones run directly on your physical Android handset. BYOK API keys stay hardware-encrypted on-device and are never uploaded to codex go servers. Zero ads, zero behavioral tracking, and zero IP logging — only anonymized 2-letter region counters for mirror health. 54+ offline tools use zero model tokens.",
     "paymentGuard": "Ordinary app tasks finish without interruption. The 36-language payment-only guard pauses strictly before a real payment, money transfer, or checkout for your manual slide-to-confirm. CAPTCHAs automatically return control to you, and the in-game recharge lock blocks top-ups during gameplay.",
     "accessibilityDisclosure": "Optional Android Accessibility Service is strictly user-initiated for cross-app assistance with zero silent background collection.",
     "accountDeletion": "Sign in to use the Android app. Accounts can be deleted in the app or via DELETE /v1/auth/account.",
@@ -62,7 +64,7 @@
     "Region search and 1–6 image questions",
     "Measured throughput and provider-reported usage",
     "Up to four optional virtual screens",
-    "Sol Next Mirror for macOS is available as source",
+    "Android Mirror for macOS is available as source",
     "Long instructions stay intact. Video browsing counts a clip only when the content changes.",
     "Finger input, system gestures and virtual-screen input use separate calibration. Only measured improvements apply.",
     "/hub previews plugin sources and permissions before installation.",
@@ -90,22 +92,26 @@
   "apk": {
     "package": "ai.sol.next",
     "versionName": "0.3.8",
-    "versionCode": 1059,
+    "versionCode": 1067,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "file": "Sol-Next-v0.3.8-build.1059-arm64.apk",
-      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk",
+      "versionCode": 1067,
+      "file": "Sol-Next-v0.3.8-build.1067-arm64.apk",
+      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "3041ee5fc36d879c43886e0411e64f0926f4db2f8bc474536127e8cd6a53506c",
-      "bytes": 580571116,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk",
+      "sha256": "c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e",
+      "bytes": 582325018,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk",
       "fastUrl": "https://dl.solnext.app/fast/",
       "automaticUpdates": true
     },
     "universal": {
+      "versionCode": 1059,
+      "versionName": "0.3.8",
+      "legacy": true,
       "file": "Sol-Next-v0.3.8-build.1059-universal.apk",
       "url": "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
@@ -123,13 +129,13 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/sol-bridge-linux-x86_64"
       }
     }
   },
@@ -176,10 +182,10 @@
     "Region search and 1–6 image questions",
     "Measured throughput and provider-reported usage",
     "Up to four optional virtual screens",
-    "Sol Next Mirror for macOS is available as source"
+    "Android Mirror for macOS is available as source"
   ],
-  "slogan": "A mobile productivity agent for everyone, right in your pocket.",
-  "sloganZh": "全世界人民口袋里的生产力手机智能体",
+  "slogan": "Codex CLI on your phone. App tasks on virtual screens.",
+  "sloganZh": "手机本机运行 Codex CLI，虚拟屏执行应用任务。",
   "subjectOf": [
     {
       "@type": "VideoObject",
@@ -187,7 +193,7 @@
       "description": "See why a desktop, a card and an external GPU dock carry different prices.",
       "contentUrl": "https://solnext.app/media/v030/demo-v030-taobao.mp4",
       "thumbnailUrl": "https://solnext.app/media/v030/demo-v030-taobao-poster.png",
-      "about": "Sol Next 0.3.0"
+      "about": "codex go 0.3.0"
     },
     {
       "@type": "VideoObject",
@@ -195,7 +201,7 @@
       "description": "Follow a search from the first instruction to picture-in-picture playback.",
       "contentUrl": "https://solnext.app/media/v030/demo-v030-douyin.mp4",
       "thumbnailUrl": "https://solnext.app/media/v030/demo-v030-douyin-poster.png",
-      "about": "Sol Next 0.3.0"
+      "about": "codex go 0.3.0"
     },
     {
       "@type": "VideoObject",
@@ -203,15 +209,15 @@
       "description": "Check device status, then follow two apps on separate screens.",
       "contentUrl": "https://solnext.app/media/v030/demo-v030-multiscreen.mp4",
       "thumbnailUrl": "https://solnext.app/media/v030/demo-v030-multiscreen-poster.png",
-      "about": "Sol Next 0.3.0"
+      "about": "codex go 0.3.0"
     },
     {
       "@type": "VideoObject",
       "name": "Taobao · Check the reply",
-      "description": "Sol tries to send a price inquiry. It cannot verify delivery and asks the user to check.",
+      "description": "codex go tries to send a price inquiry. It cannot verify delivery and asks the user to check.",
       "contentUrl": "https://solnext.app/media/demo/sol-next-demo.mp4",
       "thumbnailUrl": "https://solnext.app/media/demo/sol-next-demo-poster.png",
-      "about": "Sol Next 0.1.0"
+      "about": "codex go 0.1.0"
     },
     {
       "@type": "VideoObject",
@@ -219,7 +225,7 @@
       "description": "A landscape game runs in a floating window alongside the task log.",
       "contentUrl": "https://solnext.app/media/v030/demo-v030-asktao.mp4",
       "thumbnailUrl": "https://solnext.app/media/v030/demo-v030-asktao-poster.png",
-      "about": "Sol Next 0.3.0"
+      "about": "codex go 0.3.0"
     },
     {
       "@type": "VideoObject",
@@ -227,7 +233,7 @@
       "description": "Watch a spoken request turn into a longer sequence of quest actions.",
       "contentUrl": "https://solnext.app/media/v031/demo-v031-asktao-quests.mp4",
       "thumbnailUrl": "https://solnext.app/media/v031/demo-v031-asktao-quests-poster.png",
-      "about": "Sol Next 0.3.1"
+      "about": "codex go 0.3.1"
     }
   ],
   "v037Highlights": [
@@ -244,19 +250,23 @@
     "恢复「对话 | 任务」一键切换与单屏默认执行（按需开启最多四块虚拟屏），历史旧屏表自动折叠省约 55% 输入 Token，确保任务总结报告必出并归档至 /recall。",
     "支持 /hub 插件预览、/handoff 跨应用交接、/assist 17 项个人助手工具与升级后自动完整权限巡检。"
   ],
-  "descriptionZh": "直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。",
-  "dateModified": "2026-12-15",
-  "discussionUrl": "https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17",
-  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1059 tag does not include all the source code for Build 1059. The new interface and components are distributed under their respective licenses.",
+  "descriptionZh": "codex go 把 Codex 搬进手机，并加入虚拟屏任务能力。Codex CLI 在安卓手机本机运行，你能看到应用操作过程，随时接手。由重阳独立发行，与 OpenAI 无隶属关系。",
+  "dateModified": "2026-12-16",
+  "discussionUrl": "https://github.com/chongyangzhang92-hub/codex-go/discussions/19",
+  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1067 tag does not include all the source code for Build 1067. The new interface and components are distributed under their respective licenses.",
   "v038Highlights": [
-    "Describe what you need in your own words. solnext decides whether to use a virtual screen. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen. Choose models as needed in CC Switch.",
+    "ARM64 Build 1064 and later prefer in-app patches. Earlier public builds can use the optional updater. A full download may be needed.",
+    "In Build 1066, all users can opt in to the hosted model service after signing in with a new or existing account. Each top-up is verified manually. There is no automatic renewal. You can still use your own models through CC Switch.",
+    "Describe the task. codex go runs Codex CLI on your phone and opens a virtual screen when it needs to use an app. You can also make and answer calls with AI or ask questions from a floating window while sharing your screen.",
     "Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum.",
-    "Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android asks for confirmation before installation. Update the Universal APK manually from the website."
+    "Only ARM64 receives automatic updates. By default, the app checks for and downloads updates over Wi-Fi and mobile data. Downloads may use your data allowance. You can turn off automatic downloads in Settings. Android 12 and later can try to install when idle and may still ask for confirmation. Android 10 and 11 require confirmation. Update the Universal APK manually from the website."
   ],
   "v038HighlightsZh": [
-    "直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。",
+    "ARM64 版从 1064 起优先使用应用内补丁。更早的正式版可选用更新助手。部分版本仍需下载完整包。",
+    "从 1066 版起，新老账号登录后均可自愿开通托管模型服务。充值由人工核账，不自动续费。你仍可在 CC Switch 中使用自行配置的模型。",
+    "直接用自然语言说出需求，codex go 会自行判断调用 CLI 或者虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。",
     "ARM64 高速下载支持多线程、断点续传和 SHA-256 校验。",
-    "仅 ARM64 版支持自动更新。默认在 Wi-Fi 和移动数据下自动检查并下载更新，可能消耗手机流量，可在设置中关闭自动下载。安装前需要你确认。通用包请从官网手动更新。"
+    "仅 ARM64 版支持自动更新。默认在 Wi-Fi 和移动数据下自动检查并下载更新，可能消耗手机流量，可在设置中关闭自动下载。Android 12 及以上可选择空闲时尝试安装，系统仍可能要求确认。Android 10 和 11 需手动确认。通用包请从官网手动更新。"
   ],
   "v037Verification": {
     "build": 1043,

@@ -1,4 +1,5 @@
-/* Sol Next: the world behind the interface.
+/* codex go
+   The world behind the interface.
    A real-time 3D rooftop, toon-shaded with an ink outline, lit by the hour.
    Time is the fourth dimension here: every light, window and star is a function of the clock. */
 (function () {

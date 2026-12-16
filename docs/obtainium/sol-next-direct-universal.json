@@ -4,9 +4,9 @@
       "id": "ai.sol.next",
       "url": "https://solnext.app/",
       "author": "chongyangzhang92-hub",
-      "name": "Sol Next",
+      "name": "codex go",
       "preferredApkIndex": 0,
-      "additionalSettings": "{\"customLinkFilterRegex\":\"^https://dl\\\\.solnext\\\\.app/v([0-9]+\\\\.[0-9]+\\\\.[0-9]+)/Sol-Next-v\\\\1-build\\\\.[1-9][0-9]*-universal\\\\.apk$\",\"filterByLinkText\":false,\"matchLinksOutsideATags\":false,\"skipSort\":false,\"reverseSort\":false,\"sortByLastLinkSegment\":true,\"versionExtractWholePage\":false,\"versionExtractionRegEx\":\"(?:^|-build\\\\.)([1-9][0-9]*)(?:-universal\\\\.apk)?$\",\"matchGroupToUse\":\"1\",\"versionDetection\":true,\"useVersionCodeAsOSVersion\":true,\"releaseDateAsVersion\":false,\"apkFilterRegEx\":\"(?:^|[-/])Sol-Next-v[0-9]+\\\\.[0-9]+\\\\.[0-9]+-build\\\\.[1-9][0-9]*-universal\\\\.apk$\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":false,\"trackOnly\":false,\"appName\":\"Sol Next\",\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false}",
+      "additionalSettings": "{\"customLinkFilterRegex\":\"^https://dl\\\\.solnext\\\\.app/v([0-9]+\\\\.[0-9]+\\\\.[0-9]+)/Sol-Next-v\\\\1-build\\\\.[1-9][0-9]*-universal\\\\.apk$\",\"filterByLinkText\":false,\"matchLinksOutsideATags\":false,\"skipSort\":false,\"reverseSort\":false,\"sortByLastLinkSegment\":true,\"versionExtractWholePage\":false,\"versionExtractionRegEx\":\"(?:^|-build\\\\.)([1-9][0-9]*)(?:-universal\\\\.apk)?$\",\"matchGroupToUse\":\"1\",\"versionDetection\":true,\"useVersionCodeAsOSVersion\":true,\"releaseDateAsVersion\":false,\"apkFilterRegEx\":\"(?:^|[-/])Sol-Next-v[0-9]+\\\\.[0-9]+\\\\.[0-9]+-build\\\\.[1-9][0-9]*-universal\\\\.apk$\",\"invertAPKFilter\":false,\"autoApkFilterByArch\":false,\"trackOnly\":false,\"appName\":\"codex go\",\"exemptFromBackgroundUpdates\":false,\"skipUpdateNotifications\":false}",
       "overrideSource": "HTML"
     }
   ]

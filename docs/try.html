@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src https://api.solnext.app; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Try codex go · Two apps, one request on Android</title>
+  <meta name="description" content="Copy a task for codex go. Run Codex CLI on Android or use virtual screens to work in two apps. An independent release by Chongyang.">
+  <link rel="canonical" href="https://solnext.app/try.html">
+  <meta property="og:title" content="Try codex go · Two apps, one request">
+  <meta property="og:description" content="Run Codex CLI on your Android phone. Copy a task and try virtual screens in two apps. Independently published by Chongyang.">
+  <meta property="og:image" content="https://solnext.app/media/codex-go.png">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="media/codex-go.png">
+  <link rel="stylesheet" href="try.css">
+  <script src="go-action.js" defer></script>
+  <script src="try.js" defer></script>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="copyIcon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12.5" height="12.5" rx="2.5"/><path d="M15 5V4.5A1.5 1.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A1.5 1.5 0 0 0 4.5 15H5"/></symbol>
+    <symbol id="shareIcon" viewBox="0 0 24 24"><path d="M12 14V3m-4 4 4-4 4 4M7 10H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-2"/></symbol>
+    <symbol id="downloadIcon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="bookmark" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4.5L5 21Z"/></symbol>
+    <symbol id="starIcon" viewBox="0 0 24 24"><path d="m12 2.8 2.9 5.9 6.5.94-4.7 4.59 1.1 6.47-5.8-3.06-5.8 3.06 1.1-6.47-4.7-4.59 6.5-.94z"/></symbol>
+    <symbol id="worldIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+  </svg>
+  <header>
+    <nav class="wrap">
+      <a class="brand" href="index.html"><img src="media/codex-go.png" width="32" height="32" alt="">codex go</a>
+      <label class="locale">
+        <svg aria-hidden="true"><use href="#worldIcon"/></svg>
+        <select id="lang" aria-label="Language">
+          <option value="en" lang="en">English</option><option value="zh" lang="zh-CN">中文</option>
+          <option value="ja" lang="ja">日本語</option><option value="ko" lang="ko">한국어</option>
+          <option value="es" lang="es">Español</option><option value="pt" lang="pt">Português</option>
+        </select>
+      </label>
+      <a class="btn download" href="https://dl.solnext.app/fast/">
+        <svg aria-hidden="true"><use href="#downloadIcon"/></svg><span data-t="download">Download</span><small>ARM64</small>
+      </a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="headline">
+      <div class="intro">
+        <h1 id="headline"><span data-t="headline">Two apps.</span> <em data-t="accent">One request.</em></h1>
+        <p class="lead" data-t="lead">codex go runs Codex CLI on your Android phone. Give each app its own virtual screen and follow both tasks as they happen.</p>
+        <div id="choices" role="group" aria-label="Choose a task">
+          <button type="button" data-task="dual" aria-pressed="true">Two screens</button>
+          <button type="button" data-task="compare" aria-pressed="false">Compare prices</button>
+          <button type="button" data-task="cli" aria-pressed="false">Local CLI</button>
+        </div>
+        <div class="prompt">
+          <p id="task" aria-live="polite" tabindex="0">Open Calculator and Clock on separate virtual screens. Calculate 86 × 24 in one and read the local time in the other. Report both results. Leave alarms and settings unchanged.</p>
+          <div class="actions">
+            <button class="btn primary" id="copy" type="button"><svg aria-hidden="true"><use href="#copyIcon"/></svg><span data-t="copy">Copy task</span></button>
+            <button class="btn" id="share" type="button"><svg aria-hidden="true"><use href="#shareIcon"/></svg><span data-t="share">Share task</span></button>
+            <button id="save" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#bookmark"/></svg><span>Save task</span></button>
+          </div>
+        </div>
+        <p id="next" role="status" aria-live="polite">Already installed? Open codex go, start a new chat, paste the task and send it.</p>
+        <input id="manual" type="text" readonly hidden aria-label="Task link">
+        <a id="star" href="https://github.com/chongyangzhang92-hub/codex-go" target="_blank" rel="noopener noreferrer" hidden>
+          <svg aria-hidden="true"><use href="#starIcon"/></svg><span data-t="star">Was this useful? Give codex go a Star on GitHub.</span>
+        </a>
+      </div>
+      <figure>
+        <div class="cinema">
+          <video playsinline preload="none" width="540" height="1260" controls aria-labelledby="caption"
+            poster="media/v030/demo-v030-multiscreen-poster.png" src="media/v030/demo-v030-multiscreen.mp4"></video>
+          <button id="play" hidden type="button" aria-label="Play clip"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4.5c0-1 1-1.6 1.9-1.1l12 7.5a1.3 1.3 0 0 1 0 2.2l-12 7.5c-.9.5-1.9-.1-1.9-1.1z"/></svg></button>
+        </div>
+        <figcaption>
+          <strong id="caption">Taobao and JD side by side</strong>
+          <span data-t="earlier">Earlier Android recording</span> · <b>v0.3.0</b>
+          <a id="clip" href="media/v030/demo-v030-multiscreen.mp4">MP4 · 0:10</a>
+        </figcaption>
+      </figure>
+    </section>
+    <section class="setup" aria-labelledby="setupTitle">
+      <div>
+        <h2 id="setupTitle" data-t="first">First time here?</h2>
+        <a class="get" href="https://dl.solnext.app/fast/"><svg aria-hidden="true"><use href="#downloadIcon"/></svg><span data-t="install">Get the ARM64 APK</span></a>
+      </div>
+      <ol>
+        <li data-t="sign">Install on Android 10 or later. Sign in or create an account. Follow the prompts to grant the permissions your task needs.</li>
+        <li><span data-t="models">In Models, choose Profiles. Add your own model or activate the hosted service and select Use for chat. Usage may incur fees.</span> <a id="price" href="model-pricing.html" data-t="price">Model pricing</a></li>
+        <li data-t="send">Paste a task into a new chat. You can watch the virtual screens and take over at any time.</li>
+      </ol>
+    </section>
+  </main>
+  <footer class="wrap">
+    <p data-t="publisher">Independently published by Chongyang. No affiliation with OpenAI. The public source covers earlier releases.</p>
+    <a id="group" hidden href="https://api.solnext.app/go/community" rel="noopener noreferrer" target="_blank">加入小红书用户群</a>
+    <a href="privacy.html#network" rel="noreferrer" id="privacy">Privacy</a>
+    <a id="repo" href="https://github.com/chongyangzhang92-hub/codex-go" rel="noopener noreferrer" target="_blank">GitHub</a>
+  </footer>
+  <p id="notice" hidden role="status" aria-live="polite"></p>
+</body>
+</html>

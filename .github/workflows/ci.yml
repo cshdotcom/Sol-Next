@@ -1,4 +1,4 @@
-name: Sol Next CI (Kotlin + Rust 2024 + Purity Audit)
+name: codex go CI (Kotlin + Rust 2024 + Purity Audit)
 
 on:
   push:

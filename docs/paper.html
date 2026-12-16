@@ -3,8 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sol Next 研究论文加密阅览室（须联系原作者获取密码）— 重阳 (Chongyang)</title>
-  <meta name="description" content="重阳（Chongyang）Sol Next 配套研究论文 AES-256-GCM 加密阅览室。论文全文采用加密归档保存，欢迎学术同行与读者联系原作者获取阅读密码并在本地浏览器安全解密。" />
+  <title>codex go 研究论文加密阅览室（须联系原作者获取密码）— 重阳 (Chongyang)</title>
+<link rel="icon" type="image/png" href="/media/codex-go.png">
+<link rel="apple-touch-icon" href="/media/codex-go.png">
+  <meta name="description" content="重阳（Chongyang）的 codex go 配套研究论文 AES-256-GCM 加密阅览室。论文全文采用加密归档保存，欢迎学术同行与读者联系原作者获取阅读密码并在本地浏览器安全解密。" />
   <meta name="robots" content="index,follow" />
   <link rel="canonical" href="https://solnext.app/paper.html" />
   <style>
@@ -25,9 +27,10 @@
     .notice { background:var(--warn-bg); border:1px solid var(--warn-border); border-left:4px solid var(--warn-border); padding:20px 24px; margin:20px 0; font-size:14.5px; }
     h2 { font-size:17.5px; font-weight:600; margin:0 0 12px; padding-bottom:8px; border-bottom:1px solid var(--border); }
     .vault-form { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
-    input[type="password"] { flex:1 1 260px; padding:10px 14px; font-size:14.5px; border:1px solid var(--border); border-radius:4px; background:var(--bg); color:var(--ink); }
+    input[type="password"] { min-width:0; flex:1 1 260px; padding:10px 14px; font-size:14.5px; border:1px solid var(--border); border-radius:4px; background:var(--bg); color:var(--ink); }
     .btn { display:inline-flex; align-items:center; justify-content:center; padding:9px 18px; border-radius:4px; font-size:13.5px; font-weight:500; border:1px solid var(--border); background:var(--card); color:var(--ink); cursor:pointer; }
     .btn-primary { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+    .links .btn { min-width:0; max-width:100%; overflow-wrap:anywhere; text-align:center; }
     .links { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
     #status { margin-top:12px; font-size:13.5px; }
     .err { color:var(--err); }
@@ -41,17 +44,17 @@
 <body>
   <main class="wrap">
     <div class="kicker sans">Encrypted Research Monograph Vault · AES-256-GCM · PBKDF2-SHA256 (600,000 Iterations)</div>
-    <h1>Sol Next 配套研究论文加密阅览室</h1>
+    <h1>codex go 配套研究论文加密阅览室</h1>
     <p class="sub">Encrypted Monograph Portal — Contact Original Author for Decryption Password</p>
     <div class="author sans">
-      <strong>重阳（Chongyang）</strong> · 独立研究者 · Sol Next 项目原作者 · 2026 年 11 月<br/>
+      <strong>重阳（Chongyang）</strong> · 独立研究者 · codex go 项目原作者 · 2026 年 11 月<br/>
       论文完整著作权归原作者所有（All Rights Reserved）· 底层技术原理、技术方法与研发路线属归档研究内容
     </div>
 
     <section class="card" id="lockCard">
       <h2 class="sans">🔒 输入原作者授权密码以解密阅读全文（AES-256-GCM 客户端实时解密）</h2>
       <p class="sans" style="font-size:14.5px;color:var(--muted);">
-        为保护归档研究内容与完整学术著作权，本研究论文的所有查看方式（包括本在线阅览室及仓库加密归档 <code>paper/sol-next-paper.enc.json</code>）均已采用 <strong>AES-256-GCM（PBKDF2-HMAC-SHA256 · 600,000 次迭代）</strong>高强度加密，页面与代码仓中不存在任何明文论文内容。请在联系原作者获取授权密码后于下方输入解密（全部解密仅在您的浏览器内存中完成）：
+        为保护归档研究内容与完整学术著作权，本研究论文的所有查看方式（包括本在线阅览室及<a href="https://github.com/chongyangzhang92-hub/codex-go/tree/main/paper">项目仓库中的加密归档</a>）均已采用 <strong>AES-256-GCM（PBKDF2-HMAC-SHA256 · 600,000 次迭代）</strong>高强度加密，页面与代码仓中不存在任何明文论文内容。请在联系原作者获取授权密码后于下方输入解密（全部解密仅在您的浏览器内存中完成）：
       </p>
       <div class="vault-form sans">
         <input type="password" id="pw" placeholder="请输入原作者重阳（Chongyang）提供的授权解密密码..." autocomplete="off" />
@@ -60,8 +63,8 @@
       <div id="status" class="sans"></div>
       <div class="links sans">
         <a class="btn btn-primary" href="mailto:chongyangzhang92@gmail.com">邮件联系原作者（chongyangzhang92@gmail.com）</a>
-        <a class="btn" href="https://github.com/chongyangzhang92-hub/Sol-Next/discussions">GitHub Discussions 申请</a>
-        <a class="btn" href="https://github.com/chongyangzhang92-hub/Sol-Next/issues">GitHub Issue 通道</a>
+        <a class="btn" href="https://github.com/chongyangzhang92-hub/codex-go/discussions">GitHub Discussions 申请</a>
+        <a class="btn" href="https://github.com/chongyangzhang92-hub/codex-go/issues">GitHub Issue 通道</a>
         <a class="btn" href="./">返回项目官网首页</a>
       </div>
     </section>
@@ -77,18 +80,18 @@
 
     <div class="notice sans">
       <strong>论文查阅与源码授权说明</strong><br/>
-      Sol Next 源代码采用 <strong>Apache License 2.0</strong> 开源，可依据协议使用、修改、分发和商用，并保留适用的版权与 NOTICE 声明；配套论文采用 <code>AES-256-GCM</code> 加密归档，欢迎联系作者获取阅读密码。
+      codex go 源代码采用 <strong>Apache License 2.0</strong> 开源，可依据协议使用、修改、分发和商用，并保留适用的版权与 NOTICE 声明；配套论文采用 <code>AES-256-GCM</code> 加密归档，欢迎联系作者获取阅读密码。
     </div>
 
     <section class="card">
       <h2 class="sans">研究定位与产品概要（不涉核心技术原理与方法）</h2>
-      <p>当前正式版为 <a href="https://dl.solnext.app/fast/">Sol Next v0.3.8（Build 1059，ARM64 下载）</a>，支持 Android 10–17。论文与早期录屏保留各自发布时的版本及实测记录。当前安装包的大小与校验值可在<a href="./#download">下载中心</a>核对。</p>
+      <p>当前正式版为 <a href="https://dl.solnext.app/fast/">codex go v0.3.8（Build 1067，ARM64 下载）</a>，支持 Android 10–17。论文与早期录屏保留各自发布时的版本及实测记录。当前安装包的大小与校验值可在<a href="./#download">下载中心</a>核对。</p>
     </section>
 
     <footer class="sans">
       Copyright © 2026 <strong>重阳 (Chongyang)</strong> · Paper All Rights Reserved (AES-256-GCM Encrypted) · Code Apache License 2.0  + NOTICE ·
       <a href="./">学术主页</a> ·
-      <a href="https://github.com/chongyangzhang92-hub/Sol-Next">Sol Next 仓库</a>
+      <a href="https://github.com/chongyangzhang92-hub/codex-go">codex go仓库</a>
     </footer>
   </main>
 

@@ -30,17 +30,17 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * **Sol Next Open-Source Plugin Specification (`sol-plugin.json` v1) & Live Plugin Plaza Client**
+ * **codex go Open-Source Plugin Specification (`sol-plugin.json` v1) & Live Plugin Plaza Client**
  *
  * Designed so ANY open-source developer worldwide can author, test, share, and publish plugins
- * that integrate deeply into Sol Next's autonomous agent, MCP tool host, slash commands, and UI.
+ * that integrate deeply into codex go's autonomous agent, MCP tool host, slash commands, and UI.
  * Pure-JVM / OkHttp so 100% unit-testable with MockWebServer.
  */
 object SolPluginPlazaSpec {
 
     const val DEFAULT_PLAZA_API_BASE = "https://webui.67-230-181-51.sslip.io/sol-world/v1/plugins"
-    const val GITHUB_REGISTRY_RAW_URL = "https://raw.githubusercontent.com/chongyangzhang92-hub/Sol-Next/main/plugins/registry.json"
-    const val GITHUB_PLUGIN_CONTRIBUTE_URL = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins"
+    const val GITHUB_REGISTRY_RAW_URL = "https://raw.githubusercontent.com/chongyangzhang92-hub/codex-go/main/plugins/registry.json"
+    const val GITHUB_PLUGIN_CONTRIBUTE_URL = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins"
 
     @Serializable
     data class PluginQuickAction(
@@ -107,14 +107,14 @@ object SolPluginPlazaSpec {
             id = "dev.sol.quad-price-hunter",
             name = "四屏全网比价猎手",
             tagline = "同步拉起淘宝、京东、拼多多、闲鱼四屏实时比价并输出最优购买建议",
-            description = "深度集成 Sol Next 四虚拟屏满血并发引擎，输入任意商品名一键在多电商平台同时搜同款、抓取券后到手价、筛选百亿补贴并汇总成结构化比价表。",
+            description = "深度集成 codex go 四虚拟屏满血并发引擎，输入任意商品名一键在多电商平台同时搜同款、抓取券后到手价、筛选百亿补贴并汇总成结构化比价表。",
             version = "1.2.0",
             authorName = "Chongyang",
             authorHandle = "@chongyang",
             category = "automation",
             kind = "workflow",
             iconEmoji = "🏆",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/quad-price-hunter",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             permissions = listOf("multi_virtual_screen", "read_screen"),
             slashCommands = listOf("/比价", "/price-hunt"),
             systemPromptRule = "当用户触发比价或调用 /比价 时，优先并发检查淘宝、京东、拼多多券后真实到手价，提取同规格价格、运费与补贴明细，最终给出按总价从低到高排序的清晰对比表。",
@@ -138,7 +138,7 @@ object SolPluginPlazaSpec {
             kind = "mcp",
             iconEmoji = "📓",
             brandId = "notion",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/notion-second-brain",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             mcpEndpointUrl = "https://mcp.notion.com/mcp",
             permissions = listOf("mcp_call", "network"),
             slashCommands = listOf("/存notion", "/notion-sync"),
@@ -162,7 +162,7 @@ object SolPluginPlazaSpec {
             kind = "mcp",
             iconEmoji = "🛡️",
             brandId = "sentry",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/sentry-oncall",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             mcpEndpointUrl = "https://mcp.sentry.dev/mcp",
             permissions = listOf("mcp_call", "network"),
             slashCommands = listOf("/排障", "/sentry-triage"),
@@ -186,7 +186,7 @@ object SolPluginPlazaSpec {
             kind = "mcp",
             iconEmoji = "🐙",
             brandId = "github",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/github-pr-reviewer",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             mcpEndpointUrl = "https://api.githubcopilot.com/mcp/",
             permissions = listOf("mcp_call", "network"),
             slashCommands = listOf("/审pr", "/pr-review"),
@@ -210,7 +210,7 @@ object SolPluginPlazaSpec {
             kind = "mcp",
             iconEmoji = "☁️",
             brandId = "cloudflare",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/cloudflare-edge-ops",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             mcpEndpointUrl = "https://bindings.mcp.cloudflare.com/mcp",
             permissions = listOf("mcp_call", "network"),
             slashCommands = listOf("/cf", "/edge-ops"),
@@ -233,7 +233,7 @@ object SolPluginPlazaSpec {
             category = "ai_tools",
             kind = "skill_pack",
             iconEmoji = "🌅",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/daily-morning-digest",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             permissions = listOf("network"),
             slashCommands = listOf("/早报", "/morning-brief"),
             systemPromptRule = "生成科技早报时，按「头号重磅」「开源热榜」「AI 应用进展」三栏呈现，每条限 2 句话含核心数据与出处，结尾附 60 秒口语播报稿。",
@@ -256,7 +256,7 @@ object SolPluginPlazaSpec {
             kind = "mcp",
             iconEmoji = "🎨",
             brandId = "figma",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/figma-design-coder",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             mcpEndpointUrl = "https://mcp.figma.com/mcp",
             permissions = listOf("mcp_call", "network"),
             slashCommands = listOf("/还原设计稿", "/figma-code"),
@@ -279,7 +279,7 @@ object SolPluginPlazaSpec {
             category = "productivity",
             kind = "skill_pack",
             iconEmoji = "📝",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/meeting-minutes-pro",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             permissions = listOf("clipboard"),
             slashCommands = listOf("/纪要", "/minutes"),
             systemPromptRule = "整理会议纪要时，严格输出「1. 核心决议」「2. 待办行动项（含责任人与截止时间）」「3. 待跟进风险」三段，精炼可直接转发群聊。",
@@ -301,7 +301,7 @@ object SolPluginPlazaSpec {
             category = "life",
             kind = "skill_pack",
             iconEmoji = "🧭",
-            repoUrl = "https://github.com/chongyangzhang92-hub/Sol-Next/tree/main/plugins/travel-itinerary-pro",
+            repoUrl = "https://github.com/chongyangzhang92-hub/codex-go/tree/main/plugins",
             permissions = listOf("open_app", "network"),
             slashCommands = listOf("/行程", "/trip"),
             systemPromptRule = "规划出行行程时，按上午/下午/晚上排布，标明点对点通勤时长、门票预约提醒与同片区高口碑餐厅。",

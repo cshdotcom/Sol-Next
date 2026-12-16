@@ -7,39 +7,66 @@
 
 </details>
 
-# Sol Next
+<img align="right" src="docs/media/codex-go.png" width="68" height="68" alt="codex go">
 
-**全世界人民口袋里的生产力手机智能体。**
+# codex go
+
+[下载 Android 版](https://dl.solnext.app/fast/?lang=zh) · [观看演示](https://solnext.app/demo.html) · [八语媒体资料](https://solnext.app/media/codex-go-press.pdf) · [发布公告](https://github.com/chongyangzhang92-hub/codex-go/discussions/19)
+
+**把 Codex 搬进手机，并加入虚拟屏任务能力。**
+
+Codex CLI 直接在 Android 手机上运行。说出需求，codex go 会判断何时调用命令行工具，何时打开虚拟屏操作应用。试试让它查清楚两家店的报价里到底包含什么。
 
 > 帮我在淘宝和京东找一张 5090，只看全新单卡。把到手价、保修和商品链接列成表，整机和外接显卡坞单列。
 
-Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再把结果带回同一段对话。查到一半，你可以说“只看自营”，也可以直接问“哪家还没查完”。如果一个平台要求登录，你接手那一屏，另一边可以继续查。
+在兼容手机上，淘宝和京东可以分别在两块虚拟屏里同时查询。你能看到每块屏的进度，随时补一句“只看自营”。遇到登录提示时，你可以接管那一屏，另一边继续查。
 
-**[ARM64 高速下载](https://dl.solnext.app/fast/)** · **[官网直下 ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk)** · **[通用包手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1059](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
+**运行方式**　CLI 和虚拟屏都在手机本机运行，无需连接电脑。所选模型可能需要联网和 API 密钥，相关文字或图片可能发给模型服务商。操作其他应用需要你授权。
 
-<p align="center"><img src="docs/media/v035/home.png" width="29%" alt="Sol Next · home"> <img src="docs/media/v035/night.png" width="29%" alt="Sol Next · night"> <img src="docs/media/v035/workspace.png" width="29%" alt="Sol Next · workspace"></p>
+**1067 版**　注册或登录后即可使用 codex go。新老账号均可按需开通托管模型服务。国内人民币充值每 ¥1 兑换 US$0.14 站内额度，人工核账后到账，不自动续费。你也可以在 CC Switch 中自行配置模型。[直接覆盖更新](#release)即可保留原有数据。
 
-<p align="center"><sub>日间、夜间与工作区 · Android 模拟器实测。可搜索工具、置顶会话、按项目整理工作。</sub></p>
+**DeepSeek V4.1 Flash**　全天同价。每百万 Token 普通输入（缓存未命中）**¥0.75**，缓存命中输入 **¥0.015**，输出 **¥3**。对照 2026 年 12 月 16 日的 [DeepSeek 官方人民币价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，同款模型三项单价均为 **0.75× 官方空闲价（省 25%）** 或 **0.375× 官方高峰价（省 62.5%）**。单独计费的工具费用未计入。[按你的用量算一算](https://solnext.app/model-pricing.html?lang=zh)。
+
+codex go 由重阳（Chongyang）独立发行，与 OpenAI 无隶属关系。
+
+**[ARM64 高速下载](https://dl.solnext.app/fast/)** · **[官网直下 ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk)** · **[旧版通用包 1059 手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1067](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
+
+<p align="center">
+  <a href="docs/media/codex-go-1066-zh.png"><img src="docs/media/codex-go-1066-zh.png" width="28%" alt="1066 · 登录"></a>
+  <a href="https://solnext.app/media/v030/demo-v030-taobao.mp4"><img src="docs/media/v030/demo-v030-taobao-preview.gif" width="25%" alt="淘宝比价 · 0.3.0"></a>
+  <a href="https://solnext.app/media/v030/demo-v030-multiscreen.mp4"><img src="docs/media/v030/demo-v030-multiscreen-preview.gif" width="25%" alt="双屏实录 · 0.3.0"></a>
+</p>
+<p align="center"><sub>从左至右为 1066 登录页、0.3.0 淘宝比价和 0.3.0 双屏实录。点击预览查看原图或录像。</sub></p>
+
+<details>
+<summary>查看 0.3.5 和 0.3.0 的早期界面</summary>
+
+<p align="center"><img src="docs/media/v035/home.png" width="29%" alt="codex go · home"> <img src="docs/media/v035/night.png" width="29%" alt="codex go · night"> <img src="docs/media/v035/workspace.png" width="29%" alt="codex go · workspace"></p>
+
+<p align="center"><sub>codex go 0.3.5 早期界面 · 日间、夜间与工作区 · Android 模拟器实测。可搜索工具、置顶会话、按项目整理工作。</sub></p>
 
 <a href="https://solnext.app/?lang=zh">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/hero-v030-zh-dark.png">
-  <img src="docs/media/v030/hero-v030-zh-light.png" width="100%" alt="Sol Next v0.3.0 — 四部私有 1080p 虚拟手机，运行于 Android 10–17">
+  <img src="docs/media/v030/hero-v030-zh-light.png" width="100%" alt="codex go v0.3.0 — 四部私有 1080p 虚拟手机，运行于 Android 10–17">
 </picture>
 </a>
 
-<sub>支持 Android 10–17 · [看实机演示](#live-demos) · [四类方案对比](#why-sol-next) · [游戏与任务](#capabilities) · [实机界面](#screenshots) · [公益资助](#grants) · [校验和](SHA256SUMS.txt) · [Mac 镜像](#mac-mirror) · [使用指南](docs/guides/v037.md)</sub>
+</details>
+
+<sub>支持 Android 10–17 · [看实机演示](#live-demos) · [四类方案对比](#why-codex-go) · [游戏与任务](#capabilities) · [实机界面](#screenshots) · [公益资助](#grants) · [校验和](SHA256SUMS.txt) · [Mac 镜像](#mac-mirror) · [使用指南](docs/guides/v037.md)</sub>
 
 ---
 
 <a name="why-sol-next"></a>
+<a name="why-codex-go"></a>
 
-## 一件事要跨好几个应用，Sol 怎么做？
+## 一件事要跨好几个应用，codex go 怎么做？
 
-| 使用场景 | 常见做法 | 交给 Sol Next |
+| 使用场景 | 常见做法 | 交给 codex go |
 | --- | --- | --- |
-| 从聊天里找地址，再查路线 | 让对话助手整理地址，自己复制到地图 | 授权后，Sol 可以读取当前页面，把地址带到地图里查。遇到同名地点，先核对再往下走。 |
-| 反复执行相同流程 | 用脚本重放一组点击 | Sol 会重新读页面。按钮被遮挡或已经失效时先核对，提交后还没收到回执时避免重复点击。 |
+| 从聊天里找地址，再查路线 | 让对话助手整理地址，自己复制到地图 | 授权后，codex go 可以读取当前页面，把地址带到地图里查。遇到同名地点，先核对再往下走。 |
+| 反复执行相同流程 | 用脚本重放一组点击 | codex go 会重新读页面。按钮被遮挡或已经失效时先核对，提交后还没收到回执时避免重复点击。 |
 | 同时查几个平台 | 来回切换应用，或另外租用云手机 | 兼容设备上可开最多四块本机虚拟屏。你可以选择单屏依次查，也可以让互不依赖的任务并行。 |
 | 想换模型，又要保留工作流 | 跟着单一服务商的工具和计费方式走 | 自选兼容服务或私有端点。文字模型也能使用本机提取的画面线索，执行时可以核对模型用量。 |
 
@@ -48,7 +75,7 @@ Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再�
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/sol-next-v030-advantages-dark.png">
-  <img src="docs/media/v030/sol-next-v030-advantages-light.png" width="100%" alt="Sol Next v0.3.0 六项核心日常生产力优势">
+  <img src="docs/media/v030/sol-next-v030-advantages-light.png" width="100%" alt="codex go v0.3.0 六项核心日常生产力优势">
 </picture>
 
 </details>
@@ -68,8 +95,8 @@ Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再�
 
 | 20 步，26.2 秒 | v0.3.0 × Android 17 全程实录 |
 | --- | --- |
-| [<img src="docs/media/demo/sol-next-demo-preview.gif" width="240" alt="真机实录：Sol 在淘宝筛选商家并拟好讲价消息">](https://solnext.app/media/demo/sol-next-demo.mp4) | [<img src="docs/media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 实录：多屏矩阵、游戏画中画、闪应用工坊">](docs/media/v030/demo-v030-walkthrough.gif) |
-| 未加速的 v0.1.0 原始录像：Sol 打开淘宝，找到 5090 商家，拟好一段讲价消息——26.2 秒，其中包含两次人工确认，原片全长 27.36 秒。v0.3.0 在 460+ 条应用流程上又快了一大截。**[播放原始视频](https://solnext.app/media/demo/sol-next-demo.mp4)** | Android 17 一镜到底：四块虚拟屏同时待命，横屏与竖屏 60 FPS 游戏放大画中画，在虚拟屏里直接操作系统设置而不丢自己的焦点，闪应用工坊，以及 36 语言选择器。**[打开完整实录](docs/media/v030/demo-v030-walkthrough.gif)** |
+| [<img src="docs/media/demo/sol-next-demo-preview.gif" width="240" alt="真机实录：codex go 在淘宝筛选商家并拟好讲价消息">](https://solnext.app/media/demo/sol-next-demo.mp4) | [<img src="docs/media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 实录：多屏矩阵、游戏画中画、闪应用工坊">](docs/media/v030/demo-v030-walkthrough.gif) |
+| 未加速的 v0.1.0 原始录像：codex go 打开淘宝，找到 5090 商家，拟好一段讲价消息——26.2 秒，其中包含两次人工确认，原片全长 27.36 秒。v0.3.0 在 460+ 条应用流程上又快了一大截。**[播放原始视频](https://solnext.app/media/demo/sol-next-demo.mp4)** | Android 17 一镜到底：四块虚拟屏同时待命，横屏与竖屏 60 FPS 游戏放大画中画，在虚拟屏里直接操作系统设置而不丢自己的焦点，闪应用工坊，以及 36 语言选择器。**[打开完整实录](docs/media/v030/demo-v030-walkthrough.gif)** |
 
 
 ### 更多真机录像，保留原片
@@ -89,9 +116,11 @@ Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再�
 
 ## 从一句话到拿到结果
 
+以下工作流与命令示例取自 codex go 已公开版本，便于对照源码和早期录像。当前界面的入口和可用工具依设备、权限和版本而异。
+
 ### 把任务交给多屏，随时接手其中一块
 
-以开头的比价为例，Sol 会先说明哪些工作可以分开、每一屏负责什么。你可以选单屏、多屏或取消。30 秒内没有选择就按单屏处理，执行中的普通队列也可以切回单屏。
+以开头的比价为例，codex go 会先说明哪些工作可以分开、每一屏负责什么。你可以选单屏、多屏或取消。30 秒内没有选择就按单屏处理，执行中的普通队列也可以切回单屏。
 
 - `/screens` 打开多屏工作台。放大一屏看细节，单独暂停、接管、交还，或重新连接这块屏的预览。
 - `/status` 查看已经核实的结果、待答问题和卡住的步骤。某项没查到时，保留其他结果，可以只补做符合条件的未完成查询。
@@ -111,13 +140,13 @@ Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再�
 
 <p align="center"><sub>模拟器实测 · 合成图片选区、助理工具和四屏任务。第四屏保留了未完成的状态。</sub></p>
 
-一条消息还能附 **1–6 张图片**。把几张订单截图按顺序放好，逐张裁切、遮盖姓名或标出差异，再让 Sol 核对型号、金额和日期。
+一条消息还能附 **1–6 张图片**。把几张订单截图按顺序放好，逐张裁切、遮盖姓名或标出差异，再让 codex go 核对型号、金额和日期。
 
 ### 把行程、票据和文件连起来
 
 交代一次多城行程后，可以在任务中心只改一站的日期，沿用仍有效的查询结果。浏览器可逐页摘录正文和首张可见表格，确认公开页面后可一次对比最多 6 个标签页，逐页收集最多 12 页。用 `/ask` 带着来源追问。
 
-报销时，打开 `/results`，从你授予只读权限的文件夹里搜索子目录，只导入选中的文件。Sol 可以对图片和 PDF 前三页做本机票据识别、查重、匹配日历候选。核对后导出 CSV 和来源报告。要回看改过什么，可比较文件快照并恢复副本。
+报销时，打开 `/results`，从你授予只读权限的文件夹里搜索子目录，只导入选中的文件。codex go 可以对图片和 PDF 前三页做本机票据识别、查重、匹配日历候选。核对后导出 CSV 和来源报告。要回看改过什么，可比较文件快照并恢复副本。
 
 ### 一天里的 17 项助理工具
 
@@ -145,9 +174,9 @@ Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再�
 
 在同一任务里，题目和选项一致的普通问题可以沿用你已选过的答案，改口后旧选择失效。涉及授权、登录、外发、删除或付款时仍需你核对。
 
-### 玩游戏时，让操作权在你和 Sol 之间切换
+### 玩游戏时，让操作权在你和 codex go 之间切换
 
-把横屏游戏放在画中画里，放大窗口接手摇杆，或交还给 Sol 继续。支持分时五指轨迹、拖动、长按和旋转校准。指针显示动作落点，触控体检可以查看是否偏移。实际表现随游戏、设备和界面变化而不同，往期《问道》录像展示了具体操作过程。
+把横屏游戏放在画中画里，放大窗口接手摇杆，或交还给 codex go 继续。支持分时五指轨迹、拖动、长按和旋转校准。指针显示动作落点，触控体检可以查看是否偏移。实际表现随游戏、设备和界面变化而不同，往期《问道》录像展示了具体操作过程。
 
 ### 口袋里的闪应用工坊
 
@@ -157,7 +186,7 @@ Sol Next 可以在你的 Android 手机上打开应用、读屏、操作，再�
 
 ### 在 Mac 上操作手机，分窗看任务
 
-用 **[Sol Next Mirror](mirror-macos/README.md)** 把已授权的 Android 主屏放到 Mac 上，用键盘和鼠标操作。多台手机可以分别开窗。虚拟屏可以并排观察和单独录制，需要接管时，从手机主屏的「多屏工作台」进入。
+用 **[Android 屏幕镜像](mirror-macos/README.md)** 把已授权的 Android 主屏放到 Mac 上，用键盘和鼠标操作。多台手机可以分别开窗。虚拟屏可以并排观察和单独录制，需要接管时，从手机主屏的「多屏工作台」进入。
 
 1. 准备 Apple 芯片 Mac、macOS 14 或更高版本和 Swift 6。下载并解压仓库源码，在终端进入 `mirror-macos` 目录，执行 `./script/build_and_run.sh --verify`。
 2. 用 USB 数据线连接手机，开启 USB 调试，核对后在手机上允许这台 Mac。也可在同一可信网络里通过「无线连接」配对，再用连接端口连接。
@@ -206,7 +235,7 @@ Mac 工作台提供源码和构建脚本，尚无经 Apple 公证的安装包。
 
 ## 钱、隐私和账号
 
-虚拟屏运行在你的手机上。选择在线模型时，相关任务文字和图片可能交给你配置的服务，具体计费由服务商决定。导入成果中心的文件副本可由同机其他 Sol 账号查看。开启通话、读屏、值守或 Mac 剪贴板同步前，请先核对权限和内容。[隐私说明](PRIVACY_POLICY.md)
+虚拟屏运行在你的手机上。选择在线模型时，相关任务文字和图片可能交给你配置的服务，具体计费由服务商决定。导入成果中心的文件副本可由同机其他 codex go 账号查看。开启通话、读屏、值守或 Mac 剪贴板同步前，请先核对权限和内容。[隐私说明](PRIVACY_POLICY.md)
 
 <a name="grants"></a>
 
@@ -216,35 +245,37 @@ Mac 工作台提供源码和构建脚本，尚无经 Apple 公证的安装包。
 
 <a name="release"></a>
 
-## 下载 Sol Next 安卓版
+## 下载 codex go 安卓版
 
 | 版本 | 包大小 | 适用设备 | 下载 |
 | --- | --- | --- | --- |
-| **ARM64** | 553.7 MiB | 多数 64 位安卓手机 | [高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1059-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) |
-| **通用包** | 779.7 MiB | ARM64 和 x86_64 基础支持 | [官网手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) |
+| **ARM64 · 1067** | 555.3 MiB | 多数 64 位安卓手机 | [高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) |
+| **通用包 · 旧版 1059** | 779.7 MiB | ARM64 和 x86_64 基础支持 | [官网手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) |
 
-**v0.3.8 · Build 1059** 直接用自然语言说出需求，solnext 会自行判断是否需要调用虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。按需在 CC Switch 中配置模型。
+**v0.3.8 · ARM64 Build 1067**　可以用自然语言安排多屏任务，在悬浮窗里边共享边提问，或让 AI 接打电话。
 
 ARM64 高速下载支持多线程、断点续传和 SHA-256 校验，也可以从官网或 GitHub 直接下载。
 
-已有正式版可直接覆盖安装，保留应用数据。仅 ARM64 版支持自动更新，通用包请从官网手动下载更新。ARM64 版默认在 Wi-Fi 和移动数据下自动检查并下载更新。下载可能消耗手机流量，可在设置中关闭自动下载。安装前需要你确认。
+**已有正式版？** 保留原应用，直接覆盖安装。ARM64 版从 1064 起支持应用内补丁更新。更早的 ARM64 正式版可以从[高速下载页](https://dl.solnext.app/fast/?lang=zh#updater)选择独立更新助手，复用手机上的安装包。若旧版已在下载，请先暂停，避免重复消耗流量。升级完成后可以卸载助手。
 
-GitHub 仓库保留此前已公开的源码。v0.3.8-build.1059 标签未包含 Build 1059 的全部源码，新界面与组件按各自许可发布。
+**后续更新**　ARM64 版优先下载补丁，改动较大时下载量可能接近完整包，必要时回退到完整包。手机仍需留出合成和安装的空间。自动下载默认支持 Wi-Fi 和移动数据，可能产生流量费。可在设置中关闭自动下载。Android 12 及以上可选择空闲时尝试安装，系统仍可能要求确认。Android 10 和 11 需手动确认。通用包仅支持手动更新。
 
-**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059)。
+GitHub 仓库保留已公开至 Build 1043 的 Android 源码。v0.3.8-build.1067 标签未包含 Build 1067 的全部源码，新界面与组件按各自许可发布。
+
+**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067)。
 
 <details>
 <summary>v0.3.0 版本横幅</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/sol-next-v030-banner-dark.png">
-  <img src="docs/media/v030/sol-next-v030-banner-light.png" width="100%" alt="Sol Next v0.3.0 版本横幅">
+  <img src="docs/media/v030/sol-next-v030-banner-light.png" width="100%" alt="codex go v0.3.0 版本横幅">
 </picture>
 
 </details>
 
 ## 许可与研究
 
-© 2026 重阳（Chongyang）。已公开的 Sol Next 源码采用 Apache License 2.0，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。 [许可协议](LICENSE) · [版权声明](NOTICE)
+© 2026 重阳（Chongyang）。已公开的 codex go 源码采用 Apache License 2.0，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。 [许可协议](LICENSE) · [版权声明](NOTICE)
 
 技术原理与学术问题，请联系作者申请阅读 AES-256-GCM 加密论文。[加密阅读页](https://solnext.app/paper.html) · [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)

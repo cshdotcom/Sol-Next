@@ -1,4 +1,4 @@
-# Sol Next 0.3.6 · Build 1035 verification
+# codex go 0.3.6 · Build 1035 verification
 
 The following checks use the Android code shipped in the release, isolated Android emulators, a separate lab build for instrumentation, and a local provider fixture. They do not measure general agent success, real-world model speed, or battery life.
 

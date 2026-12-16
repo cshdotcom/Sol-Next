@@ -1,6 +1,13 @@
-<h1 align="center">Sol Next</h1>
+<h1 align="center">codex go</h1>
+<p align="center"><sub>Android · ARM64 · 0.3.8 · Build 1067</sub></p>
 
-<p align="center"><strong>Din assistent för Android</strong></p>
+<p align="center"><strong>Codex CLI körs direkt på din Android-telefon</strong></p>
+
+<p>Beskriv uppgiften med egna ord. På telefoner som stöds kan du följa flera uppgifter samtidigt på separata virtuella skärmar och ta över vilken skärm du vill.</p>
+
+<p>Nya och befintliga konton kan aktivera värdbaserade modeller. Påfyllningar kontrolleras manuellt och tjänsten förnyas inte automatiskt. Du kan även ställa in egna modeller i CC Switch.</p>
+
+<p><sub>Appen heter nu codex go och använder Codex-ikonen. Paketnamnet och signaturen är oförändrade. Chongyang ger ut appen självständigt. Ett fristående projekt utan koppling till OpenAI. Modellen kan kräva internetanslutning och en API-nyckel.</sub></p>
 
 <p align="center"><a href="https://solnext.app/media/v030/demo-v030-taobao.mp4">▶ Taobao · 0:28</a>　·　<a href="https://dl.solnext.app/fast/">Ladda ner · Android 0.3.8 · ARM64</a>　·　<a href="https://solnext.app/demo.html">Arkiv med tidigare demonstrationer</a></p>
 
@@ -41,25 +48,25 @@
   </tr>
 </table>
 
-<p>I samma chatt kan du ställa frågor, ge Sol en uppgift och ändra instruktionerna under arbetets gång. Med /assist får du tillgång till 17 verktyg och med /circle markerar du den del av en bild som du vill söka efter. På enheter som stöder det kan du välja att använda flera virtuella skärmar.</p>
+<p>I samma chatt kan du ställa frågor, ge codex go en uppgift och ändra instruktionerna under arbetets gång. Med /assist får du tillgång till 17 verktyg och med /circle markerar du den del av en bild som du vill söka efter. På enheter som stöder det kan du välja att använda flera virtuella skärmar.</p>
 
-## Ladda ner · v0.3.8 · Build 1059
+## Ladda ner · v0.3.8 · ARM64 Build 1067
 
-[ARM64 · 553.7 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/Sol-Next/releases/download/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-arm64.apk) · [Universal · ARM64 + x86_64 · 779.7 MiB · endast manuell uppdatering](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
+[ARM64 · 555.3 MiB](https://dl.solnext.app/fast/) · [GitHub · ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) · [Universal · ARM64 + x86_64 · Äldre version 1059 · 779.7 MiB · endast manuell uppdatering](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · [SHA-256](../../SHA256SUMS.txt)
 
 <p>Installera uppdateringen utan att avinstallera appen. Vissa funktioner kräver behörigheter eller att du konfigurerar en AI-modell.</p>
 
-[![Sol Next 0.3.7](../media/v036/overview.png)](../media/v036/overview.png)
+Android 10+ · ARM64 APK 1067 · [Apache-2.0 · Build 1043](../../LICENSE) · [codex go](https://solnext.app/)
 
-Android 10+ · APK 1059 · [Apache-2.0 · Build 1043](../../LICENSE) · [Sol Next](https://solnext.app/)
-
-[Nytt i versionen](https://github.com/chongyangzhang92-hub/Sol-Next/releases/tag/v0.3.8-build.1059) · [Tester och begränsningar](../guides/v036-verification.md) · [Forum](https://github.com/chongyangzhang92-hub/Sol-Next/discussions/17) · [English](../../README.md) · [中文](../../README.zh-CN.md)
+[Nytt i versionen](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067) · [Tester och begränsningar](../guides/v036-verification.md) · [Forum](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [English](../../README.md) · [中文](../../README.zh-CN.md)
 
 <details>
 <summary>Arkiv med tidigare demonstrationer</summary>
 
+[![codex go 0.3.6](../media/v036/overview.png)](../media/v036/overview.png)
+
 [![Android 17 · v0.3.0](../media/v030/demo-v030-walkthrough.gif)](../media/v030/demo-v030-walkthrough.gif)
 
-[Arkiv med tidigare demonstrationer · 0.3.5](https://github.com/chongyangzhang92-hub/Sol-Next/blob/v0.3.5/docs/i18n/README.sv.md)
+[Arkiv med tidigare demonstrationer · 0.3.5](https://github.com/chongyangzhang92-hub/codex-go/blob/v0.3.5/docs/i18n/README.sv.md)
 
 </details>

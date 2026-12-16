@@ -1,9 +1,9 @@
-Sol Next 0.3.6 · Android 10+
+codex go · Android 10+ · ARM64
 
-One conversation for questions and tasks. Open /assist for 17 tools, select a region with /circle and review live throughput and reported token use. Screen choice, task recovery and attachment editing have been improved.
+Ask codex go to compare two stores and tell you which price is for a graphics card and which is for a complete PC. Codex CLI runs on your phone. On compatible devices, you can follow both searches on virtual screens and take over at any time.
 
-Choose which part of a photo to search. Ask about up to six images in one turn, add a reminder, write a draft or turn a recording into notes. Independent tasks can run on up to four virtual displays when the device supports them. You decide whether to use more than one.
+Sign in, grant permissions as needed and choose a model. Use your own provider or opt into the hosted service. Some models require an internet connection and may incur charges. Top-ups are verified manually and never renew automatically.
 
-Online requests go to your configured provider. Some features require permissions, compatible hardware or downloaded language models. Reported usage depends on the provider. Save drafts before upgrading in place.
+Published independently by Chongyang. This project is unaffiliated with OpenAI.
 
-Apache-2.0 · https://solnext.app/
+https://solnext.app/

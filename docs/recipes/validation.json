@@ -16,7 +16,7 @@
       "promptCharacters": 287,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "26ab4718ba08a3bd7e9b0e7cd7cfbb60671aa6d8feba0df7c2f3d0ffedd45ae2"
+      "sha256": "9d4ba8181846e8a53fe9624749dcb6047f41aa7b031899087043b8c6ef4085bb"
     },
     {
       "file": "trip-change.sol.md",
@@ -30,7 +30,7 @@
       "promptCharacters": 315,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "a98c391dd0174f6bd5ab64c73db31d3e17bd5d142583098a91530cf6f40b0467"
+      "sha256": "bdceaf3a3548ebb58d3a23a4822778f52db8dfb36242888cfa26717b0f7450be"
     },
     {
       "file": "monthly-expenses.sol.md",
@@ -43,7 +43,7 @@
       "promptCharacters": 309,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "f65621db6fa4f69b3e794df5129c8c765cb792e44df222cb3aeec865c67c965a"
+      "sha256": "b88882505ce9d80b7a92c294c6a136905b71ab52b3826423ea80b4f22ed0b8b1"
     },
     {
       "file": "web-evidence.sol.md",
@@ -55,7 +55,7 @@
       "promptCharacters": 275,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "af65553a56cbc6f100963180a27da154e9da16b799621fea6b2c01f5d7af1f40"
+      "sha256": "b934c79d7767ea0c72552936eba789f9631a96966ab87ba5e1276f75e2c69aaf"
     },
     {
       "file": "service-handoff.sol.md",
@@ -67,7 +67,7 @@
       "promptCharacters": 273,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "03b0a199c30a681d7b15d2c57c95a74d54b642316445c8fdf2d4d1ec9228bf34"
+      "sha256": "eed6dd8dab7bea4fd60299bba71047d12d57c59e57fae87612e6875e74188ce6"
     },
     {
       "file": "meeting-actions.sol.md",
@@ -79,7 +79,7 @@
       "promptCharacters": 263,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "c890972f496e7f8fb55fe21a5310b1c33617f961caf13299ee2d88e1d924923a"
+      "sha256": "369900bee4eafdbc84289e3c15fd4fca4db351dc41abac0d55f24f542eba529a"
     },
     {
       "file": "code-review.sol.md",
@@ -91,7 +91,7 @@
       "promptCharacters": 283,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "bc826a7959673a2c045a550bb8f49be5d281e07d8eaef5d3ab74869d09ed7986"
+      "sha256": "53288b12b2784b6755fb8c684a6c646cc6c57c558bb488de80b15346d40298f4"
     },
     {
       "file": "file-integrity.sol.md",
@@ -103,7 +103,7 @@
       "promptCharacters": 264,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "3f19b57123ad622ea3d59016bdccba28c433665d2b7ebd5ea2151d60796dced1"
+      "sha256": "65b1f1fcab95efab0281be95f2d7f1de9d966ffde38baf39e75e6fa30fb4e641"
     },
     {
       "file": "screen-task.sol.md",
@@ -115,7 +115,7 @@
       "promptCharacters": 264,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "3e16e655a73cda2d8f0f6e9e77f8b730fb9e7f56f87fbec2affc28cdf01c80c6"
+      "sha256": "5ebf9899063d264f3a41450965611ff83bc9d71adfd95f36e19b14cfb9991889"
     },
     {
       "file": "cross-language.sol.md",
@@ -128,7 +128,7 @@
       "promptCharacters": 261,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "ab342850f208bf711b251871a2dbe1fec50dc0d10d8dcfc85bede98a2056448a"
+      "sha256": "69cf0be593fc7a221aeaebfcf6379df21bde2c4df7a18628e0a8a99a33d02861"
     },
     {
       "file": "long-reminder.sol.md",
@@ -142,7 +142,7 @@
       "promptCharacters": 304,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "a64eb6acdb01fc369cd8ff395d0e9af3f6b541690c30bbfe69b4a9da4ce3c831"
+      "sha256": "32c66013e44df93764cd4bc041b5c270e9701ce8addbae92072cf9071a64d476"
     },
     {
       "file": "game-review.sol.md",
@@ -154,7 +154,7 @@
       "promptCharacters": 273,
       "parse": "passed",
       "deepLinkAndMarkdownAgree": true,
-      "sha256": "386beee9a297ced5feec694b5ebbc34a61b1e1e650bbbd5ef9a9070c7cb46771"
+      "sha256": "553b4cc29938d11c137945973f3179af056927af4a2064296b5aab9135facb73"
     }
   ]
 }

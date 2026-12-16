@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>DeepSeek V4.1 Flash pricing · 1214 vs 1017 benchmarks · codex go</title>
+<meta name="description" content="Compare DeepSeek V4.1 Flash 1214 and 1017 benchmark scores and estimate your cost at codex go and official CNY rates. 查看 1214 和 1017 的基准分数，比较人民币 Token 单价，按用量估算费用。">
+<link rel="canonical" href="https://solnext.app/model-pricing.html">
+<link rel="icon" href="./media/codex-go.png">
+<script>
+  const requested = new URLSearchParams(location.search).get('lang');
+  document.documentElement.lang = /^zh(?:-|$)/i.test(requested || navigator.language) ? 'zh-CN' : 'en';
+</script>
+<style>
+:root {
+  --paper:#faf9f5; --ink:#18263f; --muted:#485874; --accent:#354fa5; --on:#fff;
+  --panel:#fff; --line:rgba(24,38,63,.15); --wash:rgba(53,79,165,.075); --bar:#8592b2; --error:#ac312a;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --paper:#101726; --ink:#f4f3ed; --muted:#c0cbdf; --accent:#adbeff; --on:#122154;
+    --panel:#192339; --line:rgba(235,242,255,.17); --wash:rgba(173,190,255,.09); --bar:#8490ae; --error:#ffb4a9;
+  }
+}
+*{box-sizing:border-box}
+html[lang=en] [lang=zh-CN],html[lang=zh-CN] [lang=en],[hidden]{display:none!important}
+body {
+  margin:0; color:var(--ink); background:var(--paper); font:16px/1.55 -apple-system,BlinkMacSystemFont,
+  "Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums;
+  -webkit-font-smoothing:antialiased;
+}
+header,main,footer{max-width:1110px;margin:auto;padding-inline:clamp(16px,4vw,40px)}
+header,.brand,.heading,.result,.start{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding-top:calc(14px + env(safe-area-inset-top))}
+a,button{color:var(--accent);text-underline-offset:3px;touch-action:manipulation}
+button{font:inherit;font-weight:550;padding:0 4px;min-height:44px;border:0;background:none;cursor:pointer}
+button:hover{text-decoration:underline}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.brand{font-size:1.14rem;font-weight:750;letter-spacing:-.035em;color:var(--ink);text-decoration:none;gap:9px}
+img{border-radius:24%;box-shadow:0 4px 14px -4px #354fa554}
+#language,#reset{font-size:.9rem}
+h1,h2,p{margin:0}
+h1{font-size:clamp(1.68rem,4.5vw,3rem);line-height:1.14;letter-spacing:-.045em}
+h2{font-size:1.3rem;letter-spacing:-.025em;line-height:1.3}
+p,.savings,footer{color:var(--muted)}
+.hero{margin:clamp(26px,5vw,55px) 0 30px}
+.hero p{margin-top:10px;font-size:clamp(1rem,1.75vw,1.19rem);text-wrap:pretty}
+.hero b{color:var(--accent)}
+.hero a{display:inline-block;margin-top:10px;font-size:.94rem}
+.columns{display:grid;grid-template-columns:1.06fr 1fr;align-items:start;gap:clamp(24px,4vw,54px)}
+.columns>*{min-width:0}
+.savings{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:34px;font-size:.95rem}
+.savings b{white-space:nowrap}
+.savings strong{display:block;font-size:clamp(2.1rem,4vw,3rem);line-height:1.22;letter-spacing:-.04em;color:var(--accent)}
+.terms,.note,footer{font-size:.88rem;line-height:1.6;text-wrap:pretty}
+.terms{margin:6px 0 0}
+table{width:100%;border-collapse:collapse;text-align:right;margin-top:14px}
+th,td{padding:12px 6px;border-bottom:1px solid var(--line)}
+th{font-weight:550}
+th:first-child{text-align:left;padding-left:0}
+thead th{font-size:.82rem;color:var(--muted);line-height:1.4;vertical-align:bottom}
+thead th:first-child{width:33%}
+thead small{display:block;font:inherit}
+th:nth-child(2),td:nth-child(2){color:var(--accent);background:var(--wash);font-weight:700;padding-right:10px}
+thead th:nth-child(2){border-radius:10px 10px 0 0}
+.source{margin-top:15px}
+.source a{display:inline-block}
+#calculator{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:15px clamp(18px,2.5vw,28px) 23px}
+.fields{margin:14px 0 22px;display:grid;gap:10px}
+.fields label{display:grid;grid-template-columns:1fr minmax(132px,43%);align-items:center;gap:8px;font-weight:550;font-size:.94rem}
+input{width:100%;min-width:0;color:var(--ink);background:transparent;border-radius:9px;border:1px solid var(--line);padding:9px 10px;min-height:44px;font:inherit;font-size:1rem;text-align:right;font-variant-numeric:tabular-nums}
+input[aria-invalid=true]{border-color:var(--error)}
+#error{color:var(--error);margin-bottom:14px}
+.results{padding-top:16px;border-top:1px solid var(--line);font-size:.94rem}
+.result{align-items:baseline;flex-wrap:wrap;gap:2px 8px}
+.result:first-child{color:var(--accent);font-weight:650}
+.result:first-child strong{font-size:1.55rem;line-height:1.3;letter-spacing:-.02em}
+.result:first-child strong.long{font-size:1.16rem}
+.result strong{margin-left:auto}
+.bar{height:7px;margin:6px 0 12px;background:var(--wash);border-radius:5px}
+.bar::before{content:"";display:block;height:100%;width:var(--width);border-radius:inherit;background:var(--bar)}
+.result:first-child+.bar::before{background:var(--accent)}
+.note{margin-top:14px}
+#benchmarks{margin-top:32px;padding-top:26px;border-top:1px solid var(--line);scroll-margin-top:12px}
+#benchmark-title span{font-size:.85em;font-weight:550;color:var(--muted);white-space:nowrap}
+#benchmarks time{white-space:nowrap}
+#benchmarks thead th:first-child{width:51%}
+#benchmarks td{white-space:nowrap}
+#benchmarks td:last-child{font-weight:600}
+.method h3{margin:0;font-size:1rem}
+.method ul{margin:10px 0;padding-left:1.25em;color:var(--muted);font-size:.94rem}
+.method li+li{margin-top:6px}
+.method p+p{margin-top:9px}
+.method strong{color:var(--ink);font-weight:600}
+.start{margin-top:32px;padding-top:26px;border-top:1px solid var(--line);gap:22px}
+.start p{margin-top:6px}
+.download{border-radius:12px;background:var(--accent);color:var(--on);padding:12px 20px;text-align:center;white-space:nowrap;font-weight:650;text-decoration:none}
+.download:hover{filter:brightness(1.08)}
+footer{padding-block:25px calc(26px + env(safe-area-inset-bottom))}
+@media (max-width:800px) {
+  header,main,footer{max-width:590px}
+  .columns{display:block}
+  #calculator{margin-top:24px}
+  .method{margin-top:20px}
+  .start{align-items:stretch;flex-direction:column;gap:16px}
+  .savings{margin-bottom:24px;font-size:.88rem}
+  .hero{margin-bottom:18px}
+}
+@media (max-width:470px) {
+  table{font-size:.88rem}
+  th,td{padding:10px 3px}
+  thead th{font-size:.74rem}
+  th:nth-child(2),td:nth-child(2){padding-right:6px}
+  th:last-child,td:last-child{padding-right:0}
+  .fields label{font-size:.88rem}
+}
+@media (max-width:360px) {
+  header,main,footer{padding-inline:12px}
+  h2{font-size:1.125rem}
+  #calculator{padding-inline:12px}
+  .fields label{grid-template-columns:1fr 124px}
+  input{padding-inline:6px}
+  .savings{gap:10px}
+  table{font-size:.83rem}
+  thead th{font-size:.69rem}
+  #benchmarks thead th:first-child{width:48%}
+}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="https://solnext.app/"><img width="32" height="32" src="./media/codex-go.png" alt="">codex go</a>
+  <button type="button" id="language" hidden>中文</button>
+</header>
+<main>
+  <section class="hero">
+    <h1>DeepSeek V4.1 Flash</h1>
+    <p lang="en">Pay <b>¥0.75 per million uncached input tokens</b> on codex go, even at peak times.</p>
+    <p lang="zh-CN">codex go 每百万普通输入 Token <b>¥0.75</b>，高峰时段也同价。</p>
+    <a href="#benchmarks"><span lang="en">Compare Flash 1214 and 1017 scores</span><span lang="zh-CN">查看 Flash 1214 与 1017 的基准对比</span> <span aria-hidden="true">↓</span></a>
+  </section>
+  <div class="columns">
+    <section aria-labelledby="rates">
+      <div class="savings">
+        <div>
+          <strong>0.75×</strong>
+          <span lang="en">DeepSeek off-peak<br><b>Save 25%</b></span>
+          <span lang="zh-CN">官方空闲价 · <b>省 25%</b></span>
+        </div>
+        <div>
+          <strong>0.375×</strong>
+          <span lang="en">DeepSeek peak<br><b>Save 62.5%</b></span>
+          <span lang="zh-CN">官方高峰价 · <b>省 62.5%</b></span>
+        </div>
+      </div>
+      <h2 id="rates"><span lang="en">CNY per million tokens</span><span lang="zh-CN">每百万 Token 人民币单价</span></h2>
+      <p class="terms" lang="en">All three comparisons use DeepSeek’s official CNY rates for the same model.</p>
+      <p class="terms" lang="zh-CN">三项单价均对比 DeepSeek 同款模型的官方人民币价格。</p>
+      <table id="prices" aria-labelledby="rates">
+        <thead>
+          <tr>
+            <th scope="col"><span lang="en">Token type</span><span lang="zh-CN">计费项</span></th>
+            <th scope="col">codex go<small lang="en">All day</small><small lang="zh-CN">全天</small></th>
+            <th scope="col">DeepSeek<small lang="en">Off-peak</small><small lang="zh-CN">空闲</small></th>
+            <th scope="col">DeepSeek<small lang="en">Peak</small><small lang="zh-CN">高峰</small></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><span lang="en">Uncached input</span><span lang="zh-CN">普通输入</span></th>
+            <td>¥0.75</td><td>¥1</td><td>¥2</td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="en">Cached input</span><span lang="zh-CN">缓存命中输入</span></th>
+            <td>¥0.015</td><td>¥0.02</td><td>¥0.04</td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="en">Output</span><span lang="zh-CN">输出</span></th>
+            <td>¥3</td><td>¥4</td><td>¥8</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="source terms">
+        <p lang="zh-CN">DeepSeek 官方高峰时段为北京时间周一至周五 09:00–12:00 和 14:00–18:00，中国法定节假日除外。其余时间按空闲价比较。codex go 全天同价。</p>
+        <p lang="en">DeepSeek peak hours run from 09:00 to 12:00 and 14:00 to 18:00 Beijing time, Monday through Friday, excluding Chinese public holidays. All other times are off-peak. codex go charges the same rate all day.</p>
+        <p><span lang="en">Prices as of </span><span lang="zh-CN">比价日期 </span><time datetime="2026-12-16">2026-12-16</time></p>
+        <a href="https://api-docs.deepseek.com/zh-cn/quick_start/pricing/" target="_blank" rel="noopener noreferrer"><span lang="en">DeepSeek CNY price list</span><span lang="zh-CN">DeepSeek 官方人民币价表</span></a> ·
+        <a href="https://api-docs.deepseek.com/zh-cn/news/news261214/" target="_blank" rel="noopener noreferrer"><span lang="en">Model update</span><span lang="zh-CN">模型发布公告</span> <time datetime="2026-12-14">2026-12-14</time></a>
+      </div>
+    </section>
+    <section id="calculator" aria-labelledby="estimate" hidden>
+      <div class="heading">
+        <h2 id="estimate"><span lang="en">Cost estimate</span><span lang="zh-CN">按用量算一算</span></h2>
+        <button type="button" id="reset"><span lang="en">Reset</span><span lang="zh-CN">还原示例</span></button>
+      </div>
+      <p class="terms" lang="en">Enter token counts. Exclude cache hits from uncached input. The calculation stays on your device.</p>
+      <p class="terms" lang="zh-CN">填入 Token 数量。普通输入只计缓存未命中的部分，命中部分单独填。仅在本机计算。</p>
+      <div class="fields">
+        <label><span lang="en">Uncached input</span><span lang="zh-CN">普通输入</span><input inputmode="numeric" autocomplete="off" value="1000000" aria-describedby="error"></label>
+        <label><span lang="en">Cached input</span><span lang="zh-CN">缓存命中输入</span><input inputmode="numeric" autocomplete="off" value="1000000" aria-describedby="error"></label>
+        <label><span lang="en">Output</span><span lang="zh-CN">输出</span><input inputmode="numeric" autocomplete="off" value="100000" aria-describedby="error"></label>
+      </div>
+      <p id="error" class="terms" role="alert" hidden><span lang="en">Use whole numbers from 0 to 99,999,999,999 for each field.</span><span lang="zh-CN">每项请填 0 到 99,999,999,999 之间的整数。</span></p>
+      <div class="results" aria-live="polite" aria-atomic="true">
+        <div class="result"><span>codex go</span><strong></strong></div>
+        <div class="bar" aria-hidden="true"></div>
+        <div class="result"><span lang="en">DeepSeek off-peak</span><span lang="zh-CN">DeepSeek 空闲</span><strong></strong></div>
+        <div class="bar" aria-hidden="true"></div>
+        <div class="result"><span lang="en">DeepSeek peak</span><span lang="zh-CN">DeepSeek 高峰</span><strong></strong></div>
+        <div class="bar" aria-hidden="true"></div>
+      </div>
+      <p class="note" lang="en">Estimates use the same token counts for each rate. Separate tool fees are excluded. Your bill depends on actual usage.</p>
+      <p class="note" lang="zh-CN">按相同用量估算 Token 费用，不含单独计费的工具费用。实际账单取决于用量。</p>
+    </section>
+  </div>
+  <section id="benchmarks" class="columns" aria-labelledby="benchmark-title">
+    <div>
+      <h2 id="benchmark-title">DeepSeek V4.1-Flash-1214 <span lang="en">vs 1017</span><span lang="zh-CN">与 1017</span></h2>
+      <p class="terms" lang="zh-CN">五项基准的分数均有提升。差值为 1214 得分减去 1017 得分。</p>
+      <p class="terms" lang="en">Scores rose on all five benchmarks. Gains are measured in points over 1017.</p>
+      <table aria-labelledby="benchmark-title">
+        <thead>
+          <tr>
+            <th scope="col"><span lang="en">Benchmark</span><span lang="zh-CN">基准测试</span></th>
+            <th scope="col">1214</th><th scope="col">1017</th>
+            <th scope="col"><span lang="en">Gain</span><span lang="zh-CN">分差</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Terminal Bench 4.1</th><td>61.1</td><td>38.9</td><td>+22.2</td></tr>
+          <tr><th scope="row">Terminal Bench Science 0.1</th><td>46.5</td><td>11.3</td><td>+35.2</td></tr>
+          <tr><th scope="row">SWE-sweep</th><td>13.1</td><td>4.9</td><td>+8.2</td></tr>
+          <tr><th scope="row">OSWorld V2.1</th><td>83.3</td><td>74.9</td><td>+8.4</td></tr>
+          <tr><th scope="row">THU-ResearchMath</th><td>65.7</td><td>42.7</td><td>+23.0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="method">
+      <h3><span lang="en">How to read the scores</span><span lang="zh-CN">如何理解这些分数</span></h3>
+      <p class="terms" lang="zh-CN"><strong>这些分数衡量模型能力，不代表 codex go 手机实测结果或任务成功率。</strong></p>
+      <p class="terms" lang="en"><strong>These model scores do not measure codex go performance or task success rates on a phone.</strong></p>
+      <ul lang="zh-CN">
+        <li>1214 的编程智能体测试使用 Claude Code 框架。</li>
+        <li>1214 的 OSWorld V2.1 测试使用官方离线子集，共 82 题。</li>
+        <li>THU-ResearchMath 是清华大学的私有测试集，包含 65 道研究级数学题。</li>
+      </ul>
+      <ul lang="en">
+        <li>DeepSeek used the Claude Code framework to test the 1214 coding agent.</li>
+        <li>For OSWorld V2.1, DeepSeek tested 1214 on the official offline subset of 82 tasks.</li>
+        <li>THU-ResearchMath is a private set of 65 research-level math problems from Tsinghua University.</li>
+      </ul>
+      <p class="terms" lang="zh-CN">1214 分数见 <a href="https://api-docs.deepseek.com/zh-cn/updates/" target="_blank" rel="noopener noreferrer">DeepSeek 官方更新日志（<time datetime="2026-12-14">2026-12-14</time>）</a>。1017 分数来自 codex go 项目方提供的对照截图。</p>
+      <p class="terms" lang="en">The 1214 scores come from <a href="https://api-docs.deepseek.com/updates/" target="_blank" rel="noopener noreferrer">DeepSeek’s December 14, 2026 change log</a>. The 1017 scores come from a comparison screenshot supplied by the codex go team.</p>
+    </div>
+  </section>
+  <section class="start">
+    <div>
+      <h2><span lang="en">Sign in to use the model in codex go</span><span lang="zh-CN">登录 codex go 即可使用模型服务</span></h2>
+      <p lang="en">In Models → Profiles, select DeepSeek V4.1 Flash, tap Get started and then Use for chat. <a href="try.html?lang=en&amp;src=home">Copy a first task</a>.</p>
+      <p lang="zh-CN">在侧栏「模型设置 → 模型配置」找到 DeepSeek V4.1 Flash，点「开通体验」，再选「用于对话」。<a href="try.html?lang=zh&amp;src=home">复制一个任务试试</a></p>
+      <p lang="en">Top-ups are optional. Each ¥1 paid in mainland China adds US$0.14 in service credit after manual verification. No auto-renewal.</p>
+      <p lang="zh-CN">国内人民币充值每 ¥1 兑换 US$0.14 站内额度，人工核账后到账。自愿充值，不自动续费。</p>
+      <p lang="en">After a verified top-up, open Credit &amp; offers → API access. Create a separate key for each trusted Chat Completions client. All clients spend the same balance. <a href="https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/API.md#english" rel="noreferrer">Setup guide</a></p>
+      <p lang="zh-CN">手机和电脑共用余额。充值核账后，在「额度与优惠 → API 接入」为每个可信工具单独创建密钥。<a href="https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/API.md" rel="noreferrer">查看接入步骤</a></p>
+    </div>
+    <a class="download" href="https://dl.solnext.app/fast/"><span lang="en">Download for Android</span><span lang="zh-CN">下载 Android 版</span></a>
+  </section>
+</main>
+<footer>
+  <span lang="en">Chongyang publishes codex go independently. The project is unaffiliated with OpenAI.</span>
+  <span lang="zh-CN">codex go 由重阳独立发行，与 OpenAI 无隶属关系。</span>
+</footer>
+<script>
+  const language = document.getElementById('language');
+  function displayLanguage(zh) {
+    document.documentElement.lang = zh ? 'zh-CN' : 'en';
+    document.title = 'DeepSeek V4.1 Flash ' + (zh ? '价格与 1214、1017 基准对比' : 'pricing · 1214 vs 1017 benchmarks') + ' · codex go';
+    language.textContent = zh ? 'English' : '中文';
+    document.querySelector('.download').search = zh ? '?lang=zh' : '?lang=en';
+  }
+  displayLanguage(document.documentElement.lang === 'zh-CN');
+  language.hidden = false;
+  language.addEventListener('click', () => {
+    const zh = document.documentElement.lang === 'en';
+    displayLanguage(zh);
+    if (location.protocol === 'https:' || location.protocol === 'http:') {
+      const url = new URL(location.href);
+      url.searchParams.set('lang', zh ? 'zh' : 'en');
+      history.replaceState(null, '', url);
+    }
+  });
+
+  // Keep prices and totals integral in billionths of a yuan per token.
+  // Read the displayed per-million rates so the table and estimator stay in sync.
+  const prices = [...document.querySelectorAll('#prices tbody tr')].map(row =>
+    [...row.querySelectorAll('td')].map(cell => Math.round(Number(cell.textContent.slice(1)) * 1000))
+  );
+  const fields = [...document.querySelectorAll('.fields input')];
+  const amounts = document.querySelectorAll('.result strong');
+  const bars = document.querySelectorAll('.bar');
+  const results = document.querySelector('.results');
+  const errorMessage = document.getElementById('error');
+  const money = new Intl.NumberFormat('en-US', {minimumFractionDigits:2, maximumFractionDigits:9});
+  function calculate() {
+    const counts = fields.map(field => {
+      const input = field.value.trim();
+      const valid = /^(?:\d{1,11}|\d{1,3}(?:,\d{3}){1,3})$/.test(input) && input.replace(/,/g, '').length <= 11;
+      field.setAttribute('aria-invalid', String(!valid));
+      return valid ? Number(input.replace(/,/g, '')) : NaN;
+    });
+    results.hidden = counts.some(Number.isNaN);
+    errorMessage.hidden = !results.hidden;
+    if (results.hidden) return;
+    const totals = prices[0].map((_, col) =>
+      counts.reduce((sum, count, row) => sum + count * prices[row][col], 0)
+    );
+    const maxCost = Math.max(...totals);
+    totals.forEach((total, col) => {
+      const amount = '¥' + money.format(total / 1e9);
+      amounts[col].textContent = amount;
+      amounts[col].classList.toggle('long', amount.length > 14);
+      bars[col].style.setProperty('--width', (maxCost ? 100 * total / maxCost : 0) + '%');
+    });
+  }
+  fields.forEach(field => field.addEventListener('input', calculate));
+  document.getElementById('reset').addEventListener('click', () => {
+    fields.forEach(field => field.value = field.defaultValue);
+    calculate();
+  });
+  calculate();
+  document.getElementById('calculator').hidden = false;
+</script>
+</body>
+</html>

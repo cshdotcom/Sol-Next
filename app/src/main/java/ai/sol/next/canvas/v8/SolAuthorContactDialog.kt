@@ -222,7 +222,7 @@ fun SolAuthorContactDialog(
                     )
                     ContactPillRow(
                         palette = palette,
-                        label = if (isZh) "官方网站：Sol Next Homepage" else "Website: Sol Next Official Site",
+                        label = if (isZh) "codex go 官网" else "codex go website",
                         actionLabel = if (isZh) "访问" else "Visit",
                         onTapBody = { openExternal(AUTHOR_WEBSITE_URL) },
                         onTapAction = { openExternal(AUTHOR_WEBSITE_URL) },
@@ -394,7 +394,7 @@ private fun ContactPillRow(
 
 const val AUTHOR_EMAIL = "chongyangzhang92@gmail.com"
 const val AUTHOR_GITHUB_URL = "https://github.com/chongyangzhang92-hub"
-const val AUTHOR_DISCUSSIONS_URL = "https://github.com/chongyangzhang92-hub/Sol-Next/discussions"
+const val AUTHOR_DISCUSSIONS_URL = "https://github.com/chongyangzhang92-hub/codex-go/discussions"
 const val AUTHOR_WEBSITE_URL = "https://solnext.app/"
 
 private fun saveAuthorQrToGallery(context: Context): Boolean = runCatching {

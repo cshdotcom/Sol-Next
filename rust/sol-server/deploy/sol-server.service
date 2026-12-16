@@ -1,6 +1,6 @@
 [Unit]
-Description=Sol Next vNext Production Rust Backend (sol-server)
-Documentation=https://github.com/chongyangzhang92-hub/Sol-Next
+Description=codex go vNext Production Rust Backend (sol-server)
+Documentation=https://github.com/chongyangzhang92-hub/codex-go
 After=network-online.target
 Wants=network-online.target
 

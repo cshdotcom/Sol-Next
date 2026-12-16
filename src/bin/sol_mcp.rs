@@ -1,7 +1,7 @@
 // Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
 // Licensed under the Apache License, Version 2.0 (see LICENSE and NOTICE).
 
-//! Sol Next Public Edition — Zero-Dependency Rust 2024 Stdio MCP Server (`sol-mcp`).
+//! codex go Public Edition — Zero-Dependency Rust 2024 Stdio MCP Server (`sol-mcp`).
 //!
 //! Speaks Model Context Protocol (`2024-11-05`, JSON-RPC 2.0 over stdin/stdout) directly
 //! in-process for Claude Code, Claude Desktop, Cursor, Codex, and Antigravity.

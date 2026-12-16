@@ -1,9 +1,9 @@
-Sol Next 0.3.6 · Android 10+
+codex go · Android 10+ · ARM64
 
-Fragen und Aufgaben in einem Chat. Mit /assist öffnen Sie 17 Werkzeuge. Mit /circle wählen Sie einen Bildausschnitt für die Suche. Verfolgen Sie den Durchsatz und die vom Anbieter gemeldete Token-Nutzung.
+Bitte codex go, die Angebote zweier Shops zu vergleichen und Preise für einzelne Grafikkarten von denen kompletter PCs zu trennen. Codex CLI läuft direkt auf deinem Smartphone. Auf kompatiblen Geräten kannst du beide Suchen auf virtuellen Bildschirmen verfolgen und jederzeit selbst übernehmen.
 
-Vergleichen Sie bis zu sechs Bilder, erstellen Sie Erinnerungen oder übersetzen Sie unterwegs. Auf unterstützten Geräten können Sie Aufgaben auf bis zu vier virtuelle Bildschirme verteilen.
+Melde dich an, erteile die nötigen Berechtigungen und wähle ein Modell. Du kannst deinen Anbieter behalten oder den integrierten Modelldienst aktivieren. Manche Modelle benötigen Internetzugang und können Kosten verursachen. Aufladungen werden manuell geprüft und verlängern sich nicht automatisch.
 
-Online-Anfragen gehen an den gewählten Anbieter. Einige Funktionen erfordern Berechtigungen, passende Hardware oder lokale Sprachmodelle. Speichern Sie Ihre Entwürfe vor dem Update.
+Chongyang veröffentlicht die App unabhängig von OpenAI.
 
-Apache-2.0 · https://solnext.app/
+https://solnext.app/

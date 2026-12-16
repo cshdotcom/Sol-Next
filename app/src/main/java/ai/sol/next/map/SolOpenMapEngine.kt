@@ -437,7 +437,7 @@ private data class ScoredOfflineGeo(
 )
 
 /**
- * Native Pure-Kotlin GPU-Ready Quadtree Slippy-Tile Navigation Map Engine for Sol Next:
+ * Native Pure-Kotlin GPU-Ready Quadtree Slippy-Tile Navigation Map Engine for codex go:
  * - 2-Level Tile Bitmap Engine: L1 in-memory `LruCache<String, Bitmap>` (~16 MB / ~120 decoded tiles)
  *   sitting in front of L2 100 MB Disk LRU `SolMapTileCache` (<2ms offline hits)
  * - Pure Kotlin Web Mercator slippy-map projection, parent-tile quadtree fallback (`z-1..z-3`),
@@ -2324,7 +2324,7 @@ class SolOpenMapEngine(private val context: Context) {
 
     companion object {
         private const val USER_AGENT =
-            "SolNext-NativeMap/10.0 (https://github.com/chongyangzhang92-hub/Sol-Next)"
+            "SolNext-NativeMap/10.0 (https://github.com/chongyangzhang92-hub/codex-go)"
         private const val TILE_CACHE_DIR_NAME = "sol_map_tiles"
         private const val BYTES_PER_MB = 1024.0 * 1024.0
         private const val ROAD_TORTUOSITY_FACTOR = 1.24

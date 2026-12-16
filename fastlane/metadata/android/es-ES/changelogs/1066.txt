@@ -1,0 +1,1 @@
+codex go 1066 renueva el icono, el inicio de sesión y los ajustes de modelos. Todas las cuentas pueden activar el servicio integrado. La versión 1064 intenta descargar primero un parche de 8,8 MiB y, si hace falta, el APK completo.

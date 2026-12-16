@@ -1,5 +1,5 @@
 Sol Next 0.3.6 · Copyright 2026 重阳 (Chongyang)
-Licensed under Apache-2.0. Source https://github.com/chongyangzhang92-hub/Sol-Next
+Licensed under Apache-2.0. Source https://github.com/chongyangzhang92-hub/codex-go
 OpenAI Codex CLI 0.177.4 · Apache-2.0 · https://github.com/openai/codex/tree/rust-v0.177.4
 OpenAI plugin catalog metadata · https://github.com/openai/plugins/tree/31d70cc1dabdeb08f4e12e9b2209de4d262e7f96
 Plugin code, external accounts and services are distributed separately under their own terms.
