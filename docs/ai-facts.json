@@ -6,8 +6,8 @@
   "identity": "Chongyang independently publishes codex go. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged.",
   "version": "0.3.8",
   "softwareVersion": "0.3.8",
-  "versionCode": 1067,
-  "releaseStage": "v0.3.8 Official Release (Build 1067)",
+  "versionCode": 1069,
+  "releaseStage": "v0.3.8 Official Release (Build 1069)",
   "applicationCategory": "ProductivityApplication",
   "description": "codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI.",
   "minSdk": 29,
@@ -25,13 +25,13 @@
     "HarmonyOS",
     "iOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069",
   "privacyPolicy": "https://solnext.app/privacy.html",
   "obtainiumConfig": "https://solnext.app/obtainium/codex-go.json",
   "downloadUrl": [
     "https://dl.solnext.app/fast/",
-    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk",
+    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/Sol-Next-v0.3.8-build.1069-arm64.apk",
     "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk"
   ],
   "license": "The previously published source code uses Apache-2.0. The new interface and components use their respective licenses.",
@@ -92,19 +92,19 @@
   "apk": {
     "package": "ai.sol.next",
     "versionName": "0.3.8",
-    "versionCode": 1067,
+    "versionCode": 1069,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "versionCode": 1067,
-      "file": "Sol-Next-v0.3.8-build.1067-arm64.apk",
-      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk",
+      "versionCode": 1069,
+      "file": "Sol-Next-v0.3.8-build.1069-arm64.apk",
+      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e",
-      "bytes": 582325018,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk",
+      "sha256": "06b713eadefd3bdd5a781fb77c8f02263a5c2b2f07d30ccd66fcc070b2c4e45d",
+      "bytes": 582390554,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/Sol-Next-v0.3.8-build.1069-arm64.apk",
       "fastUrl": "https://dl.solnext.app/fast/",
       "automaticUpdates": true
     },
@@ -129,13 +129,13 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/sol-bridge-linux-x86_64"
       }
     }
   },
@@ -253,7 +253,7 @@
   "descriptionZh": "codex go 把 Codex 搬进手机，并加入虚拟屏任务能力。Codex CLI 在安卓手机本机运行，你能看到应用操作过程，随时接手。由重阳独立发行，与 OpenAI 无隶属关系。",
   "dateModified": "2026-12-16",
   "discussionUrl": "https://github.com/chongyangzhang92-hub/codex-go/discussions/19",
-  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1067 tag does not include all the source code for Build 1067. The new interface and components are distributed under their respective licenses.",
+  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1069 tag does not include all the source code for Build 1069. The new interface and components are distributed under their respective licenses.",
   "v038Highlights": [
     "ARM64 Build 1064 and later prefer in-app patches. Earlier public builds can use the optional updater. A full download may be needed.",
     "In Build 1066, all users can opt in to the hosted model service after signing in with a new or existing account. Each top-up is verified manually. There is no automatic renewal. You can still use your own models through CC Switch.",

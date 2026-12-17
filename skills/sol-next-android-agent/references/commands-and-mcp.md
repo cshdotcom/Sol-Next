@@ -19,15 +19,15 @@ Returns JSON with:
 - `virtual_displays`: active Sol virtual display metadata parsed from `dumpsys display`
 
 ### Verify Official v0.3.8 APK SHA-256 Digest (Offline)
-Use the [resumable ARM64 installer](https://dl.solnext.app/fast/) or the [GitHub release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067). In-app updates deliver ARM64. The [universal installer](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) is available for manual installation. Verify each APK before installing it.
+Use the [resumable ARM64 installer](https://dl.solnext.app/fast/) or the [GitHub release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069). In-app updates deliver ARM64. The [universal installer](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) is available for manual installation. Verify each APK before installing it.
 
 ```bash
-sh scripts/sol_next_ctl.sh verify-sha256 --apk /path/to/Sol-Next-v0.3.8-build.1067-arm64.apk
+sh scripts/sol_next_ctl.sh verify-sha256 --apk /path/to/Sol-Next-v0.3.8-build.1069-arm64.apk
 ```
 
 Official **codex go v0.3.8** SHA-256 digests:
-- **ARM64 APK (`Sol-Next-v0.3.8-build.1067-arm64.apk`, recommended, 555.3 MiB)**:
-  `c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e`
+- **ARM64 APK (`Sol-Next-v0.3.8-build.1069-arm64.apk`, recommended, 555.4 MiB)**:
+  `06b713eadefd3bdd5a781fb77c8f02263a5c2b2f07d30ccd66fcc070b2c4e45d`
 - **Universal APK (legacy Build 1059, manual only, `Sol-Next-v0.3.8-build.1059-universal.apk`, 779.7 MiB)**:
   `7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773`
 
@@ -71,5 +71,5 @@ For users who also want direct MCP tool calls alongside this skill, the official
 
 - **Repository**: `https://github.com/chongyangzhang92-hub/codex-go`
 - **Website**: `https://solnext.app/`
-- **Releases**: `https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067`
+- **Releases**: `https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069`
 - codex go code uses Apache-2.0. Retain applicable copyright, license and NOTICE text. Third-party components retain their respective terms.

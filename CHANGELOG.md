@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.3.8 (Build 1069) — 2026-12-16
+
+[Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069)
+
+- 优先使用补丁更新。从 1067 正式版升级，补丁约 8.3 MiB。补丁不可用时可下载完整安装包。
+- 调整网页标签和虚拟屏总览的刷新方式，降低快速切换时的闪退风险。键盘弹出和收起时，减少网页组件的重复创建。
+- 根据处理器核心数和设备发热情况调整并发。优先处理当前的文字识别请求，减少闲置虚拟屏对手机的唤醒。
+- 虚拟屏断线后按需恢复。无法确认目标屏幕或用户身份时，暂停启动应用，避免误开到主屏。
+- 在「我的 Dot」中查看活动、设置跟进提醒，或将选中的问答导出为文本。
+
+The patch from public Build 1067 is about 8.3 MiB. A full download is available if needed.
+
+- Updated tab and preview handling reduces crash risk during rapid switching and limits layout work as the keyboard moves.
+- Background work adjusts to CPU core count and device temperature. Text recognition requests take priority over warmup. Idle virtual screens wake the device less often.
+- Virtual screens reconnect on demand. App launches pause if the target screen or user profile cannot be confirmed.
+- In My Dot, review activity, set reminders and export selected exchanges as text.
+
+### 升级与使用 / Updating and using this build
+
+直接覆盖安装即可，无需卸载或清空数据。可使用移动网络或 Wi-Fi 更新。若再次闪退，请记录手机型号、系统版本、发生时间和最后一步操作，反馈时请移除私人信息。
+
+在侧边栏打开「我的 Dot」，点顶部的名字或头像查看「活动」「定时」和「自定义」。设置跟进提醒后，请确认时间并允许通知。提醒只发通知。导出的 TXT 是明文，请妥善保管。
+
+Install over your existing app without uninstalling it or clearing data. Updates work over mobile data and Wi-Fi. If a crash recurs, include your phone model, Android version, time and last action in your report. Remove personal information first.
+
+Open My Dot in the sidebar and tap the name or avatar for Activity, Scheduled and Customize. Confirm reminder times and allow notifications. Reminders send notifications only. Exported TXT files are plain text, so keep them private.
+
 ## v0.3.8 (Build 1067) — 2026-12-16
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067)

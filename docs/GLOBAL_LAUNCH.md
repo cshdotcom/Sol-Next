@@ -1,5 +1,56 @@
 # codex go
 
+<a name="live-demos"></a>
+
+**Earlier Sol Next demos · Sol Next 早期演示**
+
+Tap the first six previews to watch the phone recordings. The last two open as full-size GIFs. Each preview shows the version used.
+
+前六张动图可点开看手机录屏，最后两张可放大查看。每张图都标有演示时的版本。
+
+<table align="center">
+  <tr>
+    <td align="center">
+      <strong>Compare GPUs on Taobao<br>淘宝显卡比价</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-taobao.mp4"><img src="media/v030/demo-v030-taobao-preview.gif" width="204" alt="Compare GPUs on Taobao · 淘宝显卡比价 · v0.3.0"></a>
+    </td>
+    <td align="center">
+      <strong>Run two virtual screens<br>双虚拟屏并行操作</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-multiscreen.mp4"><img src="media/v030/demo-v030-multiscreen-preview.gif" width="204" alt="Run two virtual screens · 双虚拟屏并行操作 · v0.3.0"></a>
+    </td>
+    <td align="center">
+      <strong>Search and play on Douyin<br>抖音搜索并播放</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-douyin.mp4"><img src="media/v030/demo-v030-douyin-preview.gif" width="204" alt="Search and play on Douyin · 抖音搜索并播放 · v0.3.0"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <strong>AskTao by voice<br>语音指挥《问道》做任务</strong><br><sub>v0.3.1</sub><br>
+      <a href="https://solnext.app/media/v031/demo-v031-asktao-quests.mp4"><img src="media/v031/demo-v031-asktao-quests-preview.gif" width="204" alt="AskTao by voice · 语音指挥《问道》做任务 · v0.3.1"></a>
+    </td>
+    <td align="center">
+      <strong>AskTao in picture-in-picture<br>《问道》画中画跑任务</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-asktao.mp4"><img src="media/v030/demo-v030-asktao-preview.gif" width="204" alt="AskTao in picture-in-picture · 《问道》画中画跑任务 · v0.3.0"></a>
+    </td>
+    <td align="center">
+      <strong>Draft a Taobao offer<br>淘宝议价消息草稿</strong><br><sub>v0.1.0-beta</sub><br>
+      <a href="https://solnext.app/media/demo/sol-next-demo.mp4"><img src="media/demo/sol-next-demo-preview.gif" width="204" alt="Draft a Taobao offer · 淘宝议价消息草稿 · v0.1.0-beta"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <strong>Android 17 screenshots<br>Android 17 界面轮播</strong><br><sub>v0.3.0</sub><br>
+      <a href="media/v030/demo-v030-walkthrough.gif"><img src="media/v030/demo-v030-walkthrough.gif" width="204" alt="Android 17 screenshots · Android 17 界面轮播 · v0.3.0"></a>
+    </td>
+    <td align="center" colspan="2">
+      <strong>Early product overview<br>早期产品演示</strong><br><sub>Sol Next 8.0.1 · Build 801</sub><br>
+      <a href="media/sol-next-hero-demo.gif"><img src="media/sol-next-hero-demo.gif" width="436" alt="Early product overview · 早期产品演示 · Sol Next 8.0.1 · Build 801"></a>
+    </td>
+  </tr>
+</table>
+
+[Watch all six recordings · 观看全部六段原片](https://solnext.app/demo.html) · [Download the AskTao voice demo · 下载《问道》语音任务原片（2:21）](https://dl.solnext.app/media/demo-v031-asktao-quests.mp4)
+
 **Bring Codex to your phone. Run Codex CLI locally and watch it use Android apps on virtual screens.**
 
 **把 Codex 搬进手机。codex go 在安卓手机本机运行 Codex CLI，用虚拟屏操作应用。**
@@ -49,7 +100,7 @@ What does an RTX 5090 cost? In the first video, a single search turns up a compl
 | Video | Recorded version | Length | What to look for |
 | --- | --- | --- | --- |
 | [Taobao price comparison · 淘宝比价](https://solnext.app/media/v030/demo-v030-taobao.mp4) | 0.3.0 | 0:28 | codex go opens Taobao, sorts RTX 5090 listings by sales and reports three prices. The summary flags a complete PC, a standalone card and an external graphics dock. Those prices cover different products. codex go 打开淘宝，按销量查看 5090 显卡相关商品，列出三个价格，并提示整机、单卡和外接显卡坞的区别。比较前先看清每个价格包含什么。 |
-| [Taobao negotiation · 淘宝议价](https://solnext.app/media/demo/sol-next-demo.mp4) | 0.1.0 | 0:27 | codex go finds a seller and attempts to send a message. Unable to verify delivery, it stops and asks the user to check the chat. The recording ends there. codex go 找到商家并尝试发送议价消息。未能核实消息是否发出时，它停下来请用户检查聊天界面。录像到此结束。 |
+| [Taobao negotiation · 淘宝议价](https://solnext.app/media/demo/sol-next-demo.mp4) | 0.1.0-beta | 0:27 | codex go finds a seller and attempts to send a message. Unable to verify delivery, it stops and asks the user to check the chat. The recording ends there. codex go 找到商家并尝试发送议价消息。未能核实消息是否发出时，它停下来请用户检查聊天界面。录像到此结束。 |
 | [Taobao and JD side by side · 淘宝与京东双屏](https://solnext.app/media/v030/demo-v030-multiscreen.mp4) | 0.3.0 | 0:10 | After a battery and storage check, two shopping apps appear side by side. Both screens have their own controls. 查询电量和存储空间后，淘宝和京东并排显示，每块屏都有独立的操作入口。 |
 | [Douyin video search · 抖音搜视频](https://solnext.app/media/v030/demo-v030-douyin.mp4) | 0.3.0 | 0:13 | A search for 5090 opens the first video. The picture-in-picture window stays visible beside codex go’s summary. 搜索 5090 并打开第一条视频。查看 codex go 的摘要时，画中画里仍然能看到视频。 |
 | [AskTao quest recording · 《问道》任务实录](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4) | 0.3.1 | 2:21 | A community recording follows a request to run available quests. The player can see the game in a floating window while codex go lists each step. 用户录制的《问道》任务过程。下达清任务的指令后，可一边看悬浮小窗中的游戏，一边核对操作记录。 |
@@ -81,21 +132,21 @@ With /circle, check a selection and choose an offline lookup or an online search
 
 [Eight-language media kit](https://solnext.app/media/codex-go-media.zip) · [Read the press brief](https://solnext.app/media/codex-go-press.pdf) · [Build 1066 on Android](https://solnext.app/media/codex-go-1066-en.png)
 
-**Android 10+ · ARM64 Build 1067 · `ai.sol.next`**
+**Android 10+ · ARM64 Build 1069 · `ai.sol.next`**
 
 The public repository includes the Android source through Build 1043 under Apache-2.0. The current APK includes separately licensed components. Its release tag does not contain all the source needed to reproduce that APK.
 
-[Website](https://solnext.app/) · [Launch announcement](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [Press room](https://solnext.app/press.html) · [Release · 0.3.8](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067) · [Source](https://github.com/chongyangzhang92-hub/codex-go) · [English guide](guides/v037-en.md) · [中文指南](guides/v037.md)
+[Website](https://solnext.app/) · [Launch announcement](https://github.com/chongyangzhang92-hub/codex-go/discussions/19) · [Press room](https://solnext.app/press.html) · [Release · 0.3.8](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069) · [Source](https://github.com/chongyangzhang92-hub/codex-go) · [English guide](guides/v037-en.md) · [中文指南](guides/v037.md)
 
 For interviews and original assets, contact [Chongyang](mailto:chongyangzhang92@gmail.com) with your outlet, subject and deadline.
 
-## Distribution · Android 0.3.8 (Build 1067)
+## Distribution · Android 0.3.8 (Build 1069)
 
 [Fast ARM64 download](https://dl.solnext.app/fast/)
 
 | APK | Bytes | SHA-256 |
 | --- | ---: | --- |
-| [ARM64 · 555.3 MiB](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) | 582325018 | `c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e` |
+| [ARM64 · 555.4 MiB](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/Sol-Next-v0.3.8-build.1069-arm64.apk) | 582390554 | `06b713eadefd3bdd5a781fb77c8f02263a5c2b2f07d30ccd66fcc070b2c4e45d` |
 | [Universal · Legacy Build 1059 · 779.7 MiB](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) | 817590278 | `7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773` |
 
 Choose ARM64 for most recent Android phones. Universal includes ARM64 and x86_64 and requires manual updates. Verify the file against the [release checksums](../SHA256SUMS.txt). For an update, install over the existing public version.
@@ -112,13 +163,19 @@ Choose a channel, disclose your connection to the project and label earlier reco
 
 ### English
 
+[Watch an early demo of Sol Next comparing GPU prices on Taobao (v0.3.0).](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.en.md#live-demos)
+
 “Check both stores. Which price is for the graphics card alone?” codex go runs Codex CLI on Android. On compatible phones you can watch both searches on separate virtual screens, add a condition or take over one to sign in. Look for the new Codex icon. Chongyang publishes the app independently of OpenAI. Model access may require internet and an API key.
 
 ### 简体中文
 
+[看看早期版本（v0.3.0）如何在淘宝上比较显卡价格。](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.zh-CN.md#live-demos)
+
 “帮我查两家店，分清单卡价和整机价。” codex go 在安卓手机本机运行 Codex CLI。兼容手机上可以在两块虚拟屏里同时查，随时补充条件或接手登录。更新后请认准 Codex 图标，原用户无需卸载。重阳独立发行，与 OpenAI 无隶属关系。模型可能需要联网和 API 密钥。
 
 ### 日本語
+
+[初期版（v0.3.0）で淘宝のグラフィックボードの価格を比較するデモをご覧ください。](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.ja.md#live-demos)
 
 **codex go** · Android スマートフォン本体で Codex CLI を実行
 
@@ -126,11 +183,15 @@ Choose a channel, disclose your connection to the project and label earlier reco
 
 ### 한국어
 
+[초기 버전(v0.3.0)에서 타오바오 그래픽카드 가격을 비교하는 영상을 확인해 보세요.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.ko.md#live-demos)
+
 **codex go** · 안드로이드 휴대폰에서 직접 실행하는 Codex CLI
 
 원하는 작업을 평소 쓰는 말로 알려 주세요. 지원 기기에서는 여러 가상 화면에서 동시에 진행되는 작업을 확인하고 원하는 화면만 직접 조작할 수 있습니다. Chongyang이 독립적으로 배포하며 OpenAI와 제휴 관계가 없습니다. 모델에 따라 인터넷 연결이나 API 키가 필요할 수 있습니다. [↗ 한국어](i18n/README.ko.md)
 
 ### Español
+
+[Mira cómo una versión anterior (v0.3.0) compara precios de tarjetas gráficas en Taobao.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.es.md#live-demos)
 
 **codex go** · Codex CLI se ejecuta directamente en tu teléfono Android
 
@@ -138,11 +199,15 @@ Describe la tarea con tus propias palabras. En teléfonos compatibles, puedes se
 
 ### Deutsch
 
+[Sieh dir an, wie eine frühe Version (v0.3.0) Grafikkartenpreise auf Taobao vergleicht.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.de.md#live-demos)
+
 **codex go** · Codex CLI läuft direkt auf deinem Android-Smartphone
 
 Beschreibe die Aufgabe in deinen eigenen Worten. Auf kompatiblen Geräten kannst du mehrere Aufgaben parallel auf virtuellen Bildschirmen verfolgen und jederzeit selbst eingreifen. Chongyang veröffentlicht die App unabhängig von OpenAI. Je nach Modell brauchst du Internetzugang und einen API-Schlüssel. [↗ Deutsch](i18n/README.de.md)
 
 ### Français
+
+[Voyez comment une ancienne version (v0.3.0) compare les prix des cartes graphiques sur Taobao.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.fr.md#live-demos)
 
 **codex go** · Codex CLI s’exécute directement sur votre téléphone Android
 
@@ -150,11 +215,15 @@ Décrivez votre demande avec vos propres mots. Sur les appareils compatibles, su
 
 ### العربية
 
+[شاهد كيف تقارن نسخة مبكرة (v0.3.0) أسعار بطاقات الرسوميات على تاوباو.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.ar.md#live-demos)
+
 **codex go** · شغّل Codex CLI على هاتف أندرويد مباشرةً
 
 صف ما تحتاج إليه بكلماتك. على الأجهزة المتوافقة يمكنك متابعة مهام متزامنة على شاشات افتراضية منفصلة وتولّي التحكم في أي منها. ينشره Chongyang بشكل مستقل عن OpenAI. قد يتطلب النموذج اتصالاً بالإنترنت ومفتاح API. [↗ العربية](i18n/README.ar.md)
 
 ### Русский
+
+[Посмотрите, как ранняя версия (v0.3.0) сравнивает цены на видеокарты на Taobao.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.ru.md#live-demos)
 
 **codex go** · Codex CLI работает прямо на вашем Android-смартфоне
 
@@ -162,17 +231,23 @@ Décrivez votre demande avec vos propres mots. Sur les appareils compatibles, su
 
 ### Português
 
+[Veja como uma das primeiras versões (v0.3.0) compara preços de placas de vídeo no Taobao.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.pt.md#live-demos)
+
 **codex go** · O Codex CLI roda diretamente no seu celular Android
 
 Descreva a tarefa com suas palavras. Em aparelhos compatíveis, acompanhe várias tarefas ao mesmo tempo em telas virtuais separadas e assuma o controle de qualquer uma delas. Chongyang publica o aplicativo de forma independente, sem vínculo com a OpenAI. O modelo pode exigir acesso à internet e uma chave de API. [↗ Português](i18n/README.pt.md)
 
 ### Bahasa Indonesia
 
+[Lihat cara versi awal (v0.3.0) membandingkan harga kartu grafis di Taobao.](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.id.md#live-demos)
+
 **codex go** · Codex CLI berjalan langsung di ponsel Android Anda
 
 Jelaskan tugas dengan kata-kata Anda sendiri. Di ponsel yang mendukung, pantau beberapa tugas sekaligus di layar virtual terpisah dan ambil alih layar mana pun saat dibutuhkan. Chongyang menerbitkannya secara independen tanpa afiliasi dengan OpenAI. Model mungkin memerlukan internet dan kunci API. [↗ Bahasa Indonesia](i18n/README.id.md)
 
 ### हिन्दी
+
+[देखिए, शुरुआती संस्करण (v0.3.0) में Taobao पर ग्राफ़िक्स कार्ड की कीमतों की तुलना कैसे होती है।](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.hi.md#live-demos)
 
 **codex go** · Codex CLI सीधे आपके Android फ़ोन पर चलता है
 

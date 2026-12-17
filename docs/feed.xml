@@ -3,9 +3,21 @@
   <title>codex go · Android releases · 重阳 (Chongyang)</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-16T10:23:02Z</updated>
+  <updated>2026-12-16T15:59:27Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>codex go · UI stability and background activity · Build 1069 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk" length="582390554" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/Sol-Next-v0.3.8-build.1069-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-16:v0.3.8-build.1069</id>
+    <updated>2026-12-16T15:59:27Z</updated>
+    <summary>Updates tab and virtual screen handling, reduces background wakeups and adds My Dot reminders. The patch from Build 1067 is about 8.3 MiB.</summary>
+  </entry>
   <entry>
     <title>codex go · Voice control for virtual screens · Build 1067 · ARM64</title>
     <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067" />

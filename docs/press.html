@@ -295,6 +295,8 @@
   @media(max-width:470px){.masthead {padding-top:24px;gap:16px}.masthead h1,html:lang(zh) .masthead h1 {font-size:clamp(2rem,8.9vw,2.65rem)}.reel {gap:0 9px}.reel strong {font-size:.83rem}.reel a {grid-template-columns:1rem 1fr;column-gap:3px}.feature-film {padding:12px}.feature-film video {max-height:53vh}.masthead .btn {font-size:.81rem;padding-inline:11px}}
   </style>
   <noscript><style>.tabs, .chips, .copy, #langBtn, #themeBtn { display: none !important; } .panel[hidden] { display: grid !important; }</style></noscript>
+<link rel="stylesheet" href="assets/demo-strip.css">
+<script defer src="assets/demo-strip.js"></script>
 </head>
 <body>
   <a class="skip" href="#main"><span data-zh="跳至正文">Skip to content</span></a>
@@ -329,9 +331,46 @@
 
   <main id="main">
 
+<div id="live-demos" class="demo-strip wrap" role="region" aria-labelledby="earlyDemos">
+  <div class="demo-strip-top"><strong id="earlyDemos"><span data-zh="往期 Android 演示">Earlier Android demos</span></strong><span class="demo-actions" hidden><button type="button" data-step="-1" aria-label="Previous">←</button><button type="button" data-step="1" aria-label="Next">→</button></span></div>
+  <div class="demo-scroll">
+    <a href="media/v030/demo-v030-taobao.mp4">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v030/demo-v030-taobao-poster.png"><img alt="" fetchpriority="high" decoding="async" src="media/v030/demo-v030-taobao-preview.gif"></picture>
+      <small dir="ltr">v0.3.0</small><strong><span data-zh="淘宝显卡比价">Taobao prices</span></strong>
+    </a>
+    <a href="media/v030/demo-v030-multiscreen.mp4">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v030/demo-v030-multiscreen-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v030/demo-v030-multiscreen-preview.gif"></picture>
+      <small dir="ltr">v0.3.0</small><strong><span data-zh="淘宝京东双屏">Two screens</span></strong>
+    </a>
+    <a href="media/v030/demo-v030-douyin.mp4">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v030/demo-v030-douyin-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v030/demo-v030-douyin-preview.gif"></picture>
+      <small dir="ltr">v0.3.0</small><strong><span data-zh="抖音搜视频">Douyin search</span></strong>
+    </a>
+    <a href="media/v031/demo-v031-asktao-quests.mp4">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v031/demo-v031-asktao-quests-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v031/demo-v031-asktao-quests-preview.gif"></picture>
+      <small dir="ltr">v0.3.1</small><strong><span data-zh="语音指挥问道">AskTao by voice</span></strong>
+    </a>
+    <a href="media/v030/demo-v030-asktao.mp4">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/v030/demo-v030-asktao-poster.png"><img alt="" loading="lazy" decoding="async" src="media/v030/demo-v030-asktao-preview.gif"></picture>
+      <small dir="ltr">v0.3.0</small><strong><span data-zh="问道画中画">AskTao in PiP</span></strong>
+    </a>
+    <a href="media/demo/sol-next-demo.mp4">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/demo/sol-next-demo-poster.png"><img alt="" loading="lazy" decoding="async" src="media/demo/sol-next-demo-preview.gif"></picture>
+      <small dir="ltr">v0.1.0-beta</small><strong><span data-zh="淘宝议价">Taobao offer</span></strong>
+    </a>
+    <a href="media/v030/demo-v030-walkthrough.gif">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/codex-go.png"><img alt="" loading="lazy" decoding="async" src="media/v030/demo-v030-walkthrough.gif"></picture>
+      <small dir="ltr">v0.3.0</small><strong><span data-zh="Android 17 轮播">Android 17</span></strong>
+    </a>
+    <a href="media/sol-next-hero-demo.gif" class="wide-demo">
+      <picture><source media="(prefers-reduced-motion: reduce)" srcset="media/codex-go.png"><img alt="" loading="lazy" decoding="async" src="media/sol-next-hero-demo.gif"></picture>
+      <small dir="ltr">8.0.1 · Build 801</small><strong><span data-zh="早期宣传动图">Sol Next</span></strong>
+    </a>
+  </div>
+</div>
   <section class="masthead wrap" id="demos" aria-labelledby="mastTitle">
     <div class="intro">
-      <p class="kicker"><span class="dot"></span>codex go 0.3.8 · Android 10+ · Build 1067</p>
+      <p class="kicker"><span class="dot"></span>codex go 0.3.8 · Android 10+ · Build 1069</p>
       <h1 id="mastTitle"><span data-zh="把 Codex 搬进手机，并加入虚拟屏任务能力">Codex on your phone. App tasks on virtual screens.</span></h1>
       <p class="lede"><span data-zh="Codex CLI 在安卓手机本机运行。重阳独立发行，与 OpenAI 无隶属关系。从早期的淘宝比价录像看起。三个报价中，一个包含整台电脑。看右下角的小窗，可以对照商品页面和汇总结果。">Codex CLI runs directly on Android. Published independently by Chongyang. No affiliation with OpenAI. Watch the earlier Taobao comparison. One price includes an entire computer. Keep an eye on the store in the corner as the results come in.</span></p>
       <div class="action-row">
@@ -342,7 +381,7 @@
       </div>
       <ol class="reel" aria-label="Six earlier Android recordings" data-zh-label="六段安卓历史录像">
         <li><a href="media/v030/demo-v030-taobao.mp4" aria-controls="featurePlayer" data-demo="0" aria-current="true"><strong><span data-zh="淘宝比价">Taobao price comparison</span></strong><small>v0.3.0 · 0:28</small></a></li>
-        <li><a href="media/demo/sol-next-demo.mp4" aria-controls="featurePlayer" data-demo="1"><strong><span data-zh="淘宝议价">Taobao negotiation</span></strong><small>v0.1.0 · 0:27</small></a></li>
+        <li><a href="media/demo/sol-next-demo.mp4" aria-controls="featurePlayer" data-demo="1"><strong><span data-zh="淘宝议价">Taobao negotiation</span></strong><small>v0.1.0-beta · 0:27</small></a></li>
         <li><a href="media/v030/demo-v030-multiscreen.mp4" aria-controls="featurePlayer" data-demo="2"><strong><span data-zh="淘宝与京东双屏">Taobao and JD side by side</span></strong><small>v0.3.0 · 0:10</small></a></li>
         <li><a href="media/v030/demo-v030-douyin.mp4" aria-controls="featurePlayer" data-demo="3"><strong><span data-zh="抖音搜视频">Douyin video search</span></strong><small>v0.3.0 · 0:13</small></a></li>
         <li><a href="media/v031/demo-v031-asktao-quests.mp4" aria-controls="featurePlayer" data-demo="4"><strong><span data-zh="《问道》任务实录">AskTao quest recording</span></strong><small>v0.3.1 · 2:21</small></a></li>
@@ -363,7 +402,7 @@
         <div data-caption="1" hidden>
           <h2 id="clipHeading1"><span data-zh="淘宝议价">Taobao negotiation</span></h2>
           <p id="clipText1"><span data-zh="codex go 找到商家并尝试发送议价消息。未能核实消息是否发出时，它停下来请用户检查聊天界面。录像到此结束。">codex go finds a seller and attempts to send a message. Unable to verify delivery, it stops and asks the user to check the chat. The recording ends there.</span></p>
-          <div class="clip-meta"><span>v0.1.0 · 0:27</span><a href="media/demo/sol-next-demo.mp4" download><span data-zh="下载 MP4">Download MP4</span></a></div>
+          <div class="clip-meta"><span>v0.1.0-beta · 0:27</span><a href="media/demo/sol-next-demo.mp4" download><span data-zh="下载 MP4">Download MP4</span></a></div>
         </div>
         <div data-caption="2" hidden>
           <h2 id="clipHeading2"><span data-zh="淘宝与京东双屏">Taobao and JD side by side</span></h2>
@@ -541,10 +580,10 @@
       </div>
     </article>
     <article class="asset" data-group="demo">
-      <div class="thumb tall"><a href="media/demo/sol-next-demo.mp4" data-viewer><img src="media/demo/sol-next-demo-poster.png" width="408" height="960" loading="lazy" alt="Taobao negotiation · v0.1.0" data-zh-alt="淘宝议价 · v0.1.0"></a></div>
+      <div class="thumb tall"><a href="media/demo/sol-next-demo.mp4" data-viewer><img src="media/demo/sol-next-demo-poster.png" width="408" height="960" loading="lazy" alt="Taobao negotiation · v0.1.0-beta" data-zh-alt="淘宝议价 · v0.1.0-beta"></a></div>
       <div class="body">
         <h3><span data-zh="淘宝议价">Taobao negotiation</span></h3>
-        <p>v0.1.0 · 0:27</p>
+        <p>v0.1.0-beta · 0:27</p>
         <p><span data-zh="codex go 找到商家并尝试发送议价消息。未能核实消息是否发出时，它停下来请用户检查聊天界面。录像到此结束。">codex go finds a seller and attempts to send a message. Unable to verify delivery, it stops and asks the user to check the chat. The recording ends there.</span></p>
         <div class="dl"><a href="media/demo/sol-next-demo.mp4" download>MP4 <span class="sz">760 KiB</span></a><a href="media/demo/sol-next-demo-poster.png" download><span data-zh="封面图">Poster</span></a><a href="media/demo/sol-next-demo-preview.gif" download>GIF</a></div>
       </div>
@@ -608,15 +647,21 @@
   <div class="panel" role="tabpanel" id="panel-x" aria-labelledby="tab-x" tabindex="0">
     <article class="copyblock">
       <header><h3><span data-zh="新版发布">Release post</span></h3><button class="copy" type="button" data-copy="x-main"><span data-zh="复制">Copy</span></button></header>
-      <pre id="x-main" lang="en" dir="ltr">codex go runs Codex CLI on Android. Ask for a price comparison, follow the task on a virtual screen and take over when you want. Published independently by Chongyang. No affiliation with OpenAI. https://solnext.app/</pre>
+      <pre id="x-main" lang="en" dir="ltr">Watch codex go compare GPU prices on Taobao (v0.3.0). https://solnext.app/?lang=en#live-demos
+
+codex go runs Codex CLI on Android. Follow each step on a virtual screen or take over. Published independently by Chongyang. No affiliation with OpenAI.</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="多屏观察">Screen tour</span></h3><button class="copy" type="button" data-copy="x-facts"><span data-zh="复制">Copy</span></button></header>
-      <pre id="x-facts" lang="en" dir="ltr">Watch Taobao and JD side by side in our earlier demo. codex go runs Codex CLI on your phone and can use virtual screens to work across apps. https://solnext.app/</pre>
+      <pre id="x-facts" lang="en" dir="ltr">Watch Taobao and JD side by side in v0.3.0. https://solnext.app/media/v030/demo-v030-multiscreen.mp4
+
+codex go runs Codex CLI on your phone and can use virtual screens to work across apps.</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="圈选查询">Image selection</span></h3><button class="copy" type="button" data-copy="x-priv"><span data-zh="复制">Copy</span></button></header>
-      <pre id="x-priv" lang="en" dir="ltr">A GPU listing might include a whole PC. Ask codex go to compare cards only, then check the original listings on a virtual screen. Codex CLI runs on Android and uses your configured model provider. https://solnext.app/</pre>
+      <pre id="x-priv" lang="en" dir="ltr">Watch the v0.3.0 Taobao demo. https://solnext.app/?lang=en#live-demos
+
+A GPU listing might include a whole PC. Ask codex go to compare cards only, then check the original listings. Codex CLI runs on Android and uses your configured model provider.</pre>
     </article>
   </div>
   <div class="panel" role="tabpanel" id="panel-hn" aria-labelledby="tab-hn" tabindex="0" hidden>
@@ -626,7 +671,9 @@
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="项目介绍">Project introduction</span></h3><button class="copy" type="button" data-copy="hn-comment"><span data-zh="复制">Copy</span></button></header>
-      <pre id="hn-comment" lang="en" dir="ltr">codex go runs Codex CLI on the Android device. The model endpoint is configurable. When a task needs a phone app, you can follow its progress on a virtual screen and take over. This is an independent project with no affiliation with OpenAI.
+      <pre id="hn-comment" lang="en" dir="ltr">Watch the Taobao price comparison (v0.3.0) https://solnext.app/?lang=en#live-demos
+
+codex go runs Codex CLI on the Android device. The model endpoint is configurable. When a task needs a phone app, you can follow its progress on a virtual screen and take over. This is an independent project with no affiliation with OpenAI.
 
 The first video is an earlier Taobao comparison. One quote covers a full PC. What would you want the agent to check before including a price? The public source covers earlier builds. The current APK includes separately licensed components.
 https://solnext.app/
@@ -640,17 +687,21 @@ https://github.com/chongyangzhang92-hub/codex-go/discussions/19</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="产品介绍">Description</span></h3><button class="copy" type="button" data-copy="ph-desc"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ph-desc" lang="en" dir="ltr">codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI. See the earlier Taobao demo for an example of checking what a quoted price includes. https://solnext.app/</pre>
+      <pre id="ph-desc" lang="en" dir="ltr">Watch the Taobao price comparison (v0.3.0) https://solnext.app/?lang=en#live-demos
+
+codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI. See the earlier Taobao demo for an example of checking what a quoted price includes. https://solnext.app/</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="上手建议">A place to start</span></h3><button class="copy" type="button" data-copy="ph-maker"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ph-maker" lang="en" dir="ltr">codex go is an independent project. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged. Try asking for a price comparison and watch the app on a virtual screen. Which part would you want to verify yourself? https://solnext.app/</pre>
+      <pre id="ph-maker" lang="en" dir="ltr">Watch the Taobao price comparison (v0.3.0) https://solnext.app/?lang=en#live-demos
+
+codex go is an independent project. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged. Try asking for a price comparison and watch the app on a virtual screen. Which part would you want to verify yourself? https://solnext.app/</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="五张图片说明">Gallery captions</span></h3><button class="copy" type="button" data-copy="ph-gallery"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ph-gallery" lang="en" dir="ltr">1. Taobao price comparison in an earlier Android recording
-2. A negotiation paused for a delivery check
-3. Two shopping apps visible side by side
+      <pre id="ph-gallery" lang="en" dir="ltr">1. Taobao price comparison (v0.3.0)
+2. A negotiation paused for a delivery check (v0.1.0-beta)
+3. Two shopping apps visible side by side (v0.3.0)
 4. A selected area in a synthetic example on Build 1035
 5. Four emulator screens with one task left unfinished
 
@@ -660,15 +711,21 @@ https://solnext.app/</pre>
   <div class="panel" role="tabpanel" id="panel-reddit" aria-labelledby="tab-reddit" tabindex="0" hidden>
     <article class="copyblock">
       <header><h3><span data-zh="r/Android">r/Android</span></h3><button class="copy" type="button" data-copy="reddit-android"><span data-zh="复制">Copy</span></button></header>
-      <pre id="reddit-android" lang="en" dir="ltr">codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI. On a supported device, try a task that crosses two apps. I would like to hear how rotation and switching between screens work on your Android version. https://solnext.app/</pre>
+      <pre id="reddit-android" lang="en" dir="ltr">Watch the Taobao price comparison (v0.3.0) https://solnext.app/?lang=en#live-demos
+
+codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI. On a supported device, try a task that crosses two apps. I would like to hear how rotation and switching between screens work on your Android version. https://solnext.app/</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="r/androidapps">r/androidapps</span></h3><button class="copy" type="button" data-copy="reddit-apps"><span data-zh="复制">Copy</span></button></header>
-      <pre id="reddit-apps" lang="en" dir="ltr">codex go runs Codex CLI on the phone and opens apps on virtual screens. In the earlier Taobao demo, three prices turn out to be for different kinds of products. What details would you want to see alongside the comparison? https://solnext.app/</pre>
+      <pre id="reddit-apps" lang="en" dir="ltr">Watch the Taobao price comparison (v0.3.0) https://solnext.app/?lang=en#live-demos
+
+codex go runs Codex CLI on the phone and opens apps on virtual screens. In the earlier Taobao demo, three prices turn out to be for different kinds of products. What details would you want to see alongside the comparison? https://solnext.app/</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="r/LocalLLaMA">r/LocalLLaMA</span></h3><button class="copy" type="button" data-copy="reddit-local"><span data-zh="复制">Copy</span></button></header>
-      <pre id="reddit-local" lang="en" dir="ltr">codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI. Running the CLI locally is separate from model inference. You choose the model endpoint. The public repository contains earlier source and the Android release uses additional licensed components. https://solnext.app/
+      <pre id="reddit-local" lang="en" dir="ltr">Watch the Taobao price comparison (v0.3.0) https://solnext.app/?lang=en#live-demos
+
+codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI. Running the CLI locally is separate from model inference. You choose the model endpoint. The public repository contains earlier source and the Android release uses additional licensed components. https://solnext.app/
 https://github.com/chongyangzhang92-hub/codex-go</pre>
     </article>
   </div>
@@ -679,7 +736,9 @@ https://github.com/chongyangzhang92-hub/codex-go</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="正文">Post</span></h3><button class="copy" type="button" data-copy="xhs-body"><span data-zh="复制">Copy</span></button></header>
-      <pre id="xhs-body" lang="zh-CN" dir="ltr">codex go 在手机本机运行 Codex CLI，按需调用虚拟屏执行任务。
+      <pre id="xhs-body" lang="zh-CN" dir="ltr">先看 v0.3.0 的淘宝比价录屏。搜 5090 显卡，为什么有一条报价包含整台电脑？
+
+codex go 在手机本机运行 Codex CLI，按需调用虚拟屏执行任务。
 
 想买一张显卡，在淘宝搜 5090，按销量看前三件。结果一个价格包含整台电脑，一个是单卡，还有一个是外接显卡坞。直接比数字，很容易看岔。
 
@@ -695,35 +754,39 @@ https://github.com/chongyangzhang92-hub/codex-go</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="配图顺序">Image order</span></h3><button class="copy" type="button" data-copy="xhs-images"><span data-zh="复制">Copy</span></button></header>
-      <pre id="xhs-images" lang="zh-CN" dir="ltr">先放淘宝比价录像，接着放淘宝和京东双屏演示，再放 1035 版的个人助手、圈选和四屏任务截图。分别标注旧版录像、模拟器截图和合成示例图。素材见 https://solnext.app/</pre>
+      <pre id="xhs-images" lang="zh-CN" dir="ltr">先放淘宝比价录像（v0.3.0），接着放淘宝和京东双屏演示（v0.3.0），再放 1035 版的个人助手、圈选和四屏任务截图。分别标注旧版录像、模拟器截图和合成示例图。素材见 https://solnext.app/</pre>
     </article>
   </div>
   <div class="panel" role="tabpanel" id="panel-cn" aria-labelledby="tab-cn" tabindex="0" hidden>
     <article class="copyblock">
       <header><h3><span data-zh="口播稿">Voiceover</span></h3><button class="copy" type="button" data-copy="cn-script"><span data-zh="复制">Copy</span></button></header>
-      <pre id="cn-script" lang="zh-CN" dir="ltr">codex go 在手机本机运行 Codex CLI，按需调用虚拟屏执行任务。
+      <pre id="cn-script" lang="zh-CN" dir="ltr">先看淘宝显卡比价实录（v0.3.0） https://solnext.app/?lang=zh#live-demos
+
+codex go 在手机本机运行 Codex CLI，按需调用虚拟屏执行任务。
 
 全世界人民口袋里的生产力手机智能体，能帮你做什么？先看 codex go 这段淘宝比价。搜的是 5090 显卡，为什么前三个商品的价格差这么多？看右下角，淘宝就在小窗里。再看最后的汇总，有卖整机的，有卖单卡的，还有一款外接显卡坞。
 
-另一段录像里，codex go 找到商家尝试议价。它没能确认消息有没有发出，就停下来让人核对。这种时候，自己看一眼比再发一次稳妥。
+v0.1.0-beta 的议价录像里，codex go 找到商家尝试议价。它没能确认消息有没有发出，就停下来让人核对。这种时候，自己看一眼比再发一次稳妥。
 
 两段都是早期录像。完整录像见 https://solnext.app/</pre>
     </article>
     <article class="copyblock">
       <header><h3><span data-zh="视频简介">Video description</span></h3><button class="copy" type="button" data-copy="cn-meta"><span data-zh="复制">Copy</span></button></header>
-      <pre id="cn-meta" lang="zh-CN" dir="ltr">codex go｜在手机上运行 Codex CLI，虚拟屏核对淘宝报价。比价和议价录像分别来自 0.3.0 和 0.1.0。 https://solnext.app/</pre>
+      <pre id="cn-meta" lang="zh-CN" dir="ltr">codex go｜在手机上运行 Codex CLI，虚拟屏核对淘宝报价。比价和议价录像分别来自 0.3.0 和 0.1.0-beta。 https://solnext.app/</pre>
     </article>
   </div>
   <div class="panel single" role="tabpanel" id="panel-zhihu" aria-labelledby="tab-zhihu" tabindex="0" hidden>
     <article class="copyblock">
       <header><h3><span data-zh="怎样判断手机助手有没有把任务做完？">How to assess task completion</span></h3><button class="copy" type="button" data-copy="zhihu"><span data-zh="复制">Copy</span></button></header>
-      <pre id="zhihu" lang="zh-CN" dir="ltr">codex go 在手机本机运行 Codex CLI，按需调用虚拟屏执行任务。
+      <pre id="zhihu" lang="zh-CN" dir="ltr">先看淘宝显卡比价实录（v0.3.0） https://solnext.app/?lang=zh#live-demos
+
+codex go 在手机本机运行 Codex CLI，按需调用虚拟屏执行任务。
 
 怎样判断手机智能体给的比价结果有没有用？先看它比较的是不是同一种商品。
 
 codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里有整机、单卡和外接显卡坞。把三个数字排个序，对只想买单卡的人帮助有限。保留淘宝的小窗和每一步的记录，你可以直接核对页面，判断哪些报价值得继续看。
 
-另一段议价录像中，发送动作已经触发，界面却没有出现与之对应的新消息。codex go 停下来请用户核对。这个细节也值得看，因为重复操作可能把同一条消息发两遍。
+v0.1.0-beta 的议价录像中，发送动作已经触发，界面却没有出现与之对应的新消息。codex go 停下来请用户核对。这个细节也值得看，因为重复操作可能把同一条消息发两遍。
 
 以上是早期录像。录像见 https://solnext.app/</pre>
     </article>
@@ -731,47 +794,69 @@ codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里�
   <div class="panel" role="tabpanel" id="panel-intl" aria-labelledby="tab-intl" tabindex="0" hidden>
     <article class="copyblock">
       <header><h3 lang="ja"><span data-zh="日本語">日本語</span></h3><button class="copy" type="button" data-copy="ja-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ja-x" lang="ja" dir="ltr">codex goは Android 端末で Codex CLI を実行します。仮想画面で淘宝の価格を比較し、必要なときに操作を引き継げます。 https://solnext.app/</pre>
+      <pre id="ja-x" lang="ja" dir="ltr">淘宝で価格を比較する様子を見る (v0.3.0) https://solnext.app/?lang=ja#live-demos
+
+codex goは Android 端末で Codex CLI を実行します。仮想画面で淘宝の価格を比較し、必要なときに操作を引き継げます。</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="ja"><span data-zh="日本語 · Zenn / Qiita">日本語 · Zenn / Qiita</span></h3><button class="copy" type="button" data-copy="ja-zenn"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ja-zenn" lang="ja" dir="ltr">スマホのAIに価格を調べてもらったとき、元の画面をすぐ確認できると便利です。codex go の淘宝のデモでは、検索結果に含まれるPC本体と単体のグラフィックボードを見分ける様子が分かります。別の動画では、メッセージの送信を確認できず、処理を止めてユーザーに確認を求めます。https://solnext.app/</pre>
+      <pre id="ja-zenn" lang="ja" dir="ltr">淘宝での価格比較デモ（v0.3.0） https://solnext.app/?lang=ja#live-demos
+
+スマホのAIに価格を調べてもらったとき、元の画面をすぐ確認できると便利です。codex go の淘宝のデモでは、検索結果に含まれるPC本体と単体のグラフィックボードを見分ける様子が分かります。別の動画では、メッセージの送信を確認できず、処理を止めてユーザーに確認を求めます。https://solnext.app/</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="ko"><span data-zh="한국어">한국어</span></h3><button class="copy" type="button" data-copy="ko-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ko-x" lang="ko" dir="ltr">codex go는 안드로이드 폰에서 Codex CLI를 실행합니다. 가상 화면에서 타오바오 가격을 비교하고 필요할 때 직접 조작해 보세요. https://solnext.app/</pre>
+      <pre id="ko-x" lang="ko" dir="ltr">타오바오 가격 비교 영상 (v0.3.0) https://solnext.app/?lang=ko#live-demos
+
+codex go는 안드로이드 폰에서 Codex CLI를 실행합니다. 가상 화면에서 타오바오 가격을 비교하고 필요할 때 직접 조작해 보세요.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="es"><span data-zh="Español">Español</span></h3><button class="copy" type="button" data-copy="es-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="es-x" lang="es" dir="ltr">codex go ejecuta Codex CLI en tu Android. Compara precios en Taobao en una pantalla virtual y toma el control cuando quieras. https://solnext.app/</pre>
+      <pre id="es-x" lang="es" dir="ltr">Ver precios en Taobao (v0.3.0) https://solnext.app/?lang=es#live-demos
+
+codex go ejecuta Codex CLI en tu Android. Compara precios en Taobao en una pantalla virtual y toma el control cuando quieras.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="de"><span data-zh="Deutsch">Deutsch</span></h3><button class="copy" type="button" data-copy="de-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="de-x" lang="de" dir="ltr">codex go führt Codex CLI auf deinem Android-Handy aus. Vergleiche Preise auf Taobao auf einem virtuellen Bildschirm und übernimm jederzeit selbst. https://solnext.app/</pre>
+      <pre id="de-x" lang="de" dir="ltr">Preisvergleich auf Taobao ansehen (v0.3.0) https://solnext.app/?lang=de#live-demos
+
+codex go führt Codex CLI auf deinem Android-Handy aus. Vergleiche Preise auf Taobao auf einem virtuellen Bildschirm und übernimm jederzeit selbst.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="fr"><span data-zh="Français">Français</span></h3><button class="copy" type="button" data-copy="fr-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="fr-x" lang="fr" dir="ltr">codex go exécute Codex CLI sur Android. Comparez les prix sur Taobao sur un écran virtuel et reprenez la main quand vous voulez. https://solnext.app/</pre>
+      <pre id="fr-x" lang="fr" dir="ltr">Voir la comparaison sur Taobao (v0.3.0) https://solnext.app/?lang=fr#live-demos
+
+codex go exécute Codex CLI sur Android. Comparez les prix sur Taobao sur un écran virtuel et reprenez la main quand vous voulez.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="ar"><span data-zh="العربية">العربية</span></h3><button class="copy" type="button" data-copy="ar-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ar-x" lang="ar" dir="rtl">يشغّل codex go أداة Codex CLI على هاتف أندرويد. قارن أسعار تاوباو على شاشة افتراضية وتولَّ التحكم في أي وقت. https://solnext.app/</pre>
+      <pre id="ar-x" lang="ar" dir="rtl">شاهد مقارنة الأسعار على تاوباو (v0.3.0) https://solnext.app/?lang=ar#live-demos
+
+يشغّل codex go أداة Codex CLI على هاتف أندرويد. قارن أسعار تاوباو على شاشة افتراضية وتولَّ التحكم في أي وقت.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="ru"><span data-zh="Русский">Русский</span></h3><button class="copy" type="button" data-copy="ru-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="ru-x" lang="ru" dir="ltr">codex go запускает Codex CLI на Android. Сравнивайте цены в Taobao на виртуальном экране и в любой момент берите управление на себя. https://solnext.app/</pre>
+      <pre id="ru-x" lang="ru" dir="ltr">Сравнение цен на Taobao (v0.3.0) https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.ru.md#live-demos
+
+codex go запускает Codex CLI на Android. Сравнивайте цены в Taobao на виртуальном экране и в любой момент берите управление на себя.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="pt-BR"><span data-zh="Português">Português</span></h3><button class="copy" type="button" data-copy="pt-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="pt-x" lang="pt-BR" dir="ltr">O codex go executa o Codex CLI no Android. Compare preços no Taobao em uma tela virtual e assuma o controle quando quiser. https://solnext.app/</pre>
+      <pre id="pt-x" lang="pt-BR" dir="ltr">Veja a comparação no Taobao (v0.3.0) https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.pt.md#live-demos
+
+O codex go executa o Codex CLI no Android. Compare preços no Taobao em uma tela virtual e assuma o controle quando quiser.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="id"><span data-zh="Bahasa Indonesia">Bahasa Indonesia</span></h3><button class="copy" type="button" data-copy="id-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="id-x" lang="id" dir="ltr">codex go menjalankan Codex CLI di ponsel Android. Bandingkan harga di Taobao pada layar virtual dan ambil alih kapan saja. https://solnext.app/</pre>
+      <pre id="id-x" lang="id" dir="ltr">Lihat perbandingan harga di Taobao (v0.3.0) https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.id.md#live-demos
+
+codex go menjalankan Codex CLI di ponsel Android. Bandingkan harga di Taobao pada layar virtual dan ambil alih kapan saja.</pre>
     </article>
     <article class="copyblock">
       <header><h3 lang="hi"><span data-zh="हिन्दी">हिन्दी</span></h3><button class="copy" type="button" data-copy="hi-x"><span data-zh="复制">Copy</span></button></header>
-      <pre id="hi-x" lang="hi" dir="ltr">codex go आपके Android फ़ोन पर Codex CLI चलाता है। वर्चुअल स्क्रीन पर Taobao की कीमतों की तुलना करें और जब चाहें नियंत्रण अपने हाथ में लें। https://solnext.app/</pre>
+      <pre id="hi-x" lang="hi" dir="ltr">Taobao पर कीमतों की तुलना देखें (v0.3.0) https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/i18n/README.hi.md#live-demos
+
+codex go आपके Android फ़ोन पर Codex CLI चलाता है। वर्चुअल स्क्रीन पर Taobao की कीमतों की तुलना करें और जब चाहें नियंत्रण अपने हाथ में लें।</pre>
     </article>
   </div>
   <div class="links"><a href="https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/GLOBAL_LAUNCH.md"><span data-zh="全球发布文案与演示">Launch copy and demos</span></a></div>
@@ -795,7 +880,7 @@ codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里�
       <h3><span data-zh="媒体联络">Press contact</span></h3>
       <p class="section-lead"><span data-zh="如需采访重阳或索取原图，请注明媒体、截稿时间和关注的功能。">For an interview or an original image, contact Chongyang. Include your publication, deadline and the feature you want to cover.</span></p>
       <a class="mail" href="mailto:chongyangzhang92@gmail.com">chongyangzhang92@gmail.com</a>
-      <div class="links"><a href="creator.html"><span data-zh="创作者">Creator</span></a><a href="https://github.com/chongyangzhang92-hub/codex-go">GitHub</a><a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067"><span data-zh="发布说明">Release notes</span></a><a href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19"><span data-zh="全球发布讨论">Launch discussion</span></a></div>
+      <div class="links"><a href="creator.html"><span data-zh="创作者">Creator</span></a><a href="https://github.com/chongyangzhang92-hub/codex-go">GitHub</a><a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069"><span data-zh="发布说明">Release notes</span></a><a href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19"><span data-zh="全球发布讨论">Launch discussion</span></a></div>
     </div>
   </div>
 </section>
@@ -803,16 +888,16 @@ codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里�
   <div class="section-head">
     <p class="kicker"><span data-zh="06 · 下载">06 · Download</span></p>
     <h2 id="downloadTitle"><span data-zh="下载安卓版 codex go 0.3.8">codex go 0.3.8 for Android</span></h2>
-    <p><span data-zh="ARM64 构建号 1067 · Android 10 及以上 · ai.sol.next。两种安装包选其一，安装前请核对 SHA-256。">ARM64 Build 1067 · Android 10+ · ai.sol.next. Choose one APK and compare its SHA-256 digest before installing.</span></p>
+    <p><span data-zh="ARM64 构建号 1069 · Android 10 及以上 · ai.sol.next。两种安装包选其一，安装前请核对 SHA-256。">ARM64 Build 1069 · Android 10+ · ai.sol.next. Choose one APK and compare its SHA-256 digest before installing.</span></p>
   </div>
   <div class="panel">
     <article class="download-card">
-      <h3>ARM64 · 555.3 MiB</h3>
+      <h3>ARM64 · 555.4 MiB</h3>
       <p><span data-zh="适用于多数 64 位安卓手机。">For most 64-bit Android phones.</span></p>
-      <p class="teaser">codex go · Build 1067 · ARM64 · 582,325,018 bytes</p>
+      <p class="teaser">codex go · Build 1069 · ARM64 · 582,390,554 bytes</p>
       <div class="quote-top"><strong>SHA-256</strong><button class="copy" type="button" data-copy="sha-arm64"><span data-zh="复制">Copy</span></button></div>
-      <code id="sha-arm64" class="digest">c725575b9cfcf9be6b5104837a27acf1594b60d07b289ff096fa73e7dc33687e</code>
-      <div class="action-row"><a class="btn primary" href="https://dl.solnext.app/fast/"><span data-zh="ARM64 高速下载">Fast ARM64 download</span></a><a class="btn" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk"><span data-zh="ARM64 直链">Direct ARM64</span></a><a class="btn" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk">GitHub · ARM64</a></div>
+      <code id="sha-arm64" class="digest">06b713eadefd3bdd5a781fb77c8f02263a5c2b2f07d30ccd66fcc070b2c4e45d</code>
+      <div class="action-row"><a class="btn primary" href="https://dl.solnext.app/fast/"><span data-zh="ARM64 高速下载">Fast ARM64 download</span></a><a class="btn" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk"><span data-zh="ARM64 直链">Direct ARM64</span></a><a class="btn" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/Sol-Next-v0.3.8-build.1069-arm64.apk">GitHub · ARM64</a></div>
     </article>
     <article class="download-card">
       <h3>Universal · <span data-zh="旧版 1059">Legacy Build 1059</span> · 779.7 MiB</h3>
@@ -848,7 +933,7 @@ codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里�
       <a href="creator.html"><span data-zh="创作者">Creator</span></a>
       <a href="press.html"><span data-zh="媒体资料">Press kit</span></a>
       <a href="https://github.com/chongyangzhang92-hub/codex-go" rel="noopener">GitHub</a>
-      <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067" rel="noopener"><span data-zh="发布说明">Release notes</span></a>
+      <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069" rel="noopener"><span data-zh="发布说明">Release notes</span></a>
       <a href="mailto:chongyangzhang92@gmail.com"><span data-zh="媒体联络">Press contact</span></a>
     </div>
     <small data-zh="© 2026 重阳（Chongyang）。codex go 已公开的源码采用 Apache License 2.0 开源，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。">© 2026 重阳 (Chongyang). The published codex go source is licensed under the Apache License 2.0. Use, modification, distribution and commercial use are permitted under that license. Retain applicable copyright and NOTICE statements. Third-party components and the research paper retain their own licenses.</small>
@@ -859,7 +944,7 @@ codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里�
   "@type": "SoftwareApplication",
   "name": "codex go",
   "softwareVersion": "0.3.8",
-  "version": "1067",
+  "version": "1069",
   "applicationCategory": "UtilitiesApplication",
   "operatingSystem": "Android 10+",
   "description": "codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI.",
@@ -870,8 +955,8 @@ codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里�
     "email": "chongyangzhang92@gmail.com"
   },
   "url": "https://solnext.app/",
-  "downloadUrl": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk",
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067",
+  "downloadUrl": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069",
   "license": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/NOTICE",
   "slogan": "Codex on your phone. App tasks on virtual screens.",
   "subjectOf": {
@@ -896,7 +981,7 @@ codex go 的淘宝录像里，搜索 5090 显卡后，销量靠前的三项里�
         "position": 2,
         "item": {
           "@type": "VideoObject",
-          "name": "Taobao negotiation · v0.1.0",
+          "name": "Taobao negotiation · v0.1.0-beta",
           "contentUrl": "https://solnext.app/media/demo/sol-next-demo.mp4",
           "thumbnailUrl": "https://solnext.app/media/demo/sol-next-demo-poster.png",
           "description": "codex go finds a seller and attempts to send a message. Unable to verify delivery, it stops and asks the user to check the chat. The recording ends there.",

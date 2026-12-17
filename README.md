@@ -15,6 +15,54 @@
 
 **Bring Codex to your phone. Run tasks in Android apps on virtual screens.**
 
+<a name="live-demos"></a>
+<a name="watch-it-happen-on-a-real-phone"></a>
+
+Tap the first six previews for phone recordings. The last two open as GIFs. Each label identifies the Sol Next version shown.
+
+<table align="center">
+  <tr>
+    <td align="center">
+      <strong>Compare GPUs on Taobao</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-taobao.mp4"><img src="docs/media/v030/demo-v030-taobao-preview.gif" width="204" alt="Compare GPUs on Taobao · v0.3.0"></a>
+    </td>
+    <td align="center">
+      <strong>Run two virtual screens</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-multiscreen.mp4"><img src="docs/media/v030/demo-v030-multiscreen-preview.gif" width="204" alt="Run two virtual screens · v0.3.0"></a>
+    </td>
+    <td align="center">
+      <strong>Search and play on Douyin</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-douyin.mp4"><img src="docs/media/v030/demo-v030-douyin-preview.gif" width="204" alt="Search and play on Douyin · v0.3.0"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <strong>AskTao by voice</strong><br><sub>v0.3.1</sub><br>
+      <a href="https://solnext.app/media/v031/demo-v031-asktao-quests.mp4"><img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="204" alt="AskTao by voice · v0.3.1"></a>
+    </td>
+    <td align="center">
+      <strong>AskTao in picture-in-picture</strong><br><sub>v0.3.0</sub><br>
+      <a href="https://solnext.app/media/v030/demo-v030-asktao.mp4"><img src="docs/media/v030/demo-v030-asktao-preview.gif" width="204" alt="AskTao in picture-in-picture · v0.3.0"></a>
+    </td>
+    <td align="center">
+      <strong>Draft a Taobao offer</strong><br><sub>v0.1.0-beta</sub><br>
+      <a href="https://solnext.app/media/demo/sol-next-demo.mp4"><img src="docs/media/demo/sol-next-demo-preview.gif" width="204" alt="Draft a Taobao offer · v0.1.0-beta"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <strong>Android 17 screenshots</strong><br><sub>v0.3.0</sub><br>
+      <a href="docs/media/v030/demo-v030-walkthrough.gif"><img src="docs/media/v030/demo-v030-walkthrough.gif" width="204" alt="Android 17 screenshots · v0.3.0"></a>
+    </td>
+    <td align="center" colspan="2">
+      <strong>Early product overview</strong><br><sub>Sol Next 8.0.1 · Build 801</sub><br>
+      <a href="docs/media/sol-next-hero-demo.gif"><img src="docs/media/sol-next-hero-demo.gif" width="436" alt="Early product overview · Sol Next 8.0.1 · Build 801"></a>
+    </td>
+  </tr>
+</table>
+
+[Watch all six recordings](https://solnext.app/demo.html) · [Download the AskTao voice demo (2 min 21 s)](https://dl.solnext.app/media/demo-v031-asktao-quests.mp4)
+
 Codex CLI runs directly on your Android phone. Describe a task and codex go decides when to use the command line and when to open an app on a virtual screen. Try asking it to check what two stores actually include in the price.
 
 > Compare new RTX 5090 cards on Taobao and JD. Put the final price, warranty and link in a table. List complete PCs and external GPU docks separately.
@@ -23,11 +71,11 @@ On a compatible phone, Taobao and JD can run side by side on separate virtual sc
 
 **What runs on the phone?** The CLI and virtual screens run locally without a computer. You choose a model provider, which may require internet access and an API key and may receive relevant text or images. You decide which app permissions to grant.
 
-[**Try a task on your phone**](https://solnext.app/try.html?src=repo) · [中文任务示例](https://solnext.app/try.html?lang=zh&src=repo) · [小红书用户群](https://api.solnext.app/go/community)
+[**Try a task on your phone**](https://solnext.app/try.html?src=repo) · [中文任务示例](https://solnext.app/try.html?lang=zh&src=repo) · [小红书用户群](https://api.solnext.app/go/community) · [QQ 群 1121142613](#qq-group)
 
 Copy a task, save it for next time, or share the exact example. If it helped, give **codex go** a **Star** at the top of this repository.
 
-**Build 1067**  Sign in with a new or existing account to use codex go. Hosted models are optional. For mainland China top-ups, each ¥1 adds US$0.14 in service credit after manual verification. No automatic renewal. You can also use your own models through CC Switch. [Update in place](#release) to keep your data.
+**Build 1069**  Sign in with a new or existing account to use codex go. Hosted models are optional. For mainland China top-ups, each ¥1 adds US$0.14 in service credit after manual verification. No automatic renewal. You can also use your own models through CC Switch. [Update in place](#release) to keep your data.
 
 **DeepSeek V4.1 Flash** costs **¥0.75** per million uncached input tokens, **¥0.015** per million cached input tokens and **¥3** per million output tokens, all day. Each rate is **0.75× the official off-peak rate (25% less)** or **0.375× the official peak rate (62.5% less)** for this model, based on [DeepSeek’s CNY price list](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) as of 16 December 2026. Separate tool fees are excluded. [Compare costs for your usage](https://solnext.app/model-pricing.html?lang=en).
 
@@ -35,14 +83,12 @@ After a verified top-up, use **Credit & offers → API access** to connect a com
 
 Chongyang (重阳) publishes codex go independently. The project is unaffiliated with OpenAI.
 
-**[Fast ARM64 download](https://dl.solnext.app/fast/)** · **[Direct ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk)** · **[Universal APK (legacy Build 1059, manual)](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1067](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
+**[Fast ARM64 download](https://dl.solnext.app/fast/)** · **[Direct ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/Sol-Next-v0.3.8-build.1069-arm64.apk)** · **[Universal APK (legacy Build 1059, manual)](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1069](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
 
 <p align="center">
   <a href="docs/media/codex-go-1066-en.png"><img src="docs/media/codex-go-1066-en.png" width="28%" alt="Build 1066 · Sign in"></a>
-  <a href="https://solnext.app/media/v030/demo-v030-taobao.mp4"><img src="docs/media/v030/demo-v030-taobao-preview.gif" width="25%" alt="Taobao prices · 0.3.0"></a>
-  <a href="https://solnext.app/media/v030/demo-v030-multiscreen.mp4"><img src="docs/media/v030/demo-v030-multiscreen-preview.gif" width="25%" alt="Two virtual screens · 0.3.0"></a>
+  <br><sub>Build 1066 · Sign-in screen</sub>
 </p>
-<p align="center"><sub>From left to right, Build 1066 sign-in, a Taobao comparison and two virtual screens. Both recordings are from 0.3.0. Select a preview to view the original.</sub></p>
 
 <details>
 <summary>Archived interface previews from 0.3.5 and 0.3.0</summary>
@@ -83,34 +129,6 @@ Chongyang (重阳) publishes codex go independently. The project is unaffiliated
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/v030/sol-next-v030-advantages-en-dark.png">
   <img src="docs/media/v030/sol-next-v030-advantages-en-light.png" width="100%" alt="Six core daily-driver advantages of codex go v0.3.0">
 </picture>
-
-</details>
-
-<a name="live-demos"></a>
-
-## Watch it happen on a real phone
-
-Select a preview to watch the original phone recording. These videos show earlier builds. [Watch all six recordings](https://solnext.app/demo.html)
-
-> ### Real User Gameplay Highlight: Autonomous **AskTao (`《问道》`)** Mobile MMORPG
->
-> | Live Background MMORPG Questing & Combat (`AskTao / 《问道》`) | What You Are Seeing (Unaccelerated User Recording) |
-> | :---: | :--- |
-> | [<img src="docs/media/v031/demo-v031-asktao-quests-preview.gif" width="240" alt="New 2m21s real-phone uncut demo: voice command driving 32+ autonomous AskTao quests and ranked Arena battles in background PiP">](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4) | **2m21s Uncut Voice Demo (`去把能做的任务都做了` / "Go do all available quests") → 32+ Autonomous Steps in `AskTao (《问道》)`.**<br><br>• Voice-commanded live on a real phone while `AskTao (《问道》)` stays open in the draggable bottom-right landscape PiP<br>• Runs 32+ consecutive steps autonomously: navigates activity hubs, clears NPC quests, enters the **Arena (`竞技场`)**, and challenges ranked opponents<br>• Main phone screen remains 100% free and responsive throughout the entire 2m21s run<br><br>**[▶ Watch Full 2m21s AskTao (`《问道》`) MP4 (6.2 MB)](https://solnext.app/media/v031/demo-v031-asktao-quests.mp4)** · **[China Fast Mirror](https://dl.solnext.app/media/demo-v031-asktao-quests.mp4)** |
-> | [<img src="docs/media/v030/demo-v030-asktao-preview.gif" width="240" alt="Real user recording: codex go autonomously playing AskTao (《问道》) mobile MMORPG inside a draggable landscape PiP virtual screen">](https://solnext.app/media/v030/demo-v030-asktao.mp4) | **Type a short request (`去做任务` / "Go do quests") → codex go plays `AskTao (《问道》)` autonomously.**<br><br>• Opens the real **AskTao (`《问道》`)** mobile app inside an isolated background virtual screen (`独立虚拟屏 · 问道`)<br>• Automatically taps game UI coordinates, skips NPC dialogue, runs quests, and fights live turn-based MMORPG squad battles<br>• Draggable floating landscape **`● game` PiP** — play alongside codex go with both hands or let codex go grind while your main screen stays 100% free<br>• Built-in in-game recharge lock prevents any accidental top-up<br><br>**[▶ Watch full AskTao (`《问道》`) gameplay MP4 (849 KB)](https://solnext.app/media/v030/demo-v030-asktao.mp4)** |
-
-| 5.9s · 120Hz Background Video PiP | 15 Steps · Live E-Commerce Price Compare | 0.1s Instant Stats + Dual Virtual Screens |
-| --- | --- | --- |
-| [<img src="docs/media/v030/demo-v030-douyin-preview.gif" width="240" alt="Real Android 16 capture: 5.9s Douyin search and live 120Hz picture-in-picture playback">](https://solnext.app/media/v030/demo-v030-douyin.mp4) | [<img src="docs/media/v030/demo-v030-taobao-preview.gif" width="240" alt="Real Android 16 capture: Taobao RTX 5090 search sorted by sales with top-3 price summary">](https://solnext.app/media/v030/demo-v030-taobao.mp4) | [<img src="docs/media/v030/demo-v030-multiscreen-preview.gif" width="240" alt="Real Android 16 capture: 0.1s local battery/storage readout and dual Taobao + JD virtual screens side by side">](https://solnext.app/media/v030/demo-v030-multiscreen.mp4) |
-| **One sentence from Chat Mode → done in 5.9s.** codex go opens Douyin on a 120Hz zero-copy background virtual screen, searches `5090`, opens the top video live inside the floating PiP window, and summarizes key figures & subtitles automatically. **[Watch 60fps MP4](https://solnext.app/media/v030/demo-v030-douyin.mp4)** | **Cross-app shopping comparison in one take.** codex go opens Taobao in the background, searches `5090 GPU`, sorts by sales, extracts the exact top-3 prices (`¥31,999` / `¥37,488` / `¥19,399`), and flags full-PC bundles vs standalone cards vs eGPU docks. **[Watch 60fps MP4](https://solnext.app/media/v030/demo-v030-taobao.mp4)** | **0.1s zero-token device check + multi-screen wall.** Instant local battery & storage report in `0.1s`, then opens the Multi-Virtual-Screen Matrix running **Taobao + JD simultaneously** on two live independent Android screens. **[Watch 60fps MP4](https://solnext.app/media/v030/demo-v030-multiscreen.mp4)** |
-
-<details>
-<summary>More recordings: Android 17 full walkthrough & earlier v0.1.0 benchmark</summary>
-
-| 20 steps in 26.2 seconds (v0.1.0 baseline) | v0.3.0 on Android 17 — the full walkthrough |
-| --- | --- |
-| [<img src="docs/media/demo/sol-next-demo-preview.gif" width="240" alt="Real-device recording: codex go searches Taobao and drafts a price negotiation">](https://solnext.app/media/demo/sol-next-demo.mp4) | [<img src="docs/media/v030/demo-v030-walkthrough.gif" width="240" alt="v0.3.0 Android 17 walkthrough: multi-screen wall, game picture-in-picture, mini-app studio">](docs/media/v030/demo-v030-walkthrough.gif) |
-| Unaccelerated v0.1.0 footage: codex go opens Taobao, finds a 5090 seller and drafts a price negotiation — 26.2 seconds, including two human confirmations. **[Play original video](https://solnext.app/media/demo/sol-next-demo.mp4)** | One take on Android 17: four virtual screens standing by together, 60 FPS games in landscape and portrait picture-in-picture, live Settings control, mini-app studio, and 36 languages. **[Open walkthrough](docs/media/v030/demo-v030-walkthrough.gif)** |
 
 </details>
 
@@ -235,6 +253,18 @@ Real Android 17 captures, exactly as they appear on the device.
 
 **Made in a sentence.** The Flash Mini-App Studio; a generated app running offline with no network at all; and the searchable 36-language picker with full right-to-left support.
 
+<a name="qq-group"></a>
+
+## QQ group · QQ 用户群
+
+Search for **1121142613** in QQ or scan the code below. On a phone, open and save the image, then select it from your album in QQ’s scanner.
+
+在 QQ 里搜索群号 **1121142613**，或点开原图保存，用 QQ 扫一扫从相册识别。
+
+<p align="center">
+  <a href="docs/media/codex-go-qq-1121142613.jpg?raw=true"><img src="docs/media/codex-go-qq-1121142613.jpg" width="280" alt="QR code for codex go QQ group 1121142613"></a>
+</p>
+
 ## Payments, privacy and account access
 
 Virtual screens run on your phone. If you connect a remote model, the provider may receive relevant text and images and charge for requests. Copies imported into Results can be visible to other codex go accounts on the device. Check what you share before enabling screen access, call tools, inbox duty or clipboard sync. [Privacy policy](PRIVACY_POLICY.md)
@@ -251,10 +281,10 @@ Virtual screens run on your phone. If you connect a remote model, the provider m
 
 | Build | Size | Device | Download |
 | --- | --- | --- | --- |
-| **ARM64 · 1067** | 555.3 MiB | Most Android phones | [Fast download](https://dl.solnext.app/fast/) · [Direct](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1067-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1067/Sol-Next-v0.3.8-build.1067-arm64.apk) |
+| **ARM64 · 1069** | 555.4 MiB | Most Android phones | [Fast download](https://dl.solnext.app/fast/) · [Direct](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1069-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1069/Sol-Next-v0.3.8-build.1069-arm64.apk) |
 | **Universal · legacy Build 1059** | 779.7 MiB | ARM64 and basic x86_64 support | [Manual download](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) |
 
-**v0.3.8 · ARM64 Build 1067** Use everyday language to direct tasks across screens, ask questions from a floating window while sharing your screen, or use AI to make and answer calls.
+**v0.3.8 · ARM64 Build 1069** Use everyday language to direct tasks across screens, ask questions from a floating window while sharing your screen, or use AI to make and answer calls.
 
 Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum. You can also download the APK directly from the website or GitHub.
 
@@ -262,9 +292,9 @@ Fast ARM64 downloads use parallel connections, resume after interruptions and ve
 
 **Future updates.** ARM64 builds prefer patches. Large changes can still require most of the APK, and a full download is available if needed. Leave room to rebuild and install the APK. Automatic downloads use Wi-Fi or mobile data by default. Data charges may apply. You can turn off auto-download in Settings. Android 12 and later can try to install when idle, though the system may still ask for confirmation. Android 10 and 11 require confirmation. Universal builds use manual updates.
 
-GitHub hosts the published Android source through Build 1043. The v0.3.8-build.1067 tag does not include all source code for Build 1067. The new interface and components have their own licenses.
+GitHub hosts the published Android source through Build 1043. The v0.3.8-build.1069 tag does not include all source code for Build 1069. The new interface and components have their own licenses.
 
-**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1067).
+**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069).
 
 ---
 
