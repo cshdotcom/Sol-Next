@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.8 (Build 1081) — 2026-12-19
+
+[Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081)
+
+codex go · Android ARM64 · Build 1081
+
+- 优先使用分块增量更新：已安装 1059–1069 正式版可通过 arm64-1081.sidx 仅下载变化片段，必要时自动回退完整包。
+- Skydive 虚拟屏极速执行内核：单应用虚拟屏任务直达 Skydive 极速通道，消除首轮工具搜索延迟与状态锁死，自动附带 Set-of-Mark 视觉标注。
+- 双引擎一键自动配齐权限：接入官方 Shizuku 桥接（免配对码秒启，支持移动网络），同时保留内置无线调试并新增 WRITE_SECURE_SETTINGS 自动自愈；按小米/OPPO/vivo/华为/三星分品牌 3 步引导，仅引导核心权限。
+- 聊天页模型下拉热切换：自动列出所有已配置的自定义模型、CC-Switch 渠道与托管模型，切换无需重启会话。
+
+In-app chunk-delta OTA updates existing 1059–1069 installs via arm64-1081.sidx, falling back to the full APK if needed.
+
+- Skydive fast virtual-screen core eliminates first-turn tool-search overhead and state lockouts, with automatic Set-of-Mark visual overlays.
+- Dual-engine 1-tap auto-setup adds official Shizuku support (zero pairing code, works on mobile data) alongside built-in wireless ADB with WRITE_SECURE_SETTINGS self-healing and brand-aware 3-step onboarding.
+- Chat model picker now exposes every configured custom, CC-Switch and hosted model with instant zero-restart routing.
+
 ## v0.3.8 (Build 1069) — 2026-12-16
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069)

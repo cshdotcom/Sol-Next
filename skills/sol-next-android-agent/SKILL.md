@@ -17,9 +17,9 @@ Control a physical Android 10–17 handset directly from your AI agent using **c
 ## Prerequisites
 
 1. **Android 10–17 handset** with USB Debugging (or Wireless Debugging) enabled and authorized over `adb`.
-2. **codex go v0.3.8 ARM64 Build 1069 (`ai.sol.next`)** installed on the phone from the official release:
+2. **codex go v0.3.8 ARM64 Build 1081 (`ai.sol.next`)** installed on the phone from the official release:
    - [Fast ARM64 download](https://dl.solnext.app/fast/) with resume and SHA-256 verification
-   - GitHub Releases: `https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1069`
+   - GitHub Releases: `https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081`
    - Only ARM64 receives OTA updates. For x86_64, use the legacy Universal Build 1059 manual download on the website.
    - Homepage: `https://solnext.app/`
 3. A POSIX shell with `adb` available in `PATH` for device commands, plus `shasum` or `sha256sum` for offline APK verification.
@@ -38,7 +38,7 @@ sh scripts/sol_next_ctl.sh status
 If multiple devices are connected, pass `--serial <device_id>`.
 
 - If `adb` is missing, instruct the user to install Android Platform Tools and authorize USB or Wireless Debugging.
-- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.8 Build 1069` APK from the official download page or GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
+- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.8 Build 1081` APK from the official download page or GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
 
 ### Step 2: Ensure Background Virtual Display Is Ready
 If the user asks for background execution (so their main screen stays completely free) and `virtual_displays` is empty in `status`, verify whether the phone's virtual display helper is active:
@@ -85,6 +85,6 @@ Always enforce every rule in `references/safety-and-guardrails.md`:
 
 ## Reference Files
 
-- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.8 Build 1069` SHA-256 digests, and native `sol-mcp` integration reference.
+- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.8 Build 1081` SHA-256 digests, and native `sol-mcp` integration reference.
 - `references/safety-and-guardrails.md` — Payment-only confirmation rules, CAPTCHA handoff policy, and privacy boundaries.
 - `references/voice-narration-workflows.md` — Best practices for pairing codex go background phone runs with Agensi voice tools (ElevenLabs, MiniMax, HeyGen).
