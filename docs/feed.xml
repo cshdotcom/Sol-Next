@@ -7,14 +7,14 @@
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
   <entry>
-    <title>codex go · Skydive fast virtual screens, Shizuku 1-tap setup &amp; live model switcher · Build 1081 · ARM64</title>
-    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081" />
+    <title>codex go · Skydive fast virtual screens, Shizuku 1-tap setup &amp; live model switcher · Build 1082 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082" />
     <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
     <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
     <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
-    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk" length="592677365" title="ARM64 APK" />
-    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/Sol-Next-v0.3.8-build.1081-arm64.apk" title="ARM64 APK on GitHub" />
-    <id>tag:solnext.app,2026-12-19:v0.3.8-build.1081</id>
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk" length="605035041" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-19:v0.3.8-build.1082</id>
     <updated>2026-12-19T02:28:20Z</updated>
     <summary>Adds Skydive fast virtual-screen execution, dual-engine 1-tap Shizuku + wireless ADB auto-configuration with brand-aware onboarding, live chat model switching across all configured providers, and chunk-delta OTA via arm64-1081.sidx.</summary>
   </entry>

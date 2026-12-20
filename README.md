@@ -20,18 +20,18 @@
 <table align="center">
   <tr>
     <td align="center">
-      <strong>Global Launch Reel (EN/ZH)</strong><br><sub>v0.3.8 · Build 1081 · ▶ 0:52</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4"><img src="docs/media/v038/demo-v038-codex-skydive-global-reel-preview.gif" width="220" alt="codex go Global Launch Reel · Codex CLI + on-device Skydive engine · Build 1081"></a><br>
+      <strong>Global Launch Reel (EN/ZH)</strong><br><sub>v0.3.8 · Build 1082 · ▶ 0:52</sub><br>
+      <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4"><img src="docs/media/v038/demo-v038-codex-skydive-global-reel-preview.gif" width="220" alt="codex go Global Launch Reel · Codex CLI + on-device Skydive engine · Build 1082"></a><br>
       <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4">▶ HD MP4</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-codex-skydive-global-reel.mp4">GitHub</a>
     </td>
     <td align="center">
       <strong>Catches Pulled-Card Contradiction</strong><br><sub>Store #1 · Unedited · ▶ 0:20</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif" width="220" alt="Store #1: Catches Brand-New vs pulled-card contradiction on Taobao · Build 1081"></a><br>
+      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif" width="220" alt="Store #1: Catches Brand-New vs pulled-card contradiction on Taobao · Build 1082"></a><br>
       <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4">▶ HD MP4</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-audit-bargain.mp4">GitHub</a>
     </td>
     <td align="center">
       <strong>Hidden 9% Tax Counter-Offer</strong><br><sub>Store #2 · Unedited · ▶ 0:32</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-bargain-preview.gif" width="220" alt="Store #2: Calculates hidden 9% tax on RTX 5090 and sends live counter-offer · Build 1081"></a><br>
+      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-bargain-preview.gif" width="220" alt="Store #2: Calculates hidden 9% tax on RTX 5090 and sends live counter-offer · Build 1082"></a><br>
       <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4">▶ HD MP4</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4">Fast</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-bargain.mp4">GitHub</a>
     </td>
   </tr>
@@ -96,7 +96,7 @@ On a compatible phone, Taobao and JD can run side by side on separate virtual sc
 
 Copy a task, save it for next time, or share the exact example. If it helped, give **codex go** a **Star** at the top of this repository.
 
-**Build 1081**  Sign in with a new or existing account to use codex go. Hosted models are optional. For mainland China top-ups, each ¥1 adds US$0.14 in service credit after manual verification. No automatic renewal. You can also use your own models through CC Switch. [Update in place](#release) to keep your data.
+**Build 1082**  Sign in with a new or existing account to use codex go. Hosted models are optional. For mainland China top-ups, each ¥1 adds US$0.14 in service credit after manual verification. No automatic renewal. You can also use your own models through CC Switch. [Update in place](#release) to keep your data.
 
 **DeepSeek V4.1 Flash** costs **¥0.75** per million uncached input tokens, **¥0.015** per million cached input tokens and **¥3** per million output tokens, all day. Each rate is **0.75× the official off-peak rate (25% less)** or **0.375× the official peak rate (62.5% less)** for this model, based on [DeepSeek’s CNY price list](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) as of 16 December 2026. Separate tool fees are excluded. [Compare costs for your usage](https://solnext.app/model-pricing.html?lang=en).
 
@@ -104,7 +104,7 @@ After a verified top-up, use **Credit & offers → API access** to connect a com
 
 Chongyang (重阳) publishes codex go independently. The project is unaffiliated with OpenAI.
 
-**[Fast ARM64 download](https://dl.solnext.app/fast/)** · **[Direct ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/Sol-Next-v0.3.8-build.1081-arm64.apk)** · **[Universal APK (legacy Build 1059, manual)](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1081](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
+**[Fast ARM64 download](https://dl.solnext.app/fast/)** · **[Direct ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk)** · **[Universal APK (legacy Build 1059, manual)](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1082](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[Interactive website](https://solnext.app/)** · **[Creator page](https://solnext.app/creator.html)** · **[Global press kit](https://solnext.app/press.html)**
 
 <p align="center">
   <a href="docs/media/codex-go-1066-en.png"><img src="docs/media/codex-go-1066-en.png" width="28%" alt="Build 1066 · Sign in"></a>
@@ -302,10 +302,10 @@ Virtual screens run on your phone. If you connect a remote model, the provider m
 
 | Build | Size | Device | Download |
 | --- | --- | --- | --- |
-| **ARM64 · 1081** | 565.2 MiB | Most Android phones | [Fast download](https://dl.solnext.app/fast/) · [Direct](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/Sol-Next-v0.3.8-build.1081-arm64.apk) |
+| **ARM64 · 1082** | 577.0 MiB | Most Android phones | [Fast download](https://dl.solnext.app/fast/) · [Direct](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk) |
 | **Universal · legacy Build 1059** | 779.7 MiB | ARM64 and basic x86_64 support | [Manual download](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) |
 
-**v0.3.8 · ARM64 Build 1081** Use everyday language to direct tasks across screens, ask questions from a floating window while sharing your screen, or use AI to make and answer calls.
+**v0.3.8 · ARM64 Build 1082** Use everyday language to direct tasks across screens, ask questions from a floating window while sharing your screen, or use AI to make and answer calls.
 
 Fast ARM64 downloads use parallel connections, resume after interruptions and verify the SHA-256 checksum. You can also download the APK directly from the website or GitHub.
 
@@ -313,9 +313,9 @@ Fast ARM64 downloads use parallel connections, resume after interruptions and ve
 
 **Future updates.** ARM64 builds prefer patches. Large changes can still require most of the APK, and a full download is available if needed. Leave room to rebuild and install the APK. Automatic downloads use Wi-Fi or mobile data by default. Data charges may apply. You can turn off auto-download in Settings. Android 12 and later can try to install when idle, though the system may still ask for confirmation. Android 10 and 11 require confirmation. Universal builds use manual updates.
 
-GitHub hosts the published Android source through Build 1043. The v0.3.8-build.1081 tag does not include all source code for Build 1081. The new interface and components have their own licenses.
+GitHub hosts the published Android source through Build 1043. The v0.3.8-build.1082 tag does not include all source code for Build 1082. The new interface and components have their own licenses.
 
-**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081).
+**Android 10–17 only.** HarmonyOS and iOS are not supported. Verify your download against [SHA256SUMS.txt](SHA256SUMS.txt), read the [changelog](CHANGELOG.md), or visit the [release page](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082).
 
 ---
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.3.8 (Build 1082) — 2026-12-20
+
+[Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082)
+
+codex go · Android ARM64 · Build 1082
+
+- 极速增量更新：Build 1081 升级仅需下载 **39.0 MiB** 二进制补丁（`arm64-1081-1082.snd.gz`，省 93% 流量）；Build 1059–1069 通过 `arm64-1082.sidx` 分块增量升级，必要时自动回退完整包。
+- 任务执行中输入法随时可用：虚拟屏后台操作期间点击输入框可立即唤出软键盘并持续输入（3 秒宽限 + Android 10–17 主屏焦点自动恢复 + 避免打断 WebView 输入连接）。
+- 单模型自动复用全部用途：仅配置 1 个模型且未单独指定分工时，自动覆盖对话、智能体、视觉、语音、生图、视频全部 6 项用途；新增第 2 个模型时不污染未手动指定的专项槽位。
+- 接口协议全面自动识别：自定义模型、中转预设与旧版迁移统一默认「自动识别」，自动探测 OpenAI Responses / Chat Completions、Anthropic `/messages` 与 Gemini `/v1beta` 并在中转接口报错时无缝回退。
+- 内置完整可自编译源码：APK 内置 `codex-go-source` 完整源码包并在安装/升级后自动同步至本地工作区与 `/sdcard/CodexGo/`，随附 `scripts/self-build-on-device.sh` 端侧自编译脚本。
+
+In-app OTA updates Build 1081 with a **39.0 MiB** binary delta (`arm64-1081-1082.snd.gz`, 93% smaller) and updates Build 1059–1069 via `arm64-1082.sidx` chunk delta.
+
+- IME input during active virtual-screen tasks across Android 10–17 without breaking WebView `ThreadedInputConnection`.
+- Single configured model automatically covers all 6 roles without polluting specialist slots when additional models are added.
+- Unified Auto protocol detection across OpenAI Responses / Chat Completions, Anthropic `/messages`, and Gemini `/v1beta`.
+- Bundled self-editable & self-compilable Build 1082 source (`codex-go-source`) auto-synced on install/upgrade alongside `scripts/self-build-on-device.sh`.
+
 ## v0.3.8 (Build 1081) — 2026-12-19
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081)

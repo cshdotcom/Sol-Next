@@ -20,18 +20,18 @@
 <table align="center">
   <tr>
     <td align="center">
-      <strong>全球宣发双语合集（中英字幕）</strong><br><sub>v0.3.8 · Build 1081 · ▶ 0:52</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4"><img src="docs/media/v038/demo-v038-codex-skydive-global-reel-preview.gif" width="220" alt="codex go 全球宣发双语合集 · Codex CLI + 手机里的 Skydive 虚拟屏内核 · Build 1081"></a><br>
+      <strong>全球宣发双语合集（中英字幕）</strong><br><sub>v0.3.8 · Build 1082 · ▶ 0:52</sub><br>
+      <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4"><img src="docs/media/v038/demo-v038-codex-skydive-global-reel-preview.gif" width="220" alt="codex go 全球宣发双语合集 · Codex CLI + 手机里的 Skydive 虚拟屏内核 · Build 1082"></a><br>
       <a href="https://solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4">▶ 官网播放</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-codex-skydive-global-reel.mp4">国内直连</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-codex-skydive-global-reel.mp4">GitHub</a>
     </td>
     <td align="center">
       <strong>实录一：戳穿拆机卡并当场砍价</strong><br><sub>万家优选 · 原片无剪辑 · ▶ 0:20</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif" width="220" alt="实录一：后台虚拟屏戳穿标题全新未拆却发拆机卡并砍到54500 · Build 1081"></a><br>
+      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-audit-bargain-preview.gif" width="220" alt="实录一：后台虚拟屏戳穿标题全新未拆却发拆机卡并砍到54500 · Build 1082"></a><br>
       <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4">▶ 官网播放</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-taobao-5090-audit-bargain.mp4">国内直连</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-audit-bargain.mp4">GitHub</a>
     </td>
     <td align="center">
       <strong>实录二：秒算含税加9点并还价</strong><br><sub>图威企业店 · 原片无剪辑 · ▶ 0:32</sub><br>
-      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-bargain-preview.gif" width="220" alt="实录二：后台虚拟屏秒算56999加9个点含税超6.2万并发出49000还价 · Build 1081"></a><br>
+      <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4"><img src="docs/media/v038/demo-v038-taobao-5090-bargain-preview.gif" width="220" alt="实录二：后台虚拟屏秒算56999加9个点含税超6.2万并发出49000还价 · Build 1082"></a><br>
       <a href="https://solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4">▶ 官网播放</a> · <a href="https://dl.solnext.app/media/v038/demo-v038-taobao-5090-bargain.mp4">国内直连</a> · <a href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/demo-v038-taobao-5090-bargain.mp4">GitHub</a>
     </td>
   </tr>
@@ -100,7 +100,7 @@ Codex CLI 直接在 Android 手机上运行。说出需求，codex go 会判断�
 
 codex go 由重阳（Chongyang）独立发行，与 OpenAI 无隶属关系。
 
-**[ARM64 高速下载](https://dl.solnext.app/fast/)** · **[官网直下 ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/Sol-Next-v0.3.8-build.1081-arm64.apk)** · **[旧版通用包 1059 手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1081](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
+**[ARM64 高速下载](https://dl.solnext.app/fast/)** · **[官网直下 ARM64](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk)** · **[GitHub ARM64](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk)** · **[旧版通用包 1059 手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk)** · **[v0.3.8 · Build 1082](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082)** · **[Obtainium · ARM64](https://solnext.app/obtainium/codex-go.json)** · **[交互官网](https://solnext.app/?lang=zh)** · **[创作者主页](https://solnext.app/creator.html)** · **[全球媒体资料包](https://solnext.app/press.html)**
 
 <p align="center">
   <a href="docs/media/codex-go-1066-zh.png"><img src="docs/media/codex-go-1066-zh.png" width="28%" alt="1066 · 登录"></a>
@@ -296,10 +296,10 @@ Mac 工作台提供源码和构建脚本，尚无经 Apple 公证的安装包。
 
 | 版本 | 包大小 | 适用设备 | 下载 |
 | --- | --- | --- | --- |
-| **ARM64 · 1081** | 565.2 MiB | 多数 64 位安卓手机 | [高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/Sol-Next-v0.3.8-build.1081-arm64.apk) |
+| **ARM64 · 1082** | 577.0 MiB | 多数 64 位安卓手机 | [高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk) · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk) |
 | **通用包 · 旧版 1059** | 779.7 MiB | ARM64 和 x86_64 基础支持 | [官网手动下载](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) |
 
-**v0.3.8 · ARM64 Build 1081**　可以用自然语言安排多屏任务，在悬浮窗里边共享边提问，或让 AI 接打电话。
+**v0.3.8 · ARM64 Build 1082**　可以用自然语言安排多屏任务，在悬浮窗里边共享边提问，或让 AI 接打电话。
 
 ARM64 高速下载支持多线程、断点续传和 SHA-256 校验，也可以从官网或 GitHub 直接下载。
 
@@ -307,9 +307,9 @@ ARM64 高速下载支持多线程、断点续传和 SHA-256 校验，也可以�
 
 **后续更新**　ARM64 版优先下载补丁，改动较大时下载量可能接近完整包，必要时回退到完整包。手机仍需留出合成和安装的空间。自动下载默认支持 Wi-Fi 和移动数据，可能产生流量费。可在设置中关闭自动下载。Android 12 及以上可选择空闲时尝试安装，系统仍可能要求确认。Android 10 和 11 需手动确认。通用包仅支持手动更新。
 
-GitHub 仓库保留已公开至 Build 1043 的 Android 源码。v0.3.8-build.1081 标签未包含 Build 1081 的全部源码，新界面与组件按各自许可发布。
+GitHub 仓库保留已公开至 Build 1043 的 Android 源码。v0.3.8-build.1082 标签未包含 Build 1082 的全部源码，新界面与组件按各自许可发布。
 
-**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081)。
+**仅支持 Android 10–17。** HarmonyOS 与 iOS 不受支持。下载后可对照 [SHA256SUMS.txt](SHA256SUMS.txt) 校验，也可以读 [更新日志](CHANGELOG.md) 或前往 [发布页](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082)。
 
 <details>
 <summary>v0.3.0 版本横幅</summary>

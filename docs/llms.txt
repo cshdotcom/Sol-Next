@@ -1,4 +1,4 @@
-# codex go for Android · v0.3.8 · Build 1081
+# codex go for Android · v0.3.8 · Build 1082
 
 [Try a task](https://solnext.app/try.html?src=repo) · [Hosted Chat Completions setup](https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/API.md). A verified top-up is required for external clients. Hosted models are optional.
 
@@ -10,7 +10,7 @@ After each virtual screen action, the next frame wakes the task. Build 1064 also
 
 虚拟屏操作后，新画面一到就会唤醒任务。1064 版改进了异常等待处理和复杂页面上的控件定位。直接用自然语言说出需求，codex go 会自行判断调用 CLI 或者虚拟屏。你可以让 AI 接打电话，也可以在共享屏幕时通过悬浮窗提问。从 1066 版起，新老账号登录后均可自愿开通托管模型服务。充值由人工核账，不自动续费。你仍可在 CC Switch 中使用自行配置的模型。
 
-GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1081 tag does not include all the source code for Build 1081. The new interface and components are distributed under their respective licenses.
+GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1082 tag does not include all the source code for Build 1082. The new interface and components are distributed under their respective licenses.
 
 - Six earlier phone recordings https://solnext.app/demo.html
 - Compare prices on Taobao https://solnext.app/media/v030/demo-v030-taobao.mp4
@@ -19,7 +19,7 @@ GitHub retains the previously published source code under Apache-2.0. The v0.3.8
 - Press kit and launch copy in 12 languages https://solnext.app/press.html
 - Media kit in eight languages https://solnext.app/media/codex-go-media.zip
 - Previously published source https://github.com/chongyangzhang92-hub/codex-go
-- Release https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081
+- Release https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082
 - Worldwide launch discussion https://github.com/chongyangzhang92-hub/codex-go/discussions/19
 - 0.3.7 English guide https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/guides/v037-en.md
 - 0.3.7 中文指南 https://github.com/chongyangzhang92-hub/codex-go/blob/main/docs/guides/v037.md
@@ -33,9 +33,9 @@ GitHub retains the previously published source code under Apache-2.0. The v0.3.8
 codex go requires Android 10 or newer (minSdk 29). The official package ID is ai.sol.next. Install over your existing official build to keep your data.
 
 - Fast ARM64 download https://dl.solnext.app/fast/
-- ARM64 https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk (582,390,554 bytes)
-- ARM64 GitHub https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/Sol-Next-v0.3.8-build.1081-arm64.apk
-- ARM64 SHA-256 3bc3c44ac05b8e278fa3d0cad5678eeb4b69fb9bdbb8308d60a076b7c64fa096
+- ARM64 https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk (582,390,554 bytes)
+- ARM64 GitHub https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk
+- ARM64 SHA-256 0f9a6e1f1ed27f5d7c015712fc3523d5f53eba807fbab82310103e775354eb09
 - Universal ARM64 + x86_64, legacy Build 1059, manual download only https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk (817,590,278 bytes)
 - Universal SHA-256 7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773
 - Checksums https://dl.solnext.app/SHA256SUMS.txt

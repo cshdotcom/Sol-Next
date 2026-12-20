@@ -1,47 +1,55 @@
 {
   "packageName": "ai.sol.next",
-  "tag": "v0.3.8-build.1081",
+  "tag": "v0.3.8-build.1082",
   "versionName": "0.3.8",
-  "versionCode": 1081,
-  "version_code": 1081,
-  "publishedAt": "2026-12-19T02:28:20Z",
-  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081",
-  "notes": "codex go · Android ARM64 · Build 1081\n\n- 优先使用分块增量更新：已安装 1059–1081 正式版可通过 arm64-1081.sidx 仅下载变化片段，必要时自动回退完整包。\n- Skydive 虚拟屏极速执行内核：单应用虚拟屏任务直达 Skydive 极速通道，消除首轮工具搜索延迟与状态锁死，自动附带 Set-of-Mark 视觉标注。\n- 双引擎一键自动配齐权限：接入官方 Shizuku 桥接（免配对码秒启，支持移动网络），同时保留内置无线调试并新增 WRITE_SECURE_SETTINGS 自动自愈；按小米/OPPO/vivo/华为/三星分品牌 3 步引导，仅引导核心权限。\n- 聊天页模型下拉热切换：自动列出所有已配置的自定义模型、CC-Switch 渠道与托管模型，切换无需重启会话。\n\nIn-app chunk-delta OTA updates existing 1059–1081 installs via arm64-1081.sidx, falling back to the full APK if needed.\n\n- Skydive fast virtual-screen core eliminates first-turn tool-search overhead and state lockouts, with automatic Set-of-Mark visual overlays.\n- Dual-engine 1-tap auto-setup adds official Shizuku support (zero pairing code, works on mobile data) alongside built-in wireless ADB with WRITE_SECURE_SETTINGS self-healing and brand-aware 3-step onboarding.\n- Chat model picker now exposes every configured custom, CC-Switch and hosted model with instant zero-restart routing.",
+  "versionCode": 1082,
+  "version_code": 1082,
+  "publishedAt": "2026-12-19T21:22:06Z",
+  "releasePageUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082",
+  "notes": "codex go · Android ARM64 · Build 1082\n\n- 极速增量更新：Build 1081 升级仅需下载 39.0 MiB 二进制补丁（arm64-1081-1082.snd.gz，省 93% 流量）；Build 1059–1069 通过 arm64-1082.sidx 分块增量升级，必要时自动回退完整包。\n- 任务执行中输入法随时可用：虚拟屏后台执行期间点击输入框可立即唤出软键盘并持续输入（3 秒宽限 + Android 10–17 主屏焦点自动恢复 + 防止打断输入连接）。\n- 单模型自动复用全部用途：仅配置 1 个模型时自动接管对话/智能体/视觉/语音/生图/视频全部 6 项用途，新增模型时不污染专项槽位。\n- 接口协议全面自动识别：自定义模型、预设与旧版迁移默认「自动识别」，自动探测 OpenAI Responses/Chat、Anthropic 与 Gemini /v1beta 并在中转报错时无缝回退。\n- 内置完整可自编译源码：APK 内置 codex-go-source 源码包，安装/升级后自动同步至工作区与 /sdcard/CodexGo/，随附端侧自编译脚本。\n\nIn-app OTA updates Build 1081 via a 39.0 MiB binary delta (arm64-1081-1082.snd.gz, 93% smaller) and updates Build 1059–1069 via arm64-1082.sidx chunk delta.\n\n- IME works smoothly during active virtual-screen tasks across Android 10–17.\n- Single configured model automatically covers all 6 roles without polluting specialist slots.\n- Unified Auto protocol detection across OpenAI Responses/Chat, Anthropic /messages, and Gemini /v1beta.\n- Bundled self-editable & self-compilable source (codex-go-source) auto-synced on install/upgrade.",
   "mirrors": [],
-  "tag_name": "v0.3.8-build.1081",
-  "name": "codex go 0.3.8 · Skydive 极速虚拟屏、Shizuku 双引擎一键配置与全模型热切换 · Build 1081",
-  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1081",
-  "published_at": "2026-12-19T02:28:20Z",
+  "tag_name": "v0.3.8-build.1082",
+  "name": "codex go 0.3.8 · 任务中输入法不遮断、单模型全用途、协议自动识别与自编译源码 · Build 1082",
+  "html_url": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082",
+  "published_at": "2026-12-19T21:22:06Z",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "name": "Sol-Next-v0.3.8-build.1081-arm64.apk",
-      "size": 592677365,
-      "digest": "sha256:3bc3c44ac05b8e278fa3d0cad5678eeb4b69fb9bdbb8308d60a076b7c64fa096",
-      "sha256": "3bc3c44ac05b8e278fa3d0cad5678eeb4b69fb9bdbb8308d60a076b7c64fa096",
-      "browser_download_url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk",
+      "name": "Sol-Next-v0.3.8-build.1082-arm64.apk",
+      "size": 605035041,
+      "digest": "sha256:0f9a6e1f1ed27f5d7c015712fc3523d5f53eba807fbab82310103e775354eb09",
+      "sha256": "0f9a6e1f1ed27f5d7c015712fc3523d5f53eba807fbab82310103e775354eb09",
+      "browser_download_url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk",
       "content_type": "application/vnd.android.package-archive",
       "state": "uploaded"
     }
   ],
-  "arm64Url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1081-arm64.apk",
-  "arm64SizeBytes": 592677365,
-  "arm64Sha256": "3bc3c44ac05b8e278fa3d0cad5678eeb4b69fb9bdbb8308d60a076b7c64fa096",
-  "body": "codex go · Android ARM64 · Build 1081\n\n- 优先使用分块增量更新：已安装 1059–1081 正式版可通过 arm64-1081.sidx 仅下载变化片段，必要时自动回退完整包。\n- Skydive 虚拟屏极速执行内核：单应用虚拟屏任务直达 Skydive 极速通道，消除首轮工具搜索延迟与状态锁死，自动附带 Set-of-Mark 视觉标注。\n- 双引擎一键自动配齐权限：接入官方 Shizuku 桥接（免配对码秒启，支持移动网络），同时保留内置无线调试并新增 WRITE_SECURE_SETTINGS 自动自愈；按小米/OPPO/vivo/华为/三星分品牌 3 步引导，仅引导核心权限。\n- 聊天页模型下拉热切换：自动列出所有已配置的自定义模型、CC-Switch 渠道与托管模型，切换无需重启会话。\n\nIn-app chunk-delta OTA updates existing 1059–1081 installs via arm64-1081.sidx, falling back to the full APK if needed.\n\n- Skydive fast virtual-screen core eliminates first-turn tool-search overhead and state lockouts, with automatic Set-of-Mark visual overlays.\n- Dual-engine 1-tap auto-setup adds official Shizuku support (zero pairing code, works on mobile data) alongside built-in wireless ADB with WRITE_SECURE_SETTINGS self-healing and brand-aware 3-step onboarding.\n- Chat model picker now exposes every configured custom, CC-Switch and hosted model with instant zero-restart routing.\n\n### 升级与使用 / Updating and using this build\n\n直接覆盖安装即可，无需卸载或清空数据（含 Android 10–12L 与 Android 13–17 完整签名轮换链）。可使用移动网络或 Wi-Fi 在应用内一键 OTA 更新。\n\nInstall over your existing app without uninstalling it or clearing data (dual-signed with Android 10–12L and Android 13–17 v3 signing lineage). Updates work over mobile data and Wi-Fi.\n\nAndroid 10–17 · ARM64 · ai.sol.next · versionCode=1081\n\n[旧版更新助手 / Optional updater](https://dl.solnext.app/fast/#updater)\n\nCodex and its logo belong to OpenAI. This project is independently distributed and is unaffiliated with OpenAI.\n\nThe public Android source remains at Build 1043. This APK includes separately licensed components. The automatic GitHub source archives do not contain the full 1081 client.\n\nSol-Next-v0.3.8-build.1081-arm64.apk SHA-256 3bc3c44ac05b8e278fa3d0cad5678eeb4b69fb9bdbb8308d60a076b7c64fa096",
-  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1081/Sol-Next-v0.3.8-build.1081-arm64.apk",
+  "arm64Url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk",
+  "arm64SizeBytes": 605035041,
+  "arm64Sha256": "0f9a6e1f1ed27f5d7c015712fc3523d5f53eba807fbab82310103e775354eb09",
+  "body": "codex go · Android ARM64 · Build 1082\n\n- 极速增量更新：已安装 Build 1081 的设备仅需下载 **39.0 MiB** 二进制补丁（`arm64-1081-1082.snd.gz`，节省 93% 流量）即可原地合成完整安装包；Build 1059–1069 设备继续通过分块索引（`arm64-1082.sidx`）增量升级，必要时自动回退完整包。\n- 任务执行中输入法随时可用：虚拟屏后台操作期间点击输入框可立即唤出软键盘并持续输入（3 秒交互宽限 + Android 10–17 主屏焦点自动恢复 + 防止打断 WebView 输入连接）。\n- 单模型自动复用全部用途：仅配置 1 个模型且未单独指定专项分工时，自动覆盖对话、智能体、视觉、语音、生图、视频全部 6 项用途；添加第 2 个模型时不污染未手动指定的专项槽位，删回单模型时自动恢复接管。\n- 接口协议全面自动识别：自定义模型、中转预设与旧版迁移统一默认「自动识别」，自动探测 OpenAI Responses / Chat Completions、Anthropic `/messages` 与 Gemini `/v1beta`，中转接口报错时自动回退且不覆盖主报错。\n- 内置完整可自编译源码：APK 内置 `codex-go-source` 完整源码包，安装/升级后自动同步至本地工作区与 `/sdcard/CodexGo/`，并随附 `scripts/self-build-on-device.sh` 端侧自编译脚本，支持智能体直接修改、优化并重新编译自身。\n\nIn-app OTA updates existing Build 1081 installs with a **39.0 MiB** binary delta (`arm64-1081-1082.snd.gz`, 93% smaller than the 577.0 MiB APK), and updates Build 1059–1069 via `arm64-1082.sidx` chunk delta with automatic full-APK fallback.\n\n- IME input during active virtual-screen tasks: tapping the chat composer snaps focus cleanly back to Display 0 across Android 10–17 with a typing keepalive grace window and zero `ThreadedInputConnection` resets.\n- Smart single-model auto-routing: when only one model is configured, it automatically powers all 6 roles (chat, agent, vision, voice, image, video) without polluting specialist slots when additional models are added.\n- Unified Auto protocol detection: defaults all custom models, presets, and legacy profiles to Auto-Detect across OpenAI Responses / Chat Completions, Anthropic `/messages`, and Gemini `/v1beta` with relay fallback.\n- Bundled self-editable & self-compilable source: ships the Build 1082 source bundle (`codex-go-source`) inside the APK, auto-synced on install/upgrade to the workspace and `/sdcard/CodexGo/` alongside `scripts/self-build-on-device.sh`.\n\n### 升级与使用 / Updating and using this build\n\n直接覆盖安装即可，无需卸载或清空数据（含 Android 10–12L 与 Android 13–17 完整 v3/v3.1 签名轮换链）。可使用移动网络或 Wi-Fi 在应用内一键 OTA 增量更新。\n\nInstall over your existing app without uninstalling it or clearing data (dual-signed with Android 10–12L and Android 13–17 v3/v3.1 signing lineage). Updates work over mobile data and Wi-Fi.\n\nAndroid 10–17 · ARM64 · `ai.sol.next` · `versionCode=1082`\n\n[高速下载页与旧版更新助手 / Fast download & optional updater](https://dl.solnext.app/fast/)\n\nCodex and its logo belong to OpenAI. This project is independently distributed and is unaffiliated with OpenAI.\n\n- `Sol-Next-v0.3.8-build.1082-arm64.apk` (`605,035,041` bytes) SHA-256: `0f9a6e1f1ed27f5d7c015712fc3523d5f53eba807fbab82310103e775354eb09`\n- `arm64-1081-1082.snd.gz` (`40,857,142` bytes) SHA-256: `cfd5269ace0eecd4b1f4901f317e893810af7b2b28d8033fd903c1d2e331c4fb`\n- `arm64-1082.sidx` (`1,714,568` bytes) SHA-256: `a0bd6bd3f03689489c4099b597756c76e09db2de688bcf16b721e7535291431f`",
+  "arm64GithubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk",
   "patchV1": {
     "index": {
-      "name": "arm64-1081.sidx",
-      "size": 1678108,
-      "sha256": "246a918dff5e43321ee8fb3c8e96474e7b628c448a8282b71b0a5aa464250c50"
+      "name": "arm64-1082.sidx",
+      "size": 1714568,
+      "sha256": "a0bd6bd3f03689489c4099b597756c76e09db2de688bcf16b721e7535291431f"
     },
-    "from": []
+    "from": [
+      {
+        "versionCode": 1081,
+        "baseSha256": "3bc3c44ac05b8e278fa3d0cad5678eeb4b69fb9bdbb8308d60a076b7c64fa096",
+        "name": "arm64-1081-1082.snd.gz",
+        "size": 40857142,
+        "sha256": "cfd5269ace0eecd4b1f4901f317e893810af7b2b28d8033fd903c1d2e331c4fb"
+      }
+    ]
   },
   "legacyUpdater": {
-    "name": "solnext-updater-1081.apk",
+    "name": "solnext-updater-1082.apk",
     "size": 528958,
     "sha256": "d25fb69cc203ec5efa806d751ceba356a0d1cad44c28be73a9060b413281146f",
-    "url": "https://dl.solnext.app/fast/solnext-updater-1081.apk"
+    "url": "https://dl.solnext.app/fast/solnext-updater-1082.apk"
   }
 }
