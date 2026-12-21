@@ -11,6 +11,6 @@
 - 本软件严格定位于合法合规的个人效率与无障碍辅助工具；我们坚决反对并禁止将本软件用于任何违反适用法律法规、侵犯他人隐私或合法权益、绕过安全防护机制或扰乱正常平台秩序的行为。用户须严格遵守所在地法律法规及第三方服务条款。
 
 ## 三、平台范围、授权协议与安全反馈
-- **平台范围**：正式版 `v0.3.8`（Build 1066）仅支持 **Android 10–17（API 29–37）**，当前不支持鸿蒙系统（HarmonyOS）与 iOS。
+- **平台范围**：正式版 `v0.3.8`（Build 1085）在 **Android 10–17（API 29–37）** 上提供完整后台虚拟屏与端侧能力，并同步提供原生 **iOS（iOS 17+，预编译 `.ipa` + `ios/` 源码）** 与 **鸿蒙（HarmonyOS 2/3/4 直接安装 ARM64 `.apk`，纯血鸿蒙 NEXT 5.0+ 提供 `harmonyos/` 原生 ArkTS 源码或通过卓易通安装）**；**注：iOS 和鸿蒙版本暂不支持虚拟屏任务**。应用内置免费体验额度，已深度优化延迟与响应速度（实测首字约 709ms、最高 268.6 tok/s）且不设并发限制。
 - **许可协议与版权声明**：© 2026 重阳（Chongyang）。codex go 已公开的源码采用 Apache License 2.0，可依据协议使用、修改、分发和商用。请保留适用的版权与 NOTICE 声明。第三方组件和配套论文适用各自许可。 [LICENSE](LICENSE) · [NOTICE](NOTICE)
 - **漏洞反馈**：如发现任何安全或隐私问题，欢迎通过 `chongyangzhang92@gmail.com` 或 [GitHub Discussions](https://github.com/chongyangzhang92-hub/codex-go/discussions) 联系原作者 `重阳 (Chongyang)`。

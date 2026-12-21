@@ -1,4 +1,43 @@
+## v0.3.8 (Build 1085) — 2026-12-21
+
+- **全协议满血低延迟引擎**：全面升级 OpenAI Responses / Chat Completions（`stream_options`、`prompt_cache_key`、DeepSeek 64K 输出与 `reasoning_content` 续传）、Anthropic Messages（Claude 4/3.7 扩展思考与签名续传、3 断点 Prompt Caching、64K 流式输出、并行工具合并与多模态工具识图）、Google Gemini 原生协议（65K 输出、`thinkingConfig`、`thoughtSignature` 续传与并行 `functionResponse` 合并），新增零冗余探测 Auto-Detect 与全模型并行工具调用 / 1M 上下文解锁。
+- **手机端极限网络通信栈**：新增按需硬件 Wi-Fi 低延迟锁（`WIFI_MODE_FULL_LOW_LATENCY`）、全局低延迟 `SocketFactory`（`TCP_NODELAY` / `SO_KEEPALIVE` / `IPTOS_LOWDELAY` QoS / 256 KiB 缓冲）与实测 RTT 边缘 IP 优选、60s 软刷新 IPv4 优先 DNS 缓存、HTTP/2 `25s` 主动 PING 保活及冷启动/切网后台无凭据 TLS 1.3 预热。
+- **多端生态扩展**：新增原生 iOS（SwiftUI，提供预编译 ARM64 `.ipa`）与原生鸿蒙 NEXT（ArkTS Stage Model）客户端及内置安装包校验/安装器（iOS 和鸿蒙版本暂不支持虚拟屏任务）。
+- Release tag: `v0.3.8-build.1085` · `Sol-Next-v0.3.8-build.1085-arm64.apk` (`605,231,649` bytes, SHA-256 `39e315c5c355317868d0a76e24238a6bc317ca2a98146f47df3f02ee5290d660`) · `CodexGo-v0.3.8-build.1085-iOS.ipa` (`338,699` bytes, SHA-256 `15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38`)
+
+## [0.3.8-build.1084] - 2026-12-20
+
+### Fixed & Added
+- **Universal `502 Bad Gateway` Stream-Drop Resilience Across Android OEMs & Mobile Networks**:
+  - Hardened local inference transport (`MobileInferenceTransport`): IPv4-preferred dual-stack failover, automatic HTTP/2 → HTTP/1.1 downgrade + 10-minute host cache on early H2 preface resets / `GOAWAY` / `REFUSED_STREAM`, immediate 1-attempt `Proxy.NO_PROXY` bypass on dead system proxies, and synchronized connection-pool eviction across Wi-Fi ↔ 5G / VPN / DNS handoffs with stale-network `onLost` guard.
+  - Hardened BYOK stream parsers (`ManagedResponsesStream`, `MobileProviderStream`): cleanly classifies upstream non-JSON/captive-portal HTML errors separately from transport drops, broadens third-party OpenAI-compatible `tool_calls` compatibility (OpenRouter, SiliconFlow, Ollama, Azure), and fixes Anthropic zero-arg `tool_use` blocks omitting `input`.
+- **Official X User Group & Quiet Chat Home Community / Star Entry**:
+  - Upgraded the in-app community modal to 3 channels (**X Group · QQ · RedNote**; auto-defaults to **X Group** on non-Chinese locales) with 1-tap join & link copy, and added Official X User Group + `@sqr5u4` + GitHub Star shortcuts to Contact Author.
+  - Added a subtle, empty-home-only **Join community / Star on GitHub** pill bar beneath the Chat Home composer that auto-hides whenever you type, open a thread, open a drawer, or run a virtual-screen task.
+- **OTA Delta & Bundled Source**:
+  - `Sol-Next-v0.3.8-build.1084-arm64.apk` (`605,096,481` bytes, SHA-256 `1f8d946dd1899d583f5988f76c61663443923b64a6c05cd54c9f58e1f914c9b1`).
+  - Binary delta `arm64-1083-1084.snd.gz` (`23.1 MiB`, 96.0% smaller) & `arm64-1082-1084.snd.gz` (`28.2 MiB`, 95.1% smaller) + chunk index `arm64-1084.sidx` (`1.6 MiB`).
+  - Updated bundled `codex-go-source` archive and synced `PHONE_SKILL_SHA256` digest.
+
 # Changelog
+
+## v0.3.8 (Build 1083) — 2026-12-20
+
+[Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1083)
+
+codex go · Android ARM64 · Build 1083
+
+- 极速增量更新：Build 1082 升级仅需下载 **28.1 MiB** 二进制补丁（`arm64-1082-1083.snd.gz`，省 **95.1%** 流量）；Build 1081 升级仅需 **39.0 MiB**（`arm64-1081-1083.snd.gz`，省 93.2%）；Build 1059–1069 通过 `arm64-1083.sidx` 分块增量升级，必要时自动回退完整包。
+- 上来只引导自动化配置无线调试：首次启动权限页与设置页重构为单卡片 4 步进度条（`1.开发者 → 2.无线调试 → 3.配对连接 → 4.自动配权`），自动检测 Wi-Fi、开发者选项、无线调试开关与 Shizuku 状态，从系统设置返回自动推进下一步；按小米/澎湃、OPPO/一加、vivo/iQOO、华为/荣耀、三星等品牌提供精准指引，默认折叠手动权限明细，同步统一聊天页顶部引导横幅。
+- 连上瞬间后台全自动配齐全部权限：无线调试配对成功、重连或 Shizuku 启动后，即使仍停留在系统设置页，后台也会立刻串行配齐无障碍（无损保留原有服务）、通知、麦克风、`WRITE_SECURE_SETTINGS`、忽略电池优化、受限设置放行、悬浮窗与安装更新授权。
+- 多机型深度避坑修复：修复 Android 14–16 系统设置残余任务栈顶回「关于手机」的问题；第 3 步加入醒目「不要按返回」防踩坑提示并将完成通知停留延长至 30 秒；精准识别小米/红米「USB 调试（安全设置）」拦截并一键直达开发者选项；支持配对通知渠道关闭即时提示与分屏手动输码一键展开。
+- 同步更新内置可自编译源码：随包更新 Build 1083 完整 `codex-go-source` 源码包。
+
+In-app OTA updates Build 1082 with a **28.1 MiB** binary delta (`arm64-1082-1083.snd.gz`, 95.1% smaller), Build 1081 with **39.0 MiB** (`arm64-1081-1083.snd.gz`, 93.2% smaller), and Build 1059–1069 via `arm64-1083.sidx` chunk delta.
+
+- Guided 4-step Wireless Debugging onboarding wizard (`1.Dev → 2.Wireless → 3.Pair → 4.Auto-All`) with brand-accurate paths, live status polling, and automatic step advancement.
+- Instant background auto-configuration of Accessibility (non-destructive merge), notifications, microphone, `WRITE_SECURE_SETTINGS`, battery whitelist, restricted settings, overlay, and update-install permissions the moment Wireless Debugging or Shizuku connects.
+- Hardened across Android 10–17 OEMs: clears stale Settings task stack between steps, anti-Back pairing callout & 30s completion notice, Xiaomi HyperOS Security Settings detection, and instant notification-channel / split-screen fallbacks.
 
 ## v0.3.8 (Build 1082) — 2026-12-20
 

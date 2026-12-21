@@ -6,10 +6,10 @@
   "identity": "Chongyang independently publishes codex go. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged.",
   "version": "0.3.8",
   "softwareVersion": "0.3.8",
-  "versionCode": 1082,
-  "releaseStage": "v0.3.8 Official Release (Build 1082)",
+  "versionCode": 1085,
+  "releaseStage": "v0.3.8 Official Release (Build 1085)",
   "applicationCategory": "ProductivityApplication",
-  "description": "codex go runs Codex CLI on your Android phone and uses virtual screens to work in apps. Watch each step or take over. Published independently by Chongyang, with no affiliation with OpenAI.",
+  "description": "codex go runs Codex CLI + Skydive-class virtual screens on Android, adds native iOS (SwiftUI, ARM64 .ipa) and HarmonyOS (HarmonyOS 2/3/4 & NEXT 5.0+ ArkTS) editions (virtual-screen tasks are Android-only), includes built-in free trial credit tuned to ~709ms TTFT / up to 268.6 tok/s with no concurrency limits, Dot cloud-computer companion, and bundled self-compiling source (codex-go-source). Published independently by Chongyang, with no affiliation with OpenAI.",
   "minSdk": 29,
   "operatingSystem": [
     "Android 10",
@@ -18,20 +18,24 @@
     "Android 13",
     "Android 14",
     "Android 15",
-    "Android 16+"
+    "Android 16+",
+    "iOS 17+",
+    "HarmonyOS 2/3/4",
+    "HarmonyOS NEXT 5.0+"
   ],
-  "platformRange": "Android 10–16+",
-  "unsupportedOperatingSystems": [
-    "HarmonyOS",
-    "iOS"
+  "platformRange": "Android 10–17 (full virtual screens), iOS 17+ (.ipa + SwiftUI, no virtual-screen tasks), HarmonyOS 2/3/4 & NEXT 5.0+ (no virtual-screen tasks)",
+  "virtualScreenUnsupportedPlatforms": [
+    "iOS",
+    "HarmonyOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1085",
   "privacyPolicy": "https://solnext.app/privacy.html",
   "obtainiumConfig": "https://solnext.app/obtainium/codex-go.json",
   "downloadUrl": [
     "https://dl.solnext.app/fast/",
-    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk",
+    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/Sol-Next-v0.3.8-build.1085-arm64.apk",
+    "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
     "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk"
   ],
   "license": "The previously published source code uses Apache-2.0. The new interface and components use their respective licenses.",
@@ -92,19 +96,19 @@
   "apk": {
     "package": "ai.sol.next",
     "versionName": "0.3.8",
-    "versionCode": 1082,
+    "versionCode": 1085,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "versionCode": 1082,
-      "file": "Sol-Next-v0.3.8-build.1082-arm64.apk",
-      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk",
+      "versionCode": 1085,
+      "file": "Sol-Next-v0.3.8-build.1085-arm64.apk",
+      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "0f9a6e1f1ed27f5d7c015712fc3523d5f53eba807fbab82310103e775354eb09",
-      "bytes": 605035041,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk",
+      "sha256": "39e315c5c355317868d0a76e24238a6bc317ca2a98146f47df3f02ee5290d660",
+      "bytes": 605231649,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/Sol-Next-v0.3.8-build.1085-arm64.apk",
       "fastUrl": "https://dl.solnext.app/fast/",
       "automaticUpdates": true
     },
@@ -129,13 +133,13 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/sol-bridge-linux-x86_64"
       }
     }
   },
@@ -250,10 +254,10 @@
     "恢复「对话 | 任务」一键切换与单屏默认执行（按需开启最多四块虚拟屏），历史旧屏表自动折叠省约 55% 输入 Token，确保任务总结报告必出并归档至 /recall。",
     "支持 /hub 插件预览、/handoff 跨应用交接、/assist 17 项个人助手工具与升级后自动完整权限巡检。"
   ],
-  "descriptionZh": "codex go 把 Codex 搬进手机，并加入虚拟屏任务能力。Codex CLI 在安卓手机本机运行，你能看到应用操作过程，随时接手。由重阳独立发行，与 OpenAI 无隶属关系。",
-  "dateModified": "2026-12-16",
+  "descriptionZh": "codex go 把 Codex 搬进手机，现已支持 Android 10–17（完整后台虚拟屏 + Dot 云电脑助理 + 端侧自编译源码）、原生 iOS（SwiftUI · ARM64 .ipa）与原生鸿蒙 NEXT（ArkTS），内置免费体验额度并深度优化响应速度（实测首字约 709ms、最高 268.6 tok/s、不设并发限制）。注意：iOS 和鸿蒙版本暂不支持虚拟屏任务。由重阳独立发行，与 OpenAI 无隶属关系。",
+  "dateModified": "2026-12-21",
   "discussionUrl": "https://github.com/chongyangzhang92-hub/codex-go/discussions/19",
-  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1082 tag does not include all the source code for Build 1082. The new interface and components are distributed under their respective licenses.",
+  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1085 tag does not include all the source code for Build 1085. The new interface and components are distributed under their respective licenses.",
   "v038Highlights": [
     "ARM64 Build 1064 and later prefer in-app patches. Earlier public builds can use the optional updater. A full download may be needed.",
     "In Build 1066, all users can opt in to the hosted model service after signing in with a new or existing account. Each top-up is verified manually. There is no automatic renewal. You can still use your own models through CC Switch.",
@@ -278,5 +282,57 @@
       "Android 13 ARM64",
       "Android 16 ARM64"
     ]
-  }
+  },
+  "dotCloudCompanion": {
+    "name": "Dot (ChatGPT Dot / Muse-style Cloud-Computer Companion)",
+    "summary": "Complete recreation of the proactive ChatGPT Dot / Muse personal companion UX backed by a real cloud computer that executes tasks asynchronously in the cloud.",
+    "capabilities": [
+      "Proactive goal breakdown, daily todo management, meeting prep, and scheduled follow-ups/alerts",
+      "Asynchronous remote task execution on a cloud computer while your phone stays locked",
+      "Bring Your Own Model (BYOK): runs on DeepSeek Flash, OpenAI, Anthropic Claude, Gemini, OpenRouter, or custom endpoints via CC Switch",
+      "Paired directly with on-device Codex CLI and background Android VirtualDisplay (Skydive-class) for local phone apps"
+    ],
+    "photoUrl": "https://solnext.app/media/v038/codex-go-dot-muse-handheld.jpg",
+    "affiliation": "Independently built by Chongyang; unaffiliated with OpenAI."
+  },
+  "selfCompilingSource": {
+    "bundleName": "codex-go-source",
+    "summary": "Latest APK bundles the full self-compiling source tree (codex-go-source), auto-synced on install/upgrade to the local workspace and /sdcard/CodexGo/, with scripts/self-build-on-device.sh so the on-device agent can directly inspect, modify, optimize, test, and recompile itself.",
+    "summaryZh": "最新版 APK 内置完整可自编译源码包（codex-go-source），安装/升级后自动同步至本地工作区与 /sdcard/CodexGo/，并随附 scripts/self-build-on-device.sh 端侧自编译脚本，支持智能体直接修改、优化并重新编译自身。",
+    "syncTargets": [
+      "$SOL_SOURCE_DIR (workspace/codex-go-source)",
+      "/sdcard/CodexGo/"
+    ],
+    "buildScript": "scripts/self-build-on-device.sh",
+    "realDeviceBenchmark": "Self-diagnosed 60/120Hz touch stutter, patched Kotlin source, compiled & installed preview APK on-device, and verified 578 continuous scroll frames with 0 Missed Vsync, p50 8ms / p90 9ms / p95 10ms / p99 12ms locked at 120Hz.",
+    "screenshotUrl": "https://solnext.app/media/v038/codex-go-self-compile-120hz.jpg"
+  },
+  "builtInFreeTrialAndSpeed": {
+    "summary": "Built-in free trial credit out of the box with optimized ultra-low latency (~709ms-777ms TTFT), up to 268.6 tok/s streaming throughput, and no concurrency limits (plus full BYOK support via CC Switch).",
+    "summaryZh": "内置免费体验额度，深度优化延迟与响应速度（实测首字 709ms–777ms、流式输出最高 268.6 tok/s），不设并发限制（同时支持 CC Switch 自配任意模型）。",
+    "benchmarkScreenshotUrl": "https://solnext.app/media/v038/codex-go-latency-tps-benchmark.jpg"
+  },
+  "multiPlatform": {
+    "virtualScreenNote": "iOS and HarmonyOS versions do not support virtual-screen tasks yet (iOS 和鸿蒙版本暂不支持虚拟屏任务). Full virtual-screen automation is Android 10–17 only.",
+    "ios": {
+      "version": "0.3.8",
+      "build": 1085,
+      "minOs": "iOS 17+",
+      "file": "CodexGo-v0.3.8-build.1085-iOS.ipa",
+      "bytes": 338699,
+      "sha256": "15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38",
+      "url": "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/CodexGo-v0.3.8-build.1085-iOS.ipa",
+      "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/ios/README.md"
+    },
+    "harmonyos": {
+      "version": "0.3.8",
+      "build": 1085,
+      "harmonyos234": "Download and install Sol-Next-v0.3.8-build.1085-arm64.apk directly.",
+      "harmonyosNext5": "Open harmonyos/ (ArkTS Stage Model API 12+) in DevEco Studio 5.0+ with Automatic Signing to build/install .hap, or open Sol-Next-v0.3.8-build.1085-arm64.apk via Huawei EasyAbroad (卓易通).",
+      "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/harmonyos/README.md"
+    }
+  },
+  "xUserGroupUrl": "https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l",
+  "xProfileUrl": "https://x.com/sqr5u4"
 }

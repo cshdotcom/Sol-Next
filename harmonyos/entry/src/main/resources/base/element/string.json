@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "app_name", "value": "codex go" },
+    { "name": "module_desc", "value": "Codex Go for HarmonyOS NEXT" },
+    { "name": "EntryAbility_desc", "value": "Codex Go main ability" },
+    { "name": "EntryAbility_label", "value": "codex go" }
+  ]
+}

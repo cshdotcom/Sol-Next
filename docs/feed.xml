@@ -3,9 +3,21 @@
   <title>codex go · Android releases · 重阳 (Chongyang)</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-19T02:28:20Z</updated>
+  <updated>2026-12-20T05:37:22Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>codex go · Guided Wireless Debugging wizard &amp; instant auto-all permissions · Build 1085 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1085" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk" length="605231649" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/Sol-Next-v0.3.8-build.1085-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-20:v0.3.8-build.1085</id>
+    <updated>2026-12-20T05:37:22Z</updated>
+    <summary>Rebuilds onboarding and permissions into a single-focus 4-step Wireless Debugging wizard that auto-configures all permissions in the background the instant Wireless Debugging or Shizuku connects, fixes stale Android 14-16 Settings task stacks, and ships a 28.1 MiB binary delta from Build 1082.</summary>
+  </entry>
   <entry>
     <title>codex go · Skydive fast virtual screens, Shizuku 1-tap setup &amp; live model switcher · Build 1082 · ARM64</title>
     <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082" />

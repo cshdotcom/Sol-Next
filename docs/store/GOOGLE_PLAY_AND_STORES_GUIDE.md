@@ -4,11 +4,11 @@ Distribution notes for **codex go (`ai.sol.next`)** across **Google Play**, **Sa
 
 ---
 
-## 1. Android APK downloads · v0.3.8 (Build 1082)
+## 1. Android APK downloads · v0.3.8 (Build 1085)
 
-[Fast ARM64 download](https://dl.solnext.app/fast/) · [SHA-256 checksums](https://dl.solnext.app/SHA256SUMS.txt) · [Release notes](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082)
+[Fast ARM64 download](https://dl.solnext.app/fast/) · [SHA-256 checksums](https://dl.solnext.app/SHA256SUMS.txt) · [Release notes](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1085)
 
-Use **codex go** as the display name in every language. Chongyang distributes this app independently of OpenAI. The published Android source covers Build 1043. The ARM64 Build 1082 APK includes separately licensed components and requires sign-in.
+Use **codex go** as the display name in every language. Chongyang distributes this app independently of OpenAI. The published Android source covers Build 1043. The ARM64 Build 1085 APK includes separately licensed components and requires sign-in.
 
 The store examples below concern earlier builds. Review the actual distribution channel and [current privacy notice](https://solnext.app/privacy.html) before preparing a new submission.
 
@@ -18,7 +18,7 @@ The store examples below concern earlier builds. Review the actual distribution 
 | **ARM64 Version Name / Code** | `0.3.8` / `1081` |
 | **Min / Target SDK** | `minSdk 29` (Android 10–16+) / `targetSdk 36` · 16 KB native page-size ready |
 | **Signing Certificate (`solnova`, v3/v3.1 rotated) SHA-256** | `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4` |
-| **ARM64 APK** | [codex go · ARM64 1081](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk) · 577.0 MiB · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1082/Sol-Next-v0.3.8-build.1082-arm64.apk)<br>SHA-256 `0f9a6e1f1ed27f5d7c015712fc3523d5f53eba807fbab82310103e775354eb09` |
+| **ARM64 APK** | [codex go · ARM64 1081](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk) · 577.2 MiB · [GitHub](https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/Sol-Next-v0.3.8-build.1085-arm64.apk)<br>SHA-256 `39e315c5c355317868d0a76e24238a6bc317ca2a98146f47df3f02ee5290d660` |
 | **Universal APK · legacy Build 1059** | [Universal 1059](https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk) · 779.7 MiB · Manual updates only<br>SHA-256 `7509a4567662a25f058bf5f80a72295fbb98cb792aa29a550bf79e202ffbd773` |
 | **Desktop Bridge (`darwin-arm64`)** | `sol-bridge-darwin-arm64`<br>SHA-256: `059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3` |
 | **Desktop Bridge (`linux-x86_64`)** | `sol-bridge-linux-x86_64`<br>SHA-256: `00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824` |
@@ -110,7 +110,7 @@ fastlane supply \
 ## 3. Samsung Galaxy Store Submission Checklist
 
 - [ ] **Developer Portal:** Register at [Samsung Galaxy Store Seller Portal](https://seller.samsungapps.com/) (`ai.sol.next`).
-- [ ] **Binary:** Upload `Sol-Next-v0.3.8-build.1082-arm64.apk` signed with the rotated `solnova` certificate (`0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`) — Galaxy Store supports direct APK upload with your own signing key (preserving seamless upgrades with GitHub/Obtainium users!).
+- [ ] **Binary:** Upload `Sol-Next-v0.3.8-build.1085-arm64.apk` signed with the rotated `solnova` certificate (`0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`) — Galaxy Store supports direct APK upload with your own signing key (preserving seamless upgrades with GitHub/Obtainium users!).
 - [ ] **Device Compatibility:** Target Android 10–16+ (`minSdk 29`), highlight Galaxy 120Hz/144Hz adaptive display & DeX / multi-window compatibility.
 - [ ] **Metadata:** Reuse `fastlane/metadata/android/` copy for English (`en-US`), Korean (`ko-KR`), Japanese (`ja-JP`), Simplified Chinese (`zh-CN`), Arabic (`ar`), Spanish (`es-ES`), French (`fr-FR`), and German (`de-DE`).
 - [ ] **Review Notes for Samsung Testers:**
@@ -128,7 +128,7 @@ fastlane supply \
   - Complete MIIT Mobile App ICP Filing (`APP 备案`) for package `ai.sol.next` and certificate SHA-256 `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`.
   - Ensure first-launch Privacy Policy popup appears before any network request or sensitive permission request (with explicit Agree / Disagree & Exit options).
   - Verify `PRIVACY_POLICY.md` / `https://solnext.app/privacy.html?lang=zh` includes developer contact and `DELETE /v1/auth/account` deletion flow.
-- [ ] **Global AppGallery (Non-CN regions):** Upload `Sol-Next-v0.3.8-build.1082-arm64.apk`, paste localized descriptions from `fastlane/metadata/android/`, and include the Accessibility reviewer walkthrough video.
+- [ ] **Global AppGallery (Non-CN regions):** Upload `Sol-Next-v0.3.8-build.1085-arm64.apk`, paste localized descriptions from `fastlane/metadata/android/`, and include the Accessibility reviewer walkthrough video.
 
 ---
 
@@ -137,9 +137,9 @@ fastlane supply \
 CoolApk is a premier channel for Android power users in Mainland China.
 
 - [ ] **Developer Verification:** Verify developer account on CoolApk Developer Center for `ai.sol.next` (matching signing cert SHA-256 `0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4`).
-- [ ] **Upload Package:** Use `Sol-Next-v0.3.8-build.1082-arm64.apk` as the primary package. Share these official links in the release post.
-  - ARM64 (577.0 MiB) · `https://dl.solnext.app/fast/`
-  - ARM64 direct · `https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1082-arm64.apk`
+- [ ] **Upload Package:** Use `Sol-Next-v0.3.8-build.1085-arm64.apk` as the primary package. Share these official links in the release post.
+  - ARM64 (577.2 MiB) · `https://dl.solnext.app/fast/`
+  - ARM64 direct · `https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk`
   - Universal (legacy Build 1059, 779.7 MiB, manual updates only) · `https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk`
 - [ ] **Metadata & Changelog:** Paste `fastlane/metadata/android/zh-CN/short_description.txt`, `full_description.txt`, and the release notes for the uploaded build.
 - [ ] **Community Release Post Essentials:**
@@ -158,7 +158,7 @@ Official Android tags use `vX.Y.Z-build.N`. Retain the monotonic Android build s
 
 ### 6.2 IzzyOnDroid Fast-Track Submission
 IzzyOnDroid automatically ingests `fastlane/metadata/android/` from your GitHub repository and distributes your official signed GitHub Release APKs!
-- [ ] Only `Sol-Next-v0.3.8-build.1082-arm64.apk` is available as an APK on GitHub Release `v0.3.8-build.1082`. Check license eligibility before submission.
+- [ ] Only `Sol-Next-v0.3.8-build.1085-arm64.apk` is available as an APK on GitHub Release `v0.3.8-build.1085`. Check license eligibility before submission.
 - [ ] Confirm `fastlane/metadata/android/en-US/` and localized folders are pushed to `main` (IzzyOnDroid pulls `title.txt`, `short_description.txt`, `full_description.txt`, and the changelog for the submitted build).
 - [ ] Open a submission issue in `IzzyOnDroid/repo` referencing:
   - Package: `ai.sol.next`

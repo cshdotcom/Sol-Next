@@ -17,9 +17,9 @@ Control a physical Android 10–17 handset directly from your AI agent using **c
 ## Prerequisites
 
 1. **Android 10–17 handset** with USB Debugging (or Wireless Debugging) enabled and authorized over `adb`.
-2. **codex go v0.3.8 ARM64 Build 1082 (`ai.sol.next`)** installed on the phone from the official release:
+2. **codex go v0.3.8 ARM64 Build 1085 (`ai.sol.next`)** installed on the phone from the official release:
    - [Fast ARM64 download](https://dl.solnext.app/fast/) with resume and SHA-256 verification
-   - GitHub Releases: `https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1082`
+   - GitHub Releases: `https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1085`
    - Only ARM64 receives OTA updates. For x86_64, use the legacy Universal Build 1059 manual download on the website.
    - Homepage: `https://solnext.app/`
 3. A POSIX shell with `adb` available in `PATH` for device commands, plus `shasum` or `sha256sum` for offline APK verification.
@@ -38,7 +38,7 @@ sh scripts/sol_next_ctl.sh status
 If multiple devices are connected, pass `--serial <device_id>`.
 
 - If `adb` is missing, instruct the user to install Android Platform Tools and authorize USB or Wireless Debugging.
-- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.8 Build 1082` APK from the official download page or GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
+- If `ai.sol.next` is not installed, guide the user to download the official `v0.3.8 Build 1085` APK from the official download page or GitHub Releases and verify its SHA-256 digest before installing (see `references/commands-and-mcp.md`). Never pipe remote URLs directly into a shell.
 
 ### Step 2: Ensure Background Virtual Display Is Ready
 If the user asks for background execution (so their main screen stays completely free) and `virtual_displays` is empty in `status`, verify whether the phone's virtual display helper is active:
@@ -85,6 +85,20 @@ Always enforce every rule in `references/safety-and-guardrails.md`:
 
 ## Reference Files
 
-- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.8 Build 1082` SHA-256 digests, and native `sol-mcp` integration reference.
+- `references/commands-and-mcp.md` — Full `sol_next_ctl.sh` CLI usage, official `v0.3.8 Build 1085` SHA-256 digests, and native `sol-mcp` integration reference.
 - `references/safety-and-guardrails.md` — Payment-only confirmation rules, CAPTCHA handoff policy, and privacy boundaries.
 - `references/voice-narration-workflows.md` — Best practices for pairing codex go background phone runs with Agensi voice tools (ElevenLabs, MiniMax, HeyGen).
+
+## Dot (Cloud-Computer Proactive Companion)
+
+codex go also ships **Dot** — a full recreation of the ChatGPT Dot / Muse proactive companion experience running on a cloud computer (async remote task execution, goal tracking, scheduled check-ins, and BYOK model switching such as `deepseek-flash`, OpenAI, Claude, or Gemini; independently built and unaffiliated with OpenAI).
+
+## Built-in Full Self-Compiling Source (`codex-go-source`)
+
+The latest codex go APK embeds the complete self-compiling source bundle (`codex-go-source`), automatically synced on install or upgrade to the local workspace and `/sdcard/CodexGo/`, together with `scripts/self-build-on-device.sh` (`--status`, `--test-web`, `--rehydrate-assets`, `--bootstrap-sdk`, `--build-apk`).
+
+- The on-device Codex CLI agent can directly inspect its own codebase, patch Kotlin/Rust/web code, recompile an installable preview APK on the phone, and verify performance regressions on the exact same device.
+- Real-device proof: diagnosed 60/120Hz touch frame-rate drop, patched Kotlin source & window attributes, compiled and installed a preview build on-device, and measured 578 scroll frames with 0 Missed Vsync, p50 8ms / p90 9ms / p95 10ms / p99 12ms locked at 120Hz.
+- Live real-device screenshot: https://solnext.app/media/v038/codex-go-self-compile-120hz.jpg
+
+- **Official X User Group (Global / 加入官方 X 用户交流群)**: https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l (Creator: https://x.com/sqr5u4)

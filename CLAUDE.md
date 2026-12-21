@@ -2,8 +2,9 @@
 
 ## Project Metadata
 - **Author**: `重阳 (Chongyang)` (`chongyangzhang92@gmail.com`)
-- **Official Release**: `v0.3.7` (Build 1043)
-- **Platform Scope**: Android 10–17 (API 29–37) only. HarmonyOS and iOS are not supported.
+- **Official Release**: `v0.3.8` (Build 1085; public Android source baseline at Build 1043 plus native `ios/` and `harmonyos/` sources)
+- **Platform Scope**: Full virtual-screen automation on **Android 10–17 (API 29–37)**, plus native **iOS (iOS 17+, `.ipa` + `ios/`)** and **HarmonyOS (2/3/4 via ARM64 `.apk`, NEXT 5.0+ via `harmonyos/`)**. Note: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).
+- **Built-In Free Trial & Speed**: Built-in free trial credit with optimized ~709ms TTFT, up to 268.6 tok/s streaming throughput, and no concurrency limits (plus full BYOK via CC Switch).
 - **License**: **Apache License 2.0** (see `LICENSE` and `NOTICE`). Copyright (c) 2026 重阳 (Chongyang).
 - Use, modification, redistribution, integration and commercial use are permitted under Apache-2.0. Retain applicable notices.
 - AI-assisted development follows the same license. Third-party components retain their licenses.
