@@ -9,10 +9,10 @@ Native HarmonyOS NEXT edition of **Codex Go** (`ai.sol.next.harmony`) built with
 ## 先确认你的鸿蒙系统版本，再看下载哪个 & 怎么安装
 
 ### 情况一：鸿蒙 2.x / 3.x / 4.x（HarmonyOS 2 / 3 / 4）
-- **下载哪个文件**：直接下载官方 Android ARM64 安装包 **`Sol-Next-v0.3.8-build.1085-arm64.apk`**
+- **下载哪个文件**：直接下载官方 Android ARM64 安装包 **`Sol-Next-v0.3.8-build.1086-arm64.apk`**
   - 高速下载页（推荐）：https://dl.solnext.app/fast/
-  - 官网直连：https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk
-  - GitHub Release：https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/Sol-Next-v0.3.8-build.1085-arm64.apk
+  - 官网直连：https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1086-arm64.apk
+  - GitHub Release：https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/Sol-Next-v0.3.8-build.1086-arm64.apk
 - **怎么安装**：
   1. 下载完成后直接点击 `.apk` 文件按系统提示安装即可。
   2. 如果弹出纯净模式提示，前往「**设置 → 系统和更新 → 纯净模式**」关闭增强防护或允许外部来源安装。
@@ -33,7 +33,7 @@ Native HarmonyOS NEXT edition of **Codex Go** (`ai.sol.next.harmony`) built with
 
 #### 方式 B：免电脑通过华为「卓易通 / EasyAbroad」安装（推荐普通用户）
 1. 打开手机上的 **华为应用市场**，搜索并安装官方兼容工具 **「卓易通」**（海外机型为 EasyAbroad）。
-2. 下载 **`Sol-Next-v0.3.8-build.1085-arm64.apk`**（[高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk)）。
+2. 下载 **`Sol-Next-v0.3.8-build.1086-arm64.apk`**（[高速下载](https://dl.solnext.app/fast/) · [官网直连](https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1086-arm64.apk)）。
 3. 在手机「文件管理」中找到下载好的 `.apk`，点击选择用 **「卓易通」** 打开即可完成安装。
 4. 原生鸿蒙版 App 内同样内置了 **APK / HAP 安装器**，支持校验本地安装包（ZIP 魔数 + SHA-256）并通过系统 `ohos.want.action.viewData` 一键唤起系统安装器或「卓易通」。
 

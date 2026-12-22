@@ -6,10 +6,10 @@
   "identity": "Chongyang independently publishes codex go. The Android package ID (ai.sol.next), signing identity and domain (solnext.app) remain unchanged.",
   "version": "0.3.8",
   "softwareVersion": "0.3.8",
-  "versionCode": 1085,
-  "releaseStage": "v0.3.8 Official Release (Build 1085)",
+  "versionCode": 1086,
+  "releaseStage": "v0.3.8 Official Release (Build 1086)",
   "applicationCategory": "ProductivityApplication",
-  "description": "codex go runs Codex CLI + Skydive-class virtual screens on Android, adds native iOS (SwiftUI, ARM64 .ipa) and HarmonyOS (HarmonyOS 2/3/4 & NEXT 5.0+ ArkTS) editions (virtual-screen tasks are Android-only), includes built-in free trial credit tuned to ~709ms TTFT / up to 268.6 tok/s with no concurrency limits, Dot cloud-computer companion, and bundled self-compiling source (codex-go-source). Published independently by Chongyang, with no affiliation with OpenAI.",
+  "description": "codex go brings full Skydive-grade real-time mobile control and live voice to Android WITHOUT requiring ChatGPT official sign-in — works on built-in free trial credit or any BYOK model (DeepSeek, Claude, Gemini, Qwen, OpenAI API, or local models), with pinpoint control, major multi-model response speedup, and a buttery-smooth zero-jank UI. Also ships native iOS (SwiftUI, ARM64 .ipa) and HarmonyOS editions (virtual-screen tasks are Android-only), Dot cloud-computer companion, and bundled self-compiling source (codex-go-source). Published independently by Chongyang, unaffiliated with OpenAI.",
   "minSdk": 29,
   "operatingSystem": [
     "Android 10",
@@ -28,13 +28,13 @@
     "iOS",
     "HarmonyOS"
   ],
-  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1085",
+  "releaseNotes": "https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1086",
   "privacyPolicy": "https://solnext.app/privacy.html",
   "obtainiumConfig": "https://solnext.app/obtainium/codex-go.json",
   "downloadUrl": [
     "https://dl.solnext.app/fast/",
-    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk",
-    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/Sol-Next-v0.3.8-build.1085-arm64.apk",
+    "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1086-arm64.apk",
+    "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/Sol-Next-v0.3.8-build.1086-arm64.apk",
     "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
     "https://dl.solnext.app/v0.3.8-build.1059/Sol-Next-v0.3.8-build.1059-universal.apk"
   ],
@@ -96,19 +96,19 @@
   "apk": {
     "package": "ai.sol.next",
     "versionName": "0.3.8",
-    "versionCode": 1085,
+    "versionCode": 1086,
     "minSdk": 29,
     "signingCertAlias": "solnova",
     "signingCertRotation": "v3/v3.1 rotated",
     "signingCertSha256": "0537c3cdb0bc1b41eb0e32dc047dac8d1e50531eef0d6e0a164c739f701e19a4",
     "arm64": {
-      "versionCode": 1085,
-      "file": "Sol-Next-v0.3.8-build.1085-arm64.apk",
-      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1085-arm64.apk",
+      "versionCode": 1086,
+      "file": "Sol-Next-v0.3.8-build.1086-arm64.apk",
+      "url": "https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1086-arm64.apk",
       "checksums": "https://dl.solnext.app/SHA256SUMS.txt",
-      "sha256": "39e315c5c355317868d0a76e24238a6bc317ca2a98146f47df3f02ee5290d660",
-      "bytes": 605231649,
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/Sol-Next-v0.3.8-build.1085-arm64.apk",
+      "sha256": "dcc4efdf777103b2e90f9a1ab7c48890efbfd51687d4085b91e5bdd74ee5e3d0",
+      "bytes": 612355234,
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/Sol-Next-v0.3.8-build.1086-arm64.apk",
       "fastUrl": "https://dl.solnext.app/fast/",
       "automaticUpdates": true
     },
@@ -133,17 +133,28 @@
         "file": "sol-bridge-darwin-arm64",
         "platform": "macOS Apple Silicon",
         "sha256": "059650388b85a24e2e7d31f97f13b47a35fa238a88044b6c6d27ad43dd3bacb3",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/sol-bridge-darwin-arm64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/sol-bridge-darwin-arm64"
       },
       "linux_x86_64": {
         "file": "sol-bridge-linux-x86_64",
         "platform": "Linux x86_64",
         "sha256": "00de08a706e9ce1e20666b14cc1273fecd5262c39c907f35a14454d8e04ad824",
-        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/sol-bridge-linux-x86_64"
+        "url": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/sol-bridge-linux-x86_64"
       }
     }
   },
   "featuredDemos": [
+    {
+      "title": "5.7s Uncut Real-Phone Demo: Zero-ChatGPT Skydive Real-Time Voice & Virtual Screen on DeepSeek V4.1 Flash (1214)",
+      "mp4": "https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4",
+      "chinaFastMirrorMp4": "https://dl.solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4",
+      "githubMp4": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4",
+      "gif": "https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-preview.gif",
+      "poster": "https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-poster.png",
+      "durationSec": 6,
+      "fps": 60,
+      "modelShown": "DeepSeek V4.1 Flash (1214)"
+    },
     {
       "title": "2m21s Uncut Real-Phone Gameplay: Voice-Commanded AskTao (《问道》) Quests & Arena",
       "mp4": "https://solnext.app/media/v031/demo-v031-asktao-quests.mp4",
@@ -191,6 +202,14 @@
   "slogan": "Codex CLI on your phone. App tasks on virtual screens.",
   "sloganZh": "手机本机运行 Codex CLI，虚拟屏执行应用任务。",
   "subjectOf": [
+    {
+      "@type": "VideoObject",
+      "name": "Zero-ChatGPT Mobile Skydive · DeepSeek V4.1 Flash (1214)",
+      "description": "Built for everyone: real-time Skydive-grade voice & background virtual-screen control on Android without requiring an official ChatGPT login, demonstrated live on DeepSeek V4.1 Flash (1214).",
+      "contentUrl": "https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash.mp4",
+      "thumbnailUrl": "https://solnext.app/media/v038/demo-v038-zero-chatgpt-skydive-deepseek-v41-flash-poster.png",
+      "about": "codex go 0.3.8 Build 1086"
+    },
     {
       "@type": "VideoObject",
       "name": "Taobao · Compare three 5090 listings",
@@ -254,10 +273,10 @@
     "恢复「对话 | 任务」一键切换与单屏默认执行（按需开启最多四块虚拟屏），历史旧屏表自动折叠省约 55% 输入 Token，确保任务总结报告必出并归档至 /recall。",
     "支持 /hub 插件预览、/handoff 跨应用交接、/assist 17 项个人助手工具与升级后自动完整权限巡检。"
   ],
-  "descriptionZh": "codex go 把 Codex 搬进手机，现已支持 Android 10–17（完整后台虚拟屏 + Dot 云电脑助理 + 端侧自编译源码）、原生 iOS（SwiftUI · ARM64 .ipa）与原生鸿蒙 NEXT（ArkTS），内置免费体验额度并深度优化响应速度（实测首字约 709ms、最高 268.6 tok/s、不设并发限制）。注意：iOS 和鸿蒙版本暂不支持虚拟屏任务。由重阳独立发行，与 OpenAI 无隶属关系。",
-  "dateModified": "2026-12-21",
+  "descriptionZh": "codex go 让 Android 手机无需 ChatGPT 官方登录也能在任意模型（内置免费体验额度或 DeepSeek/Claude/Gemini/Qwen/OpenAI API/本地模型）上直享与 Skydive 一致的实时看屏、实时语音指挥与跨 App 自主操控体验；全模型响应速度大幅跃升、彻底解决界面卡顿且开实时语音不拖慢手机，并同步提供原生 iOS（.ipa）与鸿蒙 NEXT 客户端（iOS 和鸿蒙版本暂不支持虚拟屏任务）。由重阳独立发行，与 OpenAI 无隶属关系。",
+  "dateModified": "2026-12-22",
   "discussionUrl": "https://github.com/chongyangzhang92-hub/codex-go/discussions/19",
-  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1085 tag does not include all the source code for Build 1085. The new interface and components are distributed under their respective licenses.",
+  "sourceScope": "GitHub retains the previously published source code under Apache-2.0. The v0.3.8-build.1086 tag does not include all the source code for Build 1086. The new interface and components are distributed under their respective licenses.",
   "v038Highlights": [
     "ARM64 Build 1064 and later prefer in-app patches. Earlier public builds can use the optional updater. A full download may be needed.",
     "In Build 1066, all users can opt in to the hosted model service after signing in with a new or existing account. Each top-up is verified manually. There is no automatic renewal. You can still use your own models through CC Switch.",
@@ -322,17 +341,29 @@
       "bytes": 338699,
       "sha256": "15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38",
       "url": "https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa",
-      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1085/CodexGo-v0.3.8-build.1085-iOS.ipa",
+      "githubUrl": "https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/CodexGo-v0.3.8-build.1085-iOS.ipa",
       "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/ios/README.md"
     },
     "harmonyos": {
       "version": "0.3.8",
       "build": 1085,
-      "harmonyos234": "Download and install Sol-Next-v0.3.8-build.1085-arm64.apk directly.",
-      "harmonyosNext5": "Open harmonyos/ (ArkTS Stage Model API 12+) in DevEco Studio 5.0+ with Automatic Signing to build/install .hap, or open Sol-Next-v0.3.8-build.1085-arm64.apk via Huawei EasyAbroad (卓易通).",
+      "harmonyos234": "Download and install Sol-Next-v0.3.8-build.1086-arm64.apk directly.",
+      "harmonyosNext5": "Open harmonyos/ (ArkTS Stage Model API 12+) in DevEco Studio 5.0+ with Automatic Signing to build/install .hap, or open Sol-Next-v0.3.8-build.1086-arm64.apk via Huawei EasyAbroad (卓易通).",
       "installGuide": "https://github.com/chongyangzhang92-hub/codex-go/blob/main/harmonyos/README.md"
     }
   },
   "xUserGroupUrl": "https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l",
-  "xProfileUrl": "https://x.com/sqr5u4"
+  "xProfileUrl": "https://x.com/sqr5u4",
+  "zeroChatGptMobileSkydive": {
+    "build": 1086,
+    "headline": "Full Skydive-grade real-time mobile control & live voice on ANY model — no ChatGPT official sign-in required",
+    "headlineZh": "免 ChatGPT 官方登录，任意模型直享手机端 Skydive 级实时操控与实时语音",
+    "highlights": [
+      "Works out of the box with built-in free trial credit or any BYOK model (DeepSeek, Claude, Gemini, Qwen, OpenAI API, local models), plus native support for official ChatGPT sign-in",
+      "Speak naturally, interrupt anytime, run multi-step tasks in an isolated background virtual screen with its own smooth virtual phone home while keeping your main screen free",
+      "Pinpoint click accuracy on tiny icons, smooth controlled scrolling, smart popup/ad and sensitive-action protection, and instant stop",
+      "Major streaming and response speedup across all supported models",
+      "Zero-jank UI during scrolling, typing, and background tasks, with lightweight real-time voice that never slows down your phone"
+    ]
+  }
 }

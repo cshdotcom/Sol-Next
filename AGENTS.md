@@ -2,7 +2,7 @@
 
 ## Project Metadata
 - **Author**: `重阳 (Chongyang)` (`chongyangzhang92@gmail.com`)
-- **Official Release**: `v0.3.8` (ARM64 Build 1085). Only ARM64 receives OTA updates. Universal Build 1059 remains available for manual installation. The public Android source remains at Build 1043. The official APK includes separately licensed components.
+- **Official Release**: `v0.3.8` (ARM64 Build 1086). Only ARM64 receives OTA updates. Universal Build 1059 remains available for manual installation. The public Android source remains at Build 1043. The official APK includes separately licensed components.
 - **Platform Scope**: Full virtual-screen phone automation on **Android 10–17 (API 29–37)**, plus native **iOS (SwiftUI, iOS 17+, prebuilt ARM64 `.ipa` in Release & source in `ios/`)** and **HarmonyOS (HarmonyOS 2/3/4 via ARM64 `.apk`, HarmonyOS NEXT 5.0+ native ArkTS source in `harmonyos/`)**. **Important**: iOS and HarmonyOS versions do not support virtual-screen tasks yet (`iOS 和鸿蒙版本暂不支持虚拟屏任务`).
 - **Built-In Free Trial & Speed**: Includes built-in free trial credit out of the box with optimized ~709ms TTFT, up to 268.6 tok/s streaming throughput, and no concurrency limits (plus full BYOK via CC Switch).
 - **License**: **Apache License 2.0** (see `LICENSE` and `NOTICE`). Copyright (c) 2026 重阳 (Chongyang).

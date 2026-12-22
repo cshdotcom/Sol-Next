@@ -1,6 +1,6 @@
 # codex go — 项目概览与模块目录导览（Project Overview & Directory Guide）
 
-> 作者：**重阳（Chongyang）** · 正式版本：**`v0.3.8`（Build 1085，Android 公开源码基线至 Build 1043，原生 iOS/鸿蒙源码见 `ios/`、`harmonyos/`）** · 协议：**Apache License 2.0** · 平台：**Android 10–17（完整含虚拟屏）+ 原生 iOS（iOS 17+）与鸿蒙（2/3/4 & NEXT 5.0+），注：iOS 和鸿蒙版本暂不支持虚拟屏任务**
+> 作者：**重阳（Chongyang）** · 正式版本：**`v0.3.8`（Build 1086，Android 公开源码基线至 Build 1043，原生 iOS/鸿蒙源码见 `ios/`、`harmonyos/`）** · 协议：**Apache License 2.0** · 平台：**Android 10–17（完整含虚拟屏）+ 原生 iOS（iOS 17+）与鸿蒙（2/3/4 & NEXT 5.0+），注：iOS 和鸿蒙版本暂不支持虚拟屏任务**
 
 **codex go** 是面向 **Android 10–17** 的端侧自主 AI 手机智能体与后台独立虚拟屏操作平台，坚持**「用户至上 · 用户隐私至上」**与**「尊重世界各国法律法规」**，提供 1–4 块 1080p 独立虚拟屏并发办事、全品类手游实时 60FPS / 5 指 120Hz 接管共驾、AI 自动接打电话、实时伴随语音、端侧加密隐私保护与自有模型接入（BYOK）体验。
 

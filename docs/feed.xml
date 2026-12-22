@@ -3,9 +3,21 @@
   <title>codex go · Android releases · 重阳 (Chongyang)</title>
   <link href="https://solnext.app/feed.xml" rel="self"/>
   <link href="https://solnext.app/"/>
-  <updated>2026-12-20T05:37:22Z</updated>
+  <updated>2026-12-21T22:48:48Z</updated>
   <id>https://chongyangzhang92-hub.github.io/Sol-Next/</id>
   <author><name>重阳 (Chongyang)</name><email>chongyangzhang92@gmail.com</email></author>
+  <entry>
+    <title>codex go · Zero-ChatGPT Mobile Skydive Real-Time Control &amp; Voice, Major Speedup &amp; Zero-Jank UI · Build 1086 · ARM64</title>
+    <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1086" />
+    <link rel="related" href="https://solnext.app/try.html?src=press" title="Copy a task in six languages" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/discussions/19" title="codex go launch announcement" />
+    <link rel="related" href="https://dl.solnext.app/fast/" title="Fast ARM64 download" />
+    <link rel="enclosure" type="application/vnd.android.package-archive" href="https://dl.solnext.app/v0.3.8/Sol-Next-v0.3.8-build.1086-arm64.apk" length="612355234" title="ARM64 APK" />
+    <link rel="related" href="https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/Sol-Next-v0.3.8-build.1086-arm64.apk" title="ARM64 APK on GitHub" />
+    <id>tag:solnext.app,2026-12-22:v0.3.8-build.1086</id>
+    <updated>2026-12-21T22:48:48Z</updated>
+    <summary>Delivers full Skydive-grade real-time mobile control and live voice on ANY model without requiring ChatGPT official sign-in, accelerates streaming and responses across all models, eliminates UI jank with zero-slowdown live voice, and ships 40.8 MiB binary deltas from Build 1085 and 1084.</summary>
+  </entry>
   <entry>
     <title>codex go · Guided Wireless Debugging wizard &amp; instant auto-all permissions · Build 1085 · ARM64</title>
     <link href="https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1085" />

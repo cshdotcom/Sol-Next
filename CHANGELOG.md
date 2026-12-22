@@ -1,3 +1,12 @@
+## v0.3.8 (Build 1086) — 2026-12-22
+
+[Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1086)
+
+- **免 ChatGPT 官方登录：全模型直享手机端 Skydive 级实时操控与实时语音**：无需 ChatGPT 官方账号与订阅，内置免费体验额度及 DeepSeek / Claude / Gemini / Qwen / OpenAI API / 本地模型均可直驱后台虚拟屏，享受实时看屏、实时语音指挥、随时打断改口与跨 App 自主操控（登录官方账号同样原生支持）；新增独立后台虚拟手机桌面与流畅预览、精准点击与克制顺滑滑动、弹窗与敏感操作安全护栏及点击停止瞬间中止。
+- **全模型响应与流式吞吐大幅提速**：深度优化全平台模型的首字响应与流式输出速度，多轮任务与实时交互更干脆跟手；开箱内置免费体验额度（不设并发限制）。
+- **彻底解决 UI 卡顿，实时语音不拖慢手机**：全面消除滚动、输入与后台执行期间的卡顿掉帧，实时语音与虚拟屏运行轻盈省资源，不影响整机流畅度。
+- Release tag: `v0.3.8-build.1086` · `Sol-Next-v0.3.8-build.1086-arm64.apk` (`612,355,234` bytes, SHA-256 `dcc4efdf777103b2e90f9a1ab7c48890efbfd51687d4085b91e5bdd74ee5e3d0`) · 增量补丁 `40.8 MiB`（节省 93.0% 流量）
+
 ## v0.3.8 (Build 1085) — 2026-12-21
 
 - **全协议满血低延迟引擎**：全面升级 OpenAI Responses / Chat Completions（`stream_options`、`prompt_cache_key`、DeepSeek 64K 输出与 `reasoning_content` 续传）、Anthropic Messages（Claude 4/3.7 扩展思考与签名续传、3 断点 Prompt Caching、64K 流式输出、并行工具合并与多模态工具识图）、Google Gemini 原生协议（65K 输出、`thinkingConfig`、`thoughtSignature` 续传与并行 `functionResponse` 合并），新增零冗余探测 Auto-Detect 与全模型并行工具调用 / 1M 上下文解锁。
