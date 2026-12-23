@@ -39,6 +39,6 @@ jobs:
       - name: Verify zero Python files, zero secret leaks, and no plaintext paper files
         run: |
           set -euo pipefail
-          test "$(find . -not -path './.git/*' -not -path './app/src/main/assets/freefall_py/*' -name '*.py' | wc -l)" -eq 0
-          ! find . -not -path './.git/*' \( -name '*.jks' -o -name '*.keystore' -o -name 'sol-models.properties' -o -name 'vault_blob_sealed.rs' -o \( -name '*.pdf' -not -path './docs/media/codex-go-press.pdf' \) -o -name 'main.tex' -o -name 'PAPER_ZH.md' -o -name 'PAPER_EN.md' \) | grep -q .
+          test "$(find . -not -path './.git/*' -name '*.py' | wc -l)" -eq 0
+          ! find . -not -path './.git/*' \( -name '*.jks' -o -name '*.keystore' -o -name 'sol-models.properties' -o -name 'vault_blob_sealed.rs' -o -name '*.pdf' -o -name 'main.tex' -o -name 'PAPER_ZH.md' -o -name 'PAPER_EN.md' \) | grep -q .
           ! grep -rnE 'sk-[A-Za-z0-9]{24,}' app/src/main sol-core/src/main rust/ src/
