@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -9,6 +9,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.app.UiAutomation
 import android.graphics.Rect
+import android.os.Binder
 import android.os.Build
 import android.os.HandlerThread
 import android.os.Looper
@@ -29,12 +30,20 @@ import kotlin.math.roundToInt
  */
 internal class SolShellUiTree {
     private val lock = Any()
-    private var thread: HandlerThread? = null
-    private var uiAutomation: UiAutomation? = null
+    @Volatile private var thread: HandlerThread? = null
+    @Volatile private var uiAutomation: UiAutomation? = null
     @Volatile
     private var connected = false
     @Volatile
     private var lastConnectAttemptMs = 0L
+
+    // Connection creation may run on an authorized RPC, teardown on the app death
+    // callback. Keep the same owner for the framework connection in both cases.
+    // Caller checks remain at SolBgShellService.onTransact. No user operation runs here.
+    private inline fun connectionLifecycle(block:()->Unit) {
+        val token=Binder.clearCallingIdentity()
+        try { block() } finally { Binder.restoreCallingIdentity(token) }
+    }
 
     fun isReady(): Boolean = connected && uiAutomation != null && thread?.isAlive == true
 
@@ -76,10 +85,12 @@ internal class SolShellUiTree {
                 val connectWithFlags = runCatching {
                     UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
                 }.getOrNull()
-                if (connectWithFlags != null) {
-                    connectWithFlags.invoke(ua, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-                } else {
-                    UiAutomation::class.java.getMethod("connect").invoke(ua)
+                connectionLifecycle {
+                    if (connectWithFlags != null) {
+                        connectWithFlags.invoke(ua, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+                    } else {
+                        UiAutomation::class.java.getMethod("connect").invoke(ua)
+                    }
                 }
 
                 runCatching {
@@ -97,7 +108,7 @@ internal class SolShellUiTree {
                 Log.i(TAG, "UiAutomationConnection ready (Zero-Accessibility direct tree active)")
                 ua
             }.onFailure {
-                Log.w(TAG, "UiAutomationConnection init failed: ${it.message}")
+                Log.w(TAG, "UiAutomationConnection init failed: ${(it.cause ?: it).javaClass.simpleName}")
                 connected = false
             }.getOrNull()
         }
@@ -105,8 +116,9 @@ internal class SolShellUiTree {
 
     /**
      * Reads the live node tree on [displayId] directly via `UiAutomationConnection` and returns the
-     * 16-column TSV expected by Rust v3.10 `SolNativeKernel.pruneUiTreeTsv()`, prefixed with
-     * `#PKG=<packageName>\n`. Returns empty string if unavailable.
+     * 16 base TSV columns expected by Rust v3.10 `SolNativeKernel.pruneUiTreeTsv()`, prefixed with
+     * `#PKG=<packageName>\n`. Optional column 17 holds a CLI parent marker or the clipped
+     * bounds and focus flag for Skydive. Legacy readers use the same 16 base columns.
      */
     fun dumpUiTreeTsv(displayId: Int, width: Int, height: Int): String {
         val ua = ensureConnected() ?: return ""
@@ -119,14 +131,17 @@ internal class SolShellUiTree {
             val sb = StringBuilder(6144)
             sb.append("#PKG=").append(pkg).append('\n')
             val queue = ArrayDeque<AccessibilityNodeInfo>()
-            roots.forEach(queue::addLast)
+            val parents = if (displayId > Display.DEFAULT_DISPLAY) ArrayDeque<Int>() else null
+            roots.forEach { root -> queue.addLast(root); parents?.addLast(0) }
             var seen = 0
             val rect = Rect()
             try {
                 while (queue.isNotEmpty() && seen < 720) {
                     val node = queue.removeFirst()
+                    val parent = parents?.removeFirst() ?: 0
                     seen++
                     try {
+                        if (displayId > Display.DEFAULT_DISPLAY && node.packageName?.toString() != pkg) continue
                         val cls = sanitizeTsvField(node.className)
                         val visible = node.isVisibleToUser
                         val password = isPasswordNode(node)
@@ -154,9 +169,26 @@ internal class SolShellUiTree {
                             .append(if (password) '1' else '0').append('\t')
                             .append(clipped.cx).append('\t')
                             .append(clipped.cy).append('\t')
-                            .append(clipped.area).append('\n')
-                        for (i in 0 until node.childCount) {
-                            node.getChild(i)?.let(queue::addLast)
+                            .append(clipped.area)
+                        val children = node.childCount
+                        if (parent != 0 && children == 0 && effectiveVisible && !password &&
+                            !node.isLongClickable && node.isEnabled && !node.isFocused)
+                            sb.append("\tp=").append(CliTreeElements.leafMarker(parent))
+                        else if (parents != null && effectiveVisible && (node.isClickable || node.isEditable || node.isCheckable || node.isScrollable)) {
+                            sb.append("\tb=").append(rect.left.coerceIn(0, w)).append(',').append(rect.top.coerceIn(0, h))
+                                .append(',').append(rect.right.coerceIn(0, w)).append(',').append(rect.bottom.coerceIn(0, h))
+                                .append(',').append(if (node.isFocused) '1' else '0')
+                        }
+                        sb.append('\n')
+                        val marker = if (parents == null || seen <= roots.size || !effectiveVisible || password ||
+                            children !in 1..5 || node.isScrollable || node.isClickable || node.isEditable ||
+                            node.isCheckable || node.isLongClickable) 0
+                        else if (children == 1) CliTreeElements.throughWrapper(parent, children, rect.height(), h,
+                            txt.isEmpty() && desc.isEmpty() && hint.isEmpty() && node.isEnabled &&
+                                !node.isSelected && !node.isFocused)
+                        else CliTreeElements.marker(seen, children, rect.height(), h)
+                        for (i in 0 until children) {
+                            node.getChild(i)?.let { child -> queue.addLast(child); parents?.addLast(marker) }
                         }
                     } finally {
                         safeRecycle(node)
@@ -171,9 +203,44 @@ internal class SolShellUiTree {
         }.onFailure {
             Log.w(TAG, "UiAutomation dump failed on display #$displayId: ${it.message}")
             if (it is IllegalStateException || it is SecurityException) {
-                resetConnection()
+                resetConnection(ua)
             }
         }.getOrDefault("")
+    }
+
+    /** Read and then re-check one focused field around the clipboard transaction. Select its
+     * current value without clearing it. A rejected paste leaves the user's draft intact. */
+    fun preparePaste(displayId: Int, original: String, expectedKey: String?): String? =
+        withFocusedEditor(displayId) { editor ->
+            val key = focusedEditorKey(displayId, editor, original) ?: return@withFocusedEditor null
+            if (expectedKey != null && (key != expectedKey || !selectVerifiedDraft(displayId, editor, original))) null
+            else key
+        }
+
+    /** Only the top window's focused, non-sensitive editor can receive a shortcut. */
+    fun performEditorShortcut(displayId: Int, pkg: String, key: String, send: () -> Boolean): Boolean =
+        withFocusedEditor(displayId) { editor ->
+            if (displayId <= 0 || editor.packageName?.toString() != pkg || focusedEditorKey(displayId, editor) == null)
+                return@withFocusedEditor false
+            ai.sol.next.os.SolA11yImeInjector.performNodeShortcut(editor, key) ?: send()
+        } == true
+
+    private inline fun <T> withFocusedEditor(displayId: Int, block: (AccessibilityNodeInfo) -> T): T? {
+        val ua = ensureConnected() ?: return null
+        return runCatching {
+            val root = allAppRootsOnDisplay(ua, displayId, maxRoots = 1).firstOrNull() ?: return@runCatching null
+            try {
+                val editor = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runCatching null
+                try {
+                    if (!editor.refresh() || root.windowId != editor.windowId || root.packageName != editor.packageName) return@runCatching null
+                    block(editor)
+                } finally {
+                    if (editor !== root) safeRecycle(editor)
+                }
+            } finally {
+                safeRecycle(root)
+            }
+        }.getOrNull()
     }
 
     /** Reads the currently focused (or uniquely editable) field's text via `UiAutomationConnection`. */
@@ -185,6 +252,7 @@ internal class SolShellUiTree {
             try {
                 val editor = findFocusedOrUniqueEditableNode(roots, query = null) ?: return@runCatching null
                 try {
+                    if (isPasswordNode(editor)) return@runCatching null
                     if (editor.isShowingHintText) "" else editor.text?.toString().orEmpty()
                 } finally {
                     if (roots.none { it === editor }) safeRecycle(editor)
@@ -205,6 +273,7 @@ internal class SolShellUiTree {
      * Returns `1` if executed, `0` if node/action not matched, `-1` if UiAutomation unavailable.
      */
     fun performNodeAction(displayId: Int, query: String?, actionType: Int, textArg: String?): Int {
+        if (actionType == ACTION_SET_FOCUSED_TEXT && (displayId <= 0 || query.isNullOrBlank() || textArg.isNullOrEmpty())) return 0
         val ua = ensureConnected() ?: return -1
         return runCatching {
             val roots = allAppRootsOnDisplay(ua, displayId, maxRoots = 3)
@@ -247,6 +316,23 @@ internal class SolShellUiTree {
                             if (roots.none { it === target }) safeRecycle(target)
                         }
                         0
+                    }
+                    ACTION_SET_FOCUSED_TEXT -> {
+                        // For a profile-bound CLI input never search another window,
+                        // focus a replacement field or replay an uncertain write.
+                        val root = roots.first()
+                        val editor = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runCatching 0
+                        try {
+                            if (!editor.refresh() || root.packageName?.toString() != editor.packageName?.toString() ||
+                                root.windowId != editor.windowId || query != focusedEditorKey(displayId, editor))
+                                return@runCatching 0
+                            val args = android.os.Bundle().apply {
+                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textArg)
+                            }
+                            if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) 1 else 0
+                        } finally {
+                            if (roots.none { it === editor }) safeRecycle(editor)
+                        }
                     }
                     ACTION_SET_TEXT -> {
                         val text = textArg.orEmpty()
@@ -340,7 +426,7 @@ internal class SolShellUiTree {
         }.onFailure {
             Log.w(TAG, "UiAutomation performNodeAction($actionType) failed on display #$displayId: ${it.message}")
             if (it is IllegalStateException || it is SecurityException) {
-                resetConnection()
+                resetConnection(ua)
             }
         }.getOrDefault(0)
     }
@@ -396,53 +482,58 @@ internal class SolShellUiTree {
         longClick: Boolean,
     ): AccessibilityNodeInfo? {
         val rect = Rect()
-        var best: AccessibilityNodeInfo? = null
-        var bestArea = Long.MAX_VALUE
+        // The first root is the focused/top application. Never reach underneath a modal.
+        val root = roots.firstOrNull() ?: return null
+        root.getBoundsInScreen(rect)
+        val maxArea = rect.width().toLong() * rect.height() * 45L / 100L
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        val boxes = ArrayList<SolTapSnap.Box>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        roots.forEach(queue::addLast)
+        queue.add(root)
+        var selected: AccessibilityNodeInfo? = null
         var seen = 0
         try {
-            while (queue.isNotEmpty() && seen < 420) {
+            while (queue.isNotEmpty() && seen++ < 420) {
                 val node = queue.removeFirst()
-                seen++
-                val isRoot = roots.any { it === node }
-                var kept = false
-                if (node.isVisibleToUser && node.isEnabled) {
+                var keep = false
+                try {
+                    if (!node.isVisibleToUser || !node.isEnabled) continue
                     node.getBoundsInScreen(rect)
-                    if (!rect.isEmpty && rect.contains(xPx, yPx)) {
-                        val canDo = if (longClick) node.isLongClickable else node.isClickable
-                        if (canDo) {
-                            val area = rect.width().toLong() * rect.height().toLong()
-                            if (area in 1L until bestArea) {
-                                best?.let { old -> if (roots.none { it === old }) safeRecycle(old) }
-                                best = node
-                                bestArea = area
-                                kept = true
-                            }
-                        }
-                        for (i in 0 until node.childCount) {
-                            node.getChild(i)?.let(queue::addLast)
-                        }
+                    if (rect.isEmpty || !rect.contains(xPx, yPx)) continue
+                    if (isPasswordNode(node) || SolTapSnap.isSparseSurfaceClass(node.className?.toString().orEmpty())) return null
+                    val canDo = if (longClick) node.isLongClickable else node.isClickable || node.isCheckable
+                    if (canDo && rect.width().toLong() * rect.height() in 1L until maxArea) {
+                        nodes += node
+                        boxes += SolTapSnap.Box(rect.left, rect.top, rect.right, rect.bottom)
+                        keep = true
                     }
+                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::addLast)
+                } finally {
+                    if (!keep && node !== root) safeRecycle(node)
                 }
-                if (!kept && !isRoot) safeRecycle(node)
             }
+            if (queue.isNotEmpty()) return null
+            val index = boxes.indices.singleOrNull { i -> boxes.all { it.encloses(boxes[i]) } } ?: return null
+            selected = nodes[index]
+            return selected
         } finally {
-            while (queue.isNotEmpty()) {
-                val rem = queue.removeFirst()
-                if (rem !== best && roots.none { it === rem }) safeRecycle(rem)
-            }
+            nodes.forEach { if (it !== root && it !== selected) safeRecycle(it) }
+            queue.forEach { if (it !== root) safeRecycle(it) }
         }
-        return best
     }
 
     private fun findFocusedOrUniqueEditableNode(
-        roots: List<AccessibilityNodeInfo>,
+        allRoots: List<AccessibilityNodeInfo>,
         query: String?,
     ): AccessibilityNodeInfo? {
+        val roots = allRoots.take(1)
         for (r in roots) {
             val focused = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: continue
-            if (focused.isEditable && focused.isVisibleToUser && focused.isEnabled && !isPasswordNode(focused)) {
+            if (isPasswordNode(focused)) {
+                if (focused !== r) safeRecycle(focused)
+                return null
+            }
+            if (focused.isEditable && focused.isVisibleToUser && focused.isEnabled) {
                 return focused
             }
             if (focused !== r) safeRecycle(focused)
@@ -485,6 +576,10 @@ internal class SolShellUiTree {
                     node.getChild(i)?.let(queue::addLast)
                 }
                 if (!kept && !isRoot) safeRecycle(node)
+            }
+            if (queue.isNotEmpty()) {
+                if (uniqueEditor != null && roots.none { it === uniqueEditor }) safeRecycle(uniqueEditor)
+                uniqueEditor = null
             }
         } finally {
             while (queue.isNotEmpty()) {
@@ -621,9 +716,9 @@ internal class SolShellUiTree {
         }
     }
 
-    private fun resetConnection() {
+    private fun resetConnection(failed:UiAutomation) {
         synchronized(lock) {
-            resetConnectionUnlocked()
+            if (uiAutomation === failed) resetConnectionUnlocked()
         }
     }
 
@@ -632,7 +727,11 @@ internal class SolShellUiTree {
         val old = uiAutomation
         uiAutomation = null
         if (old != null) {
-            runCatching { UiAutomation::class.java.getMethod("disconnect").invoke(old) }
+            runCatching {
+                connectionLifecycle { UiAutomation::class.java.getMethod("disconnect").invoke(old) }
+            }.onFailure {
+                Log.w(TAG, "UiAutomation disconnect failed: ${(it.cause ?: it).javaClass.simpleName}")
+            }
         }
         val oldThread = thread
         if (oldThread != null && !oldThread.isAlive) {
@@ -641,8 +740,9 @@ internal class SolShellUiTree {
     }
 
     fun destroy() {
-        resetConnection()
         synchronized(lock) {
+            resetConnectionUnlocked()
+            lastConnectAttemptMs=0L
             thread?.quitSafely()
             thread = null
         }
@@ -665,6 +765,39 @@ internal class SolShellUiTree {
         const val ACTION_IME_ENTER = 6
         const val ACTION_CLICK_AT_COORD = 7
         const val ACTION_LONG_CLICK_AT_COORD = 8
+        internal const val ACTION_SET_FOCUSED_TEXT = 9
+        // 10 is reserved for CliSingleInput.ACTION_BACK_ONCE.
+        internal const val ACTION_INPUT_BEGIN = 11
+        internal const val ACTION_INPUT_END = 12
+        internal const val ACTION_INPUT_PASTE = 13
+        internal const val ACTION_EDIT_SHORTCUT = 14
+
+        /** Select for replacement only while focus, value, editor and selection agree. Never send DEL. */
+        internal fun selectVerifiedDraft(displayId: Int, editor: AccessibilityNodeInfo, original: String): Boolean {
+            val key = focusedEditorKey(displayId, editor, original) ?: return false
+            if (original.isEmpty()) return true
+            val selection = android.os.Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, original.length)
+            }
+            return editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection) && editor.refresh() &&
+                editor.textSelectionStart == 0 && editor.textSelectionEnd == original.length &&
+                focusedEditorKey(displayId, editor, original) == key
+        }
+
+        internal fun focusedEditorKey(displayId: Int, node: AccessibilityNodeInfo, expectedText: String? = null): String? {
+            if (!node.isFocused || !node.isEditable || !node.isEnabled || !node.isVisibleToUser ||
+                node.isPassword || isPasswordInputType(node.inputType) ||
+                Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) return null
+            val bounds = Rect().also(node::getBoundsInScreen)
+            if (bounds.isEmpty) return null
+            val raw = node.text?.toString().orEmpty()
+            val hint = node.hintText?.toString().orEmpty()
+            val value = if (hint.isNotEmpty() && node.isShowingHintText && raw == hint) "" else raw
+            if (expectedText != null && expectedText != value) return null
+            return editorFingerprint(displayId, node.packageName?.toString().orEmpty(), node.windowId,
+                bounds.flattenToString(), node.className?.toString().orEmpty(), node.viewIdResourceName.orEmpty(), value)
+        }
 
         // Standard Android InputType bitmask constants (pure JVM testable without android.text.InputType stubs)
         private const val INPUT_TYPE_MASK_CLASS = 0x0000000F

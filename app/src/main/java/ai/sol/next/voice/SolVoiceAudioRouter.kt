@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -21,8 +21,7 @@ import android.util.Log
  *
  * `USAGE_VOICE_COMMUNICATION` playback goes to the tiny EARPIECE on most phones unless the app puts
  * the device in `MODE_IN_COMMUNICATION` and explicitly selects the loudspeaker. This helper:
- *  - acquires transient audio focus with a real [AudioManager.OnAudioFocusChangeListener] so incoming
- *    calls / other apps pause or stop voice cleanly,
+ *  - acquires non-exclusive transient audio focus so foreground media can duck without silencing capture,
  *  - switches to `MODE_IN_COMMUNICATION` (enables hardware AEC/NS on the paired record session),
  *  - routes to a connected Bluetooth (SCO / BLE / A2DP) / wired / USB headset if any (including
  *    `startBluetoothSco()` on API 29–30), otherwise to `TYPE_BUILTIN_SPEAKER`,
@@ -41,29 +40,56 @@ class SolVoiceAudioRouter(
     private var focusRequest: AudioFocusRequest? = null
     private var communicationEngaged = false
     private var communicationDeviceTouched = false
+    private var legacySpeakerTouched = false
     private var scoStarted = false
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousSpeakerphone = false
     private var previousVoiceVolume = -1
     private var deviceCallback: AudioDeviceCallback? = null
+    private var previousCommunicationDevice: AudioDeviceInfo? = null
+    private var removeRouteListener: (() -> Unit)? = null
+    @Volatile private var currentRoute = ""
+    @Volatile var onRouteChanged: (route: String, headsetActive: Boolean) -> Unit = { _, _ -> }
+
+    /** A paired headset is not necessarily the selected output after a speaker override. */
+    fun isHeadsetActive(): Boolean = isHeadsetRoute(currentRoute)
+
+    private fun publishRouteLocked(route: String): String {
+        if (route == currentRoute) return route
+        currentRoute = route
+        mainHandler.post {
+            if (currentRoute == route) runCatching { onRouteChanged(route, isHeadsetRoute(route)) }
+        }
+        return route
+    }
+
+    private fun carrierActive(mgr: AudioManager): Boolean =
+        runCatching { mgr.mode == AudioManager.MODE_IN_CALL }.getOrDefault(false)
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> onFocusLoss(false)
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                synchronized(lock) { focusRequest = null }
+                onFocusLoss(false)
+            }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> onFocusLoss(true)
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                val inComm = synchronized(lock) { communicationEngaged }
-                if (inComm) onFocusLoss(true)
+                Log.d(TAG, "Audio focus duck requested while communication is active")
             }
         }
     }
 
-    /** Transient focus only (used by the cloud-ASR / system-recognizer tiers that don't play duplex audio). */
-    fun acquireFocus(exclusive: Boolean = false): Boolean = synchronized(lock) {
+    /** Transient focus for voice sessions, optionally allowing other media to continue at reduced volume. */
+    fun acquireFocus(exclusive: Boolean = false, mayDuck: Boolean = false): Boolean = synchronized(lock) {
         val mgr = am ?: return false
+        if (carrierActive(mgr)) return false
         if (focusRequest != null) return true
         val req = AudioFocusRequest.Builder(
-            if (exclusive) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            when {
+                exclusive -> AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                mayDuck -> AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                else -> AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            },
         )
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -84,7 +110,8 @@ class SolVoiceAudioRouter(
     /** Full-duplex call-style routing: comm mode + loudspeaker (or headset) + hot-plug listener. */
     fun engageCommunication(): String = synchronized(lock) {
         val mgr = am ?: return "no_audio_manager"
-        acquireFocus(exclusive = true)
+        if (carrierActive(mgr)) return publishRouteLocked("carrier_in_call")
+        acquireFocus(exclusive = false, mayDuck = true)
         if (!communicationEngaged) {
             previousMode = runCatching { mgr.mode }.getOrDefault(AudioManager.MODE_NORMAL)
             @Suppress("DEPRECATION")
@@ -93,6 +120,9 @@ class SolVoiceAudioRouter(
                 Log.w(TAG, "Carrier MODE_IN_CALL active; skipping MODE_IN_COMMUNICATION override")
                 return "carrier_in_call"
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && previousMode == AudioManager.MODE_IN_COMMUNICATION) {
+                previousCommunicationDevice = runCatching { mgr.communicationDevice }.getOrNull()
+            }
             runCatching { mgr.mode = AudioManager.MODE_IN_COMMUNICATION }
                 .onFailure { Log.w(TAG, "MODE_IN_COMMUNICATION rejected: ${it.message}") }
             communicationEngaged = true
@@ -100,18 +130,19 @@ class SolVoiceAudioRouter(
         }
         val route = routeToBestOutputLocked(mgr)
         ensureAudibleVoiceVolume(mgr)
-        return route
+        return publishRouteLocked(route)
     }
 
     private fun registerDeviceCallbackLocked(mgr: AudioManager) {
         if (deviceCallback != null) return
         val cb = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = reroute()
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = reroute()
-            private fun reroute() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = reroute(addedDevices)
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = reroute(removedDevices)
+            private fun reroute(devices: Array<out AudioDeviceInfo>?) {
+                if (devices?.none { it.type in HEADSET_TYPES } == true) return
                 val route = synchronized(lock) {
-                    if (!communicationEngaged) return
-                    routeToBestOutputLocked(mgr)
+                    if (deviceCallback !== this || !communicationEngaged || carrierActive(mgr)) return
+                    publishRouteLocked(routeToBestOutputLocked(mgr))
                 }
                 Log.i(TAG, "Audio devices changed -> rerouted to $route")
             }
@@ -119,6 +150,19 @@ class SolVoiceAudioRouter(
         runCatching {
             mgr.registerAudioDeviceCallback(cb, mainHandler)
             deviceCallback = cb
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+                synchronized(lock) {
+                    if (deviceCallback === cb && communicationEngaged && !carrierActive(mgr)) {
+                        publishRouteLocked(routeName(device?.type))
+                    }
+                }
+            }
+            runCatching {
+                mgr.addOnCommunicationDeviceChangedListener({ mainHandler.post(it) }, listener)
+                removeRouteListener = { mgr.removeOnCommunicationDeviceChangedListener(listener) }
+            }
         }
     }
 
@@ -138,7 +182,7 @@ class SolVoiceAudioRouter(
             val outputs = runCatching { mgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
             val anyHeadset = headset != null || outputs.any { it.type in HEADSET_TYPES }
             @Suppress("DEPRECATION")
-            runCatching { mgr.isSpeakerphoneOn = !anyHeadset }
+            runCatching { mgr.isSpeakerphoneOn = !anyHeadset; legacySpeakerTouched = true }
             return if (!anyHeadset) "speaker_legacy" else "headset_legacy"
         }
 
@@ -177,16 +221,8 @@ class SolVoiceAudioRouter(
         return runCatching {
             // Engage communication mode on Tier 2/3/4 too so earpiece/speaker/SCO routing takes effect
             // AND always mark communicationEngaged = true so release() restores mode, SCO, and clearCommunicationDevice().
-            if (!communicationEngaged) {
-                previousMode = runCatching { mgr.mode }.getOrDefault(AudioManager.MODE_NORMAL)
-                @Suppress("DEPRECATION")
-                previousSpeakerphone = runCatching { mgr.isSpeakerphoneOn }.getOrDefault(false)
-                if (previousMode != AudioManager.MODE_IN_CALL) {
-                    runCatching { mgr.mode = AudioManager.MODE_IN_COMMUNICATION }
-                }
-                communicationEngaged = true
-                registerDeviceCallbackLocked(mgr)
-            }
+            if (carrierActive(mgr)) return false
+            if (!communicationEngaged && engageCommunication() == "carrier_in_call") return false
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = runCatching { mgr.availableCommunicationDevices }.getOrDefault(emptyList())
@@ -197,6 +233,7 @@ class SolVoiceAudioRouter(
                 }
                 if (target != null && mgr.setCommunicationDevice(target)) {
                     communicationDeviceTouched = true
+                    publishRouteLocked(routeName(target.type))
                     if (enabled && scoStarted) {
                         @Suppress("DEPRECATION")
                         runCatching {
@@ -208,6 +245,7 @@ class SolVoiceAudioRouter(
                     return@runCatching true
                 }
             }
+            legacySpeakerTouched = true
             @Suppress("DEPRECATION")
             if (enabled) {
                 if (scoStarted) {
@@ -218,6 +256,7 @@ class SolVoiceAudioRouter(
                     scoStarted = false
                 }
                 mgr.isSpeakerphoneOn = true
+                publishRouteLocked("speaker_legacy")
             } else {
                 mgr.isSpeakerphoneOn = false
                 val outputs = runCatching { mgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
@@ -229,6 +268,7 @@ class SolVoiceAudioRouter(
                         mgr.isBluetoothScoOn = true
                     }
                 }
+                publishRouteLocked(if (scoStarted) "bt_sco_legacy" else routeName(pickPreferredHeadset(outputs)?.type))
             }
             true
         }.getOrDefault(false)
@@ -260,29 +300,37 @@ class SolVoiceAudioRouter(
             runCatching { mgr.unregisterAudioDeviceCallback(cb) }
             deviceCallback = null
         }
-        // Always clear communication device on Android 12+ and stop Bluetooth SCO unconditionally
-        // so routing can never leak across tiers or across the process.
+        currentRoute = ""
+        val carrier = carrierActive(mgr)
+        removeRouteListener?.let { runCatching(it) }
+        removeRouteListener = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { mgr.clearCommunicationDevice() }
+            if (communicationDeviceTouched && !carrier) {
+                val previous = previousCommunicationDevice
+                val restored = previous != null && runCatching { mgr.setCommunicationDevice(previous) }.getOrDefault(false)
+                if (!restored) runCatching { mgr.clearCommunicationDevice() }
+            }
+            previousCommunicationDevice = null
         }
         communicationDeviceTouched = false
         @Suppress("DEPRECATION")
         if (scoStarted) {
             runCatching {
-                mgr.isBluetoothScoOn = false
+                if (!carrier) mgr.isBluetoothScoOn = false
                 mgr.stopBluetoothSco()
             }
             scoStarted = false
         }
         if (communicationEngaged) {
             @Suppress("DEPRECATION")
-            runCatching { mgr.isSpeakerphoneOn = previousSpeakerphone }
-            if (previousVoiceVolume >= 0) {
+            if (!carrier && (legacySpeakerTouched || Build.VERSION.SDK_INT < Build.VERSION_CODES.S)) {
+                runCatching { mgr.isSpeakerphoneOn = previousSpeakerphone }
+            }
+            legacySpeakerTouched = false
+            if (!carrier && previousVoiceVolume >= 0) {
                 runCatching { mgr.setStreamVolume(AudioManager.STREAM_VOICE_CALL, previousVoiceVolume, 0) }
             }
-            runCatching {
-                mgr.mode = if (previousMode == AudioManager.MODE_IN_COMMUNICATION) AudioManager.MODE_NORMAL else previousMode
-            }
+            if (!carrier) runCatching { mgr.mode = previousMode }
             communicationEngaged = false
             previousVoiceVolume = -1
         }
@@ -291,6 +339,15 @@ class SolVoiceAudioRouter(
     }
 
     companion object {
+        internal fun isHeadsetRoute(route: String): Boolean =
+            route.startsWith("headset:") || route == "headset_legacy" || route == "bt_sco_legacy"
+
+        internal fun routeName(type: Int?): String = when (type) {
+            in HEADSET_TYPES -> "headset:$type"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+            else -> "earpiece"
+        }
+
         private const val TAG = "SolVoiceRouter"
         private val HEADSET_PRIORITY = listOf(
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
@@ -300,7 +357,6 @@ class SolVoiceAudioRouter(
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
             AudioDeviceInfo.TYPE_USB_DEVICE,
             23, // TYPE_HEARING_AID (API 28)
-            27, // TYPE_BLE_SPEAKER (API 31)
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             AudioDeviceInfo.TYPE_AUX_LINE,
         )

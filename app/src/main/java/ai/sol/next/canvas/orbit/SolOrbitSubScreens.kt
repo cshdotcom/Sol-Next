@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -16,6 +16,7 @@ import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.core.chat.SolConversationStore
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SolPermissionBootstrap
+import ai.sol.next.os.SolRomAdapter
 import ai.sol.next.personal.SolAgentPersonaStore
 import ai.sol.next.personal.SolRoutine
 import ai.sol.next.personal.SolTaskCenterStore
@@ -1304,15 +1305,99 @@ fun SolOrbitPermissionsScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = rememberOrbitPalette(isDark)
+    if (SolPermissionBootstrap.permissionsOnDemand()) {
+        SolFeaturePermissionsScreen(
+            palette, app, osConnected, permissionRefreshTick, onBack,
+            onRequestMicPermission, onRequestCallPermissions, onStartWirelessPairing, modifier,
+        )
+        return
+    }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val bgConnected by app.bgHelper.connected.collectAsState()
-    val audit = remember(permissionRefreshTick, osConnected) { SolPermissionBootstrap.audit(app) }
+    val wirelessState by app.wirelessAdb.state.collectAsState()
+    var localTick by remember { mutableStateOf(0) }
+    var oneTapBusy by remember { mutableStateOf(false) }
+    var oneTapCascade by remember { mutableStateOf(false) }
+    var visitedIds by remember { mutableStateOf(emptySet<String>()) }
+    var feedback by remember { mutableStateOf("") }
+
+    val audit = remember(permissionRefreshTick, osConnected, localTick) { SolPermissionBootstrap.audit(app) }
+    val sysAudit = remember(permissionRefreshTick, osConnected, bgConnected, localTick) {
+        SolPermissionBootstrap.systemManagementAudit(app)
+    }
     val micOk = audit.allRuntimeGranted
-    val a11yOk = audit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
-    val overlayOk = audit.specialItems.firstOrNull { it.id == "overlay" }?.granted == true
-    val batteryOk = audit.specialItems.firstOrNull { it.id == "battery" }?.granted == true
-    val notifListenerOk = remember(permissionRefreshTick) { app.notificationReader.isNotificationAccessEnabled() }
-    val callOk = remember(permissionRefreshTick) { SolPermissionBootstrap.missingCallPermissions(app).isEmpty() }
+    val callOk = remember(permissionRefreshTick, localTick) { SolPermissionBootstrap.missingCallPermissions(app).isEmpty() }
+
+    fun advanceCascade() {
+        val latest = SolPermissionBootstrap.systemManagementAudit(context)
+        val nextId = SolPermissionBootstrap.nextOneTapCascadeStep(latest.missingItems.map { it.id }, visitedIds)
+        if (nextId != null) {
+            visitedIds = visitedIds + nextId
+            val title = latest.items.firstOrNull { it.id == nextId }?.title ?: nextId
+            feedback = "正在一键引导：$title（开启后返回自动跳转下一项）"
+            SolPermissionBootstrap.launchSpecialPermission(context, nextId)
+        } else {
+            oneTapCascade = false
+            feedback = if (latest.allGranted) {
+                "✓ 全部系统管理权限已满血就绪"
+            } else {
+                "本轮一键引导结束（已就绪 ${latest.grantedCount}/${latest.totalCount} 项）"
+            }
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, oneTapCascade, visitedIds) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+            if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                localTick++
+                if (oneTapCascade) advanceCascade()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    fun triggerOneTapSystemSetup() {
+        if (oneTapBusy) return
+        oneTapBusy = true
+        visitedIds = emptySet()
+        scope.launch {
+            try {
+                var online = app.bgHelper.connected.value
+                if (!online && wirelessState.paired) {
+                    feedback = "正在连接无线调试助手以 1 秒批量授权…"
+                    kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                        app.wirelessAdb.connectAndLaunchHelper(silent = true)
+                    }
+                    online = app.bgHelper.connected.value
+                }
+                if (online) {
+                    feedback = withContext(Dispatchers.IO) {
+                        SolRomAdapter.applyShellPermissionFixes(context) { cmd ->
+                            app.bgHelper.runShellCommand(cmd)
+                        }
+                    }
+                    localTick++
+                    if (!SolPermissionBootstrap.hasDeviceAdminEnabled(context)) {
+                        visitedIds = setOf("device_admin")
+                        SolPermissionBootstrap.launchSpecialPermission(context, "device_admin")
+                    }
+                    return@launch
+                }
+                oneTapCascade = true
+                if (!micOk) {
+                    feedback = "第 1 步：请允许语音权限，返回后自动串联其余系统管理权限"
+                    onRequestMicPermission()
+                } else {
+                    advanceCascade()
+                }
+            } finally {
+                oneTapBusy = false
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -1322,42 +1407,100 @@ fun SolOrbitPermissionsScreen(
             .navigationBarsPadding()
             .testTag("sol-orbit-permissions"),
     ) {
-        OrbitSubPageTopBar(palette = palette, title = "权限与无线调试", onBack = onBack)
+        OrbitSubPageTopBar(palette = palette, title = "系统管理权限与无线调试", onBack = onBack)
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OrbitPermRow(palette, "麦克风与核心通知", "用于超感实时语音对话、语音指令与播报", micOk, "去开启", onRequestMicPermission)
-            OrbitPermRow(palette, "辅助操控（无障碍服务）", "用于虚拟屏及界面任务执行，不会在退出后弹窗打扰", a11yOk, "去开启") {
-                val cn = ComponentName(context.packageName, SolOsAccessibilityService::class.java.name).flattenToString()
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            .putExtra(":settings:fragment_args_key", cn),
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = palette.blue.copy(alpha = if (palette.isDark) 0.16f else 0.08f),
+                border = BorderStroke(1.dp, palette.blue.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().testTag("orbit-permissions-onetap-card"),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "⚡ 一键配置全部系统管理权限（${sysAudit.grantedCount}/${sysAudit.totalCount}）",
+                            style = SolType.BodyStrong,
+                            color = palette.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (oneTapCascade) {
+                            TextButton(onClick = { oneTapCascade = false; feedback = "" }) {
+                                Text("停止引导", color = palette.blue, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (bgConnected || wirelessState.paired) {
+                            "无线调试助手就绪：一键自动授予全部运行时权限、WRITE_SECURE_SETTINGS、全盘文件(/sdcard)、修改系统设置、使用感知、勿扰管理、悬浮窗与无障碍。"
+                        } else {
+                            "点击一次自动串联跳转每项缺失权限（允许后返回自动进入下一项），彻底告别反复翻找系统菜单。"
+                        },
+                        style = SolType.Micro,
+                        color = palette.ink2,
                     )
-                }.onFailure { SolPermissionBootstrap.launchSpecialPermission(context, "a11y") }
+                    if (sysAudit.hasWriteSecureSettings) {
+                        Text(
+                            text = "✓ 已获得 WRITE_SECURE_SETTINGS（免 ADB 极速零动画与系统自愈已解锁）",
+                            style = SolType.Micro,
+                            color = palette.green,
+                        )
+                    }
+                    if (feedback.isNotBlank()) {
+                        Text(text = feedback, style = SolType.Micro, color = palette.blue)
+                    }
+                    Button(
+                        onClick = ::triggerOneTapSystemSetup,
+                        enabled = !oneTapBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.blue,
+                            contentColor = palette.onBlue,
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("orbit-permissions-onetap-btn"),
+                    ) {
+                        Text(
+                            text = when {
+                                oneTapBusy -> "正在一键配置全部权限…"
+                                sysAudit.allGranted && micOk && callOk -> "✓ 全部权限已就绪（点此复查）"
+                                bgConnected || wirelessState.paired -> "⚡ 一键 1 秒批量授权全部底层权限"
+                                else -> "⚡ 一键串联配置全部系统管理权限"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
-            OrbitPermRow(palette, "系统通知读取权限", "用于开车或休息时的通知语音朗读与免开应用快捷回复", notifListenerOk, "去授权") {
-                app.notificationReader.openNotificationAccessSettings()
-            }
-            OrbitPermRow(palette, "悬浮窗权限", "用于应用内与全局后台虚拟屏浮窗显示", overlayOk, "去开启") {
-                SolPermissionBootstrap.launchSpecialPermission(context, "overlay")
-            }
-            OrbitPermRow(palette, "忽略电池优化（后台防杀）", "防止系统在后台休眠或关闭无障碍与定时守护服务", batteryOk, "去设置") {
-                SolPermissionBootstrap.launchSpecialPermission(context, "battery")
-            }
+
+            OrbitPermRow(palette, "无线调试（独立后台副屏 & 1秒批量授权）", if (bgConnected) "已连接 · 满血后台独立虚拟屏与 uid=2000 底层通道已就绪" else "配对后解锁独立后台虚拟屏 + 一键 1 秒自动配置全部权限", bgConnected, "去配对", onStartWirelessPairing)
+            OrbitPermRow(palette, "麦克风与核心通知", "用于超感实时语音对话、语音指令与播报", micOk, "去开启", onRequestMicPermission)
             OrbitPermRow(palette, "通话与通讯录权限", "用于 AI 语音智能拨号、来电代接与联系人检索", callOk, "去开启", onRequestCallPermissions)
-            OrbitPermRow(palette, "无线调试（独立后台副屏）", if (bgConnected) "已连接 · 满血后台独立虚拟屏与无障碍自动自愈已启用" else "解锁 100% 后台独立虚拟屏与无障碍自动自愈", bgConnected, "去配对", onStartWirelessPairing)
+            for (item in sysAudit.items) {
+                OrbitPermRow(
+                    palette = palette,
+                    title = item.title,
+                    subtitle = item.desc,
+                    granted = item.granted,
+                    action = item.actionLabel,
+                ) {
+                    if (item.id == "notice") {
+                        app.notificationReader.openNotificationAccessSettings()
+                    } else {
+                        SolPermissionBootstrap.launchSpecialPermission(context, item.id)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun OrbitPermRow(
+internal fun OrbitPermRow(
     palette: OrbitPalette,
     title: String,
     subtitle: String,
@@ -1414,12 +1557,12 @@ private fun OrbitPermRow(
                     text = subtitle,
                     style = SolType.Micro.copy(fontSize = 13.sp, lineHeight = 18.5.sp),
                     color = palette.ink3,
-                    maxLines = 2,
+                    maxLines = if (SolPermissionBootstrap.permissionsOnDemand()) 5 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
-                text = if (granted) "已开启" else action,
+                text = if (granted && !SolPermissionBootstrap.permissionsOnDemand()) "已开启" else action,
                 style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                 color = if (granted) palette.green else palette.onBlueContainer,
                 maxLines = 1,
@@ -1446,6 +1589,7 @@ fun SolOrbitAiCallScreen(
     onRequestCallPermissions: () -> Unit,
     onStartWirelessPairing: () -> Unit,
     modifier: Modifier = Modifier,
+    startOnAnswer: Boolean = false,
 ) {
     val palette = rememberOrbitPalette(isDark)
     val context = LocalContext.current
@@ -1453,7 +1597,7 @@ fun SolOrbitAiCallScreen(
     val audioMgr = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val callHistory by app.calls.history.state.collectAsState()
 
-    var activeSection by remember { mutableStateOf("dial") } // "dial" | "answer" | "history"
+    var activeSection by remember(startOnAnswer) { mutableStateOf(if (startOnAnswer) "answer" else "dial") } // "dial" | "answer" | "history"
     var numberInput by remember { mutableStateOf("") }
     var briefInput by remember { mutableStateOf("") }
     var questionsInput by remember { mutableStateOf("") }
@@ -1528,46 +1672,28 @@ fun SolOrbitAiCallScreen(
         String.format(Locale.US, "%02d:%02d:%02d", elapsedSec / 3600, (elapsedSec % 3600) / 60, elapsedSec % 60)
     }
 
-    // Native Android Contact Picker -> resolves phone number cleanly into dialer input
-    val pickContactLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { contactUri ->
-        if (contactUri == null) return@rememberLauncherForActivityResult
+    // Query only the phone row selected by the user, using the temporary URI access from Android.
+    val pickContactLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != android.app.Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val phoneUri = result.data?.data ?: return@rememberLauncherForActivityResult
         runCatching {
-            val cr = context.contentResolver
-            var contactId: String? = null
-            var displayName: String? = null
-            cr.query(
-                contactUri,
-                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME),
+            val phone = context.contentResolver.query(
+                phoneUri,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
                 null,
                 null,
                 null,
             )?.use { c ->
-                if (c.moveToFirst()) {
-                    contactId = c.getString(0)
-                    displayName = c.getString(1)
-                }
+                if (c.moveToFirst()) c.getString(0)?.trim() else null
             }
-            var phone: String? = null
-            if (!contactId.isNullOrBlank()) {
-                cr.query(
-                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                    arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-                    "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-                    arrayOf(contactId),
-                    null,
-                )?.use { p ->
-                    if (p.moveToFirst()) phone = p.getString(0)?.trim()
-                }
-            }
-            val resolved = phone?.takeIf { it.isNotBlank() } ?: displayName?.takeIf { it.isNotBlank() }
-            if (!resolved.isNullOrBlank()) {
-                numberInput = resolved
-                feedbackMsg = "已选中联系人：${displayName.orEmpty()} $resolved".trim()
+            if (!phone.isNullOrBlank()) {
+                numberInput = phone
+                feedbackMsg = "已填入所选号码"
             } else {
                 feedbackMsg = "该联系人暂无电话号码"
             }
         }.onFailure {
-            feedbackMsg = "读取联系人需要授予通讯录权限"
+            feedbackMsg = "无法读取所选号码，请直接输入号码"
         }
     }
 
@@ -1615,7 +1741,7 @@ fun SolOrbitAiCallScreen(
     ) {
         OrbitSubPageTopBar(
             palette = palette,
-            title = "AI 智能电话",
+            title = if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) "AI 接打电话" else "AI 智能电话",
             onBack = onBack,
             trailing = {
                 TextButton(onClick = onOpenCallHistory) { Text(ai.sol.next.i18n.SolLabels.show("导出记录")) }
@@ -2036,7 +2162,11 @@ fun SolOrbitAiCallScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             OutlinedButton(
-                                onClick = { runCatching { pickContactLauncher.launch(null) }.onFailure { feedbackMsg = "无法打开系统通讯录" } },
+                                onClick = {
+                                    runCatching {
+                                        pickContactLauncher.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
+                                    }.onFailure { feedbackMsg = "无法打开系统通讯录，请直接输入号码" }
+                                },
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.height(54.dp),
                             ) { Text(ai.sol.next.i18n.SolLabels.show("选联系人"), fontSize = 12.5.sp) }

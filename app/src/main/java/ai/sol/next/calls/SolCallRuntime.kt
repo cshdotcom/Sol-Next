@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -47,6 +47,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+
+/** Probing audio and changing Telecom registration are independent operations. */
+internal enum class CallRefresh { STATUS, PROBE_AUDIO, PREPARE_AND_PROBE }
+
+internal fun callRefresh(
+    mobile: Boolean, connected: Boolean, requestedProbe: Boolean, canPrepare: Boolean,
+): CallRefresh = when {
+    !connected || !requestedProbe -> CallRefresh.STATUS
+    !mobile && canPrepare -> CallRefresh.PREPARE_AND_PROBE
+    else -> CallRefresh.PROBE_AUDIO
+}
 
 data class SolCallAudioProbe(
     val ready: Boolean = false,
@@ -261,12 +272,20 @@ class SolCallRuntime(private val app: SolNextApp) {
     private fun hasVoiceBrain(cfg: CallConfig = settings.state.value): Boolean =
         isLocalNeuralCallFallbackReady() || cfg.credentialsConfigured || isCloudPcmAsrCallFallbackReady()
 
-    private fun resolveVoiceEngineLabel(cfg: CallConfig): String = when {
+    // Probe once per refresh, outside StateFlow.update, which can retry its lambda.
+    private data class VoiceAvailability(val local: Boolean, val cloudAsr: Boolean)
+
+    private fun voiceAvailability(cfg: CallConfig): VoiceAvailability {
+        val local = isLocalNeuralCallFallbackReady()
+        return VoiceAvailability(local, !local && !cfg.credentialsConfigured && isCloudPcmAsrCallFallbackReady())
+    }
+
+    private fun resolveVoiceEngineLabel(cfg: CallConfig, available: VoiceAvailability): String = when {
         hasExplicitCustomCloudVoice(cfg) && cfg.voiceProtocol == CallVoiceProtocol.OPENAI_REALTIME -> "OpenAI Realtime 全双工"
         hasExplicitCustomCloudVoice(cfg) -> "自定义云端实时语音"
-        isLocalNeuralCallFallbackReady() -> "端侧离线语音识别 + 声学 VAD + TTS"
+        available.local -> "端侧离线语音识别 + 声学 VAD + TTS"
         cfg.credentialsConfigured -> if (cfg.usingBundledCredentials) "豆包 Seeduplex 3.0（内置实时语音）" else "云端实时语音"
-        isCloudPcmAsrCallFallbackReady() -> "云端 BYOK ASR + 系统内置 TTS"
+        available.cloudAsr -> "云端 BYOK ASR + 系统内置 TTS"
         else -> "未配置通话语音（需实时凭据或端侧离线语音识别模型）"
     }
 
@@ -321,6 +340,10 @@ class SolCallRuntime(private val app: SolNextApp) {
         }
     }
 
+    private val statusReads = MobileStatusRefresh(scope, Dispatchers.IO) {
+        readReadiness(probeShellAudio = false)
+    }
+
     init {
         scope.launch {
             history.load()
@@ -332,7 +355,8 @@ class SolCallRuntime(private val app: SolNextApp) {
         }
         scope.launch {
             settings.state.collect { cfg ->
-                val neuralReady = isLocalNeuralCallFallbackReady()
+                val available = withContext(Dispatchers.IO) { voiceAvailability(cfg) }
+                val neuralReady = available.local
                 val voiceBrainOk = cfg.credentialsConfigured || neuralReady
                 _state.update { cur ->
                     val blocked = SolCallPolicy.autoAnswerBlockedReason(
@@ -346,7 +370,7 @@ class SolCallRuntime(private val app: SolNextApp) {
                     cur.copy(
                         config = cfg,
                         neuralFallbackReady = neuralReady,
-                        voiceEngineLabel = resolveVoiceEngineLabel(cfg),
+                        voiceEngineLabel = resolveVoiceEngineLabel(cfg, available),
                         autoAnswerBlockedReason = blocked,
                         autoAnswerStage = computeAutoAnswerStage(cfg, cur.telecomReady, cur.helperConnected, cur.audioProbe.ready, cur.phase, voiceBrainOk),
                     )
@@ -357,15 +381,8 @@ class SolCallRuntime(private val app: SolNextApp) {
         scope.launch {
             app.bgHelper.connected.collect { connected ->
                 _state.update { it.copy(helperConnected = connected) }
-                if (connected) {
-                    // Auto-prepare Telecom companion silently after install or device reboot so `电话伴侣=✓` works out of the box!
-                    if (telecomAccess.supported && telecomAccess.hasPhonePermissions() && !telecomAccess.ready()) {
-                        runCatching { prepareTelecom(silent = true) }
-                    }
-                    refreshReadiness(probeShellAudio = true)
-                } else {
-                    refreshReadiness(probeShellAudio = false)
-                }
+                // Pairing a virtual screen must not implicitly enable call control.
+                refreshReadiness(probeShellAudio = connected && !ai.sol.next.BuildConfig.SOL_CODEX_MOBILE)
             }
         }
     }
@@ -396,45 +413,53 @@ class SolCallRuntime(private val app: SolNextApp) {
         }
     }
 
-    fun refreshReadiness(probeShellAudio: Boolean = true) {
-        // Offload TelecomManager / SubscriptionManager Binder IPC off the Main thread so UI stays 120Hz smooth.
-        scope.launch(Dispatchers.IO) {
-            settings.reloadCredentialsState()
-            val cfg = settings.state.value
-            val hasPerm = telecomAccess.hasPhonePermissions()
-            val supported = telecomAccess.supported
-            val ready = telecomAccess.ready()
-            val helperOk = app.bgHelper.connected.value
-            val sims = discoverSims(hasPerm)
-            val neuralReady = isLocalNeuralCallFallbackReady()
-            val voiceBrainOk = hasVoiceBrain(cfg)
-            _state.update { cur ->
-                val probe = if (!helperOk) {
-                    SolCallAudioProbe(ready = false, reason = "尚未连接无线调试 Shell 助手（点上方「一键无线调试配对/连接」即可解锁高清内录）")
-                } else {
-                    cur.audioProbe
-                }
-                val blocked = SolCallPolicy.autoAnswerBlockedReason(cfg, hasPerm, helperOk, ready, probe.ready, voiceBrainOk)
-                cur.copy(
-                    config = cfg,
-                    phonePermissionsGranted = hasPerm,
-                    telecomSupported = supported,
-                    telecomReady = ready,
-                    helperConnected = helperOk,
-                    audioProbe = probe,
-                    sims = sims,
-                    neuralFallbackReady = neuralReady,
-                    voiceEngineLabel = resolveVoiceEngineLabel(cfg),
-                    autoAnswerBlockedReason = blocked,
-                    autoAnswerStage = computeAutoAnswerStage(cfg, ready, helperOk, probe.ready, cur.phase, voiceBrainOk),
-                )
+    fun refreshReadiness(probeShellAudio: Boolean = false) {
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && !probeShellAudio) {
+            statusReads.request()
+        } else {
+            scope.launch(Dispatchers.IO) { readReadiness(probeShellAudio) }
+        }
+    }
+
+    private suspend fun readReadiness(probeShellAudio: Boolean) {
+        settings.reloadCredentialsState()
+        val cfg = settings.state.value
+        val hasPerm = telecomAccess.hasPhonePermissions()
+        val supported = telecomAccess.supported
+        val ready = telecomAccess.ready()
+        val helperOk = app.bgHelper.connected.value
+        val sims = discoverSims(hasPerm)
+        val available = voiceAvailability(cfg)
+        val neuralReady = available.local
+        val voiceBrainOk = neuralReady || cfg.credentialsConfigured || available.cloudAsr
+        _state.update { cur ->
+            val probe = if (!helperOk) {
+                SolCallAudioProbe(ready = false, reason = "尚未连接无线调试 Shell 助手（点上方「一键无线调试配对/连接」即可解锁高清内录）")
+            } else {
+                cur.audioProbe
             }
-            if (probeShellAudio && helperOk) {
-                if (supported && hasPerm && !ready) {
-                    runCatching { prepareTelecom(silent = true) }
-                }
-                probeAudio()
+            val blocked = SolCallPolicy.autoAnswerBlockedReason(cfg, hasPerm, helperOk, ready, probe.ready, voiceBrainOk)
+            cur.copy(
+                config = cfg,
+                phonePermissionsGranted = hasPerm,
+                telecomSupported = supported,
+                telecomReady = ready,
+                helperConnected = helperOk,
+                audioProbe = probe,
+                sims = sims,
+                neuralFallbackReady = neuralReady,
+                voiceEngineLabel = resolveVoiceEngineLabel(cfg, available),
+                autoAnswerBlockedReason = blocked,
+                autoAnswerStage = computeAutoAnswerStage(cfg, ready, helperOk, probe.ready, cur.phase, voiceBrainOk),
+            )
+        }
+        val action = callRefresh(ai.sol.next.BuildConfig.SOL_CODEX_MOBILE,
+            helperOk, probeShellAudio, supported && hasPerm && !ready)
+        if (action != CallRefresh.STATUS) {
+            if (action == CallRefresh.PREPARE_AND_PROBE) {
+                runCatching { prepareTelecom(silent = true) }
             }
+            probeAudio()
         }
     }
 

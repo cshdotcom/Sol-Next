@@ -16,7 +16,7 @@ Build 1066 requires sign-in. Choose which device permissions to grant and which 
 **Last Updated:** December 13, 2026<br>
 **Application:** Sol Next (`ai.sol.next`)  
 **Version Covered:** v0.3.3 (Build 1014) and subsequent releases, including v0.3.7 (Build 1043)
-**Developer / Data Controller:** 重阳 (Chongyang)  
+**Developer / Data Controller:** codex go  
 **Contact Email:** [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)  
 **Public Privacy Policy URL:** https://solnext.app/privacy.html
 
@@ -138,7 +138,7 @@ If we make material updates to this Privacy Policy, we will update the "Last Upd
 
 For privacy questions, security reports, GDPR/APPI/CCPA requests, or deletion assistance, contact:
 
-- **Developer:** 重阳 (Chongyang)
+- **Developer:** codex go
 - **Email:** [chongyangzhang92@gmail.com](mailto:chongyangzhang92@gmail.com)
 - **Repository:** https://github.com/chongyangzhang92-hub/codex-go
 

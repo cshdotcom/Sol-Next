@@ -1,4 +1,4 @@
-// Copyright 2026 重阳. SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 export function createDownload({ url, size, name, sha256, onState }) {
   let worker, config, id = 0, action, last;
   const emit = state => {

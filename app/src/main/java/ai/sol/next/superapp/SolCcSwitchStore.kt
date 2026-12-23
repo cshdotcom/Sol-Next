@@ -1,14 +1,17 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.superapp
 
+import ai.sol.next.auth.SolTrialGatewayClient
 import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.core.net.SolSharedHttp
 import ai.sol.next.personal.SolLocalCipher
 import ai.sol.next.settings.SolSettingsStore
+import ai.sol.next.BuildConfig
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +58,7 @@ class SolCcSwitchStore(
         val kind: String, // newapi | sub2api | deepseek | openai | anthropic | gemini | qwen | doubao | siliconflow | openrouter | ollama | custom
         val category: String = "chat", // chat | image | video | all
         val baseUrl: String,
-        val protocol: String = "openai", // auto | openai | openai_responses | anthropic | gemini | newapi | sub2api
+        val protocol: String = SolProviderGateway.PROTO_AUTO, // auto (default) | openai | openai_responses | anthropic | gemini | newapi | sub2api
         val apiKey: String = "",
         val chatModel: String = "",
         val agentModel: String = "",
@@ -73,6 +76,11 @@ class SolCcSwitchStore(
         val requestCount: Long = 0L,
         val failoverCount: Long = 0L,
     )
+
+    // Older gateway profiles included the trial balance in their generated name.
+    // Only change the display projection; never rewrite saved user configuration.
+    private val ProviderProfile.publicName: String
+        get() = if (id == SolTrialGatewayClient.TRIAL_PROFILE_ID) SolTrialGatewayClient.TRIAL_PROFILE_NAME else name
 
     @Serializable
     data class CcSwitchState(
@@ -155,17 +163,12 @@ class SolCcSwitchStore(
             p.cachedModels.isEmpty() &&
             p.requestCount == 0L
 
-    fun isProfileConfigured(p: ProviderProfile?): Boolean {
-        if (p == null) return false
-        if (p.baseUrl.isBlank() || isPlaceholderEndpoint(p.baseUrl)) return false
-        if (p.apiKey.isNotBlank()) return true
-        if (!isLocalEndpoint(p.baseUrl)) return false
-        val st = _state.value
-        val isExplicitlySelected = p.id == st.activeChatProfileId ||
-            p.id == st.activeAgentProfileId ||
-            p.id == st.activeVisionProfileId
-        return isExplicitlySelected || !isBundledLocalTemplateUntouched(p)
-    }
+    fun isProfileConfigured(p: ProviderProfile?): Boolean =
+        isProfileConfiguredInState(p, _state.value)
+
+    /** Returns the sole configured user model profile when exactly one model profile exists; null otherwise. */
+    fun singleAutoProfile(): ProviderProfile? =
+        singleAutoUniversalProfile(_state.value) { isProfileConfiguredInState(it, _state.value) }
 
     /**
      * True ONLY when CC-Switch has a usable route backed by a real API key or a user-edited /
@@ -212,6 +215,10 @@ class SolCcSwitchStore(
      */
     fun activeChatProfile(): ProviderProfile? {
         if (isBuiltInCharityActive()) return null
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            return explicitModuleProfile("chat")?.takeIf { it.chatModel.isNotBlank() }
+                ?: fallbackFromSettingsCustomModel()
+        }
         val st = _state.value
         val direct = st.profiles.firstOrNull { it.id == st.activeChatProfileId && isProfileConfigured(it) }
         if (direct != null) return direct
@@ -224,6 +231,16 @@ class SolCcSwitchStore(
 
     /** Atomic helper returning a single consistent configured endpoint for chat/agent tasks. */
     fun resolveConfiguredChatEndpoint(): ProviderProfile? = activeChatProfile()
+
+    /**
+     * Resolves an explicitly assigned module profile; when the user has NOT separately assigned
+     * purpose-specific models and has only configured a single model profile, automatically applies
+     * that sole model to every unassigned purpose (`chat|agent|vision|voice|image|video`).
+     */
+    fun explicitModuleProfile(module: String): ProviderProfile? {
+        val st = _state.value
+        return resolveExplicitOrSingleAutoModule(st, module) { isProfileConfiguredInState(it, st) }
+    }
 
     /** Atomic helper returning a single consistent configured endpoint for voice/live tasks. */
     fun resolveConfiguredVoiceEndpoint(): ProviderProfile? {
@@ -260,6 +277,9 @@ class SolCcSwitchStore(
     }
 
     fun activeImageProfile(): ProviderProfile? {
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            return explicitModuleProfile("image") ?: activeChatProfile()?.takeIf { it.imageModel.isNotBlank() }
+        }
         val st = _state.value
         val direct = st.profiles.firstOrNull { it.id == st.activeImageProfileId && isProfileConfigured(it) }
         if (direct != null) return direct
@@ -271,6 +291,9 @@ class SolCcSwitchStore(
     }
 
     fun activeVideoProfile(): ProviderProfile? {
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            return explicitModuleProfile("video") ?: activeChatProfile()?.takeIf { it.videoModel.isNotBlank() }
+        }
         val st = _state.value
         val direct = st.profiles.firstOrNull { it.id == st.activeVideoProfileId && isProfileConfigured(it) }
         if (direct != null) return direct
@@ -336,6 +359,7 @@ class SolCcSwitchStore(
     }
 
     fun activeAgentProfile(): ProviderProfile? {
+        if (BuildConfig.SOL_CODEX_MOBILE) return explicitModuleProfile("agent") ?: activeChatProfile()
         if (isBuiltInCharityActive()) return null
         val st = _state.value
         return st.profiles.firstOrNull { it.id == st.activeAgentProfileId && isProfileConfigured(it) }
@@ -343,6 +367,7 @@ class SolCcSwitchStore(
     }
 
     fun activeVisionProfile(): ProviderProfile? {
+        if (BuildConfig.SOL_CODEX_MOBILE) return explicitModuleProfile("vision") ?: activeChatProfile()
         if (isBuiltInCharityActive()) return null
         val st = _state.value
         return st.profiles.firstOrNull { it.id == st.activeVisionProfileId && isProfileConfigured(it) }
@@ -351,6 +376,7 @@ class SolCcSwitchStore(
     }
 
     fun activeVoiceProfile(): ProviderProfile? {
+        if (BuildConfig.SOL_CODEX_MOBILE) return explicitModuleProfile("voice") ?: activeChatProfile()
         if (isBuiltInCharityActive()) return null
         val st = _state.value
         return st.profiles.firstOrNull { it.id == st.activeVoiceProfileId && isProfileConfigured(it) }
@@ -424,31 +450,44 @@ class SolCcSwitchStore(
         imageModel: String,
         videoModel: String,
         portalUrl: String = "",
-        activateFor: String = "", // "" | "chat" | "image" | "video" | "all"
+        activateFor: String = "",
+        agentModel: String? = null,
+        visionModel: String? = null,
+        voiceModel: String? = null,
     ): ProviderProfile {
         val normUrl = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).ifBlank { baseUrl.trim().trimEnd('/') }
-        val normProto = SolProviderGateway.normalizeProtocol(protocol)
+        val normProto = if (BuildConfig.SOL_CODEX_MOBILE) {
+            SolProviderGateway.PROTO_AUTO
+        } else {
+            SolProviderGateway.normalizeProtocol(protocol)
+        }
         var result: ProviderProfile? = null
         mutate { cur ->
             val existing = if (!id.isNullOrBlank()) cur.profiles.firstOrNull { it.id == id } else null
             val finalId = existing?.id ?: id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,96}")) } ?: ("prof_" + UUID.randomUUID().toString().replace("-", "").take(8))
-            // Keep existing API key when updating baseUrl with blank apiKey field (unless switching to passwordless local endpoint).
-            val finalKey = apiKey.trim().ifBlank { if (!isLocalEndpoint(normUrl)) existing?.apiKey.orEmpty() else "" }
+            val resolvedBaseUrl = normUrl.ifBlank { existing?.baseUrl.orEmpty() }
+            val finalKey = updatedKey(existing, resolvedBaseUrl, apiKey)
             val updated = ProviderProfile(
                 id = finalId,
                 name = name.trim().ifBlank { existing?.name ?: kind.uppercase() },
                 kind = kind.trim().ifBlank { existing?.kind ?: "custom" },
                 category = category.trim().ifBlank { existing?.category ?: "all" },
-                baseUrl = normUrl.ifBlank { existing?.baseUrl.orEmpty() },
+                baseUrl = resolvedBaseUrl,
                 protocol = normProto,
                 apiKey = finalKey,
-                chatModel = chatModel.trim().ifBlank { existing?.chatModel.orEmpty() },
-                agentModel = existing?.agentModel.orEmpty(),
-                visionModel = existing?.visionModel.orEmpty(),
+                chatModel = SolProviderGateway.enforceDeepSeekV41Flash(
+                    chatModel.trim().ifBlank { existing?.chatModel.orEmpty() },
+                    resolvedBaseUrl,
+                ),
+                agentModel = agentModel?.trim() ?: existing?.agentModel.orEmpty(),
+                visionModel = visionModel?.trim() ?: existing?.visionModel.orEmpty(),
                 imageModel = imageModel.trim().ifBlank { existing?.imageModel.orEmpty() },
                 videoModel = videoModel.trim().ifBlank { existing?.videoModel.orEmpty() },
-                voiceModel = existing?.voiceModel.orEmpty(),
-                cachedModels = existing?.cachedModels.orEmpty(),
+                voiceModel = voiceModel?.trim() ?: existing?.voiceModel.orEmpty(),
+                cachedModels = existing?.takeIf {
+                    it.baseUrl == resolvedBaseUrl && it.apiKey == finalKey &&
+                        SolProviderGateway.normalizeProtocol(it.protocol) == normProto
+                }?.cachedModels.orEmpty(),
                 portalUrl = portalUrl.trim().ifBlank { existing?.portalUrl.orEmpty() },
                 quotaLabel = existing?.quotaLabel.orEmpty(),
                 lastTtftMs = existing?.lastTtftMs,
@@ -468,23 +507,34 @@ class SolCcSwitchStore(
             var next = cur.copy(profiles = list)
             when (activateFor.lowercase()) {
                 "chat" -> next = next.copy(activeChatProfileId = finalId)
+                "agent" -> next = next.copy(activeAgentProfileId = finalId)
+                "vision" -> next = next.copy(activeVisionProfileId = finalId)
+                "voice" -> next = next.copy(activeVoiceProfileId = finalId)
                 "image" -> next = next.copy(activeImageProfileId = finalId)
                 "video" -> next = next.copy(activeVideoProfileId = finalId)
                 "all" -> next = next.copy(
                     activeChatProfileId = finalId,
+                    activeAgentProfileId = finalId,
+                    activeVisionProfileId = finalId,
+                    activeVoiceProfileId = finalId,
                     activeImageProfileId = finalId,
                     activeVideoProfileId = finalId,
                 )
             }
+            // When the user has only configured a single model and hasn't assigned separate purpose slots,
+            // automatically bind all unassigned/unconfigured purpose slots to this sole model.
+            next = autoBindSingleModelSlots(next) { isProfileConfiguredInState(it, next) }
             next
         }
         val finalProfile = result!!
+        val stAfter = _state.value
         if (activateFor.equals("chat", true) ||
             activateFor.equals("all", true) ||
-            (_state.value.activeChatProfileId == finalProfile.id &&
-                settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID)
+            (stAfter.activeChatProfileId == finalProfile.id &&
+                (settings.activeModelProfileId.value == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID ||
+                    singleAutoUniversalProfile(stAfter) { isProfileConfiguredInState(it, stAfter) }?.id == finalProfile.id))
         ) {
-            syncActiveChatToSettings(finalProfile)
+            syncActiveChatToSettings(projectProfileForModule(finalProfile, "chat"))
         }
         return finalProfile
     }
@@ -536,9 +586,9 @@ class SolCcSwitchStore(
             val deletingActive = cur.activeChatProfileId == profileId
             val matchedSettingsRoute = settings.matchesCustomRoute(existing.baseUrl, existing.apiKey)
             val rem = cur.profiles.filterNot { it.id == profileId }
-            val configuredFallback = rem.firstOrNull { isProfileConfigured(it) }
+            val configuredFallback = if (BuildConfig.SOL_CODEX_MOBILE) null else rem.firstOrNull { isProfileConfigured(it) }
             val fallbackId = configuredFallback?.id.orEmpty()
-            val next = cur.copy(
+            val nextRaw = cur.copy(
                 profiles = rem,
                 activeChatProfileId = if (cur.activeChatProfileId == profileId) fallbackId else cur.activeChatProfileId,
                 activeAgentProfileId = if (cur.activeAgentProfileId == profileId) fallbackId else cur.activeAgentProfileId,
@@ -547,8 +597,17 @@ class SolCcSwitchStore(
                 activeVideoProfileId = if (cur.activeVideoProfileId == profileId) fallbackId else cur.activeVideoProfileId,
                 activeVoiceProfileId = if (cur.activeVoiceProfileId == profileId) fallbackId else cur.activeVoiceProfileId,
             )
+            // If deleting a model leaves exactly 1 configured model, automatically promote it for all purposes.
+            val next = autoBindSingleModelSlots(nextRaw) { isProfileConfiguredInState(it, nextRaw) }
+            val promotedSolo = singleAutoUniversalProfile(next) { isProfileConfiguredInState(it, next) }
             persistLocked(next)
             _state.value = next
+            if (BuildConfig.SOL_CODEX_MOBILE && profileId.startsWith("settings_")) {
+                val legacyId = profileId.removePrefix("settings_")
+                if (settings.customModelProfiles.value.any { it.id == legacyId }) {
+                    settings.deleteCustomModelProfile(legacyId)
+                }
+            }
             // CRITICAL P0: NEVER clear or overwrite SolSettingsStore when settings.activeModelProfileId
             // already points to another valid custom profile still in settings.customModelProfiles!
             val settingsActiveId = settings.activeModelProfileId.value.trim()
@@ -556,10 +615,12 @@ class SolCcSwitchStore(
                 settingsActiveId != SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID &&
                 settingsActiveId != "legacy_custom" &&
                 settings.customModelProfiles.value.any { it.id == settingsActiveId }
-            if (!settingsPointsToOtherValidCustom && (deletingActive || matchedSettingsRoute)) {
+            val matchesSelection = if (BuildConfig.SOL_CODEX_MOBILE) deletingActive else deletingActive || matchedSettingsRoute
+            val effectiveFallback = configuredFallback ?: promotedSolo?.let { projectProfileForModule(it, "chat") }
+            if (!settingsPointsToOtherValidCustom && matchesSelection) {
                 val settingsUsesCcSwitch = settingsActiveId == SolSettingsStore.CCSWITCH_ACTIVE_PROFILE_ID
-                if (configuredFallback != null && (matchedSettingsRoute || settingsUsesCcSwitch)) {
-                    syncActiveChatToSettings(configuredFallback)
+                if (effectiveFallback != null && (matchedSettingsRoute || settingsUsesCcSwitch || promotedSolo != null)) {
+                    syncActiveChatToSettings(effectiveFallback)
                 } else {
                     settings.clearCustomModelConfigIfMatches(
                         baseUrl = existing.baseUrl,
@@ -614,8 +675,8 @@ class SolCcSwitchStore(
         val st = _state.value
         val out = LinkedHashMap<String, String>()
         st.profiles.filter { isProfileConfigured(it) }.forEach { p ->
-            if (p.chatModel.isNotBlank()) out.putIfAbsent(p.chatModel, p.name)
-            p.cachedModels.take(30).forEach { m -> out.putIfAbsent(m, p.name) }
+            if (p.chatModel.isNotBlank()) out.putIfAbsent(p.chatModel, p.publicName)
+            p.cachedModels.take(30).forEach { m -> out.putIfAbsent(m, p.publicName) }
         }
         return out.entries.map { it.key to it.value }
     }
@@ -671,7 +732,7 @@ class SolCcSwitchStore(
                 kind = if (id.contains("ollama")) "ollama" else if (id.contains("lmstudio")) "lmstudio" else "llamacpp",
                 category = "chat",
                 baseUrl = url,
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 apiKey = "",
                 chatModel = firstModel,
                 imageModel = "",
@@ -728,7 +789,7 @@ class SolCcSwitchStore(
                 async {
                     val (ok, msg) = testAndSyncProfile(p.id)
                     val refreshed = _state.value.profiles.firstOrNull { it.id == p.id }
-                    Triple(p.name, ok, Pair(refreshed?.lastTtftMs ?: 99999L, msg))
+                    Triple(p.publicName, ok, Pair(refreshed?.lastTtftMs ?: 99999L, msg))
                 }
             }.awaitAll()
         }.sortedBy { if (it.second) it.third.first else 999999L }
@@ -748,11 +809,11 @@ class SolCcSwitchStore(
         val active = activeChatProfile()
         val activeLabel = when {
             isBuiltInCharityActive() -> "未配置模型"
-            active != null -> active.name
+            active != null -> active.publicName
             else -> "未选"
         }
         val activeModelLabel = when {
-            isBuiltInCharityActive() -> "deepseek-chat"
+            isBuiltInCharityActive() -> "deepseek-flash"
             active != null -> active.chatModel.ifBlank { "-" }
             else -> "-"
         }
@@ -770,7 +831,7 @@ class SolCcSwitchStore(
                 activeList.forEach { p ->
                     val tag = if (isLocalEndpoint(p.baseUrl)) "本地0费用" else if (p.builtInRelay) "内置中转" else "云端"
                     val lat = p.lastTtftMs?.let { "${it}ms" } ?: "未测速"
-                    append("- **${p.name}** [$tag] · `${p.chatModel}` · `$lat` · 请求 ${p.requestCount} 次\n")
+                    append("- **${p.publicName}** [$tag] · `${p.chatModel}` · `$lat` · 请求 ${p.requestCount} 次\n")
                 }
             }
         }
@@ -824,11 +885,12 @@ class SolCcSwitchStore(
             val extra = buildList {
                 add("${effectiveModels.size} 个模型")
                 add("${effectiveMs}ms")
-                if (quota.isNotBlank()) add(quota)
+                if (prof.id != SolTrialGatewayClient.TRIAL_PROFILE_ID && quota.isNotBlank()) add(quota)
             }.joinToString(" · ")
-            true to "✓ ${prof.name} 连通正常 · $extra"
+            true to "✓ ${prof.publicName} 连通正常 · $extra"
         } else {
-            false to "${prof.name} 测试失败：${fetched.message}"
+            if (prof.id == SolTrialGatewayClient.TRIAL_PROFILE_ID) false to "${prof.publicName} 测试失败"
+            else false to "${prof.publicName} 测试失败：${fetched.message}"
         }
     }
 
@@ -859,6 +921,12 @@ class SolCcSwitchStore(
         if (validProfiles.isEmpty()) {
             return false to "导入格式错误：\"profiles\" 数组中未包含有效的模型线路"
         }
+        // Validate key reuse before applying any entry in a multi-provider import.
+        val existingById = _state.value.profiles.associateBy { it.id }
+        val ids = validProfiles.map { it.id }.filter { it.isNotBlank() }
+        require(ids.distinct().size == ids.size) { "线路标识重复" }
+        require(ai.sol.next.auth.SolTrialGatewayClient.TRIAL_PROFILE_ID !in ids) { "请通过账号登录管理体验线路" }
+        for (p in validProfiles) updatedKey(existingById[p.id], p.baseUrl, p.apiKey)
         var added = 0
         validProfiles.forEach { p ->
             upsertProfile(
@@ -872,6 +940,9 @@ class SolCcSwitchStore(
                 chatModel = p.chatModel,
                 imageModel = p.imageModel,
                 videoModel = p.videoModel,
+                agentModel = p.agentModel,
+                visionModel = p.visionModel,
+                voiceModel = p.voiceModel,
                 portalUrl = p.portalUrl,
             )
             added++
@@ -892,7 +963,7 @@ class SolCcSwitchStore(
             profiles = st.profiles.map { p ->
                 PublicProfileView(
                     id = p.id,
-                    name = p.name,
+                    name = p.publicName,
                     kind = p.kind,
                     category = p.category,
                     baseUrl = p.baseUrl,
@@ -904,7 +975,7 @@ class SolCcSwitchStore(
                     videoModel = p.videoModel,
                     cachedModels = p.cachedModels.take(60),
                     portalUrl = p.portalUrl,
-                    quotaLabel = p.quotaLabel,
+                    quotaLabel = if (p.id == SolTrialGatewayClient.TRIAL_PROFILE_ID) "" else p.quotaLabel,
                     lastTtftMs = p.lastTtftMs,
                     status = p.status,
                     builtInRelay = p.builtInRelay,
@@ -929,7 +1000,10 @@ class SolCcSwitchStore(
 
     private fun syncActiveChatToSettings(p: ProviderProfile) {
         if (!isProfileConfigured(p)) return
-        val modelId = p.chatModel.trim().ifBlank { if (isLocalEndpoint(p.baseUrl)) "qwen2.5:7b" else "deepseek-chat" }
+        val modelId = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(
+            p.chatModel.trim().ifBlank { if (isLocalEndpoint(p.baseUrl)) "qwen2.5:7b" else "deepseek-flash" },
+            p.baseUrl,
+        )
         settings.saveCustomModelConfigAtomic(
             baseUrl = p.baseUrl,
             modelId = modelId,
@@ -1033,7 +1107,10 @@ class SolCcSwitchStore(
             }
         }
 
-        val base = loaded ?: CcSwitchState()
+        val base = loaded ?: if (BuildConfig.SOL_CODEX_MOBILE) CcSwitchState(
+            activeChatProfileId = "", activeAgentProfileId = "", activeVoiceProfileId = "",
+            activeImageProfileId = "", activeVideoProfileId = "", activeVisionProfileId = "",
+        ) else CcSwitchState()
         // Ensure built-in New API, Sub2API relays AND Local Model API presets always exist across upgrades
         val existingIds = base.profiles.map { it.id }.toSet()
         val missingRelays = defaultProfiles().filter { it.builtInRelay && it.id !in existingIds }
@@ -1047,6 +1124,27 @@ class SolCcSwitchStore(
         val savedKey = settings.customApiKey.value
         val savedUrl = settings.customApiBaseUrl.value
         val savedModel = settings.customModelId.value
+        if (BuildConfig.SOL_CODEX_MOBILE && !loadFailed) {
+            val legacy = settings.customModelProfiles.value
+            val activeId = settings.activeModelProfileId.value
+            val named = legacy.firstOrNull { it.id == activeId }
+            val imports = legacy.toMutableList()
+            if (named == null && savedUrl.isNotBlank() &&
+                (savedKey.isNotBlank() || isLocalEndpoint(savedUrl)) &&
+                !isPlaceholderEndpoint(savedUrl) && !savedUrl.contains("/v2/trial/") &&
+                profiles.none { it.baseUrl == savedUrl && it.apiKey == savedKey && it.chatModel == savedModel }) {
+                imports += SolSettingsStore.CustomModelProfile("legacy", savedModel, savedUrl, savedModel, savedKey,
+                    protocol = settings.customApiProtocol.value)
+            }
+            val mergedRaw = mergeMobileProfiles(base.copy(profiles = profiles), imports, named?.id ?: "legacy")
+            // Unify all mobile profiles to automatic protocol detection so users never get stuck on wrong wire options.
+            val merged = mergedRaw.copy(
+                profiles = mergedRaw.profiles.map { p ->
+                    if (p.protocol == SolProviderGateway.PROTO_AUTO) p else p.copy(protocol = SolProviderGateway.PROTO_AUTO)
+                },
+            )
+            return autoBindSingleModelSlots(merged) { isProfileConfiguredInState(it, merged) }
+        }
         if (savedKey.isNotBlank() && profiles.none { it.apiKey.isNotBlank() }) {
             val imported = ProviderProfile(
                 id = "prof_synced_local",
@@ -1056,7 +1154,7 @@ class SolCcSwitchStore(
                 baseUrl = savedUrl,
                 protocol = settings.customApiProtocol.value,
                 apiKey = savedKey,
-                chatModel = savedModel.ifBlank { "deepseek-chat" },
+                chatModel = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(savedModel.ifBlank { "deepseek-flash" }, savedUrl),
                 imageModel = "gpt-image-1",
                 videoModel = "sora-2",
                 status = "ok",
@@ -1080,6 +1178,135 @@ class SolCcSwitchStore(
     }
 
     companion object {
+        private fun isBundledLocalTemplateUntouchedStatic(p: ProviderProfile): Boolean =
+            p.id in BUNDLED_LOCAL_TEMPLATE_IDS &&
+                p.apiKey.isBlank() &&
+                p.status == "unconfigured" &&
+                p.lastTtftMs == null &&
+                p.cachedModels.isEmpty() &&
+                p.requestCount == 0L
+
+        internal fun isProfileConfiguredInState(p: ProviderProfile?, state: CcSwitchState): Boolean {
+            if (p == null) return false
+            if (p.baseUrl.isBlank() || isPlaceholderEndpoint(p.baseUrl)) return false
+            if (p.apiKey.isNotBlank()) return true
+            if (!isLocalEndpoint(p.baseUrl)) return false
+            val isExplicitlySelected = p.id == state.activeChatProfileId ||
+                p.id == state.activeAgentProfileId ||
+                p.id == state.activeVisionProfileId ||
+                p.id == state.activeVoiceProfileId ||
+                p.id == state.activeImageProfileId ||
+                p.id == state.activeVideoProfileId
+            return isExplicitlySelected || !isBundledLocalTemplateUntouchedStatic(p)
+        }
+
+        internal fun primaryModelId(p: ProviderProfile): String =
+            listOf(p.chatModel, p.agentModel, p.visionModel, p.voiceModel, p.imageModel, p.videoModel)
+                .firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+
+        internal fun projectProfileForModule(p: ProviderProfile, module: String): ProviderProfile {
+            val fallback = primaryModelId(p)
+            if (fallback.isBlank()) return p
+            return when (module.lowercase()) {
+                "chat" -> if (p.chatModel.isBlank()) p.copy(chatModel = fallback) else p
+                "agent" -> if (p.agentModel.isBlank()) p.copy(agentModel = fallback) else p
+                "vision" -> if (p.visionModel.isBlank()) p.copy(visionModel = fallback) else p
+                "voice" -> if (p.voiceModel.isBlank()) p.copy(voiceModel = fallback) else p
+                "image" -> if (p.imageModel.isBlank()) p.copy(imageModel = fallback) else p
+                "video" -> if (p.videoModel.isBlank()) p.copy(videoModel = fallback) else p
+                else -> p
+            }
+        }
+
+        internal fun singleAutoUniversalProfile(
+            state: CcSwitchState,
+            isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },
+        ): ProviderProfile? {
+            val configured = state.profiles.filter {
+                it.id != SolTrialGatewayClient.TRIAL_PROFILE_ID &&
+                    isConfigured(it) &&
+                    primaryModelId(it).isNotBlank()
+            }
+            return configured.singleOrNull()
+        }
+
+        internal fun resolveExplicitOrSingleAutoModule(
+            state: CcSwitchState,
+            module: String,
+            isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },
+        ): ProviderProfile? {
+            val mod = module.lowercase()
+            val explicitId = when (mod) {
+                "chat" -> state.activeChatProfileId
+                "agent" -> state.activeAgentProfileId
+                "vision" -> state.activeVisionProfileId
+                "voice" -> state.activeVoiceProfileId
+                "image" -> state.activeImageProfileId
+                "video" -> state.activeVideoProfileId
+                else -> return null
+            }
+            val explicit = state.profiles.firstOrNull { it.id == explicitId && isConfigured(it) }
+            val single = singleAutoUniversalProfile(state, isConfigured)
+            if (explicit != null) {
+                return if (single != null && single.id == explicit.id) {
+                    projectProfileForModule(explicit, mod)
+                } else {
+                    explicit
+                }
+            }
+            return single?.let { projectProfileForModule(it, mod) }
+        }
+
+        /**
+         * Ensures the sole configured model is immediately active for chat when chat is unassigned.
+         * Deliberately leaves unassigned specialist slots (`agent`/`vision`/`voice`/`image`/`video`)
+         * untouched in persisted state so [resolveExplicitOrSingleAutoModule] applies the sole model
+         * dynamically while only 1 model exists, without leaving stale empty-model bindings behind
+         * once the user later configures a 2nd model.
+         */
+        internal fun autoBindSingleModelSlots(
+            state: CcSwitchState,
+            isConfigured: (ProviderProfile) -> Boolean = { isProfileConfiguredInState(it, state) },
+        ): CcSwitchState {
+            val single = singleAutoUniversalProfile(state, isConfigured) ?: return state
+            val chatAssigned = state.activeChatProfileId.isNotBlank() &&
+                state.profiles.any { it.id == state.activeChatProfileId && isConfigured(it) }
+            return if (chatAssigned) state else state.copy(activeChatProfileId = single.id)
+        }
+
+        internal fun mergeMobileProfiles(
+            state: CcSwitchState, legacy: List<SolSettingsStore.CustomModelProfile>, activeId: String,
+        ): CcSwitchState {
+            val cards = state.profiles.toMutableList()
+            var chat = state.activeChatProfileId
+            for (p in legacy) {
+                if (p.baseUrl.isBlank() || isPlaceholderEndpoint(p.baseUrl) || p.modelId.isBlank()) continue
+                val id = "settings_" + p.id
+                val card = cards.firstOrNull { it.id == id } ?: cards.firstOrNull {
+                    it.baseUrl == p.baseUrl && it.apiKey == p.apiKey && it.chatModel == p.modelId &&
+                        it.category in setOf("all", "chat")
+                } ?: ProviderProfile(
+                    id = id, name = p.displayName.ifBlank { p.modelId }, kind = "custom", category = "chat",
+                    baseUrl = p.baseUrl, protocol = SolProviderGateway.PROTO_AUTO, apiKey = p.apiKey, chatModel = p.modelId,
+                    cachedModels = p.cachedModels, status = if (p.apiKey.isNotBlank() || isLocalEndpoint(p.baseUrl)) "ok" else "unconfigured",
+                ).also { cards.add(it) }
+                if (p.id == activeId) chat = card.id
+            }
+            return state.copy(profiles = cards, activeChatProfileId = chat)
+        }
+
+        internal fun updatedKey(existing: ProviderProfile?, nextUrl: String, input: String): String {
+            if (input.isNotBlank()) return input.trim()
+            if (existing == null || existing.apiKey.isBlank()) return ""
+            val a = existing.baseUrl.toHttpUrlOrNull()
+            val b = nextUrl.trim().toHttpUrlOrNull()
+            if (a != null && b != null && a.scheme == b.scheme && a.host == b.host && a.port == b.port) {
+                return existing.apiKey
+            }
+            if (isLocalEndpoint(nextUrl)) return ""
+            throw IllegalArgumentException("服务地址已更改，请重新填写 API Key")
+        }
+
         private val BUNDLED_LOCAL_TEMPLATE_IDS = setOf("local_ollama", "local_lmstudio", "local_llamacpp")
 
         fun isPlaceholderEndpoint(baseUrl: String): Boolean {
@@ -1113,7 +1340,7 @@ class SolCcSwitchStore(
                 kind = "newapi",
                 category = "all",
                 baseUrl = "https://api.newapi.example/v1",
-                protocol = "newapi",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "claude-sonnet-4-6",
                 imageModel = "gpt-image-1",
                 videoModel = "sora-2",
@@ -1128,7 +1355,7 @@ class SolCcSwitchStore(
                 kind = "sub2api",
                 category = "all",
                 baseUrl = "https://sub2.solnext.example/v1",
-                protocol = "sub2api",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "claude-sonnet-4-6",
                 imageModel = "gpt-image-1",
                 videoModel = "veo-3",
@@ -1143,8 +1370,8 @@ class SolCcSwitchStore(
                 kind = "deepseek",
                 category = "chat",
                 baseUrl = "https://api.deepseek.com/v1",
-                protocol = "openai",
-                chatModel = "deepseek-chat",
+                protocol = SolProviderGateway.PROTO_AUTO,
+                chatModel = "deepseek-flash",
                 failoverPriority = 3,
             ),
             ProviderProfile(
@@ -1153,7 +1380,7 @@ class SolCcSwitchStore(
                 kind = "openai",
                 category = "all",
                 baseUrl = "https://api.openai.com/v1",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "gpt-5.4",
                 imageModel = "gpt-image-1",
                 videoModel = "sora-2",
@@ -1165,7 +1392,7 @@ class SolCcSwitchStore(
                 kind = "anthropic",
                 category = "chat",
                 baseUrl = "https://api.anthropic.com/v1",
-                protocol = "anthropic",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "claude-sonnet-4-6",
                 failoverPriority = 5,
             ),
@@ -1175,7 +1402,7 @@ class SolCcSwitchStore(
                 kind = "gemini",
                 category = "all",
                 baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "gemini-2.5-pro",
                 imageModel = "imagen-3.0-generate-002",
                 videoModel = "veo-3.0-generate-preview",
@@ -1187,7 +1414,7 @@ class SolCcSwitchStore(
                 kind = "qwen",
                 category = "all",
                 baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "qwen-plus",
                 imageModel = "wanx2.1-t2i-turbo",
                 videoModel = "wanx2.1-t2v-turbo",
@@ -1199,7 +1426,7 @@ class SolCcSwitchStore(
                 kind = "volc_coding",
                 category = "chat",
                 baseUrl = "https://ark.cn-beijing.volces.com/api/coding/v3",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "ark-code-latest",
                 quotaLabel = "火山方舟 Coding Plan 专属通道",
                 failoverPriority = 8,
@@ -1210,7 +1437,7 @@ class SolCcSwitchStore(
                 kind = "volc_agent",
                 category = "chat",
                 baseUrl = "https://ark.cn-beijing.volces.com/api/plan/v3",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "doubao-seed-2.1-pro",
                 quotaLabel = "火山方舟 Agent Plan 专属通道",
                 failoverPriority = 9,
@@ -1221,7 +1448,7 @@ class SolCcSwitchStore(
                 kind = "doubao",
                 category = "all",
                 baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "doubao-1-5-pro-32k",
                 imageModel = "doubao-seedream-3-0-t2i",
                 videoModel = "doubao-seedance-1-0-pro",
@@ -1233,8 +1460,8 @@ class SolCcSwitchStore(
                 kind = "siliconflow",
                 category = "all",
                 baseUrl = "https://api.siliconflow.cn/v1",
-                protocol = "openai",
-                chatModel = "deepseek-ai/DeepSeek-V3",
+                protocol = SolProviderGateway.PROTO_AUTO,
+                chatModel = "Qwen/Qwen2.5-72B-Instruct",
                 imageModel = "Kwai-Kolors/Kolors",
                 videoModel = "Wan-AI/Wan2.1-T2V-14B",
                 failoverPriority = 9,
@@ -1245,7 +1472,7 @@ class SolCcSwitchStore(
                 kind = "zhipu",
                 category = "all",
                 baseUrl = "https://open.bigmodel.cn/api/paas/v4",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "glm-4-plus",
                 imageModel = "cogview-4-250304",
                 videoModel = "cogvideox-flash",
@@ -1257,7 +1484,7 @@ class SolCcSwitchStore(
                 kind = "ollama",
                 category = "chat",
                 baseUrl = "http://127.0.0.1:11434/v1",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "qwen2.5:7b",
                 quotaLabel = "本机 / 局域网免 API Key 离线直连",
                 failoverPriority = 9,
@@ -1268,7 +1495,7 @@ class SolCcSwitchStore(
                 kind = "lmstudio",
                 category = "chat",
                 baseUrl = "http://127.0.0.1:1234/v1",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "local-model",
                 quotaLabel = "桌面/局域网 LM Studio OpenAI 兼容端点",
                 failoverPriority = 10,
@@ -1279,7 +1506,7 @@ class SolCcSwitchStore(
                 kind = "llamacpp",
                 category = "chat",
                 baseUrl = "http://127.0.0.1:8080/v1",
-                protocol = "openai",
+                protocol = SolProviderGateway.PROTO_AUTO,
                 chatModel = "default",
                 quotaLabel = "Termux / 局域网高性能本地推理服务",
                 failoverPriority = 11,

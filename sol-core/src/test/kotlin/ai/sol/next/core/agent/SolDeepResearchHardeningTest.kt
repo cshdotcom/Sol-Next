@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -245,9 +245,9 @@ class SolDeepResearchHardeningTest {
                 deepseekApiKey = "sk-text-only-test-key",
                 primaryBaseUrlProvider = { server.url("/v1").toString().trimEnd('/') },
                 primaryApiKeyProvider = { "sk-text-only-test-key" },
-                primaryModelProvider = { "deepseek-ai/DeepSeek-V3" },
+                primaryModelProvider = { "moonshot-v1-8k" },
             )
-            assertFalse("DeepSeek-V3 must be classified as pure text-only", mesh.isVisionSupported())
+            assertFalse("Pure text model must be classified as pure text-only", mesh.isVisionSupported())
             var distillerCalled = false
             mesh.visionDistiller = { _, _, _ ->
                 distillerCalled = true

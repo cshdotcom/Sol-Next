@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Real-Time On-Device Visual-Motor Servo Perception (`< 1.5 ms` zero-copy RGBA8888).
 //!

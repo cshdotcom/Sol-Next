@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -163,13 +163,19 @@ class SolGpuVirtualDisplayTee private constructor(
     private val totalFrames = AtomicLong(0L)
     // Never repaint an OES frame retained from a previous foreground task.
     private val invalidatedThrough = AtomicLong(0L)
+    private val aiProducers = AiFrameProducers()
 
-    fun invalidatePreviewFrame() {
-        invalidatedThrough.set(totalFrames.get())
-        notifyPreviewState(false)
+    internal fun aiProducer(timestamp: Long): Long = aiProducers.source(timestamp)
+    internal fun acceptsProducer(sequence: Long): Boolean = sequence > invalidatedThrough.get()
+
+    @Synchronized fun invalidatePreviewFrame(through: Long = totalFrames.get()) {
+        invalidatedThrough.set(maxOf(through, invalidatedThrough.get()))
+        aiCapturePending.set(true)
+        if (totalFrames.get() <= through) notifyPreviewState(false)
     }
 
-    private fun notifyPreviewState(active: Boolean) {
+    @Synchronized private fun notifyPreviewState(active: Boolean, sequence: Long = 0L) {
+        if (active && !acceptsProducer(sequence)) return
         if (lastNotifiedPreviewActive.getAndSet(active) != active) {
             runCatching { onPreviewStateChanged?.invoke(active) }
         }
@@ -211,6 +217,16 @@ class SolGpuVirtualDisplayTee private constructor(
     private var aiWidth: Int = bufferWidth
     private var aiHeight: Int = bufferHeight
     private var lastAiBlitMs: Long = 0L
+    private val deferredBlit = DeferredPreview(
+        SystemClock::uptimeMillis, { action, time -> glHandler.postAtTime(action, time) },
+    ) { sequence ->
+        if (!released.get() && sequence == totalFrames.get() && acceptsProducer(sequence) &&
+            previewEglSurface == EGL14.EGL_NO_SURFACE && aiEglSurface != EGL14.EGL_NO_SURFACE &&
+            aiContinuousIntervalMs.get() in 0L..33L) {
+            lastAiBlitMs = SystemClock.uptimeMillis()
+            blitToAiOnThread(SystemClock.elapsedRealtimeNanos())
+        }
+    }
 
     // Rolling FPS telemetry
     private var fpsWindowStartMs: Long = 0L
@@ -631,7 +647,7 @@ class SolGpuVirtualDisplayTee private constructor(
         aiCapturePending.set(true)
         val posted = glHandler.post {
             try {
-                if (released.get() || totalFrames.get() <= 0L) return@post
+                if (released.get() || !acceptsProducer(totalFrames.get())) return@post
                 if (aiCapturePending.compareAndSet(true, false)) {
                     lastAiBlitMs = SystemClock.uptimeMillis()
                     blitToAiOnThread(SystemClock.elapsedRealtimeNanos())
@@ -694,6 +710,10 @@ class SolGpuVirtualDisplayTee private constructor(
             if (shouldBlitAi) {
                 lastAiBlitMs = nowMs
                 blitToAiOnThread(ptsNs)
+            } else if (previewEglSurface == EGL14.EGL_NO_SURFACE && effectiveInterval in 1L..33L) {
+                // The collapsed preview consumes the ImageReader too. A static
+                // page has no next vsync to deliver a skipped final keypress.
+                deferredBlit.defer(frameSeq, lastAiBlitMs + effectiveInterval)
             }
         }
     }
@@ -760,12 +780,13 @@ class SolGpuVirtualDisplayTee private constructor(
         if (!EGL14.eglSwapBuffers(eglDisplay, surf)) {
             destroyPreviewSurfaceOnThread()
         } else {
-            if (previewAttached.get() && sequence>invalidatedThrough.get() && !released.get()) notifyPreviewState(true)
+            if (previewAttached.get() && !released.get()) notifyPreviewState(true, sequence)
             ai.sol.next.os.SolAdpfEngine.reportHotWork(System.nanoTime() - t0Ns)
         }
     }
 
     private fun blitToAiOnThread(ptsNs: Long) {
+        deferredBlit.published()
         if (totalFrames.get()<=invalidatedThrough.get()) return
         val surf = aiEglSurface
         if (surf == EGL14.EGL_NO_SURFACE || aiWidth <= 0 || aiHeight <= 0) return
@@ -775,7 +796,8 @@ class SolGpuVirtualDisplayTee private constructor(
         }
         GLES20.glViewport(0, 0, aiWidth, aiHeight)
         drawOesQuad(identityMatrix)
-        runCatching { EGLExt.eglPresentationTimeANDROID(eglDisplay, surf, ptsNs) }
+        val stamp = aiProducers.record(ptsNs, totalFrames.get())
+        runCatching { EGLExt.eglPresentationTimeANDROID(eglDisplay, surf, stamp) }
         if (!EGL14.eglSwapBuffers(eglDisplay, surf)) {
             destroyAiSurfaceOnThread()
         }

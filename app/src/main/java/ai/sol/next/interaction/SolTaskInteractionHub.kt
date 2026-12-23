@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -154,8 +154,11 @@ object SolTaskInteractionHub {
     val activePrompt: StateFlow<TaskInteractionPrompt?> = _activePrompt.asStateFlow()
 
     fun init(context: Context) {
-        appContext = context.applicationContext
-        ensureNotificationChannel(context.applicationContext)
+        val ctx = context.applicationContext
+        appContext = ctx
+        // Keep the context available synchronously. awaitUserReply also ensures
+        // the channel before publishing, even if a task starts before this job.
+        scope.launch(Dispatchers.IO) { ensureNotificationChannel(ctx) }
     }
 
     /**

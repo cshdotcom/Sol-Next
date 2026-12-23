@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Zero-Context Knowledge-to-Skill Compiler)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Zero-Context Knowledge-to-Skill Compiler)
  */
 
 package ai.sol.next.core.hyper

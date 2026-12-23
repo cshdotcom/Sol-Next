@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -11,7 +11,7 @@ import ai.sol.next.canvas.v8.SolAuthorContactDialog
 import ai.sol.next.canvas.v8.SolOrbitLogoMark
 import ai.sol.next.i18n.solTr
 import ai.sol.next.kernel.SolHardwareComputeRouter
-import ai.sol.next.os.SolPermissionBootstrap
+import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.pet.SolDynamicIslandPrefs
 import ai.sol.next.settings.SolSettingsStore
 import ai.sol.next.ui.graphics.Sol3DFloatingPill
@@ -236,22 +236,13 @@ fun SolOrbitSettingsScreen(
     val enabledRoutineCount = remember(routines) { routines.count { it.enabled } }
     val enabledSkillCount = remember(compiledSkills) { compiledSkills.count { it.enabled } }
 
-    val permSummary = remember(permissionRefreshTick, bgConnected) {
-        val audit = SolPermissionBootstrap.audit(app)
-        val a11yOk = audit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
+    val a11yOk by SolOsAccessibilityService.connected.collectAsState()
+    val (permSummary, permReadyBadge) = remember(bgConnected, a11yOk) {
         when {
-            bgConnected && a11yOk -> "无线调试与无障碍已就绪 · 支持后台独立虚拟屏与输入法隔离"
-            a11yOk -> "无障碍操控已开启 · 配对无线调试即可解锁后台独立虚拟屏"
-            else -> "统一管理麦克风、无障碍操控、通知读取与无线调试配对"
-        }
-    }
-    val permReadyBadge = remember(permissionRefreshTick, bgConnected) {
-        val audit = SolPermissionBootstrap.audit(app)
-        val a11yOk = audit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
-        when {
-            bgConnected && a11yOk -> "满血就绪" to true
-            a11yOk -> "基础就绪" to true
-            else -> "待授权" to false
+            bgConnected && a11yOk -> "主屏操控和虚拟屏助手均已连接" to ("已连接" to true)
+            bgConnected -> "虚拟屏助手已连接，可独立运行应用" to ("虚拟屏" to true)
+            a11yOk -> "主屏操控已连接，可选配独立虚拟屏" to ("主屏" to true)
+            else -> "管理主屏操控、虚拟屏配对、语音和通知" to ("按需开启" to false)
         }
     }
 
@@ -422,7 +413,7 @@ fun SolOrbitSettingsScreen(
                 OrbitBackArrow(palette.ink, 22.dp)
             }
             OrbitArrivalTitle(solTr("设置", "Settings"), palette, Modifier.weight(1f).padding(start = 5.dp))
-            Text("Sol Next  ·  v${BuildConfig.VERSION_NAME}", color = palette.ink2,
+            Text("${ai.sol.next.clientDisplayName}  ·  v${BuildConfig.VERSION_NAME}", color = palette.ink2,
                 style = SolType.Micro.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"))
         }
 
@@ -540,7 +531,7 @@ fun SolOrbitSettingsScreen(
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = userAccount?.displayName ?: solTr("登录 / 注册 Sol Next", "Sign in / Register Sol Next"),
+                            text = userAccount?.displayName ?: solTr("登录 / 注册 ${ai.sol.next.clientDisplayName}", "Sign in / Register ${ai.sol.next.clientDisplayName}"),
                             style = SolType.Title.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.ink,
                             maxLines = 1,
@@ -962,29 +953,30 @@ fun SolOrbitSettingsScreen(
                     is SenseVoiceModelStatus.VERIFYING -> solTr("端侧模型校验中", "Verifying on-device ASR")
                     else -> solTr("端侧离线语音模型待下载", "On-device ASR available")
                 }
-                val cloudAsrSummary = if (rtVoiceCfg.hasCloudAsrConfigured) {
-                    "${solTr("云端", "Cloud")} ${solTr(rtVoiceCfg.asrProvider.labelZh, rtVoiceCfg.asrProvider.labelZh)}"
-                } else {
-                    solTr("系统识别自动兜底", "System ASR fallback")
+                val cloudAsrSummary = when {
+                    rtVoiceCfg.hasCloudAsrConfigured -> "${solTr("云端", "Cloud")} ${solTr(rtVoiceCfg.asrProvider.labelZh, rtVoiceCfg.asrProvider.labelZh)}"
+                    rtVoiceCfg.useBuiltInFreeCloudVoice -> solTr("内置免费云端识别", "Free Cloud ASR")
+                    else -> solTr("系统识别自动兜底", "System ASR fallback")
                 }
-                val ttsSummary = if (rtVoiceCfg.cloudTtsEnabled) {
-                    solTr("云端 BYOK TTS", "Cloud BYOK TTS")
-                } else {
-                    solTr("手机内置自然 TTS", "Built-in Natural TTS")
+                val ttsSummary = when {
+                    rtVoiceCfg.cloudTtsEnabled -> solTr("云端 BYOK TTS", "Cloud BYOK TTS")
+                    rtVoiceCfg.useBuiltInFreeCloudVoice -> solTr("免费云端自然音色", "Free Cloud Natural TTS")
+                    else -> solTr("手机内置自然 TTS", "Built-in Natural TTS")
                 }
                 SettingsRowAnchorHighlight("row_realtime_voice", highlightedRowId, palette, { y -> recordRowScrollY("row_realtime_voice", y) }) {
                 OrbitSettingsRow(
                     palette = palette,
                     icon = OrbitIconKind.MIC,
                     title = "语音识别与实时语音工坊",
-                    subtitle = "$svSummary · $cloudAsrSummary · $ttsSummary",
+                    subtitle = "$cloudAsrSummary · $ttsSummary · $svSummary",
                     badgeText = when {
+                        rtVoiceCfg.hasCloudAsrConfigured -> "云端已配"
+                        rtVoiceCfg.useBuiltInFreeCloudVoice -> "免费云端 ✓"
                         senseVoiceStatus is SenseVoiceModelStatus.READY -> "端侧就绪"
                         senseVoiceStatus is SenseVoiceModelStatus.DOWNLOADING -> "下载中"
-                        rtVoiceCfg.hasCloudAsrConfigured -> "云端已配"
-                        else -> "端侧语音 Pro"
+                        else -> "本地语音"
                     },
-                    badgePositive = senseVoiceStatus is SenseVoiceModelStatus.READY || rtVoiceCfg.hasCloudAsrConfigured,
+                    badgePositive = rtVoiceCfg.useBuiltInFreeCloudVoice || senseVoiceStatus is SenseVoiceModelStatus.READY || rtVoiceCfg.hasCloudAsrConfigured,
                     onClick = {
                         activeSubHighlightId = null
                         activeSheet = "realtime_voice"
@@ -1205,7 +1197,7 @@ fun SolOrbitSettingsScreen(
                     palette = palette,
                     icon = OrbitIconKind.BRAIN,
                     title = "个人记忆与知识图谱",
-                    subtitle = "查看、编辑或清空 Sol Next 记住的个人习惯与长期偏好",
+                    subtitle = "查看、编辑或清空 ${ai.sol.next.clientDisplayName} 记住的个人习惯与长期偏好",
                     onClick = onOpenMemory,
                 )
                 }
@@ -1615,26 +1607,26 @@ fun SolOrbitSettingsScreen(
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SolOrbitLogoMark(size = 28.dp)
-                    Text("${solTr("关于", "About")} Sol Next v${BuildConfig.VERSION_NAME}", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.ink)
+                    Text("${solTr("关于", "About")} ${ai.sol.next.clientDisplayName} v${BuildConfig.VERSION_NAME}", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = palette.ink)
                 }
             },
             text = {
                 val activeLangAbout = ai.sol.next.i18n.LocalSolLanguage.current
                 val isZhAbout = activeLangAbout == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLangAbout == ai.sol.next.i18n.SolLanguage.ZH_TW
                 val aboutRaw = if (isZhAbout) {
-                    "• 全自研 Sol Next 光学美学与 36 国语言（12 套 OKLCH 原创主题 × APCA 护眼校准）\n" +
+                    "• 全自研 ${ai.sol.next.clientDisplayName} 光学美学与 36 国语言（12 套 OKLCH 原创主题 × APCA 护眼校准）\n" +
                         "• Rust 64-bit Hi-Res 音频引擎 · 纯原生矢量离线地图 · DAG 拓扑办公套件 · 零依赖二维码\n" +
                         "• Muse 级自主灵宠「灵狐 · 朔」· 无上限多智能体并发 · 端到端加密远程电脑终端\n" +
                         "• 顶配云端 BYOK 语音识别（系统识别兜底）+ 手机内置自然播报 + 自研声学 VAD 随时打断\n" +
-                        "• 创作者：重阳 (Chongyang) · 邮箱 chongyangzhang92@gmail.com\n" +
-                        "• GitHub：github.com/chongyangzhang92-hub · 微信 / 小红书 871348474"
+                        "• 联系邮箱：chongyangzhang92@gmail.com\n" +
+                        "• GitHub：github.com/chongyangzhang92-hub/codex-go · 微信 / 小红书 871348474 · X：@sqr5u4"
                 } else {
-                    "• Original Sol Next Optical Aesthetics & 36 Languages (12 OKLCH Themes × APCA Eye-Care)\n" +
+                    "• Original ${ai.sol.next.clientDisplayName} Optical Aesthetics & 36 Languages (12 OKLCH Themes × APCA Eye-Care)\n" +
                         "• Rust 64-bit Hi-Res Audio · Native Vector Offline Maps · DAG Office Suite · Native QR\n" +
                         "• 3D Autonomous Companion · Parallel Multi-Virtual-Screens · E2EE Remote Desktop CLI\n" +
                         "• BYOK Cloud & On-Device Voice + Natural TTS + Acoustic Barge-In VAD\n" +
-                        "• Author: Chongyang Zhang · Email: chongyangzhang92@gmail.com\n" +
-                        "• GitHub: github.com/chongyangzhang92-hub"
+                        "• Contact Email: chongyangzhang92@gmail.com\n" +
+                        "• GitHub: github.com/chongyangzhang92-hub/codex-go · X: @sqr5u4"
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -1643,7 +1635,7 @@ fun SolOrbitSettingsScreen(
                         color = palette.ink2,
                     )
                     TextButton(onClick = { activeSheet = null; authorQrOpen = true }) {
-                        Text(solTr("全球联系作者（Email · GitHub · 微信/小红书）›", "Contact Author (Email · GitHub · Social) ›"), color = palette.blue)
+                        Text(solTr("全球联系方式（Email · GitHub · 微信/小红书 · X）›", "Contact (Email · GitHub · WeChat/RedNote · X) ›"), color = palette.blue)
                     }
                 }
             },
@@ -2495,7 +2487,7 @@ private data class HybridRouteOption(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OrbitSettingsModelSheet(
+internal fun OrbitSettingsModelSheet(
     palette: OrbitPalette,
     app: SolNextApp,
     onDismiss: () -> Unit,
@@ -2506,6 +2498,14 @@ private fun OrbitSettingsModelSheet(
     onOpenFrontier: () -> Unit,
     highlightItemId: String? = null,
 ) {
+    if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+        SolCcSwitchStudioSheet(
+            app = app, palette = palette.forMobileSetup(), onDismiss = onDismiss,
+            onLaunchBrowserTest = { app.interactiveBrowser.open("https://www.bing.com") },
+            onToast = { android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show() },
+        )
+        return
+    }
     val activeId by app.settings.activeModelProfileId.collectAsState()
     val customProfiles by app.settings.customModelProfiles.collectAsState()
     val ccSwitchState by app.ccSwitch.state.collectAsState()
@@ -3842,7 +3842,7 @@ private fun OrbitSettingsExecutionSheet(
                     }
                 },
             )
-            OrbitSwitchRow(palette, "全局悬浮胶囊", "其他应用内随时一键唤起 Sol Next", capsule) { app.session.setCapsuleEnabled(it) }
+            OrbitSwitchRow(palette, "全局悬浮胶囊", "其他应用内随时一键唤起 ${ai.sol.next.clientDisplayName}", capsule) { app.session.setCapsuleEnabled(it) }
             OrbitSwitchRow(palette, "任务期间屏幕常亮", "长链路任务不息屏不中断", keepOn) { app.settings.setKeepScreenOnDuringTask(it) }
             OrbitSwitchRow(palette, "主屏防误触护盾", "防止执行期间误触打断步骤", touchGuard) { app.settings.setTouchGuardDuringTask(it) }
             OrbitSwitchRow(
@@ -4183,6 +4183,8 @@ private fun OrbitSettingsAppearanceSheet(
 }
 
 private fun asrProviderShortLabel(provider: SolAsrProvider): String = when (provider) {
+    SolAsrProvider.SOL_FREE_CLOUD -> "内置免费云端"
+    SolAsrProvider.SILICONFLOW_FREE -> "硅基流动免费"
     SolAsrProvider.GROQ_WHISPER_TURBO -> "Groq Whisper v3 Turbo"
     SolAsrProvider.OPENAI_GPT4O_TRANSCRIBE -> "OpenAI gpt-4o-transcribe"
     SolAsrProvider.ALIYUN_FUNASR -> "阿里云 Fun-ASR"
@@ -4424,7 +4426,7 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                     OrbitSwitchRow(
                         palette = palette,
                         title = "开启离线语音唤醒",
-                        subtitle = "息屏、蓝牙耳机或前台免触喊出「${cfg.wakePhrase}」即刻唤醒 Sol Next",
+                        subtitle = "息屏、蓝牙耳机或前台免触喊出「${cfg.wakePhrase}」即刻唤醒 ${ai.sol.next.clientDisplayName}",
                         checked = cfg.wakeWordEnabled,
                         onCheckedChange = { enabled ->
                             if (enabled) {
@@ -4815,7 +4817,7 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                             }
                         } else {
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("已内置 Sol Next、灵狐朔、云豚悠、DeepSeek 等领域热词，可随时追加你的专属词汇。"),
+                                text = ai.sol.next.i18n.SolLabels.show("已内置 ${ai.sol.next.clientDisplayName}、灵狐朔、云豚悠、DeepSeek 等领域热词，可随时追加你的专属词汇。"),
                                 style = SolType.Micro.copy(fontSize = 12.sp),
                                 color = palette.ink3,
                             )
@@ -4894,28 +4896,50 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("云端顶配 BYOK ASR"),
+                                text = ai.sol.next.i18n.SolLabels.show("云端语音识别 ASR"),
                                 style = SolType.BodyStrong.copy(fontSize = 15.5.sp),
                                 color = palette.ink,
                             )
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("可选接入 · 无密钥或弱网时系统识别自动兜底"),
+                                text = ai.sol.next.i18n.SolLabels.show("默认内置免费云端语音，也支持自备 BYOK 密钥"),
                                 style = SolType.Micro.copy(fontSize = 12.sp),
                                 color = palette.ink3,
                             )
                         }
                         Text(
-                            text = if (cfg.hasCloudAsrConfigured) "已配置 ✓" else "系统兜底",
+                            text = when {
+                                cfg.hasCloudAsrConfigured -> "已配置 ✓"
+                                cfg.useBuiltInFreeCloudVoice -> "免费云端 ✓"
+                                else -> "本地兜底"
+                            },
                             style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                            color = if (cfg.hasCloudAsrConfigured) palette.green else palette.ink2,
+                            color = if (cfg.hasCloudAsrConfigured || cfg.useBuiltInFreeCloudVoice) palette.green else palette.ink2,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier
                                 .clip(SolShapes.Pill)
-                                .background(if (cfg.hasCloudAsrConfigured) palette.greenSoft else palette.surfaceHigh)
+                                .background(if (cfg.hasCloudAsrConfigured || cfg.useBuiltInFreeCloudVoice) palette.greenSoft else palette.surfaceHigh)
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
+
+                    OrbitSwitchRow(
+                        palette = palette,
+                        title = "内置免费云端语音（推荐 · 免 API Key）",
+                        subtitle = "开箱即用，免下载模型与密钥，提供低延迟云端识别和自然多音色播报；断网自动回退本地语音",
+                        checked = cfg.freeCloudVoiceEnabled,
+                        onCheckedChange = { enabled ->
+                            app.realtimeVoicePrefs.setFreeCloudVoiceEnabled(enabled)
+                            statusTipIsError = false
+                            statusTip = if (enabled) {
+                                "✓ 已开启内置免费云端语音（识别 + 自然播报，免 API Key）"
+                            } else {
+                                "已关闭内置免费云端语音，将使用已配密钥或手机本地语音"
+                            }
+                        },
+                    )
+
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
 
                     Row(
                         modifier = Modifier
@@ -4973,7 +4997,35 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                         color = palette.ink3,
                     )
 
-                    if (selectedAsrProvider == SolAsrProvider.SYSTEM_NATIVE) {
+                    if (selectedAsrProvider == SolAsrProvider.SOL_FREE_CLOUD) {
+                        if (cfg.hasCloudAsrConfigured || !cfg.freeCloudVoiceEnabled) {
+                            Sol3DFloatingPill(
+                                onClick = {
+                                    app.realtimeVoicePrefs.saveCloudAsr(
+                                        provider = SolAsrProvider.SOL_FREE_CLOUD,
+                                        apiKey = "",
+                                    )
+                                    asrKeyDraft = ""
+                                    statusTipIsError = false
+                                    statusTip = "✓ 已切换至内置免费云端语音（免 API Key）"
+                                },
+                                containerColor = palette.blueContainer,
+                                contentColor = palette.onBlueContainer,
+                                isDark = palette.isDark,
+                                extruded = false,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(ai.sol.next.i18n.SolLabels.show("使用内置免费云端语音（免 Key）"), style = SolType.BodyStrong.copy(fontSize = 13.5.sp))
+                            }
+                        } else {
+                            Text(
+                                text = ai.sol.next.i18n.SolLabels.show("✓ 当前已启用内置免费云端语音，无需下载模型或填写 API Key"),
+                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                color = palette.green,
+                            )
+                        }
+                    } else if (selectedAsrProvider == SolAsrProvider.SYSTEM_NATIVE) {
                         if (cfg.hasCloudAsrConfigured) {
                             Sol3DFloatingPill(
                                 onClick = {
@@ -5119,7 +5171,13 @@ private fun OrbitSettingsRealtimeVoiceSheet(
                                 color = palette.ink,
                             )
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("默认：手机内置系统自然 TTS（0 体积 · 零延迟）"),
+                                text = ai.sol.next.i18n.SolLabels.show(
+                                    when {
+                                        cfg.hasCloudTtsConfigured -> "当前：自定义云端 TTS（断网自动回退手机内置）"
+                                        cfg.useBuiltInFreeCloudVoice -> "默认：内置免费云端自然语音（免 Key · 断网自动回退本地）"
+                                        else -> "当前：手机内置系统自然 TTS（0 体积 · 零延迟）"
+                                    },
+                                ),
                                 style = SolType.Micro.copy(fontSize = 12.sp),
                                 color = palette.green,
                             )
@@ -5599,12 +5657,12 @@ private fun OrbitSettingsDefaultAssistantSheet(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (localDefaultHeld) "✓ Sol Next 已是系统默认数字助手" else "将 Sol Next 设为系统默认数字助手",
+                        text = if (localDefaultHeld) "✓ ${ai.sol.next.clientDisplayName} 已是系统默认数字助手" else "将 ${ai.sol.next.clientDisplayName} 设为系统默认数字助手",
                         style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                         color = if (localDefaultHeld) palette.green else palette.ink,
                     )
                     Text(
-                        text = ai.sol.next.i18n.SolLabels.show("设置后，在任意界面长按电源键、从屏幕底角上滑或按耳机语音键，都能全局秒唤 Sol Next 与 3D 活体伴生伙伴。"),
+                        text = ai.sol.next.i18n.SolLabels.show("设置后，在任意界面长按电源键、从屏幕底角上滑或按耳机语音键，都能全局秒唤 ${ai.sol.next.clientDisplayName} 与 3D 活体伴生伙伴。"),
                         style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                         color = palette.ink2,
                     )

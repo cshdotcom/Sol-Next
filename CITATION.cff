@@ -8,7 +8,7 @@ abstract: >-
   through Build 1043. Build 1066 includes separately licensed components.
 title: "codex go"
 authors:
-  - alias: "Chongyang (重阳)"
+  - alias: "codex go"
     email: "chongyangzhang92@gmail.com"
 repository-code: "https://github.com/chongyangzhang92-hub/codex-go"
 url: "https://solnext.app/"

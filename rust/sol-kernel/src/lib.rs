@@ -1,4 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Sol-Next v9.3.0 Rust 2024 Extreme Compute Kernel v6.00 (`libsol_kernel.so`).
 //! Combines hand-written ARM64 NEON/DotProd/I8MM/SVE2 inline assembly, embedded Vulkan 1.1
@@ -10,6 +10,7 @@ pub mod cognition_kernel;
 pub mod fsd_neural_planner;
 pub mod hardware_frame;
 pub mod hires_audio_dsp;
+pub mod hyper_exec;
 pub mod kalman;
 pub mod key_vault;
 pub mod npu_accel;
@@ -21,6 +22,7 @@ pub mod sim_world;
 pub mod simd_arm64;
 pub mod snn_brain;
 pub mod stream_parser;
+pub mod termux_pty;
 pub mod ui_pruner;
 pub mod unified_nerve;
 pub mod visual_servo;
@@ -4076,6 +4078,203 @@ mod jni_android {
             } else {
                 0u8
             }
+        })
+    }
+
+    // ---- Embedded Termux POSIX PTY JNI exports ----
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativePtySpawn(
+        env: JNIEnv,
+        _cls: JObject,
+        spec_json_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || spec_json_utf8.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(spec_str) = (unsafe { read_utf8_bytes(env, spec_json_utf8, 256 * 1024) }) else {
+                return ptr::null_mut();
+            };
+            let res = match serde_json::from_str::<crate::termux_pty::PtySpawnSpec>(&spec_str) {
+                Ok(spec) => crate::termux_pty::spawn_pty(&spec),
+                Err(err) => crate::termux_pty::PtySpawnResult {
+                    ok: false,
+                    master_fd: -1,
+                    pid: -1,
+                    error: format!("invalid pty spec: {err}"),
+                },
+            };
+            let payload = serde_json::to_vec(&res).unwrap_or_default();
+            unsafe { make_byte_array(env, &payload) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativePtyResize(
+        _env: JNIEnv,
+        _cls: JObject,
+        master_fd: i32,
+        pid: i32,
+        rows: i32,
+        cols: i32,
+    ) -> u8 {
+        guard_ffi(0u8, || {
+            let r = rows.clamp(8, 200) as u16;
+            let c = cols.clamp(20, 320) as u16;
+            if crate::termux_pty::resize_pty(master_fd, pid, r, c) { 1u8 } else { 0u8 }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativePtyRead(
+        env: JNIEnv,
+        _cls: JObject,
+        master_fd: i32,
+        max_bytes: i32,
+        timeout_ms: i32,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || master_fd < 0 || max_bytes <= 0 {
+                return ptr::null_mut();
+            }
+            let (status, data) = crate::termux_pty::read_pty(
+                master_fd,
+                (max_bytes as usize).clamp(1, 65536),
+                timeout_ms.clamp(0, 5000),
+            );
+            if status < 0 {
+                return ptr::null_mut();
+            }
+            unsafe { make_byte_array(env, &data) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativePtyWrite(
+        env: JNIEnv,
+        _cls: JObject,
+        master_fd: i32,
+        data: JByteArray,
+    ) -> i32 {
+        guard_ffi(-1, || {
+            if env.is_null() || master_fd < 0 || data.is_null() {
+                return -1;
+            }
+            let Some(bytes) = (unsafe { read_raw_bytes(env, data, 128 * 1024) }) else {
+                return -1;
+            };
+            crate::termux_pty::write_pty(master_fd, &bytes)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativePtyClose(
+        _env: JNIEnv,
+        _cls: JObject,
+        master_fd: i32,
+    ) -> u8 {
+        guard_ffi(0u8, || {
+            if crate::termux_pty::close_pty(master_fd) { 1u8 } else { 0u8 }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativePtyKillGroup(
+        _env: JNIEnv,
+        _cls: JObject,
+        pid: i32,
+        signal: i32,
+    ) -> u8 {
+        guard_ffi(0u8, || {
+            if crate::termux_pty::kill_process_group(pid, signal) { 1u8 } else { 0u8 }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativePtyWaitPid(
+        _env: JNIEnv,
+        _cls: JObject,
+        pid: i32,
+        no_hang: u8,
+    ) -> i32 {
+        guard_ffi(-1, || crate::termux_pty::wait_pid(pid, no_hang != 0))
+    }
+
+    // ---- Hyper-Execution Spatial Tile Diff, UI Ranker & Causal Verifier JNI exports ----
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHyperTileDelta(
+        env: JNIEnv,
+        _cls: JObject,
+        prev_luma: JByteArray,
+        curr_luma: JByteArray,
+        width: i32,
+        height: i32,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || prev_luma.is_null() || curr_luma.is_null() || width <= 0 || height <= 0 {
+                return ptr::null_mut();
+            }
+            let max_len = (width as usize).saturating_mul(height as usize).min(2 * 1024 * 1024);
+            let Some(prev_bytes) = (unsafe { read_raw_bytes(env, prev_luma, max_len) }) else {
+                return ptr::null_mut();
+            };
+            let Some(curr_bytes) = (unsafe { read_raw_bytes(env, curr_luma, max_len) }) else {
+                return ptr::null_mut();
+            };
+            let report = crate::hyper_exec::analyze_luma_tile_delta(
+                &prev_bytes,
+                &curr_bytes,
+                width as usize,
+                height as usize,
+            );
+            let payload = serde_json::to_vec(&report).unwrap_or_default();
+            unsafe { make_byte_array(env, &payload) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHyperRankUi(
+        env: JNIEnv,
+        _cls: JObject,
+        spec_json_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || spec_json_utf8.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(spec_str) = (unsafe { read_utf8_bytes(env, spec_json_utf8, 512 * 1024) }) else {
+                return ptr::null_mut();
+            };
+            let Ok(spec) = serde_json::from_str::<crate::hyper_exec::UiRankSpec>(&spec_str) else {
+                return ptr::null_mut();
+            };
+            let report = crate::hyper_exec::rank_ui_targets(&spec);
+            let payload = serde_json::to_vec(&report).unwrap_or_default();
+            unsafe { make_byte_array(env, &payload) }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_ai_sol_next_kernel_SolNativeKernel_nativeHyperVerifyCausal(
+        env: JNIEnv,
+        _cls: JObject,
+        spec_json_utf8: JByteArray,
+    ) -> JByteArray {
+        guard_ffi(ptr::null_mut(), || {
+            if env.is_null() || spec_json_utf8.is_null() {
+                return ptr::null_mut();
+            }
+            let Some(spec_str) = (unsafe { read_utf8_bytes(env, spec_json_utf8, 128 * 1024) }) else {
+                return ptr::null_mut();
+            };
+            let Ok(spec) = serde_json::from_str::<crate::hyper_exec::CausalVerifySpec>(&spec_str) else {
+                return ptr::null_mut();
+            };
+            let report = crate::hyper_exec::verify_action_causality(&spec);
+            let payload = serde_json::to_vec(&report).unwrap_or_default();
+            unsafe { make_byte_array(env, &payload) }
         })
     }
 }

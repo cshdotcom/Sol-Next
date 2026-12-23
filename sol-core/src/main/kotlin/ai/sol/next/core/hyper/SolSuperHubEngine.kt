@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Native Productivity SuperHub)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Native Productivity SuperHub)
  */
 
 package ai.sol.next.core.hyper

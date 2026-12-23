@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -9,6 +9,7 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.core.hyper.BrowserBlocker
 import ai.sol.next.core.hyper.SolBrowserSafetyGuard
 import ai.sol.next.core.net.SolProviderGateway
+import ai.sol.next.core.net.SolSharedHttp
 import ai.sol.next.core.v2.ApprovalFact
 import ai.sol.next.core.v2.ApprovalView
 import ai.sol.next.core.v2.LocalizedText
@@ -104,7 +105,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
     }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val http = OkHttpClient.Builder()
+    private val http = SolSharedHttp.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(28, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -1113,7 +1114,7 @@ class SolBrowserAgentEngine(private val app: SolNextApp) {
         val apiKey = route.apiKey
         val normBase = SolProviderGateway.normalizeGatewayBaseUrl(profile.baseUrl).ifBlank { profile.baseUrl.trimEnd('/') }
         val proto = SolProviderGateway.normalizeProtocol(profile.protocol)
-        val modelId = profile.chatModel.ifBlank { "deepseek-chat" }
+        val modelId = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(profile.chatModel.ifBlank { "deepseek-flash" }, profile.baseUrl)
 
         try {
             val isAnthropic = proto == SolProviderGateway.PROTO_ANTHROPIC || normBase.contains("anthropic.com", ignoreCase = true)

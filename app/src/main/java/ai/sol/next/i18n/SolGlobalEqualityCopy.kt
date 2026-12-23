@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -166,7 +166,7 @@ object SolGlobalEqualityCopy {
         }
         val body = if (isZh) {
             """
-            重阳作者您好：
+            codex go 团队您好：
             
             我希望申请 Sol Next 公益算力资助。
             - 申请身份：$groupLabel
@@ -216,7 +216,8 @@ object SolGlobalEqualityCopy {
         }
     }
 
-    private val ZH_CN_COPY = SolGlobalCopy(
+    private val ZH_CN_COPY: SolGlobalCopy by lazy { loadZhCnCopy() }
+    private fun loadZhCnCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "平等 · 团结 · 包容",
         equalitySubtitle = "倡导全世界人民团结、平等、包容，跨越语言与国界，温暖相伴每一位同行者",
         unicefTitle = "联合国儿童基金会 (UNICEF)",
@@ -290,7 +291,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val ZH_TW_COPY = SolGlobalCopy(
+    private val ZH_TW_COPY: SolGlobalCopy by lazy { loadZhTwCopy() }
+    private fun loadZhTwCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "平等 · 團結 · 包容",
         equalitySubtitle = "倡導全世界人民團結、平等、包容，跨越語言與國界，溫暖相伴每一位同行者",
         unicefTitle = "聯合國兒童基金會 (UNICEF)",
@@ -364,7 +366,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val EN_COPY = SolGlobalCopy(
+    private val EN_COPY: SolGlobalCopy by lazy { loadEnCopy() }
+    private fun loadEnCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Equality · Unity · Inclusion",
         equalitySubtitle = "Advocating unity, equality, and inclusion for everyone worldwide across every language and culture",
         unicefTitle = "UNICEF · For Every Child",
@@ -438,7 +441,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val JA_COPY = SolGlobalCopy(
+    private val JA_COPY: SolGlobalCopy by lazy { loadJaCopy() }
+    private fun loadJaCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "平等 · 団結 · 包容",
         equalitySubtitle = "言葉や文化、国境を越えて、すべての人に温かく開かれた AI パートナー",
         unicefTitle = "ユニセフ (UNICEF) · すべての子どもに",
@@ -512,7 +516,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val KO_COPY = SolGlobalCopy(
+    private val KO_COPY: SolGlobalCopy by lazy { loadKoCopy() }
+    private fun loadKoCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "평등 · 연대 · 포용",
         equalitySubtitle = "언어와 문화, 국경을 넘어 모두에게 따뜻하고 평등하게 다가가는 AI 파트너",
         unicefTitle = "유니세프 (UNICEF) · 모든 어린이를 위해",
@@ -586,7 +591,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val ES_COPY = SolGlobalCopy(
+    private val ES_COPY: SolGlobalCopy by lazy { loadEsCopy() }
+    private fun loadEsCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Igualdad · Unidad · Inclusión",
         equalitySubtitle = "Construido con calidez para todas las personas, más allá de idiomas, culturas y fronteras",
         unicefTitle = "UNICEF · Para cada infancia",
@@ -660,7 +666,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val FR_COPY = SolGlobalCopy(
+    private val FR_COPY: SolGlobalCopy by lazy { loadFrCopy() }
+    private fun loadFrCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Égalité · Unité · Inclusion",
         equalitySubtitle = "Conçu avec bienveillance pour toutes et tous, au-delà des langues, cultures et frontières",
         unicefTitle = "UNICEF · Pour chaque enfant",
@@ -734,7 +741,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val DE_COPY = SolGlobalCopy(
+    private val DE_COPY: SolGlobalCopy by lazy { loadDeCopy() }
+    private fun loadDeCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Gleichheit · Einheit · Inklusion",
         equalitySubtitle = "Mit Wärme für alle Menschen gestaltet — über Sprachen, Kulturen und Grenzen hinweg",
         unicefTitle = "UNICEF · Für jedes Kind",
@@ -808,7 +816,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val PT_COPY = SolGlobalCopy(
+    private val PT_COPY: SolGlobalCopy by lazy { loadPtCopy() }
+    private fun loadPtCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Igualdade · União · Inclusão",
         equalitySubtitle = "Feito com carinho para todas as pessoas, além de idiomas, culturas e fronteiras",
         unicefTitle = "UNICEF · Para cada criança",
@@ -882,7 +891,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val RU_COPY = SolGlobalCopy(
+    private val RU_COPY: SolGlobalCopy by lazy { loadRuCopy() }
+    private fun loadRuCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Равенство · Единство · Инклюзивность",
         equalitySubtitle = "Создано с теплом для каждого человека — вне языков, культур и границ",
         unicefTitle = "ЮНИСЕФ (UNICEF) · Для каждого ребёнка",
@@ -956,7 +966,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val AR_COPY = SolGlobalCopy(
+    private val AR_COPY: SolGlobalCopy by lazy { loadArCopy() }
+    private fun loadArCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "المساواة · الوحدة · الشمول",
         equalitySubtitle = "مُصمَّم بدفء واحترام للجميع، عبر كل اللغات والثقافات والحدود",
         unicefTitle = "اليونيسف (UNICEF) · لكل طفل",
@@ -1030,7 +1041,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val HI_COPY = SolGlobalCopy(
+    private val HI_COPY: SolGlobalCopy by lazy { loadHiCopy() }
+    private fun loadHiCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "समानता · एकता · समावेशिता",
         equalitySubtitle = "भाषा और सीमाओं से परे, हर व्यक्ति के लिए स्नेहपूर्ण और समान AI साथी",
         unicefTitle = "यूनिसेफ (UNICEF) · हर बच्चे के लिए",
@@ -1104,7 +1116,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val ID_COPY = SolGlobalCopy(
+    private val ID_COPY: SolGlobalCopy by lazy { loadIdCopy() }
+    private fun loadIdCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Kesetaraan · Persatuan · Inklusi",
         equalitySubtitle = "Dibangun dengan hangat untuk semua orang, melampaui bahasa, budaya, dan batas negara",
         unicefTitle = "UNICEF · Untuk Setiap Anak",
@@ -1178,7 +1191,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val VI_COPY = SolGlobalCopy(
+    private val VI_COPY: SolGlobalCopy by lazy { loadViCopy() }
+    private fun loadViCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Bình đẳng · Đoàn kết · Bao dung",
         equalitySubtitle = "Kết nối ấm áp và bình đẳng với mọi người, vượt qua rào cản ngôn ngữ và văn hóa",
         unicefTitle = "UNICEF · Vì mọi trẻ em",
@@ -1252,7 +1266,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val TH_COPY = SolGlobalCopy(
+    private val TH_COPY: SolGlobalCopy by lazy { loadThCopy() }
+    private fun loadThCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "ความเท่าเทียม · ความสามัคคี · การเปิดรับ",
         equalitySubtitle = "สร้างด้วยความอบอุ่นเพื่อทุกคน ข้ามผ่านทุกภาษา วัฒนธรรม และพรมแดน",
         unicefTitle = "ยูนิเซฟ (UNICEF) · เพื่อเด็กทุกคน",
@@ -1326,7 +1341,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val TR_COPY = SolGlobalCopy(
+    private val TR_COPY: SolGlobalCopy by lazy { loadTrCopy() }
+    private fun loadTrCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Eşitlik · Birlik · Kapsayıcılık",
         equalitySubtitle = "Dil, kültür ve sınırları aşarak herkes için sıcak ve eşit bir yapay zekâ arkadaşı",
         unicefTitle = "UNICEF · Her Çocuk İçin",
@@ -1400,7 +1416,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val IT_COPY = SolGlobalCopy(
+    private val IT_COPY: SolGlobalCopy by lazy { loadItCopy() }
+    private fun loadItCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Uguaglianza · Unità · Inclusione",
         equalitySubtitle = "Creato con calore per tutte le persone, oltre lingue, culture e confini",
         unicefTitle = "UNICEF · Per ogni bambino",
@@ -1474,7 +1491,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val NL_COPY = SolGlobalCopy(
+    private val NL_COPY: SolGlobalCopy by lazy { loadNlCopy() }
+    private fun loadNlCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Gelijkheid · Eenheid · Inclusie",
         equalitySubtitle = "Met warmte gebouwd voor iedereen, over talen, culturen en grenzen heen",
         unicefTitle = "UNICEF · Voor elk kind",
@@ -1548,7 +1566,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val PL_COPY = SolGlobalCopy(
+    private val PL_COPY: SolGlobalCopy by lazy { loadPlCopy() }
+    private fun loadPlCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Równość · Jedność · Włączenie",
         equalitySubtitle = "Tworzone z życzliwością dla każdego, ponad językami, kulturami i granicami",
         unicefTitle = "UNICEF · Dla każdego dziecka",
@@ -1622,7 +1641,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val MS_COPY = SolGlobalCopy(
+    private val MS_COPY: SolGlobalCopy by lazy { loadMsCopy() }
+    private fun loadMsCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Kesaksamaan · Perpaduan · Keterangkuman",
         equalitySubtitle = "Dibina dengan mesra untuk semua orang, merentasi bahasa, budaya dan sempadan",
         unicefTitle = "UNICEF · Untuk Setiap Kanak-kanak",
@@ -1696,7 +1716,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val UK_COPY = SolGlobalCopy(
+    private val UK_COPY: SolGlobalCopy by lazy { loadUkCopy() }
+    private fun loadUkCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Рівність · Єдність · Інклюзивність",
         equalitySubtitle = "Створено з теплом для кожної людини — поза мовами, культурами й кордонами",
         unicefTitle = "ЮНІСЕФ (UNICEF) · Для кожної дитини",
@@ -1770,7 +1791,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val SV_COPY = SolGlobalCopy(
+    private val SV_COPY: SolGlobalCopy by lazy { loadSvCopy() }
+    private fun loadSvCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Jämlikhet · Enighet · Inkludering",
         equalitySubtitle = "Byggd med värme för alla människor, över språk, kulturer och gränser",
         unicefTitle = "UNICEF · För varje barn",
@@ -1844,7 +1866,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val NB_COPY = SolGlobalCopy(
+    private val NB_COPY: SolGlobalCopy by lazy { loadNbCopy() }
+    private fun loadNbCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Likhet · Samhold · Inkludering",
         equalitySubtitle = "Laget med varme for alle mennesker — på tvers av språk, kulturer og grenser",
         unicefTitle = "UNICEF · For hvert barn",
@@ -1918,7 +1941,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val DA_COPY = SolGlobalCopy(
+    private val DA_COPY: SolGlobalCopy by lazy { loadDaCopy() }
+    private fun loadDaCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Lighed · Sammenhold · Inklusion",
         equalitySubtitle = "Skabt med varme til alle mennesker — på tværs af sprog, kulturer og grænser",
         unicefTitle = "UNICEF · For hvert barn",
@@ -1992,7 +2016,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val FI_COPY = SolGlobalCopy(
+    private val FI_COPY: SolGlobalCopy by lazy { loadFiCopy() }
+    private fun loadFiCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Tasa-arvo · Yhtenäisyys · Osallisuus",
         equalitySubtitle = "Rakennettu lämmöllä kaikille — yli kielten, kulttuurien ja rajojen",
         unicefTitle = "UNICEF · Jokaiselle lapselle",
@@ -2066,7 +2091,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val CS_COPY = SolGlobalCopy(
+    private val CS_COPY: SolGlobalCopy by lazy { loadCsCopy() }
+    private fun loadCsCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Rovnost · Jednota · Inkluze",
         equalitySubtitle = "Vytvořeno s vřelostí pro každého — napříč jazyky, kulturami i hranicemi",
         unicefTitle = "UNICEF · Pro každé dítě",
@@ -2140,7 +2166,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val HU_COPY = SolGlobalCopy(
+    private val HU_COPY: SolGlobalCopy by lazy { loadHuCopy() }
+    private fun loadHuCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Egyenlőség · Egység · Befogadás",
         equalitySubtitle = "Melegséggel készült mindenki számára — nyelveken, kultúrákon és határokon át",
         unicefTitle = "UNICEF · Minden gyermekért",
@@ -2214,7 +2241,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val RO_COPY = SolGlobalCopy(
+    private val RO_COPY: SolGlobalCopy by lazy { loadRoCopy() }
+    private fun loadRoCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Egalitate · Unitate · Incluziune",
         equalitySubtitle = "Creat cu căldură pentru toți oamenii, dincolo de limbi, culturi și granițe",
         unicefTitle = "UNICEF · Pentru fiecare copil",
@@ -2288,7 +2316,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val EL_COPY = SolGlobalCopy(
+    private val EL_COPY: SolGlobalCopy by lazy { loadElCopy() }
+    private fun loadElCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Ισότητα · Ενότητα · Συμπερίληψη",
         equalitySubtitle = "Φτιαγμένο με ζεστασιά για όλους, πέρα από γλώσσες, πολιτισμούς και σύνορα",
         unicefTitle = "UNICEF · Για κάθε παιδί",
@@ -2362,7 +2391,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val HE_COPY = SolGlobalCopy(
+    private val HE_COPY: SolGlobalCopy by lazy { loadHeCopy() }
+    private fun loadHeCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "שוויון · אחדות · הכלה",
         equalitySubtitle = "נבנה בחום ובכבוד לכל אדם — מעבר לשפות, תרבויות וגבולות",
         unicefTitle = "יוניסף (UNICEF) · לכל ילד וילדה",
@@ -2436,7 +2466,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val FA_COPY = SolGlobalCopy(
+    private val FA_COPY: SolGlobalCopy by lazy { loadFaCopy() }
+    private fun loadFaCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "برابری · همبستگی · فراگیری",
         equalitySubtitle = "ساخته‌شده با گرما و احترام برای همه مردم، فراتر از زبان‌ها، فرهنگ‌ها و مرزها",
         unicefTitle = "یونیسف (UNICEF) · برای هر کودک",
@@ -2510,7 +2541,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val UR_COPY = SolGlobalCopy(
+    private val UR_COPY: SolGlobalCopy by lazy { loadUrCopy() }
+    private fun loadUrCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "مساوات · اتحاد · شمولیت",
         equalitySubtitle = "زبان، ثقافت اور سرحدوں سے بالاتر ہو کر ہر فرد کے لیے محبت اور احترام کے ساتھ تیار کردہ",
         unicefTitle = "یونیسیف (UNICEF) · ہر بچے کے لیے",
@@ -2584,7 +2616,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val BN_COPY = SolGlobalCopy(
+    private val BN_COPY: SolGlobalCopy by lazy { loadBnCopy() }
+    private fun loadBnCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "সমতা · ঐক্য · অন্তর্ভুক্তি",
         equalitySubtitle = "ভাষা, সংস্কৃতি ও সীমান্ত ছাড়িয়ে সবার জন্য উষ্ণ ও সমান এআই সঙ্গী",
         unicefTitle = "ইউনিসেফ (UNICEF) · প্রতিটি শিশুর জন্য",
@@ -2658,7 +2691,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val TA_COPY = SolGlobalCopy(
+    private val TA_COPY: SolGlobalCopy by lazy { loadTaCopy() }
+    private fun loadTaCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "சமத்துவம் · ஒற்றுமை · உள்ளடக்கம்",
         equalitySubtitle = "மொழி, பண்பாடு மற்றும் எல்லைகளைக் கடந்து அனைவருக்கும் அன்பான AI துணை",
         unicefTitle = "யுனிசெஃப் (UNICEF) · ஒவ்வொரு குழந்தைக்கும்",
@@ -2732,7 +2766,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val TL_COPY = SolGlobalCopy(
+    private val TL_COPY: SolGlobalCopy by lazy { loadTlCopy() }
+    private fun loadTlCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Pagkakapantay · Pagkakaisa · Pagsasama",
         equalitySubtitle = "Binuo nang may malasakit para sa lahat — lampas sa wika, kultura at hangganan",
         unicefTitle = "UNICEF · Para sa Bawat Bata",
@@ -2806,7 +2841,8 @@ object SolGlobalEqualityCopy {
         ),
     )
 
-    private val SW_COPY = SolGlobalCopy(
+    private val SW_COPY: SolGlobalCopy by lazy { loadSwCopy() }
+    private fun loadSwCopy(): SolGlobalCopy = SolGlobalCopy(
         equalityTitle = "Usawa · Umoja · Ujumuishaji",
         equalitySubtitle = "Imeundwa kwa upendo kwa kila mtu — kuvuka mipaka ya lugha na tamaduni",
         unicefTitle = "UNICEF · Kwa Kila Mtoto",

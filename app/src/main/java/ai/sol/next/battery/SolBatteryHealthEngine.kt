@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Built-In Battery Health Diagnostic & Longevity Care)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Built-In Battery Health Diagnostic & Longevity Care)
  * Licensed under the Apache License, Version 2.0.
  */
 

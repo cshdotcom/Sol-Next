@@ -59,6 +59,17 @@ class SolCallsAndVoiceHardeningTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    @Test
+    fun mobileVirtualScreenPairingDoesNotPrepareCallPipeline() {
+        for (canPrepare in listOf(false, true)) {
+            assertEquals(CallRefresh.STATUS, callRefresh(true, true, false, canPrepare))
+            assertEquals(CallRefresh.STATUS, callRefresh(true, false, true, canPrepare))
+            assertEquals(CallRefresh.PROBE_AUDIO, callRefresh(true, true, true, canPrepare))
+        }
+        assertEquals(CallRefresh.PROBE_AUDIO, callRefresh(false, true, true, false))
+        assertEquals(CallRefresh.PREPARE_AND_PROBE, callRefresh(false, true, true, true))
+    }
+
     // =========================================================================
     // 1. 3-Mode Task Voice Audio Routing (`SolAudioDeviceDetector`)
     // =========================================================================
@@ -518,8 +529,10 @@ class SolCallsAndVoiceHardeningTest {
         assertEquals("Hello world, 今天天气很好！", SolLocalNeuralAsr.cleanDecodedText("▁Hello ▁world ▁, ▁今 ▁天 ▁天 ▁气 ▁很 ▁好 ▁！"))
         assertEquals("打开 Sol Next，查一下电量。", SolLocalNeuralAsr.cleanDecodedText("▁打开 ▁Sol ▁Next ▁， ▁查 ▁一 ▁下 ▁电 ▁量 ▁。"))
 
-        // Zero-ONNX SOTA provider enums, default rates, and Acoustic VAD + WAV builder
-        assertEquals(7, SolAsrProvider.entries.size)
+        // Zero-ONNX SOTA provider enums (including Built-In Free Cloud & SiliconFlow Free), default rates, and Acoustic VAD + WAV builder
+        assertEquals(9, SolAsrProvider.entries.size)
+        assertEquals(SolAsrProvider.SOL_FREE_CLOUD, SolAsrProvider.fromId("sol_free_cloud"))
+        assertEquals(SolAsrProvider.SILICONFLOW_FREE, SolAsrProvider.fromId("siliconflow_free"))
         assertEquals(SolAsrProvider.GROQ_WHISPER_TURBO, SolAsrProvider.fromId("groq_whisper_turbo"))
         assertEquals(SolAsrProvider.DEEPGRAM_NOVA3, SolAsrProvider.fromId("deepgram_nova3"))
         assertEquals(SolAsrProvider.SYSTEM_NATIVE, SolAsrProvider.fromId("unknown_provider"))

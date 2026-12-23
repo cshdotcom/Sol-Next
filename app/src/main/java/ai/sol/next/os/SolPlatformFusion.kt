@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -17,6 +17,7 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -37,7 +38,6 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -383,7 +383,7 @@ object SolSocProfileEngine {
 
 /**
  * Official Android 12–17 ADPF (`PerformanceHintManager.Session` + `WorkDuration` + `CPU_LOAD_UP`
- * hint + dynamic display-Hz budget + Prime-Core `URGENT_DISPLAY` worker pool + predictive
+ * hint + dynamic display-Hz budget + thermally paced worker pools + predictive
  * `ThermalHeadroomForecast`) dedicated to accelerating Sol Next's REAL hot paths across
  * Qualcomm Snapdragon, MediaTek Dimensity, and Samsung Exynos flagship SoCs:
  *  - Rust v3.30 zero-copy screenshot analysis, Set-of-Mark grid overlay & UI-tree pruning
@@ -485,42 +485,66 @@ object SolAdpfEngine {
     @Volatile private var thermalThrottled: Boolean = false
     @Volatile private var lastThermalCheckMs: Long = 0L
     private val burstCount = AtomicLong(0L)
+    private var lastHeadroom: Float? = null // guarded by sessionLock
 
-    /**
-     * Dynamic Hardware-Topology-Aware Multi-Core ADPF Pools (`URGENT_DISPLAY`, nice -8):
-     * Scales automatically to the SoC's real CPU topology (`4..8` turbo threads) and isolates
-     * Perception IPC, Parallel Vision/OCR/Neural-Cortex, and Swarm Worker lanes so Vision/OCR
-     * NEVER starves A11y/Screen Capture or Network Streaming!
-     */
-    val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+    val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
     val socProfile: SolSocProfileEngine.SocProfile get() = SolSocProfileEngine.current
-    val turboCoreCount: Int = SolSocProfileEngine.current.turboThreads.coerceIn(3, 8)
-    val visionCoreCount: Int = SolSocProfileEngine.current.visionThreads.coerceIn(3, 6)
-    val swarmCoreCount: Int = SolSocProfileEngine.current.swarmThreads.coerceIn(3, 6)
+    private val initialPlan = ComputePlan.select(cpuCores, ThermalTier.COOL)
+    private var memoryLimited = false
+    private var trimUntil = 0L
+    private var jankUntil = 0L
 
-    private fun createAdpfPool(threads: Int, prefix: String, urgent: Boolean = true): CoroutineDispatcher =
-        Executors.newFixedThreadPool(threads) { runnable ->
-            Thread({
-                runCatching {
-                    Process.setThreadPriority(
-                        if (urgent) Process.THREAD_PRIORITY_URGENT_DISPLAY else Process.THREAD_PRIORITY_MORE_FAVORABLE,
-                    )
-                }
-                val tid = runCatching { Process.myTid() }.getOrDefault(0)
-                if (urgent && tid > 0 && registeredTurboTids.add(tid)) {
-                    syncSessionThreadsLocked()
-                }
+    // Sampled once per frame window, never on the UI thread. Pool resizing preserves queued work.
+    internal fun setMemoryClass(lowRam: Boolean) = synchronized(sessionLock) {
+        memoryLimited = lowRam
+        applyComputePlan(_thermalTier.value, SystemClock.elapsedRealtime())
+    }
+
+    internal fun noteMobilePressure(memory: Boolean, jank: Boolean) = synchronized(sessionLock) {
+        val now = SystemClock.elapsedRealtime()
+        if (memory) trimUntil = now + 30_000
+        if (jank) jankUntil = now + 4_000
+        applyComputePlan(_thermalTier.value, now)
+    }
+
+    private fun applyComputePlan(thermal: ThermalTier, now: Long) {
+        val tier = if (jankUntil > now && thermal == ThermalTier.COOL) ThermalTier.WARM_EFFICIENCY else thermal
+        val plan = ComputePlan.select(cpuCores, tier, memoryLimited, trimUntil > now)
+        if (cpuPool.maximumPoolSize != plan.cpu) cpuPool.resize(plan.cpu)
+        if (capturePool.maximumPoolSize != plan.capture) capturePool.resize(plan.capture)
+        if (swarmPool.maximumPoolSize != plan.swarm) swarmPool.resize(plan.swarm)
+    }
+    private val cpuPool = workerPool(initialPlan.cpu, "sol-core-cpu", Process.THREAD_PRIORITY_DEFAULT)
+    private val capturePool = workerPool(initialPlan.capture, "sol-core-percept", Process.THREAD_PRIORITY_MORE_FAVORABLE)
+    private val swarmPool = workerPool(initialPlan.swarm, "sol-core-swarm", Process.THREAD_PRIORITY_LESS_FAVORABLE)
+    val turboCoreCount: Int get() = cpuPool.maximumPoolSize
+    val visionCoreCount: Int get() = cpuPool.maximumPoolSize
+    val swarmCoreCount: Int get() = swarmPool.maximumPoolSize
+
+    private fun workerPool(threads: Int, prefix: String, nice: Int) = ComputePool(threads) { runnable ->
+        Thread({
+            // Only the frame/UI threads need display priority. Let Android place
+            // compute workers on the available cores, including on all-big-core SoCs.
+            runCatching { Process.setThreadPriority(nice) }
+            val tid = if (nice < 0) runCatching { Process.myTid() }.getOrDefault(0) else 0
+            if (tid > 0) registerHotThread(tid)
+            try {
                 runnable.run()
-            }, "$prefix-${turboThreadCounter.incrementAndGet()}").apply {
-                isDaemon = true
-                priority = if (urgent) Thread.MAX_PRIORITY else Thread.NORM_PRIORITY + 1
+            } finally {
+                if (tid > 0) unregisterHotThread(tid)
             }
-        }.asCoroutineDispatcher()
+        }, "$prefix-${turboThreadCounter.incrementAndGet()}").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY
+        }
+    }
 
-    val coreTurboDispatcher: CoroutineDispatcher = createAdpfPool(turboCoreCount, "sol-core-turbo", urgent = true)
-    val perceptionDispatcher: CoroutineDispatcher = createAdpfPool(2, "sol-core-percept", urgent = true)
-    val visionOcrDispatcher: CoroutineDispatcher = createAdpfPool(visionCoreCount, "sol-core-vision", urgent = true)
-    val swarmDispatcher: CoroutineDispatcher = createAdpfPool(swarmCoreCount, "sol-core-swarm", urgent = false)
+    // A shared queue keeps OCR, scaling and native analysis within one CPU budget.
+    // Capture IPC and potentially blocking model calls each have a separate lane.
+    val coreTurboDispatcher: CoroutineDispatcher = cpuPool.asCoroutineDispatcher()
+    val visionOcrDispatcher: CoroutineDispatcher = coreTurboDispatcher
+    val perceptionDispatcher: CoroutineDispatcher = capturePool.asCoroutineDispatcher()
+    val swarmDispatcher: CoroutineDispatcher = swarmPool.asCoroutineDispatcher()
 
     /** Registers any latency-critical native thread (UI main thread, VirtualDisplay GPU thread) into ADPF. */
     fun registerHotThread(tid: Int) {
@@ -554,10 +578,9 @@ object SolAdpfEngine {
         cachedAppContext = app
         val cleanOwner = ownerId.trim().ifEmpty { "default" }
         synchronized(sessionLock) {
-            val wasEmpty = activeOwners.isEmpty()
             activeOwners[cleanOwner] = profile
+            val tier = refreshThermalTierIfDueLocked(app)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-            val tier = refreshThermalTierIfDueLocked(app, force = wasEmpty)
             if (tier == ThermalTier.SEVERE_THROTTLED) {
                 closeSessionLocked()
                 return
@@ -596,7 +619,7 @@ object SolAdpfEngine {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         synchronized(sessionLock) {
             val app = cachedAppContext
-            val tier = if (app != null) refreshThermalTierIfDueLocked(app, force = false) else _thermalTier.value
+            val tier = if (app != null) refreshThermalTierIfDueLocked(app) else _thermalTier.value
             if (tier == ThermalTier.SEVERE_THROTTLED) return
             if (activeHintSession == null && activeOwners.isNotEmpty() && app != null) {
                 createSessionLocked(app)
@@ -611,7 +634,7 @@ object SolAdpfEngine {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         synchronized(sessionLock) {
             val app = cachedAppContext
-            val tier = if (app != null) refreshThermalTierIfDueLocked(app, force = false) else _thermalTier.value
+            val tier = if (app != null) refreshThermalTierIfDueLocked(app) else _thermalTier.value
             if (tier == ThermalTier.SEVERE_THROTTLED) return
             if (activeHintSession == null && activeOwners.isNotEmpty() && app != null) {
                 createSessionLocked(app)
@@ -627,9 +650,9 @@ object SolAdpfEngine {
         val app = cachedAppContext
         synchronized(sessionLock) {
             if (app != null) {
-                val now = SystemClock.uptimeMillis()
+                val now = SystemClock.elapsedRealtime()
                 if (lastThermalCheckMs == 0L || (now - lastThermalCheckMs) >= THERMAL_RECHECK_INTERVAL_MS) {
-                    refreshThermalTierIfDueLocked(app, force = false)
+                    refreshThermalTierIfDueLocked(app)
                 }
             }
             if (thermalThrottled) return
@@ -726,35 +749,49 @@ object SolAdpfEngine {
         headroom: Float?,
         moderateThreshold: Float = 0.78f,
         severeThreshold: Float = 0.88f,
+        thermalStatus: Int? = null,
     ): ThermalTier {
-        if (headroom == null || !headroom.isFinite() || headroom < 0f) return previous
+        // Some devices expose a status but never return a finite headroom.
+        if (thermalStatus != null && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            return ThermalTier.SEVERE_THROTTLED
+        }
+        val systemWarm = thermalStatus == PowerManager.THERMAL_STATUS_MODERATE
+        if (headroom == null || !headroom.isFinite() || headroom < 0f) return when {
+            systemWarm -> ThermalTier.WARM_EFFICIENCY
+            thermalStatus == null || thermalStatus < 0 -> previous
+            else -> ThermalTier.COOL
+        }
         val mod = moderateThreshold.coerceIn(0.50f, 1.20f)
         val sev = severeThreshold.coerceAtLeast(mod + 0.05f)
         return when {
             headroom >= sev -> ThermalTier.SEVERE_THROTTLED
-            headroom >= mod -> ThermalTier.WARM_EFFICIENCY
+            systemWarm || headroom >= mod -> ThermalTier.WARM_EFFICIENCY
             previous == ThermalTier.SEVERE_THROTTLED && headroom > (mod - 0.06f) -> ThermalTier.WARM_EFFICIENCY
             previous == ThermalTier.WARM_EFFICIENCY && headroom > (mod - 0.08f) -> ThermalTier.WARM_EFFICIENCY
             else -> ThermalTier.COOL
         }
     }
 
-    private fun refreshThermalTierIfDueLocked(app: Context, force: Boolean = false): ThermalTier {
-        val now = SystemClock.uptimeMillis()
-        if (!force && lastThermalCheckMs > 0L && (now - lastThermalCheckMs) < THERMAL_RECHECK_INTERVAL_MS) {
+    private fun refreshThermalTierIfDueLocked(app: Context): ThermalTier {
+        val now = SystemClock.elapsedRealtime()
+        if (lastThermalCheckMs > 0L && (now - lastThermalCheckMs) < THERMAL_RECHECK_INTERVAL_MS) {
             return _thermalTier.value
         }
         lastThermalCheckMs = now
         val pm = runCatching { app.getSystemService(PowerManager::class.java) }.getOrNull()
         val (modThresh, sevThresh) = readThermalHeadroomThresholds(pm)
         val headroom = readThermalHeadroom(app, forecastSeconds = 10)
+        lastHeadroom = headroom
         val prev = _thermalTier.value
+        val status = runCatching { pm?.currentThermalStatus }.getOrNull()
         val next = resolveNextThermalTier(
             previous = prev,
             headroom = headroom,
             moderateThreshold = modThresh,
             severeThreshold = sevThresh,
+            thermalStatus = status,
         )
+        applyComputePlan(next, now)
         _thermalTier.value = next
         thermalThrottled = (next == ThermalTier.SEVERE_THROTTLED)
         if (next != prev) {
@@ -796,8 +833,8 @@ object SolAdpfEngine {
     private fun currentBoostTids(): IntArray {
         val tids = LinkedHashSet<Int>()
         tids.addAll(registeredTurboTids)
-        val selfTid = runCatching { Process.myTid() }.getOrDefault(0)
-        if (selfTid > 0) tids += selfTid
+        // The updating worker may itself be retiring. Never add its TID back.
+        if (tids.isEmpty()) runCatching { Process.myPid() }.getOrNull()?.takeIf { it > 0 }?.let { tids.add(it) }
         return tids.toIntArray()
     }
 
@@ -849,10 +886,7 @@ object SolAdpfEngine {
     private fun pulseLoadForActiveOwnersLocked(tier: ThermalTier, includeGpu: Boolean = false) {
         val session = activeHintSession ?: return
         burstCount.incrementAndGet()
-        val soc = SolSocProfileEngine.current
-        val wantsGpu = includeGpu ||
-            activeOwners.values.any { it == BoostProfile.GAME_60HZ_REFLEX } ||
-            (soc.preferGpuLoadUpHint && tier == ThermalTier.COOL)
+        val wantsGpu = includeGpu || activeOwners.values.any { it == BoostProfile.GAME_60HZ_REFLEX }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             val preferEff = tier == ThermalTier.WARM_EFFICIENCY
             runCatching { session.setPreferPowerEfficiency(preferEff) }
@@ -864,11 +898,6 @@ object SolAdpfEngine {
                     }
                 }
             }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && tier == ThermalTier.COOL) {
-            // Reporting a SoC-calibrated burst slightly above the real display frame budget nudges
-            // Snapdragon/Dimensity/Exynos EAS kernel schedulers onto the Prime/Big performance cluster immediately.
-            reportWorkDurationCompat(session, targetWorkDurationNs + soc.adpfBurstMarginNs)
         }
     }
 
@@ -892,17 +921,16 @@ object SolAdpfEngine {
             }
         }
         var headroomPct = 100
-        var targetHz = maxHz
-        val pm = runCatching { app.getSystemService(PowerManager::class.java) }.getOrNull()
-        val (modThresh, sevThresh) = readThermalHeadroomThresholds(pm)
-        val h = readThermalHeadroom(app, forecastSeconds = 10)
+        val (tier, h) = synchronized(sessionLock) {
+            refreshThermalTierIfDueLocked(app) to lastHeadroom
+        }
         if (h != null && h.isFinite() && h >= 0f) {
             headroomPct = ((1f - h.coerceIn(0f, 1.5f)) * 100f).toInt().coerceIn(0, 100)
-            targetHz = when {
-                h >= sevThresh -> 60
-                h >= modThresh -> minOf(90, maxHz)
-                else -> maxHz
-            }
+        }
+        val targetHz = when (tier) {
+            ThermalTier.SEVERE_THROTTLED -> 60
+            ThermalTier.WARM_EFFICIENCY -> minOf(90, maxHz)
+            ThermalTier.COOL -> maxHz
         }
         val active = activeHintSession != null
         val bursts = burstCount.get()
@@ -921,30 +949,62 @@ object SolConnectivityMesh {
     private val started = AtomicBoolean(false)
     private val _transport = MutableStateFlow("检测网络…")
     val transport: StateFlow<String> = _transport.asStateFlow()
+    @Volatile private var lastNetworkHandle: Long = -1L
+    @Volatile private var lastVpnActive: Boolean = false
+    @Volatile private var lastLinkSig: String = ""
 
     fun start(context: Context, onChanged: () -> Unit) {
         if (!started.compareAndSet(false, true)) return
         val app = context.applicationContext
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
-        update(cm, cm.activeNetwork)
+        val initialNet = cm.activeNetwork
+        update(cm, initialNet)
+        initialNet?.let { net ->
+            runCatching { cm.getLinkProperties(net) }?.getOrNull()?.let { lp ->
+                lastLinkSig = linkSignature(lp)
+            }
+        }
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (update(cm, network)) onChanged()
+                    val changed = update(cm, network)
+                    if (changed) onChanged()
                 }
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     if (update(cm, network, caps)) onChanged()
                 }
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    val sig = linkSignature(linkProperties)
+                    val changed = sig != lastLinkSig
+                    lastLinkSig = sig
+                    if (changed) onChanged()
+                }
                 override fun onLost(network: Network) {
-                    _transport.value = "离线 (System-0 端侧)"
+                    if (lastNetworkHandle == network.networkHandle || lastNetworkHandle == -1L) {
+                        lastNetworkHandle = -1L
+                        lastLinkSig = ""
+                        _transport.value = "离线 (System-0 端侧)"
+                    }
                     onChanged()
                 }
             })
         }
     }
 
+    private fun linkSignature(lp: LinkProperties): String = buildString {
+        append(lp.interfaceName.orEmpty())
+        append('|')
+        append(lp.dnsServers.joinToString(",") { it.hostAddress.orEmpty() })
+        append('|')
+        append(lp.linkAddresses.joinToString(",") { it.address?.hostAddress.orEmpty() })
+        append('|')
+        append(lp.httpProxy?.let { "${it.host}:${it.port}" }.orEmpty())
+    }
+
     private fun update(cm: ConnectivityManager, net: Network?, override: NetworkCapabilities? = null): Boolean {
         val caps = override ?: net?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        val handle = net?.networkHandle ?: -1L
+        val vpnActive = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         val quic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         val next = when {
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ->
@@ -954,8 +1014,10 @@ object SolConnectivityMesh {
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "有线高速"
             else -> "离线 (System-0)"
         }
-        val changed = _transport.value != next
+        val changed = _transport.value != next || handle != lastNetworkHandle || vpnActive != lastVpnActive
         _transport.value = next
+        lastNetworkHandle = handle
+        lastVpnActive = vpnActive
         return changed
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Zero-ONNX Lightweight Wake Helpers)
+ * Copyright (c) 2026 codex go — Sol Next Project (Zero-ONNX Lightweight Wake Helpers)
  * Licensed under the Apache License, Version 2.0.
  */
 

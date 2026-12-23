@@ -86,6 +86,7 @@ object UnifiedInput {
         }
         if(operation.containsMatchIn(q) || operation.containsMatchIn(b) || deviceVerb.containsMatchIn(b) ||
             scheduled.containsMatchIn(b) || international.containsMatchIn(q))return true
+        if(SolMultiTaskSplitter.concurrentLaunches(q,installed).isNotEmpty())return true
         if(q.length>512)return false
         if(FeedBrowse.parse(q)!=null || HostedGameEntry.parse(q)!=null || SolInstantIntentLauncher.gameRequest(q)!=null)return true
         fun known(label:String)=label in installed || SolInstantIntentLauncher.resolvePackageName(label)!=null
@@ -95,6 +96,11 @@ object UnifiedInput {
         return known(app)
     }
     private val progressQuestion=Regex("""(?:进展|进度|做(?:到|完)|执行到|进行到|处理到|完成到).{0,8}(?:哪|多少|几步|第几|了吗)""")
+    // A complete viewing command names its own target and is never a refinement of the
+    // previous itinerary. Contextual "下一条" and explicit parallel requests keep their route.
+    fun standaloneFeed(text:String):Boolean =
+        FeedBrowse.parse(text)?.app?.isNotBlank()==true && !independent(text)
+
     fun progress(text:String):Boolean {
         val q=signal(text)
         return status.matches(q) || remaining.containsMatchIn(q) || progressQuestion.containsMatchIn(q)

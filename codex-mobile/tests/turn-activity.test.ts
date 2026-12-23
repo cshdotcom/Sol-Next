@@ -1,0 +1,190 @@
+import { expect, test } from "bun:test";
+import { EventEmitter, once } from "node:events";
+import { spawn as launch } from "node:child_process";
+import { createHash } from "node:crypto";
+import { PassThrough } from "node:stream";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { runInNewContext } from "node:vm";
+
+const source = readFileSync(new URL("../android/boot.cjs", import.meta.url), "utf8");
+const exclude = 'shell_environment_policy.exclude=["SOL_RT_PROXY_TOKEN", "SOL_WEB_*", "CODEX_WEB_*"]';
+
+function boot(parent = "4242", realPipe = false) {
+  const env = {
+    HOME: "/home", CODEX_HOME: "/home/.codex", CODEX_WEB_WORKSPACE: "/work",
+    CODEX_WEB_USER_DATA: "/data", CODEX_CLI_PATH: "/bin/codex",
+    SOL_WEB_ARGS: JSON.stringify(["-c", exclude]),
+    SOL_WEB_PARENT: parent,
+  };
+  const hostStdout: string[]=[];
+  const host = Object.assign(new EventEmitter(), { env, exit() {} });
+  const cp = {
+    spawn(file: string, argv: string[], opts: { env: Record<string,string>,stdio?:string[] } = { env: {} }) {
+      // Exercise Bun's actual subprocess streams with a local echo process.
+      if(realPipe)return launch(process.execPath,["-e","process.stdin.pipe(process.stdout)"],
+        {stdio:["pipe","pipe","pipe"],env:{}}) as any;
+      return Object.assign(new EventEmitter(), {
+        file, argv, opts, stdout:new PassThrough(), killed: false, kill() { this.killed = true; },
+      });
+    },
+  };
+  const modules: Record<string,unknown> = {
+    "node:child_process": cp, "node:path": path, "node:crypto": {createHash},
+    "node:os": { availableParallelism: () => 4 },
+    "node:fs": { existsSync: () => true, mkdirSync() {} }, "./access.cjs": { seedAccess() {} },
+    "./src/server/mobile-config.ts": { mobileAppServerArgs: (a: string[]) => a, seedMobileBrowserPreference() {} },
+  };
+  const console={log(...items: unknown[]){hostStdout.push(items.map(String).join(" "));},info(){},warn(){},error(){},debug(){}};
+  let parsed = 0;
+  const codec = { stringify: JSON.stringify, parse: (s:string)=>{parsed++;return JSON.parse(s)} };
+  runInNewContext(source, { process:host, require: (id: string) => modules[id], console, Buffer, JSON:codec,
+    setInterval:()=>({unref(){}}) });
+  return { spawn: cp.spawn, hostStdout, console, parsed:()=>parsed };
+}
+
+const notification=(method:string,threadId:string,turnId:string,items:unknown[]=[]) =>
+  JSON.stringify({method,params:{threadId,turn:{
+    id:turnId,clientTurnId:null,rootTurnId:null,items,itemsView:"full",
+    status:method==="turn/started"?"inProgress":"completed",error:null,
+    startedAt:1,completedAt:2,durationMs:1,
+  }}})+"\n";
+
+test("stdio app-server emits one active edge until every parallel turn and child ends",()=>{
+  const {spawn,hostStdout}=boot();
+  const options={stdio:["pipe","pipe","pipe"],env:{}};
+  const first=spawn("codex",["app-server","--analytics-default-enabled"],options);
+  const second=spawn("/bin/codex",["app-server","--analytics-default-enabled"],options);
+  const desktopRead:string[]=[];
+  first.stdout.on("data",(data:Buffer)=>desktopRead.push(data.toString()));
+  second.stdout.on("data",()=>{});
+  const turnA=notification("turn/started","thread-a","turn-a");
+  first.stdout.write(turnA);
+  first.stdout.write(turnA);
+  first.stdout.write(notification("turn/started","thread-a","turn-b"));
+  first.stdout.write(notification("turn/completed","thread-a","turn-a"));
+  second.stdout.write(notification("turn/started","thread-b","turn-c"));
+  first.stdout.write(notification("turn/completed","thread-a","turn-b"));
+  first.emit("exit",0);
+  second.stdout.write(notification("turn/completed","thread-b","turn-c"));
+  expect(hostStdout.filter(x=>x.startsWith("SOL_TURN_"))).toEqual(["SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+  expect(desktopRead.join("")).toContain(turnA);
+  expect(hostStdout.some(x=>x.includes("thread-")||x.includes("turn-a"))).toBe(false);
+});
+
+test("only actual stdio notification envelopes count and ordinary JSON stays private",()=>{
+  const {spawn,hostStdout}=boot();
+  const options={stdio:["pipe","pipe","pipe"],env:{}};
+  const cli=spawn("codex",["app-server"],options);
+  const events:string[]=[];
+  cli.stdout.on("data",(data:Buffer)=>events.push(data.toString()));
+  for(const msg of [
+    {id:7,method:"turn/started",params:{threadId:"rpc-request",turn:{id:"secret-request"}}},
+    {method:"unrelated",params:{threadId:"unrelated",turn:{id:"unrelated"}}},
+    {method:"turn/started",params:{threadId:"missing-id",turn:{}}},
+  ])cli.stdout.write(JSON.stringify(msg)+"\n");
+  cli.stdout.write(notification("turn/started","private-thread","private-turn"));
+  cli.stdout.write(notification("turn/completed","private-thread","private-turn",[{text:"private answer"}]));
+  const nonPipe=spawn("codex",["app-server"],{stdio:["ignore","pipe","pipe"],env:{}});
+  nonPipe.stdout.on("data",()=>{});
+  nonPipe.stdout.write(notification("turn/started","wrong-mode","wrong-mode"));
+  expect(hostStdout.filter(x=>x.startsWith("SOL_TURN_"))).toEqual(["SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+  expect(hostStdout.join("\n")).not.toMatch(/private|secret|unrelated|wrong-mode/);
+  expect(events.join("")).toContain("private answer");
+});
+
+test("split and oversized completed notifications use a bounded prefix only",()=>{
+  const {spawn,hostStdout}=boot();
+  const child=spawn("codex",["app-server"],{stdio:["pipe","pipe","pipe"],env:{}});
+  const consumed:string[]=[];
+  child.stdout.on("data",(data:Buffer)=>consumed.push(data.toString()));
+  const start=notification("turn/started","thread","turn");
+  child.stdout.write(start.slice(0,17));
+  child.stdout.write(start.slice(17));
+  const final=notification("turn/completed","thread","turn",[{text:"x".repeat(96*1024)}]);
+  const bytes=Buffer.from(final);
+  for(let offset=0;offset<bytes.length;offset+=4093)child.stdout.write(bytes.subarray(offset,offset+4093));
+  expect(hostStdout.filter(x=>x.startsWith("SOL_TURN_"))).toEqual(["SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+  expect(consumed.join("")).toBe(start+final);
+});
+
+test("child exit ends its active turns once and non-server commands are ignored",()=>{
+  const {spawn,hostStdout}=boot();
+  const options={stdio:["pipe","pipe","pipe"],env:{}};
+  const server=spawn("codex",["app-server"],options);
+  server.stdout.on("data",()=>{});
+  server.stdout.write(notification("turn/started","thread","turn"));
+  server.emit("exit",1);
+  server.emit("close",null);
+  server.stdout.write(notification("turn/started","thread","late"));
+  expect(server.stdout.listenerCount("data")).toBe(1);
+  expect(hostStdout.filter(x=>x.startsWith("SOL_TURN_"))).toEqual(["SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+});
+
+test("a non-Android host, other binaries, sockets, daemon and unrelated logs cannot trigger markers",()=>{
+  const {spawn,hostStdout,console}=boot();
+  const local=boot("");
+  const options={stdio:["pipe","pipe","pipe"],env:{}};
+  for(const child of [
+    local.spawn("codex",["app-server"],options),
+    spawn("other",["app-server"],options),
+    spawn("codex",["exec"],options),
+    spawn("codex",["app-server","daemon","version"],options),
+    spawn("codex",["app-server","proxy"],options),
+    spawn("codex",["app-server","--listen","ws://127.0.0.1:0"],options),
+    spawn("codex",["app-server","--listen=unix://test"],options),
+  ])expect(child.stdout.listenerCount("data")).toBe(0);
+  console.log("SOL_TURN_ACTIVE");
+  console.log("SOL_TURN_IDLE");
+  expect(hostStdout.filter(x=>x.startsWith("SOL_TURN_"))).toEqual([]);
+});
+
+test("the observer never drains a paused stream or decodes deltas, including multi-megabyte records",()=>{
+  const {spawn,hostStdout,parsed}=boot();
+  const child=spawn("codex",["app-server","--listen","stdio://"]);
+  const n=parsed();
+  expect(child.stdout.readableFlowing).not.toBe(true);
+  let count=0;
+  child.stdout.on("data",(chunk:Buffer)=>{count+=chunk.length});
+  const delta=JSON.stringify({method:"item/agentMessage/delta",params:{delta:"ordinary"}})+"\n";
+  child.stdout.write(delta.repeat(1000));
+  const block=Buffer.alloc(8192,97);
+  for(let i=0;i<256;i++)child.stdout.write(block);
+  child.stdout.write("\n");
+  expect(count).toBe(1000*delta.length+block.length*256+1);
+  expect(parsed()).toBe(n);
+  child.stdout.write('{"method":"turn/started",oops}\n');
+  const start=notification("turn/started","one","alpha");
+  const end=notification("turn/completed","one","alpha");
+  child.stdout.write(start+end+end+start);
+  expect(hostStdout).toEqual(["SOL_APP_SERVER","SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+});
+
+test("128 concurrent turns remain independent across children and thread IDs",()=>{
+  const {spawn,hostStdout}=boot();
+  const one=spawn("codex",["app-server"]),two=spawn("codex",["app-server"]);
+  for(const child of [one,two]){
+    child.stdout.on("data",()=>{});
+    for(let i=0;i<128;i++)child.stdout.write(notification("turn/started","t"+i,"reused"));
+  }
+  one.emit("close");
+  for(let i=127;i>0;i--)two.stdout.write(notification("turn/completed","t"+i,"reused"));
+  expect(hostStdout).toEqual(["SOL_APP_SERVER","SOL_APP_SERVER","SOL_TURN_ACTIVE"]);
+  two.stdout.emit("close");
+  two.emit("exit");
+  expect(hostStdout).toEqual(["SOL_APP_SERVER","SOL_APP_SERVER","SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+});
+
+test("the existing transport gets byte-identical output on actual Bun stdio pipes",async()=>{
+  const {spawn,hostStdout}=boot("4242",true);
+  const child=spawn("codex",["app-server","--analytics-default-enabled"],{stdio:["pipe","pipe","pipe"],env:{}});
+  const chunks:Buffer[]=[];
+  const packet=Buffer.from(notification("turn/started","example","test")
+    +notification("turn/completed","example","test",[{text:"中文🙂".repeat(35000)}]));
+  const closed=once(child,"close");
+  child.stdout.on("data",(chunk:Buffer)=>chunks.push(chunk));
+  child.stdin.end(packet);
+  expect((await closed)[0]).toBe(0);
+  expect(Buffer.concat(chunks).equals(packet)).toBe(true);
+  expect(hostStdout).toEqual(["SOL_APP_SERVER","SOL_TURN_ACTIVE","SOL_TURN_IDLE"]);
+});

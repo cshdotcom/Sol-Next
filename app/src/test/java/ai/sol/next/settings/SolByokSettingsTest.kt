@@ -1,5 +1,6 @@
 package ai.sol.next.settings
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.calls.SolCallScamShield
 import ai.sol.next.os.SolQuicHttpEngine
 import ai.sol.next.os.SolVoiceSpeaker
@@ -14,6 +15,17 @@ import org.junit.Test
 import java.net.URI
 
 class SolByokSettingsTest {
+    @Test fun modelReviewIsBoundToTheLastConfirmedAccount() {
+        val prefs = mapPrefs(mutableMapOf())
+        val store = SolSettingsStore(prefs)
+        assertEquals("", store.modelReviewOwner.value)
+        store.confirmMobileModels("account-a")
+        val restored = SolSettingsStore(prefs)
+        assertEquals(SolSettingsStore.modelReviewId("account-a"), restored.modelReviewOwner.value)
+        assertFalse(restored.modelReviewOwner.value.contains("account-a"))
+        assertFalse(restored.modelReviewOwner.value == SolSettingsStore.modelReviewId("account-b"))
+        assertTrue(runCatching { restored.confirmMobileModels(" ") }.isFailure)
+    }
     @Test
     fun pastedBaseUrlsAreNormalizedForEveryMajorProvider() {
         assertEquals("https://api.deepseek.com/v1", SolSettingsStore.normalizeByokBaseUrl("api.deepseek.com"))
@@ -32,7 +44,7 @@ class SolByokSettingsTest {
     fun pastedKeysAreCleanedAndDefaultModelFollowsProvider() {
         assertEquals("sk-abc123", SolSettingsStore.normalizeApiKey("  Bearer sk-abc123\n"))
         assertEquals("sk-abc123", SolSettingsStore.normalizeApiKey("\"sk-abc 123\""))
-        assertEquals("deepseek-chat", SolSettingsStore.defaultModelForBaseUrl("https://api.deepseek.com/v1"))
+        assertEquals("deepseek-flash", SolSettingsStore.defaultModelForBaseUrl("https://api.deepseek.com/v1"))
         assertEquals("gpt-4o-mini", SolSettingsStore.defaultModelForBaseUrl("https://api.openai.com/v1"))
         assertEquals("qwen-plus", SolSettingsStore.defaultModelForBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1"))
         assertEquals(SolSettingsStore.DEFAULT_BYOK_MODEL, SolSettingsStore.defaultModelForBaseUrl("https://unknown.example.com/v1"))
@@ -59,7 +71,7 @@ class SolByokSettingsTest {
         assertFalse(enc2.contains("sk-ant-fresh"))
         val reloaded = SolSettingsStore(prefs)
         assertEquals("sk-ant-fresh-123456", reloaded.customApiKey.value)
-        assertEquals("light", reloaded.themeMode.value)
+        assertEquals(if (BuildConfig.SOL_CODEX_MOBILE) "system" else "light", reloaded.themeMode.value)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package ai.sol.next.canvas
 
 import ai.sol.next.bg.SolDisplayGeometry
+import ai.sol.next.bg.SolVirtualDisplay.DisplayContentState
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -10,6 +11,48 @@ import org.junit.Test
 import kotlin.math.abs
 
 class SolPipLayoutAndPhysicsTest {
+    @Test
+    fun chatPreviewKeepsTheRealComposerClearInPortraitLandscapeAndWithTheKeyboard() {
+        // Coordinates in logical pixels. The 94px case still has an actionable thumbnail.
+        val windows = listOf(
+            listOf(400f, 860f, 24f, 20f, 0f, 50f, 230f),
+            listOf(860f, 400f, 24f, 16f, 0f, 50f, 135f),
+            listOf(400f, 860f, 24f, 20f, 320f, 50f, 140f),
+            listOf(860f, 400f, 24f, 16f, 162f, 50f, 70f),
+        )
+        for (window in windows) {
+            val (width, height, top, nav, keyboard) = window
+            val header = window[5]
+            val composer = window[6]
+            val stage = SolPipSizing.chatStage(height, top, nav, keyboard, header, composer, 184f)
+            val room = height - stage.top - stage.bottom
+            assertEquals(maxOf(keyboard, nav) + composer, stage.bottom, 0.001f)
+            assertEquals(top + header, stage.top, 0.001f)
+            assertEquals(room >= 184f, stage.canExpand)
+            assertTrue(room >= 94f)
+            for (aspect in listOf(0.45f, 1f, 2.22f)) {
+                val size = SolPipSizing.computeWindowSize(
+                    320f, aspect, width - 20f, room - 20f,
+                    if (stage.canExpand) 12f else 7f, if (stage.canExpand) 72f else 0f, 48f,
+                )
+                val bounds = SolPipPhysics.Bounds(width, height, size.width, size.height, 10f, stage.top, stage.bottom)
+                val (x, y) = bounds.clamp(1000f, 1000f)
+                assertTrue(x + size.width <= width - 9f)
+                assertTrue(y >= top + header)
+                assertTrue(y + size.height <= height - maxOf(keyboard, nav) - composer)
+            }
+        }
+    }
+
+    @Test
+    fun onlyAnActiveChatDisplayHasNoBlockingNotice() {
+        for (state in DisplayContentState.entries) {
+            val label = SolPipSizing.chatFrameStatus(state)
+            if (state == DisplayContentState.ACTIVE) assertNull(label)
+            else assertTrue(!label.isNullOrBlank())
+        }
+    }
+
     @Test
     fun reopeningAStaticPreviewWaitsForTheFinalTextureSizeAndThenResizesInPlace() {
         fun admit(expanded: Boolean, mounted: Boolean, width: Float, height: Float, inset: Float) =

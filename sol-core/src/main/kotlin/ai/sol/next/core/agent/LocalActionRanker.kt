@@ -48,10 +48,11 @@ class LocalActionRanker(private val changed: () -> Unit = {}) {
                 Choice(elt,base+delta.coerceIn(-1.0,1.0),listOf(specific,role))
             }.sortedByDescending { it.score }.toList()
     }
-    fun choose(frame:UiSnapshot,target:String):Choice? {
-        val ordered=candidates(frame,target)
+    fun choose(frame:UiSnapshot,target:String):Choice? = chooseRanked(candidates(frame,target))
+
+    internal fun chooseRanked(ordered: List<Choice>): Choice? {
         val best=ordered.firstOrNull() ?: return null
-        val runner=ordered.drop(1).firstOrNull { it.element.bounds.centerDistanceTo(best.element.bounds)>28 }
+        val runner=ordered.asSequence().drop(1).firstOrNull { it.element.bounds.centerDistanceTo(best.element.bounds)>28 }
         return best.takeIf { it.score>=2.65 && (runner==null || best.score-runner.score>=.40) }
     }
 
@@ -74,7 +75,12 @@ class LocalActionRanker(private val changed: () -> Unit = {}) {
     }
     companion object {
         private val separators=Regex("""[\s\p{Z}\u200b\u200c\u200d]+""")
-        fun normalize(s:String) = Normalizer.normalize(s.trim(),Normalizer.Form.NFKC)
-            .lowercase(Locale.ROOT).replace(separators,"")
+        fun normalize(s:String): String {
+            // Common already-canonical labels avoid the Unicode normalizer and regex.
+            // Compatibility characters, combining marks, capitals and spaces use NFKC.
+            if (s.all { it in '\u4e00'..'\u9fff' || it in 'a'..'z' || it in '0'..'9' }) return s
+            return Normalizer.normalize(s.trim(), Normalizer.Form.NFKC)
+                .lowercase(Locale.ROOT).replace(separators, "")
+        }
     }
 }

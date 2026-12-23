@@ -78,4 +78,6 @@ interface ISolBgShell {
     );
     // Appended to preserve the transaction numbers of all existing display operations.
     int createCalibrationDisplay(in Surface surface, int width, int height, int dpi);
+    // Append only. A missing method on an older helper retains the existing wake policy.
+    boolean setDisplayAwakeDemand(int displayId, boolean required);
 }

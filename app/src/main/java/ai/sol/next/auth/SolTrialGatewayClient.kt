@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -60,7 +60,7 @@ class SolTrialGatewayClient(
         val spentYuan: String = "0.00",
         val remainingYuan: String = "0.00",
         val totalRemainingYuan: String = "0.00",
-        val dripStageLabel: String = "可一键启用 ¥5.00 公益体验额度（官方 DeepSeek 试用），或登录体验网关",
+        val dripStageLabel: String = "登录体验网关以查看额度状态",
         val shadowReviewPending: Boolean = false,
         val attestationLevel: String = "unknown",
         val completedTaskDays: Int = 0,
@@ -254,8 +254,7 @@ class SolTrialGatewayClient(
                 return@withContext false to "登录状态已变更，已忽略过期注册响应，请重试"
             AuthCommitResult.APPLIED -> Unit
         }
-        val msg = respObj.str("message") ?: "✓ 已激活 ¥5.00 官方 DeepSeek 体验通道"
-        true to msg
+        true to "已同步体验额度状态"
     }
 
     suspend fun loginTrial(
@@ -296,8 +295,7 @@ class SolTrialGatewayClient(
                 return@withContext false to "登录状态已变更，已忽略过期登录响应，请重试"
             AuthCommitResult.APPLIED -> Unit
         }
-        val msg = respObj.str("message") ?: "✓ 已同步 DeepSeek 官方体验额度"
-        true to msg
+        true to "已同步体验额度状态"
     }
 
     suspend fun refreshQuota(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
@@ -333,7 +331,7 @@ class SolTrialGatewayClient(
             applyQuotaObjectLocked(reqUrl, reqToken, qObj, activateRoute = false)
             _state.value.remainingYuan
         }
-        true to "✓ 剩余体验金 ¥$remAfter"
+        true to if ((remAfter.toDoubleOrNull() ?: 0.0) > 0.005) "体验额度可用" else "体验额度已用完"
     }
 
     /**
@@ -368,9 +366,9 @@ class SolTrialGatewayClient(
                     remainingYuan = formatYuan(rem),
                     totalRemainingYuan = formatYuan(rem),
                     dripStageLabel = if (rem > 0.005) {
-                        "¥5.00 公益体验额度已就绪（剩余 ¥${formatYuan(rem)}）· 可在模型菜单随时选用"
+                        "体验额度可用"
                     } else {
-                        "¥5.00 公益体验额度已用完，可邮件申请公益助学额度或配置自有 API Key"
+                        "体验额度已用完"
                     },
                     shadowReviewPending = false,
                     attestationLevel = prev.attestationLevel.takeUnless { it.isBlank() || it == "unknown" } ?: "vault",
@@ -428,16 +426,16 @@ class SolTrialGatewayClient(
             val remote = refreshQuota()
             if (remote.first) return@withContext remote
             // Strictly preserve server-authoritative gateway balances on network/server failure!
-            return@withContext false to "${remote.second}（已保留上次同步余额 ¥${cur.remainingYuan}）"
+            return@withContext false to "${remote.second}（已保留上次同步状态）"
         }
         if (cur.signedIn && cur.channelMode == "account_charity") {
             val grant = ai.sol.next.SolNextApp.BUILTIN_CHARITY_GRANT_YUAN
             val spentRmb = solApp.settings.computeCharitySpentYuan().coerceIn(0.0, grant)
             val rem = (grant - spentRmb).coerceIn(0.0, grant)
             syncBuiltInCharityQuota(spentRmb, grant)
-            return@withContext true to "✓ 当前公益体验余额 ¥${formatYuan(rem)} / ¥${formatYuan(grant)}"
+            return@withContext true to if (rem > 0.005) "体验额度可用" else "体验额度已用完"
         }
-        false to "尚未启用 ¥5.00 公益体验额度"
+        false to "尚未启用公益体验额度"
     }
 
     private fun formatYuan(v: Double): String =
@@ -546,13 +544,13 @@ class SolTrialGatewayClient(
         if (token.isNotBlank() && !shadow && remVal > 0.005) {
             ccSwitch.upsertProfile(
                 id = TRIAL_PROFILE_ID,
-                name = "Sol 官方 DeepSeek 体验（剩 ¥$rem）",
+                name = TRIAL_PROFILE_NAME,
                 kind = "deepseek",
                 category = "chat",
                 baseUrl = "$base/v2/trial/v1",
                 protocol = "openai",
                 apiKey = token,
-                chatModel = "deepseek-chat",
+                chatModel = "deepseek-flash",
                 imageModel = "",
                 videoModel = "",
                 portalUrl = "",
@@ -640,6 +638,7 @@ class SolTrialGatewayClient(
 
     companion object {
         const val TRIAL_PROFILE_ID = "relay_sol_deepseek_trial"
+        const val TRIAL_PROFILE_NAME = "DeepSeek Trial"
         const val DEFAULT_TRIAL_GATEWAY_URL = "https://webui.67-230-181-51.sslip.io"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }

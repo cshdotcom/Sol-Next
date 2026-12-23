@@ -4,6 +4,6 @@ Ask codex go to compare two stores and tell you which price is for a graphics ca
 
 Sign in, grant permissions as needed and choose a model. Use your own provider or opt into the hosted service. Some models require an internet connection and may incur charges. Top-ups are verified manually and never renew automatically.
 
-Published independently by Chongyang. This project is unaffiliated with OpenAI.
+Published independently by codex go. This project is unaffiliated with OpenAI.
 
 https://solnext.app/

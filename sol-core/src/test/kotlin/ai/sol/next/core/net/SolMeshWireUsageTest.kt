@@ -41,6 +41,43 @@ class SolMeshWireUsageTest {
         }
     }
 
+    @Test fun hotTextAndHiddenReasoningRemainSeparateAndMeteredAcrossProtocols() = runBlocking {
+        MockWebServer().use { server ->
+            val fixtures = listOf(
+                SolProviderGateway.PROTO_OPENAI to sse(
+                    """{"choices":[{"delta":{"content":null,"reasoning_content":"R"}}]}""",
+                    """{"choices":[{"delta":{"content":"好"},"finish_reason":null}],"usage":null}""",
+                    """{"choices":[{"delta":{},"finish_reason":"stop"}]}""", "[DONE]"),
+                SolProviderGateway.PROTO_OPENAI_RESPONSES to sse(
+                    """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"R"}""",
+                    """{"type":"response.output_text.delta","output_index":1,"content_index":0,"delta":"好"}""",
+                    """{"type":"response.reasoning_summary_text.done","output_index":0,"summary_index":0,"text":"R"}""",
+                    """{"type":"response.completed","response":{"status":"completed","output_text":"好"}}"""),
+                SolProviderGateway.PROTO_ANTHROPIC to sse(
+                    """{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"R"}}""",
+                    """{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"好"}}""",
+                    """{"type":"message_delta","delta":{"stop_reason":"end_turn"}}""", """{"type":"message_stop"}"""),
+                SolProviderGateway.PROTO_GEMINI to sse(
+                    """{"candidates":[{"content":{"parts":[{"text":"R","thought":true}]}}]}""",
+                    """{"candidates":[{"content":{"parts":[{"text":"好"}]}}]}""",
+                    """{"candidates":[{"finishReason":"STOP"}]}"""),
+            )
+            for ((protocol, response) in fixtures) {
+                server.enqueue(response)
+                val turn = UUID.randomUUID().toString()
+                val streamed = StringBuilder()
+                val result = withContext(LiveUsage.scope(turn)) {
+                    client(server, protocol).streamChat(messages = listOf(SolMeshClient.ChatMessage("user", "check")),
+                        onToken = { streamed.append(it) })
+                }
+                assertEquals(protocol, "好", streamed.toString())
+                assertEquals(protocol, "R", result.reasoningContent)
+                assertEquals(protocol, 4L, checkNotNull(LiveUsage.snapshots.value[turn]).bytes)
+                assertEquals(protocol, "identity", server.takeRequest().getHeader("Accept-Encoding"))
+            }
+        }
+    }
+
     @Test fun completedResponseDoesNotRepeatTextOrToolJson() {
         val parts=mutableListOf<String>()
         val collector=SolMeshClient.ResponseUsageDeltas { parts+=it }
@@ -135,6 +172,35 @@ class SolMeshWireUsageTest {
             assertEquals(0,stats.active)
             assertEquals(2L,stats.bytes)
             assertTrue(stats.incomplete)
+        }
+    }
+
+    @Test fun voiceRetryBudgetCountsFailoverOnceAndDoesNotChangeTextChat() = runBlocking {
+        for (routeCount in listOf(1, 3)) MockWebServer().use { server ->
+            fun queueFailuresThenSuccess() {
+                server.enqueue(MockResponse().setResponseCode(503).setBody("unavailable"))
+                server.enqueue(MockResponse().setResponseCode(502).setBody("bad gateway"))
+                server.enqueue(sse("""{"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}""", "[DONE]"))
+            }
+            val mesh = SolMeshClient(routerBaseUrl = "", deepseekBaseUrl = "", transientRetryBaseDelayMs = 0,
+                hybridRouteChainProvider = { _, _ -> List(routeCount) { index ->
+                    SolMeshClient.PrimaryRouteSnapshot(server.url("/v1").toString(), "test-only", "fixture-$index",
+                        protocol = "openai", suppressCloudFallback = true)
+                } })
+            val streamed = StringBuilder()
+            queueFailuresThenSuccess()
+            val result = runCatching {
+                withContext(SolMeshClient.VoiceRetryBudget) {
+                    mesh.quickChat("", "check", onToken = { streamed.append(it) })
+                }
+            }
+            assertTrue(result.isFailure)
+            assertEquals(2, server.requestCount)
+            assertEquals("", streamed.toString())
+            assertEquals("OK", mesh.quickChat("", "next"))
+            queueFailuresThenSuccess()
+            assertEquals("OK", mesh.quickChat("", "ordinary text"))
+            assertEquals(6, server.requestCount)
         }
     }
 

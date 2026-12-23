@@ -527,10 +527,13 @@ object SolProductLocalizer {
         Copy("恢复默认","Reset to default","Восстановить настройки по умолчанию"),
     )
     private val exact=entries.associateBy { it.zh }
-    private val english=entries.associateBy { it.en.trim() }
+    private val english by lazy { entries.associateBy { it.en.trim() } }
     private val placeholder=Regex("\\{([0-9]+)\\}")
-    private data class Pattern(val copy:Copy,val prefix:String,val regex:Regex)
-    private fun pattern(copy:Copy):Pattern {
+    private class Pattern(val copy:Copy) {
+        val prefix = copy.zh.substringBefore("{0}")
+        val regex by lazy { compilePattern(copy) }
+    }
+    private fun compilePattern(copy: Copy): Regex {
         val out=StringBuilder("^");var end=0
         val marks=placeholder.findAll(copy.zh).toList()
         marks.forEachIndexed { index,m ->
@@ -540,62 +543,62 @@ object SolProductLocalizer {
             end=m.range.last+1
         }
         out.append(Regex.escape(copy.zh.substring(end))).append('$')
-        return Pattern(copy,copy.zh.take(marks.first().range.first),Regex(out.toString()))
+        return Regex(out.toString())
     }
     private val patterns=listOf(
-        pattern(Copy("最近协作记录 · 已核验 {0}/{1}","Recent collaboration · {0}/{1} verified","Совместная работа · проверено {0}/{1}")),
-        pattern(Copy("只补做 {0} 项独立查询","Retry {0} independent queries","Повторить независимые запросы · {0}")),
-        pattern(Copy("任务报告 · {0}","Task reports · {0}","Отчёты о задачах · {0}")),
-        pattern(Copy("来源 {0} · {1}","Source {0} · {1}","Источник {0} · {1}")),
-        pattern(Copy("已导入 {0}","Imported {0}","Импортировано {0}")),
-        pattern(Copy("已保存 {0}","Saved {0}","Сохранено {0}")),
-        pattern(Copy("已恢复为新文件 {0}","Restored as a new file {0}","Восстановлено в новый файл {0}")),
-        pattern(Copy("版本 {0} 无法读取 · {1}","Cannot read version {0} · {1}","Не удалось прочитать версию {0} · {1}")),
-        pattern(Copy("将删除 {0} 的这一份快照。当前文件保持原样。","Delete this snapshot of {0}. The current file will be kept.","Удалить этот снимок файла {0}. Текущий файл будет сохранён.")),
-        pattern(Copy("只清理版本 {0} 的记录与残留快照，保留当前文件及其他版本。","Remove only version {0} and its residual snapshot. Keep the current file and all other versions.","Удалить только запись версии {0} и её остаточный снимок. Текущий файл и остальные версии сохранятся.")),
-        pattern(Copy("{0} · 已人工验收","{0} · Manually approved","{0} · Подтверждено вручную")),
-        pattern(Copy("{0} · 未验收","{0} · Not yet approved","{0} · Ещё не подтверждено")),
-        pattern(Copy("已载入当前会话最近行程，原文相对日期按 {0} 解释","Latest itinerary loaded. Relative dates in the original refer to {0}.","Последний маршрут загружен. Относительные даты исходного запроса отсчитываются от {0}.")),
-        pattern(Copy("共 {0} 段交通，{1} 晚住宿","{0} travel legs and {1} overnight stays","Участков поездки · {0}, ночей проживания · {1}")),
-        pattern(Copy("出发日 {0} → {1}","Departure date {0} → {1}","Дата отправления {0} → {1}")),
-        pattern(Copy("景点 {0}","Attraction {0}","Достопримечательность {0}")),
-        pattern(Copy("住宿第 {0} 晚 {1} → {2}","Accommodation night {0} · {1} → {2}","Ночь проживания {0} · {1} → {2}")),
-        pattern(Copy("退房日 {0} → {1}","Check-out date {0} → {1}","Дата выезда {0} → {1}")),
-        pattern(Copy("接驳待重新核验 · {0}","Transfer needs rechecking · {0}","Пересадку нужно перепроверить · {0}")),
-        pattern(Copy("需重新核验的清单 {0} 项","Items to recheck · {0}","Пунктов для повторной проверки · {0}")),
-        pattern(Copy("大交通 {0} · 市内交通 {1}","Intercity transport {0} · Local transport {1}","Междугородний транспорт {0} · Городской транспорт {1}")),
-        pattern(Copy("数据行 {0}","Data rows · {0}","Строк данных · {0}")),
-        pattern(Copy("核对项 {0}","Issues to review · {0}","Пунктов для проверки · {0}")),
-        pattern(Copy("{0} 合计 {1}","{0} total {1}","Итого {0} · {1}")),
-        pattern(Copy("第 {0} 行列数不匹配，未计入","Row {0} has an incorrect column count and was excluded.","В строке {0} неверное число столбцов. Она не включена в итог.")),
-        pattern(Copy("第 {0} 行与第 {1} 行完全重复","Row {0} is identical to row {1}.","Строка {0} полностью повторяет строку {1}.")),
-        pattern(Copy("第 {0} 行票据号与第 {1} 行重复","Invoice ID in row {0} duplicates row {1}.","Номер документа в строке {0} повторяет строку {1}.")),
-        pattern(Copy("第 {0} 行金额无效或超过两位小数，未计入","Row {0} has an invalid amount or more than two decimal places and was excluded.","В строке {0} неверная сумма или более двух знаков после запятой. Она не включена в итог.")),
-        pattern(Copy("第 {0} 行金额格式无效、超过两位小数或币种不一致，未计入","Row {0} has an invalid amount, excessive decimal places or a currency conflict and was excluded.","В строке {0} неверный формат суммы, лишние десятичные знаки или несоответствие валюты. Она не включена в итог.")),
-        pattern(Copy("第 {0} 行金额为负数，请核对退款或冲销","Row {0} has a negative amount. Check the refund or reversal.","В строке {0} отрицательная сумма. Проверьте возврат или сторнирование.")),
-        pattern(Copy("第 {0} 行日期需使用 YYYY-MM-DD 格式","Use YYYY-MM-DD for the date in row {0}.","Укажите дату в строке {0} в формате YYYY-MM-DD.")),
-        pattern(Copy("已保存到本机 [{0}] {1}","Saved on this device [{0}] {1}","Сохранено на устройстве [{0}] {1}")),
-        pattern(Copy("已处理 [{0}]。可查看记忆、查看提醒或查看本地待办核对。","Updated [{0}]. Review memories, reminders or local tasks to confirm.","Запись [{0}] обработана. Проверьте память, напоминания или локальные задачи.")),
-        pattern(Copy("已在本机保存偏好 [{0}] {1}","Preference saved on this device [{0}] {1}","Предпочтение сохранено на устройстве [{0}] {1}")),
-        pattern(Copy("已删除指定偏好 [{0}]。其他条目保持原样。","Preference [{0}] deleted. Other entries were kept.","Предпочтение [{0}] удалено. Остальные записи сохранены.")),
-        pattern(Copy("已复制{0}启动命令到剪贴板","Copied the {0} launch command","Команда запуска {0} скопирована")),
-        pattern(Copy("已完成 {0}/{1} 项","Completed {0}/{1}","Выполнено {0}/{1}")),
-        pattern(Copy("部分完成 · 已核验 {0}/{1} 项","Partially completed · {0}/{1} verified","Частично выполнено · проверено {0}/{1}")),
-        pattern(Copy("待核验 · {0}/{1} 项","Needs verification · {0}/{1}","Требует проверки · {0}/{1}")),
-        pattern(Copy("执行中 {0} · 已核验 {1}/{2}","Running {0} · {1}/{2} verified","Выполняется {0} · проверено {1}/{2}")),
-        pattern(Copy("已分配 {0}/{1} 项","Assigned {0}/{1}","Назначено {0}/{1}")),
-        pattern(Copy("行程清单共 {0} 项，按应用核对","Travel checklist · {0} items to verify by app","Список поездки · {0} пунктов для проверки по приложениям")),
-        pattern(Copy("按顺序核验 {0} 个步骤","Verify {0} steps in order","Проверить последовательно шагов · {0}")),
-        pattern(Copy("正在核对 {0} 项任务的依赖关系","Checking dependencies for {0} tasks","Проверка зависимостей задач · {0}")),
-        pattern(Copy("单屏行程已核对 {0}/{1} 项","Single-screen itinerary · {0}/{1} checked","Маршрут на одном экране · проверено {0}/{1}")),
-        pattern(Copy("{0}已核对 {1}/{2} 项","{0} · {1}/{2} checked","{0} · проверено {1}/{2}")),
-        pattern(Copy("已打开 {0}","Opened {0}","Открыто {0}")),
-        pattern(Copy("已点击 {0}","Tapped {0}","Нажато {0}")),
-        pattern(Copy("已找到 {0}","Found {0}","Найдено {0}")),
-        pattern(Copy("已在「{0}」页面","Already on “{0}”","Уже на странице «{0}»")),
-        pattern(Copy("未找到「{0}」。","Could not find “{0}”.","Не удалось найти «{0}».")),
-        pattern(Copy("无法唯一定位「{0}」，请补充控件名称。","“{0}” is not unique. Specify the control name.","Не удалось однозначно найти «{0}». Уточните название элемента.")),
-        pattern(Copy("{0} · {1} × {2} · 帧序号 {3}","{0} · {1} × {2} · Frame {3}","{0} · {1} × {2} · Кадр {3}"))
+        Pattern(Copy("最近协作记录 · 已核验 {0}/{1}","Recent collaboration · {0}/{1} verified","Совместная работа · проверено {0}/{1}")),
+        Pattern(Copy("只补做 {0} 项独立查询","Retry {0} independent queries","Повторить независимые запросы · {0}")),
+        Pattern(Copy("任务报告 · {0}","Task reports · {0}","Отчёты о задачах · {0}")),
+        Pattern(Copy("来源 {0} · {1}","Source {0} · {1}","Источник {0} · {1}")),
+        Pattern(Copy("已导入 {0}","Imported {0}","Импортировано {0}")),
+        Pattern(Copy("已保存 {0}","Saved {0}","Сохранено {0}")),
+        Pattern(Copy("已恢复为新文件 {0}","Restored as a new file {0}","Восстановлено в новый файл {0}")),
+        Pattern(Copy("版本 {0} 无法读取 · {1}","Cannot read version {0} · {1}","Не удалось прочитать версию {0} · {1}")),
+        Pattern(Copy("将删除 {0} 的这一份快照。当前文件保持原样。","Delete this snapshot of {0}. The current file will be kept.","Удалить этот снимок файла {0}. Текущий файл будет сохранён.")),
+        Pattern(Copy("只清理版本 {0} 的记录与残留快照，保留当前文件及其他版本。","Remove only version {0} and its residual snapshot. Keep the current file and all other versions.","Удалить только запись версии {0} и её остаточный снимок. Текущий файл и остальные версии сохранятся.")),
+        Pattern(Copy("{0} · 已人工验收","{0} · Manually approved","{0} · Подтверждено вручную")),
+        Pattern(Copy("{0} · 未验收","{0} · Not yet approved","{0} · Ещё не подтверждено")),
+        Pattern(Copy("已载入当前会话最近行程，原文相对日期按 {0} 解释","Latest itinerary loaded. Relative dates in the original refer to {0}.","Последний маршрут загружен. Относительные даты исходного запроса отсчитываются от {0}.")),
+        Pattern(Copy("共 {0} 段交通，{1} 晚住宿","{0} travel legs and {1} overnight stays","Участков поездки · {0}, ночей проживания · {1}")),
+        Pattern(Copy("出发日 {0} → {1}","Departure date {0} → {1}","Дата отправления {0} → {1}")),
+        Pattern(Copy("景点 {0}","Attraction {0}","Достопримечательность {0}")),
+        Pattern(Copy("住宿第 {0} 晚 {1} → {2}","Accommodation night {0} · {1} → {2}","Ночь проживания {0} · {1} → {2}")),
+        Pattern(Copy("退房日 {0} → {1}","Check-out date {0} → {1}","Дата выезда {0} → {1}")),
+        Pattern(Copy("接驳待重新核验 · {0}","Transfer needs rechecking · {0}","Пересадку нужно перепроверить · {0}")),
+        Pattern(Copy("需重新核验的清单 {0} 项","Items to recheck · {0}","Пунктов для повторной проверки · {0}")),
+        Pattern(Copy("大交通 {0} · 市内交通 {1}","Intercity transport {0} · Local transport {1}","Междугородний транспорт {0} · Городской транспорт {1}")),
+        Pattern(Copy("数据行 {0}","Data rows · {0}","Строк данных · {0}")),
+        Pattern(Copy("核对项 {0}","Issues to review · {0}","Пунктов для проверки · {0}")),
+        Pattern(Copy("{0} 合计 {1}","{0} total {1}","Итого {0} · {1}")),
+        Pattern(Copy("第 {0} 行列数不匹配，未计入","Row {0} has an incorrect column count and was excluded.","В строке {0} неверное число столбцов. Она не включена в итог.")),
+        Pattern(Copy("第 {0} 行与第 {1} 行完全重复","Row {0} is identical to row {1}.","Строка {0} полностью повторяет строку {1}.")),
+        Pattern(Copy("第 {0} 行票据号与第 {1} 行重复","Invoice ID in row {0} duplicates row {1}.","Номер документа в строке {0} повторяет строку {1}.")),
+        Pattern(Copy("第 {0} 行金额无效或超过两位小数，未计入","Row {0} has an invalid amount or more than two decimal places and was excluded.","В строке {0} неверная сумма или более двух знаков после запятой. Она не включена в итог.")),
+        Pattern(Copy("第 {0} 行金额格式无效、超过两位小数或币种不一致，未计入","Row {0} has an invalid amount, excessive decimal places or a currency conflict and was excluded.","В строке {0} неверный формат суммы, лишние десятичные знаки или несоответствие валюты. Она не включена в итог.")),
+        Pattern(Copy("第 {0} 行金额为负数，请核对退款或冲销","Row {0} has a negative amount. Check the refund or reversal.","В строке {0} отрицательная сумма. Проверьте возврат или сторнирование.")),
+        Pattern(Copy("第 {0} 行日期需使用 YYYY-MM-DD 格式","Use YYYY-MM-DD for the date in row {0}.","Укажите дату в строке {0} в формате YYYY-MM-DD.")),
+        Pattern(Copy("已保存到本机 [{0}] {1}","Saved on this device [{0}] {1}","Сохранено на устройстве [{0}] {1}")),
+        Pattern(Copy("已处理 [{0}]。可查看记忆、查看提醒或查看本地待办核对。","Updated [{0}]. Review memories, reminders or local tasks to confirm.","Запись [{0}] обработана. Проверьте память, напоминания или локальные задачи.")),
+        Pattern(Copy("已在本机保存偏好 [{0}] {1}","Preference saved on this device [{0}] {1}","Предпочтение сохранено на устройстве [{0}] {1}")),
+        Pattern(Copy("已删除指定偏好 [{0}]。其他条目保持原样。","Preference [{0}] deleted. Other entries were kept.","Предпочтение [{0}] удалено. Остальные записи сохранены.")),
+        Pattern(Copy("已复制{0}启动命令到剪贴板","Copied the {0} launch command","Команда запуска {0} скопирована")),
+        Pattern(Copy("已完成 {0}/{1} 项","Completed {0}/{1}","Выполнено {0}/{1}")),
+        Pattern(Copy("部分完成 · 已核验 {0}/{1} 项","Partially completed · {0}/{1} verified","Частично выполнено · проверено {0}/{1}")),
+        Pattern(Copy("待核验 · {0}/{1} 项","Needs verification · {0}/{1}","Требует проверки · {0}/{1}")),
+        Pattern(Copy("执行中 {0} · 已核验 {1}/{2}","Running {0} · {1}/{2} verified","Выполняется {0} · проверено {1}/{2}")),
+        Pattern(Copy("已分配 {0}/{1} 项","Assigned {0}/{1}","Назначено {0}/{1}")),
+        Pattern(Copy("行程清单共 {0} 项，按应用核对","Travel checklist · {0} items to verify by app","Список поездки · {0} пунктов для проверки по приложениям")),
+        Pattern(Copy("按顺序核验 {0} 个步骤","Verify {0} steps in order","Проверить последовательно шагов · {0}")),
+        Pattern(Copy("正在核对 {0} 项任务的依赖关系","Checking dependencies for {0} tasks","Проверка зависимостей задач · {0}")),
+        Pattern(Copy("单屏行程已核对 {0}/{1} 项","Single-screen itinerary · {0}/{1} checked","Маршрут на одном экране · проверено {0}/{1}")),
+        Pattern(Copy("{0}已核对 {1}/{2} 项","{0} · {1}/{2} checked","{0} · проверено {1}/{2}")),
+        Pattern(Copy("已打开 {0}","Opened {0}","Открыто {0}")),
+        Pattern(Copy("已点击 {0}","Tapped {0}","Нажато {0}")),
+        Pattern(Copy("已找到 {0}","Found {0}","Найдено {0}")),
+        Pattern(Copy("已在「{0}」页面","Already on “{0}”","Уже на странице «{0}»")),
+        Pattern(Copy("未找到「{0}」。","Could not find “{0}”.","Не удалось найти «{0}».")),
+        Pattern(Copy("无法唯一定位「{0}」，请补充控件名称。","“{0}” is not unique. Specify the control name.","Не удалось однозначно найти «{0}». Уточните название элемента.")),
+        Pattern(Copy("{0} · {1} × {2} · 帧序号 {3}","{0} · {1} × {2} · Frame {3}","{0} · {1} × {2} · Кадр {3}"))
     )
     private val byPrefix=patterns.filter { it.prefix.length>=2 }.groupBy { it.prefix.take(2) }
     private val shortPrefix=patterns.filter { it.prefix.length<2 }
@@ -638,8 +641,10 @@ object SolProductLocalizer {
     private fun render(template:String,values:List<String>)=placeholder.replace(template) { match ->
         values.getOrNull(match.groupValues[1].toInt()) ?: error("Missing localization argument")
     }
-    private fun preserveWhitespace(original:String,value:String):String =
-        original.takeWhile(Char::isWhitespace)+value+original.takeLastWhile(Char::isWhitespace)
+    private fun preserveWhitespace(original: String, value: String): String {
+        if (original.isEmpty() || (!original.first().isWhitespace() && !original.last().isWhitespace())) return value
+        return original.takeWhile(Char::isWhitespace) + value + original.takeLastWhile(Char::isWhitespace)
+    }
 
     private val commandAliases=mapOf(
         "show my preferences" to "查看我的偏好", "покажи мои предпочтения" to "查看我的偏好",
@@ -669,13 +674,13 @@ object SolProductLocalizer {
         "cancel reminder" to "取消提醒", "отмени напоминание" to "取消提醒", "отменить напоминание" to "取消提醒",
         "complete reminder" to "完成提醒", "заверши напоминание" to "完成提醒", "завершить напоминание" to "完成提醒"
     )
-    private val rememberEn=Regex("^remember(?: ((?!for [1-9]).{1,24}?))?(?: for ([1-9][0-9]{0,3}) (minutes?|hours?|days?))?[:：]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE)
-    private val rememberRu=Regex("^запомни(?: ((?!на [1-9]).{1,24}?))?(?: на ([1-9][0-9]{0,3}) (минуту|минуты|минут|час|часа|часов|день|дня|дней))?[:：]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE)
-    private val reminderEn=Regex("^remind me in ([1-9][0-9]{0,3}) (minutes?|hours?|days?) (.+)$",RegexOption.IGNORE_CASE)
-    private val reminderRu=Regex("^напомни(?: мне)? через ([1-9][0-9]{0,3}) (минуту|минуты|минут|час|часа|часов|день|дня|дней) (.+)$",RegexOption.IGNORE_CASE)
-    private val snooze=Regex("^(?:snooze reminder|отложи напоминание|отложить напоминание)[:：]\\s*(m_[a-f0-9-]+)\\s*[;；]\\s*([1-9][0-9]{0,3})\\s*(minutes?|hours?|days?|минуту|минуты|минут|час|часа|часов|день|дня|дней)$",RegexOption.IGNORE_CASE)
-    private val referEn=Regex("^use (.{1,24}?) memory[,，:]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE)
-    private val referRu=Regex("^используй память (.{1,24}?)[,，:]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE)
+    private val rememberEn by lazy { Regex("^remember(?: ((?!for [1-9]).{1,24}?))?(?: for ([1-9][0-9]{0,3}) (minutes?|hours?|days?))?[:：]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE) }
+    private val rememberRu by lazy { Regex("^запомни(?: ((?!на [1-9]).{1,24}?))?(?: на ([1-9][0-9]{0,3}) (минуту|минуты|минут|час|часа|часов|день|дня|дней))?[:：]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE) }
+    private val reminderEn by lazy { Regex("^remind me in ([1-9][0-9]{0,3}) (minutes?|hours?|days?) (.+)$",RegexOption.IGNORE_CASE) }
+    private val reminderRu by lazy { Regex("^напомни(?: мне)? через ([1-9][0-9]{0,3}) (минуту|минуты|минут|час|часа|часов|день|дня|дней) (.+)$",RegexOption.IGNORE_CASE) }
+    private val snooze by lazy { Regex("^(?:snooze reminder|отложи напоминание|отложить напоминание)[:：]\\s*(m_[a-f0-9-]+)\\s*[;；]\\s*([1-9][0-9]{0,3})\\s*(minutes?|hours?|days?|минуту|минуты|минут|час|часа|часов|день|дня|дней)$",RegexOption.IGNORE_CASE) }
+    private val referEn by lazy { Regex("^use (.{1,24}?) memory[,，:]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE) }
+    private val referRu by lazy { Regex("^используй память (.{1,24}?)[,，:]\\s*([\\s\\S]+)$",RegexOption.IGNORE_CASE) }
     private fun durationUnit(s:String)=when {
         s.startsWith("min",true) || s.startsWith("мин",true)->"分钟"
         s.startsWith("hour",true) || s.startsWith("час",true)->"小时"
@@ -708,6 +713,6 @@ object SolProductLocalizer {
         }
         return text
     }
-    private val sensitive=Regex("парол[ьяею]|секретн[а-яё ]{0,20}ключ|закрыт[а-яё ]{0,20}ключ|код подтверждения|код доступа|номер (?:паспорта|карты)|cvv|cvc|api[ _-]?key|password|passcode|private key|one.time code",RegexOption.IGNORE_CASE)
+    private val sensitive by lazy { Regex("парол[ьяею]|секретн[а-яё ]{0,20}ключ|закрыт[а-яё ]{0,20}ключ|код подтверждения|код доступа|номер (?:паспорта|карты)|cvv|cvc|api[ _-]?key|password|passcode|private key|one.time code",RegexOption.IGNORE_CASE) }
     fun containsSensitiveTerm(text:String)=sensitive.containsMatchIn(text)
 }

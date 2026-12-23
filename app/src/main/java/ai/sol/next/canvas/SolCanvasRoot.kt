@@ -1,9 +1,11 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas
+
+import ai.sol.next.canvas.orbit.forMobileSetup
 
 import ai.sol.next.core.net.SolInputImage
 import kotlinx.coroutines.sync.withLock
@@ -33,6 +35,7 @@ import ai.sol.next.core.chat.SolConversationStore
 import ai.sol.next.core.net.SolMeshClient
 import ai.sol.next.core.proactive.SolMagicCueEngine
 import ai.sol.next.os.SolOsAccessibilityService
+import ai.sol.next.os.SolPermissionBootstrap
 import ai.sol.next.ui.theme.SolIcons
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
@@ -151,6 +154,35 @@ private enum class UriImportOutcome {
     FAILED,
 }
 
+/** A cold store must not be mistaken for sign-out or an unconfigured model. */
+@Composable
+internal fun mobileReadReady(read: ai.sol.next.os.MobileStartupRead, dark: Boolean): Boolean {
+    if (read.ready) return true
+    var status by remember(read) { mutableIntStateOf(0) }
+    if (status == 1) return true
+    if (status == 0) LaunchedEffect(read) {
+        try {
+            read.awaitReady()
+            status = 1
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            status = -1
+        }
+    }
+    val palette = ai.sol.next.canvas.orbit.rememberOrbitPalette(dark).forMobileSetup()
+    Box(Modifier.fillMaxSize().background(palette.bg), contentAlignment = Alignment.Center) {
+        if (status < 0) {
+            androidx.compose.material3.TextButton(onClick = { status = 0 }) {
+                Text(ai.sol.next.i18n.solTr("重新读取本机配置", "Retry loading local settings"), color = palette.blue)
+            }
+        } else {
+            androidx.compose.material3.CircularProgressIndicator(Modifier.size(26.dp), color = palette.blue)
+        }
+    }
+    return false
+}
+
 @Composable
 fun SolCanvasRoot(
     app: SolNextApp,
@@ -189,9 +221,23 @@ fun SolCanvasRoot(
     pendingScreenRadarConfirm: Boolean = false,
     onConsumePendingScreenRadar: () -> Unit = {},
 ) {
-    val osConnected by SolOsAccessibilityService.connected.collectAsState()
+    if (BuildConfig.SOL_CODEX_MOBILE && !mobileReadReady(app.mobileAccountRead, isThemeDark)) return
     val userAccount by app.auth.account.collectAsState()
-    val appLanguageCode by app.settings.appLanguage.collectAsState()
+    val accountId = userAccount?.uid.orEmpty()
+    // Mobile sign-in depends only on the account. Keep encrypted model stores and
+    // workspace observers out of the first composition and detach them on sign-out.
+    if (BuildConfig.SOL_CODEX_MOBILE && accountId.isBlank()) {
+        StartupLoginGate(app, isThemeDark, onStatusBarLightIconsChanged, onVoiceSheetEligibleChanged,
+            onRequestGoogleLogin, pendingDeepLinkConfirm, onConsumePendingDeepLink)
+        return
+    }
+    if (BuildConfig.SOL_CODEX_MOBILE) {
+        val ready = androidx.compose.runtime.key(accountId, userAccount?.loggedInAtMs) {
+            mobileReadReady(app.mobileModelRead, isThemeDark)
+        }
+        if (!ready) return
+    }
+    val osConnected by SolOsAccessibilityService.connected.collectAsState()
     val trialState by app.trialGateway.state.collectAsState()
     val customApiKey by app.settings.customApiKey.collectAsState()
     val customBaseUrl by app.settings.customApiBaseUrl.collectAsState()
@@ -202,23 +248,28 @@ fun SolCanvasRoot(
     val onboardingSkipped by app.settings.onboardingWirelessSkipped.collectAsState()
     val mandatoryPermsVerified by app.settings.mandatoryPermsVerified.collectAsState()
     val onboardingCompletedOnce by app.settings.onboardingCompletedOnce.collectAsState()
+    val reviewOwner by app.settings.modelReviewOwner.collectAsState()
+    val primaryRoute by app.settings.primaryRouteConfig.collectAsState()
+    val reviewId = remember(accountId) { ai.sol.next.settings.SolSettingsStore.modelReviewId(accountId) }
+    var reviewingPermissions by rememberSaveable(accountId) { mutableStateOf(false) }
+    val managedChoice by app.managedModelChoice.collectAsState()
+    val loginAt = userAccount?.loggedInAtMs
+    val chatModel = remember(accountId, loginAt, managedChoice, primaryRoute, customModelProfiles, ccSwitchState, trialState, onboardingCompletedOnce) {
+        if (BuildConfig.SOL_CODEX_MOBILE && accountId.isNotBlank() && onboardingCompletedOnce)
+            SolPermissionBootstrap.mobileChatModel(app) else ""
+    }
     val review = ai.sol.next.os.UpgradePermissionReview
-    var updateReview by remember(app) { mutableStateOf(review.pending(app)) }
+    var updateReview by remember(app) { mutableStateOf(!BuildConfig.SOL_CODEX_MOBILE && review.pending(app)) }
     fun finishPermissions() {
         review.acknowledge(app)
         updateReview = false
     }
     var gatePollTick by remember { mutableIntStateOf(0) }
     val permAudit = remember(permissionRefreshTick, gatePollTick, osConnected) {
-        ai.sol.next.os.SolPermissionBootstrap.audit(app)
+        if (BuildConfig.SOL_CODEX_MOBILE) SolPermissionBootstrap.PermissionAudit(emptyList(), emptyList())
+        else ai.sol.next.os.SolPermissionBootstrap.audit(app)
     }
     val micReady = permAudit.allRuntimeGranted
-    val notifReady = remember(permissionRefreshTick, gatePollTick) {
-        ai.sol.next.os.SolPermissionBootstrap.hasNotificationPermission(app)
-    }
-    val callPermsReady = remember(permissionRefreshTick, gatePollTick) {
-        ai.sol.next.os.SolPermissionBootstrap.missingCallPermissions(app).isEmpty()
-    }
     val a11yReady = permAudit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
     val overlayItem = permAudit.specialItems.firstOrNull { it.id == "overlay" }
     val batteryItem = permAudit.specialItems.firstOrNull { it.id == "battery" }
@@ -234,21 +285,26 @@ fun SolCanvasRoot(
         activeModelProfileId,
         ccSwitchState,
     ) {
-        ai.sol.next.os.SolPermissionBootstrap.hasWorkspaceAccess(app)
+        // openWebSession scopes the local client to a real account. A configured API
+        // alone cannot supply its owner. Keep existing model settings for after login.
+        if (BuildConfig.SOL_CODEX_MOBILE) !userAccount?.uid.isNullOrBlank()
+        else SolPermissionBootstrap.hasWorkspaceAccess(app)
     }
-    // Strictly aligned with SolPermissionBootstrap.isStartupGatePassed / audit(context):
-    // ONLY core permissions (Microphone + Accessibility) gate mandatory completion; optional
-    // Notifications / Calls / Contacts / Overlay / Battery are non-blocking recommendations.
+    // Aurora checks each device feature on use. Entering the workspace is not an authorization.
+    val onDemand = SolPermissionBootstrap.permissionsOnDemand()
     val corePermsReady = micReady && a11yReady && overlayGateReady && batteryGateReady
     LaunchedEffect(isSignedIn, corePermsReady, isHarmonySystem, bgConnected, onboardingSkipped, updateReview) {
-        if (isSignedIn && corePermsReady && !updateReview) {
+        if (!onDemand && isSignedIn && corePermsReady && !updateReview) {
             if (!mandatoryPermsVerified) app.settings.setMandatoryPermsVerified(true)
             if ((isHarmonySystem || bgConnected || onboardingSkipped) && !onboardingCompletedOnce) {
                 app.settings.setOnboardingCompletedOnce(true)
             }
         }
     }
-    val startupGateStage = if (isSignedIn && updateReview) {
+    val startupGateStage = if (BuildConfig.SOL_CODEX_MOBILE) {
+        SolPermissionBootstrap.mobileStage(isSignedIn, onboardingCompletedOnce && !reviewingPermissions,
+            modelReady = reviewId.isNotEmpty() && reviewId == reviewOwner && chatModel.isNotBlank())
+    } else if (!onDemand && isSignedIn && updateReview) {
         ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.PERMISSIONS_REQUIRED
     } else ai.sol.next.os.SolPermissionBootstrap.evaluateStartupGate(
         isSignedIn = isSignedIn,
@@ -261,6 +317,7 @@ fun SolCanvasRoot(
         mandatoryPermissionsVerifiedOnce = mandatoryPermsVerified,
         wirelessDeferredAfterMandatory = onboardingSkipped,
         onboardingCompletedOnce = onboardingCompletedOnce,
+        onDemand = onDemand,
     )
     val startupGatePassed = startupGateStage == ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.READY
 
@@ -269,38 +326,27 @@ fun SolCanvasRoot(
     }
 
     when (startupGateStage) {
-        ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.LOGIN_REQUIRED -> {
-            LaunchedEffect(isThemeDark) {
-                onStatusBarLightIconsChanged(isThemeDark)
-                onVoiceSheetEligibleChanged(false)
-            }
-            ai.sol.next.canvas.orbit.SolOrbitLoginGateScreen(
-                isDark = isThemeDark,
-                authManager = app.auth,
-                onRequestGooglePicker = onRequestGoogleLogin,
-                onSignedInToast = { msg ->
-                    android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show()
-                },
-                savedLanguageCode = appLanguageCode,
-                onSelectAppLanguage = { code -> app.settings.setAppLanguage(code) },
-            )
-            if (pendingDeepLinkConfirm != null) {
-                SolPendingDeepLinkConfirmDialog(
-                    payload = pendingDeepLinkConfirm,
-                    isDark = isThemeDark,
-                    app = app,
-                    onDismiss = onConsumePendingDeepLink,
-                    onAppliedDesktopPair = {},
-                    onToast = { msg -> runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show() } },
-                )
-            }
-        }
+        ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.LOGIN_REQUIRED ->
+            StartupLoginGate(app, isThemeDark, onStatusBarLightIconsChanged, onVoiceSheetEligibleChanged,
+                onRequestGoogleLogin, pendingDeepLinkConfirm, onConsumePendingDeepLink)
         ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.PERMISSIONS_REQUIRED -> {
             LaunchedEffect(isThemeDark) {
                 onStatusBarLightIconsChanged(isThemeDark)
                 onVoiceSheetEligibleChanged(false)
             }
-            ai.sol.next.canvas.orbit.SolOrbitOnboardingScreen(
+            if (BuildConfig.SOL_CODEX_MOBILE) {
+                ai.sol.next.canvas.orbit.SolFeaturePermissionsScreen(
+                    palette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark).forMobileSetup(),
+                    app = app, osConnected = osConnected, permissionRefreshTick = permissionRefreshTick,
+                    onBack = {
+                        app.settings.setOnboardingCompletedOnce(true)
+                        reviewingPermissions = false
+                        finishPermissions()
+                    },
+                    onRequestMic = onRequestAllRuntimePermissions, onRequestCall = onRequestCallPermissions,
+                    onPair = onStartWirelessPairing, modifier = Modifier.fillMaxSize(), firstRun = true,
+                )
+            } else ai.sol.next.canvas.orbit.SolOrbitOnboardingScreen(
                 isDark = isThemeDark,
                 app = app,
                 currentAccount = userAccount,
@@ -308,8 +354,12 @@ fun SolCanvasRoot(
                 permAudit = permAudit,
                 updateReview = updateReview,
                 serviceConnected = osConnected,
-                notifGranted = notifReady,
-                callPermsGranted = callPermsReady,
+                notifGranted = remember(permissionRefreshTick, gatePollTick) {
+                    SolPermissionBootstrap.hasNotificationPermission(app)
+                },
+                callPermsGranted = remember(permissionRefreshTick, gatePollTick) {
+                    SolPermissionBootstrap.missingCallPermissions(app).isEmpty()
+                },
                 isHarmonySystem = isHarmonySystem,
                 onRequestAllRuntimePermissions = onRequestAllRuntimePermissions,
                 onStartWirelessPairing = onStartWirelessPairing,
@@ -348,8 +398,94 @@ fun SolCanvasRoot(
                 )
             }
         }
+        SolPermissionBootstrap.StartupGateStage.MODEL_REQUIRED -> {
+            LaunchedEffect(isThemeDark) {
+                onStatusBarLightIconsChanged(isThemeDark)
+                onVoiceSheetEligibleChanged(false)
+            }
+            androidx.compose.runtime.key(accountId, loginAt) {
+                val notify = { message: String ->
+                    android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                ai.sol.next.canvas.orbit.SolCcSwitchStudioSheet(
+                    app = app,
+                    palette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark).forMobileSetup(),
+                    setup = true, activeChatModel = chatModel,
+                    onDismiss = { reviewingPermissions = true },
+                    onToast = notify,
+                    onLaunchBrowserTest = {},
+                    onFinishSetup = {
+                        if (app.auth.account.value?.uid == accountId && app.auth.account.value?.loggedInAtMs == loginAt &&
+                            app.activeManagedModel() === managedChoice && chatModel.isNotBlank() &&
+                            SolPermissionBootstrap.mobileChatModel(app) == chatModel) {
+                            app.settings.confirmMobileModels(accountId)
+                        } else notify(ai.sol.next.i18n.SolLabels.show("请先配置并选择可用的对话模型"))
+                    },
+                )
+            }
+            if (pendingDeepLinkConfirm != null) {
+                SolPendingDeepLinkConfirmDialog(
+                    payload = pendingDeepLinkConfirm, isDark = isThemeDark, app = app,
+                    onDismiss = onConsumePendingDeepLink, onAppliedDesktopPair = {},
+                    onToast = { android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_LONG).show() },
+                )
+            }
+        }
         ai.sol.next.os.SolPermissionBootstrap.StartupGateStage.READY -> {
-            SolCanvasWorkspaceRoot(
+            // Keep one Codex session mounted across optional settings and Android intents.
+            // The legacy workspace and its subscriptions belong only to the other editions.
+            if (BuildConfig.SOL_CODEX_MOBILE) {
+                androidx.compose.runtime.key(userAccount?.uid, userAccount?.loggedInAtMs) {
+                    var panel by rememberSaveable { mutableStateOf("") }
+                    var codexDark by rememberSaveable { mutableStateOf(isThemeDark) }
+                    val mobileLink = pendingDeepLinkConfirm as? SolPendingDeepLinkConfirm.ModelProviderImport
+                    LaunchedEffect(openCallsInitially, requestedTab, incomingSharedUrisEvent, incomingIntent, incomingTaskMode) {
+                        when {
+                            openCallsInitially || requestedTab == SolTab.CALL -> panel = "calls"
+                            requestedTab == SolTab.CONTROL -> panel = "permissions"
+                            requestedTab == SolTab.SETTINGS -> panel = "models"
+                            incomingSharedUrisEvent != null || incomingIntent != null || incomingTaskMode -> panel = ""
+                        }
+                        if (openCallsInitially) onConsumeOpenCalls()
+                        if (requestedTab != null) onConsumeRequestedTab()
+                    }
+                    LaunchedEffect(openStarPetInitially, openDesktopCliInitially, openPluginPlazaInitially,
+                        mirrorPanel, pendingScreenRadarConfirm, pendingDeepLinkConfirm) {
+                        if (openStarPetInitially) onConsumeOpenStarPet()
+                        if (openDesktopCliInitially) onConsumeOpenDesktopCli()
+                        if (openPluginPlazaInitially) onConsumeOpenPluginPlaza()
+                        if (mirrorPanel.isNotBlank()) onConsumeMirrorPanel()
+                        if (pendingScreenRadarConfirm) onConsumePendingScreenRadar()
+                        if (pendingDeepLinkConfirm != null && mobileLink == null) onConsumePendingDeepLink()
+                    }
+                    LaunchedEffect(codexDark) {
+                        onStatusBarLightIconsChanged(codexDark)
+                        onVoiceSheetEligibleChanged(false)
+                    }
+                    Box(Modifier.fillMaxSize()) {
+                        CodexMobileRoot(
+                            app, isThemeDark, panel.isNotEmpty(), mobileLink != null, osConnected, permissionRefreshTick,
+                            onRequestAllRuntimePermissions, onRequestCallPermissions, onStartWirelessPairing,
+                            onOpenNative = { panel = it }, onThemeChanged = { codexDark = it },
+                            sharedText = incomingIntent,
+                            onTextConsumed = { onConsumeIncoming() },
+                            sharedFiles = incomingSharedUrisEvent ?: incomingSharedUris.takeIf { it.isNotEmpty() }?.let { SharedUrisEvent(-1L, it) },
+                            onFilesConsumed = { if (it == -1L) onConsumeSharedUris() else onConsumeSharedUrisEvent(it) },
+                            taskRequested = incomingTaskMode, onTaskConsumed = onConsumeIncomingTaskMode,
+                        )
+                        if (panel.isNotEmpty()) {
+                            MobileSettingsPanel(app, panel, codexDark, osConnected, permissionRefreshTick,
+                                onRequestAllRuntimePermissions, onRequestCallPermissions, onStartWirelessPairing) { panel = it }
+                        }
+                        SolCanvasConfirmationAndAskDialogs(app = app, isDark = codexDark)
+                        if (mobileLink != null) SolPendingDeepLinkConfirmDialog(
+                            payload = mobileLink, isDark = codexDark, app = app,
+                            onDismiss = onConsumePendingDeepLink, onAppliedDesktopPair = {},
+                            onToast = { android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show() },
+                        )
+                    }
+                }
+            } else SolCanvasWorkspaceRoot(
                 app = app,
                 incomingIntent = incomingIntent,
                 onConsumeIncoming = onConsumeIncoming,
@@ -391,7 +527,133 @@ fun SolCanvasRoot(
 }
 
 @Composable
+private fun StartupLoginGate(
+    app: SolNextApp,
+    isThemeDark: Boolean,
+    onStatusBarLightIconsChanged: (Boolean) -> Unit,
+    onVoiceSheetEligibleChanged: (Boolean) -> Unit,
+    onRequestGoogleLogin: (onFallbackToManual: () -> Unit) -> Unit,
+    pendingDeepLinkConfirm: SolPendingDeepLinkConfirm?,
+    onConsumePendingDeepLink: () -> Unit,
+) {
+    val appLanguageCode by app.settings.appLanguage.collectAsState()
+    LaunchedEffect(isThemeDark) {
+        onStatusBarLightIconsChanged(isThemeDark)
+        onVoiceSheetEligibleChanged(false)
+    }
+    ai.sol.next.canvas.orbit.SolOrbitLoginGateScreen(
+        isDark = isThemeDark,
+        authManager = app.auth,
+        onRequestGooglePicker = onRequestGoogleLogin,
+        onSignedInToast = { msg ->
+            android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show()
+        },
+        savedLanguageCode = appLanguageCode,
+        onSelectAppLanguage = { code -> app.settings.setAppLanguage(code) },
+    )
+    if (pendingDeepLinkConfirm != null) {
+        SolPendingDeepLinkConfirmDialog(
+            payload = pendingDeepLinkConfirm,
+            isDark = isThemeDark,
+            app = app,
+            onDismiss = onConsumePendingDeepLink,
+            onAppliedDesktopPair = {},
+            onToast = { msg -> runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show() } },
+        )
+    }
+}
+
+@Composable
+private fun AgentBrowserContent(
+    app: SolNextApp,
+    onNotify: (String) -> Unit,
+    onPrompt: (String) -> Unit = { app.session.submitIntent(it) },
+) {
+    ai.sol.next.superapp.SolInteractiveBrowserOverlay(
+        controller = app.interactiveBrowser,
+        fileAssistant = app.fileAssistant,
+        onAskAgentOnPage = { url, title ->
+            onPrompt("用内置浏览器分析当前页面「${title.ifBlank { url }}」($url) 并总结核心要点")
+        },
+        onRunCommandOnPage = { command, url, title ->
+            val trimmed = command.trim()
+            val fullPrompt = if (trimmed.contains("浏览器") || trimmed.contains("browser", ignoreCase = true)) {
+                trimmed
+            } else {
+                "在当前内置浏览器页面「${title.ifBlank { url }}」($url) 上执行：$trimmed"
+            }
+            onPrompt(fullPrompt)
+        },
+        onNotify = onNotify,
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun MobileSettingsPanel(
+    app: SolNextApp, page: String, dark: Boolean, connected: Boolean, refresh: Int,
+    onMic: () -> Unit, onCalls: () -> Unit, onPair: () -> Unit, navigate: (String) -> Unit,
+) {
+    val palette = ai.sol.next.canvas.orbit.rememberOrbitPalette(dark).forMobileSetup()
+    var records by rememberSaveable(page) { mutableStateOf(false) }
+    val close = { navigate(if (page == "callPermissions") "calls" else "") }
+    BackHandler { if (records) records = false else close() }
+    Box(Modifier.fillMaxSize().background(palette.bg)) {
+        when (page) {
+            "calls" -> {
+                val state by app.calls.state.collectAsState()
+                ai.sol.next.canvas.orbit.SolOrbitAiCallScreen(
+                    isDark = dark, app = app, callState = state, onBack = close, startOnAnswer = true,
+                    onOpenCallHistory = { records = true }, onRequestCallPermissions = onCalls,
+                    onStartWirelessPairing = onPair, modifier = Modifier.fillMaxSize(),
+                )
+                if (records) SolDawnCallHistorySheet(
+                    visible = true, app = app, callState = state, onDismiss = { records = false },
+                    onOpenPermissions = { records = false; navigate("callPermissions") },
+                    onRequestCallPermissions = onCalls, onStartWirelessPairing = onPair,
+                )
+            }
+            "permissions", "callPermissions" -> ai.sol.next.canvas.orbit.SolFeaturePermissionsScreen(
+                palette, app, connected, refresh, close, onMic, onCalls, onPair, Modifier.fillMaxSize(),
+            )
+            "models", "voice" -> ai.sol.next.canvas.orbit.SolCcSwitchStudioSheet(
+                app = app, palette = palette, onDismiss = close,
+                initialTab = if (page == "voice") 2 else 0, voiceFirst = page == "voice",
+                onLaunchBrowserTest = {},
+                onToast = { android.widget.Toast.makeText(app, it, android.widget.Toast.LENGTH_SHORT).show() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SolCanvasNavigation(
+    directTool: Boolean,
+    isDark: Boolean,
+    drawerState: androidx.compose.material3.DrawerState,
+    gesturesEnabled: Boolean,
+    drawerContent: @Composable () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (directTool) {
+        ai.sol.next.canvas.orbit.OrbitWorkspaceTheme(
+            ai.sol.next.canvas.orbit.rememberOrbitPalette(isDark), content,
+        )
+    } else {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = gesturesEnabled,
+            scrimColor = DawnTokens.Scrim,
+            drawerContent = drawerContent,
+            content = content,
+        )
+    }
+}
+
+@Composable
 private fun SolCanvasWorkspaceRoot(
+    phonePanel: String = "", onChangePhonePanel: (String) -> Unit = {},
+    onOpenMobileCodex: (() -> Unit)? = null,
     app: SolNextApp,
     incomingIntent: String?,
     onConsumeIncoming: () -> Unit,
@@ -434,7 +696,26 @@ private fun SolCanvasWorkspaceRoot(
     val rootFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val rootHostView = androidx.compose.ui.platform.LocalView.current
 
-    var activeTab by rememberSaveable { mutableStateOf(SolTab.CHAT) }
+    val directVoice = phonePanel == "voice"
+    val directCalls = phonePanel == "calls"
+    val directSheet = phonePanel.isNotEmpty() && !directVoice && !directCalls
+    var activeTab by rememberSaveable(phonePanel) {
+        mutableStateOf(when {
+            directVoice -> SolTab.VOICE_LIVE
+            directCalls -> SolTab.CALL
+            directSheet -> SolTab.SETTINGS
+            else -> SolTab.CHAT
+        })
+    }
+    var permissionsReturnTab by rememberSaveable { mutableStateOf(SolTab.SETTINGS) }
+    fun openFeaturePermissions(from: SolTab) {
+        permissionsReturnTab = from
+        activeTab = SolTab.CONTROL
+    }
+    fun closeFeaturePermissions() {
+        activeTab = permissionsReturnTab
+        permissionsReturnTab = SolTab.SETTINGS
+    }
     var orbitMode by rememberSaveable { mutableStateOf(SolOrbitMode.CHAT) }
     var initialAgentId by remember { mutableStateOf<String?>(null) }
     var addCustomModelDialogOpen by remember { mutableStateOf(false) }
@@ -444,7 +725,7 @@ private fun SolCanvasWorkspaceRoot(
     var capabilitySheetOpen by remember { mutableStateOf(false) }
     var routinesSheetOpen by remember { mutableStateOf(false) }
     var reportArchiveSheetOpen by remember { mutableStateOf(false) }
-    var connectorPluginsSheetOpen by remember { mutableStateOf(false) }
+    var connectorPluginsSheetOpen by remember(phonePanel) { mutableStateOf(phonePanel == "plugins") }
     var frontierHubSheetOpen by remember { mutableStateOf(false) }
     var starPetSheetOpen by remember { mutableStateOf(false) }
     var superHubSheetOpen by remember { mutableStateOf(false) }
@@ -456,7 +737,7 @@ private fun SolCanvasWorkspaceRoot(
         desktopDraft=""
     }
     var desktopCliSheetOpen by remember { mutableStateOf(false) }
-    var githubSheetOpen by remember { mutableStateOf(false) }
+    var githubSheetOpen by remember(phonePanel) { mutableStateOf(phonePanel == "github") }
     var knowledgeVaultSheetOpen by remember { mutableStateOf(false) }
     var parallelTasksSheetOpen by remember { mutableStateOf(false) }
     var themeStudioSheetOpen by remember { mutableStateOf(false) }
@@ -533,6 +814,32 @@ private fun SolCanvasWorkspaceRoot(
     var extensionRequest by remember { mutableStateOf<ExtensionRequest?>(null) }
     fun openCodexMessage(text:String):Boolean {
         val command=text.trim()
+        if (command.takeWhile { !it.isWhitespace() }.equals("/team",true)) {
+            openAssistantPanel("team")
+            planDraft=command.drop(5).trim()
+            return true
+        }
+        if (command.takeWhile { !it.isWhitespace() }.equals("/codex",true)) {
+            openAssistantPanel("codex")
+            planDraft=command.drop(6).trim()
+            return true
+        }
+        if (ai.sol.next.dsh.hasLocalHost && (command.equals("/dsh",true) || command.startsWith("/dsh ",true))) {
+            openAssistantPanel("dsh")
+            planDraft=command.drop(4).trim()
+            return true
+        }
+        val inventory = when (command.lowercase()) {
+            "/skills", "查看技能", "已安装的技能", "我的技能", "列出技能" -> "/skills"
+            "/mcp", "查看mcp", "查看 mcp", "列出mcp服务" -> "/mcp"
+            "/plugins", "查看插件", "已安装的插件", "列出插件" -> "/plugins"
+            else -> null
+        }
+        if (inventory != null) {
+            openAssistantPanel("capabilities")
+            planDraft = inventory
+            return true
+        }
         if(command.startsWith("/")) {
             val verb=command.takeWhile { !it.isWhitespace() }.lowercase()
             val extra=command.drop(verb.length).trimStart()
@@ -566,7 +873,9 @@ private fun SolCanvasWorkspaceRoot(
             "事件待办","event tasks","задачи по событиям" -> "events"
             "/history" -> "library"
             "/recall","任务回忆","任务档案" -> {reportArchiveSheetOpen=true;return true}
+            "/termux","/terminal","/bash","/shell","/sh","内置终端","终端","手机终端","打开终端","termux","terminal" -> "termux"
             "项目与会话","projects and chats","проекты и диалоги","/projects" -> "projects"
+            "/rehearse","手机预演" -> "experience"
             "/workspace" -> "workspace"
             "/results" -> "results"
             "/duty" -> "duty"
@@ -1018,6 +1327,7 @@ private fun SolCanvasWorkspaceRoot(
     // Strictly synchronize voice engine routing with explicit Chat Mode vs Task Mode!
     // Chat Mode = pure conversational voice chat; Task Mode = full phone automation + simultaneous voice steering!
     LaunchedEffect(activeTab, orbitMode, vDisplayActive, rootTurnSummary.liveTaskActive) {
+        if (directSheet) return@LaunchedEffect
         val inTaskContext = orbitMode == SolOrbitMode.TASK || rootTurnSummary.liveTaskActive
         app.liveVoice.setChatOnlyMode(orbitMode == SolOrbitMode.CHAT)
         app.liveVoice.setTaskScreenActive(inTaskContext)
@@ -1363,7 +1673,8 @@ private fun SolCanvasWorkspaceRoot(
         }
         if (!withAttachment && sameThread) {
             val question = ai.sol.next.interaction.SolTaskInteractionHub.activePrompt.value
-            if (!UnifiedInput.progress(clean) && question != null && question.turnId == live?.id &&
+            if (!app.session.replacesCurrentWithFeed(clean) && !UnifiedInput.progress(clean) &&
+                question != null && question.turnId == live?.id &&
                 ai.sol.next.interaction.SolTaskInteractionHub.deliverReply(clean, question.id, source = "composer")
             ) return
             if (UnifiedInput.independent(clean)) {
@@ -1371,6 +1682,23 @@ private fun SolCanvasWorkspaceRoot(
             } else {
                 app.session.steerCurrent(clean)
             }
+            return
+        }
+        if (SolPermissionBootstrap.permissionsOnDemand() && !running && !withAttachment &&
+            !osConnected && !bgConnected && !localVScreen.active && !vDisplayActive &&
+            SolPermissionBootstrap.requestsScreenControl(clean, app.session.deviceLabels())
+        ) {
+            // Named local panels ("打开终端", "打开工作区") can also look like app launches.
+            if (openCodexMessage(clean)) return
+            // The native editor clears before invoking this callback. Keep the draft scoped to
+            // this account and thread and let the user review it after setup or cancellation.
+            mediaDraft.text = clean
+            mediaDraft.restoreText = clean
+            openFeaturePermissions(SolTab.CHAT)
+            android.widget.Toast.makeText(
+                app, ai.sol.next.i18n.SolLabels.show("任务已保留在草稿中。选择操控方式后返回发送。"),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
             return
         }
         sendOrSteer(clean)
@@ -1383,6 +1711,15 @@ private fun SolCanvasWorkspaceRoot(
         }
     }
 
+    if (directVoice) LaunchedEffect(Unit) {
+        if (!voiceState.active) onRequestVoice()
+    }
+    // GitHub can dismiss itself and hand off to the desktop sheet in the same click.
+    // Observe the committed state so that handoff stays visible until its own dismissal.
+    if (phonePanel == "github" && !githubSheetOpen && !desktopCliSheetOpen ||
+        phonePanel == "plugins" && !connectorPluginsSheetOpen) {
+        LaunchedEffect(phonePanel) { onOpenMobileCodex?.invoke() }
+    }
     fun toggleInChatSimultaneousVoice() {
         if (voiceState.active) {
             app.liveVoice.stop()
@@ -1395,7 +1732,7 @@ private fun SolCanvasWorkspaceRoot(
     LaunchedEffect(rootTurnSummary.liveTaskId) {
         if (rootTurnSummary.liveTaskActive) {
             orbitMode = SolOrbitMode.TASK
-            if (activeTab != SolTab.CHAT && activeTab != SolTab.TASKS && activeTab != SolTab.VOICE_LIVE) {
+            if (!directSheet && !directCalls && activeTab != SolTab.CHAT && activeTab != SolTab.TASKS && activeTab != SolTab.VOICE_LIVE) {
                 activeTab = SolTab.CHAT
             }
         }
@@ -1406,6 +1743,7 @@ private fun SolCanvasWorkspaceRoot(
         addCustomModelDialogOpen
     // Cleanly sync floating PiP lifecycle across tab switches, drawer/sheets, async startup, and virtual display close!
     LaunchedEffect(activeTab, vDisplayActive, pipExpanded, pipHidden, isRunning, preparingVirtualDisplay, anySheetAbovePip) {
+        if (directSheet) return@LaunchedEffect
         val onMainCanvas = activeTab == SolTab.CHAT || activeTab == SolTab.TASKS || activeTab == SolTab.VOICE_LIVE
         if (!onMainCanvas || anySheetAbovePip) {
             if (pipExpanded) app.session.setVirtualPhoneExpanded(false)
@@ -1525,7 +1863,7 @@ private fun SolCanvasWorkspaceRoot(
         app.settings.setNotificationVoiceReadout(next)
         if (next) {
             if (!app.notificationReader.isNotificationAccessEnabled()) {
-                showToast(ai.sol.next.i18n.SolLabels.show("已开启通知语音朗读 · 请勾选 Sol Next 的通知读取权限"))
+                showToast(ai.sol.next.i18n.SolLabels.show("已开启通知语音朗读 · 请勾选 ${ai.sol.next.clientDisplayName} 的通知读取权限"))
                 app.notificationReader.openNotificationAccessSettings()
             } else {
                 showToast(ai.sol.next.i18n.SolLabels.show("✓ 通知语音朗读已开启（开车 / 休息自动播报）"))
@@ -1544,7 +1882,7 @@ private fun SolCanvasWorkspaceRoot(
         app.liveVoice.setChatOnlyMode(target == SolOrbitMode.CHAT)
         app.liveVoice.setTaskScreenActive(target == SolOrbitMode.TASK || app.session.isActiveTaskRunning())
         if (target == SolOrbitMode.TASK) {
-            app.session.onWakeupPrewarm(source = "task_mode_enter", warmKv = true)
+            app.session.onWakeupPrewarm(source = "task_mode_enter")
             if (virtualScreen.active) {
                 explicitFloatingPip = true
                 app.session.setVirtualPhoneHidden(false)
@@ -1570,7 +1908,7 @@ private fun SolCanvasWorkspaceRoot(
         if (target == SolOrbitMode.TASK) {
             // Entering Task Mode prepares the Background Virtual Screen strictly inside Sol Next AND
             // speculatively pre-warms TLS 1.3 + KV Cache prefix + initial UI tree while the user types/speaks!
-            app.session.onWakeupPrewarm(source = "task_mode_enter", warmKv = true)
+            app.session.onWakeupPrewarm(source = "task_mode_enter")
             if (virtualScreen.active) {
                 explicitFloatingPip = true
                 app.session.setVirtualPhoneHidden(false)
@@ -1592,7 +1930,7 @@ private fun SolCanvasWorkspaceRoot(
     }
 
     fun openFullVirtualOverlay() {
-        activeTab = SolTab.CHAT
+        if (!directVoice) activeTab = SolTab.CHAT
         app.session.setVirtualPhoneHidden(false)
         if (virtualScreen.active) {
             explicitFloatingPip = true
@@ -1613,6 +1951,7 @@ private fun SolCanvasWorkspaceRoot(
     val backConsumable = pendingScreenRadarConfirm || pendingDeepLinkConfirm != null || pendingDeleteReport != null || editingReportTarget != null ||
         exportingReportTarget != null || loginSheetOpen || addCustomModelDialogOpen || drawerOpen ||
         anyOverlaySheetOpen || callHistoryOpen || activeTab != SolTab.CHAT || voiceState.active
+    BackHandler(enabled = !backConsumable && onOpenMobileCodex != null) { onOpenMobileCodex?.invoke() }
     BackHandler(enabled = backConsumable) {
         when {
             pendingScreenRadarConfirm -> onConsumePendingScreenRadar()
@@ -1658,7 +1997,8 @@ private fun SolCanvasWorkspaceRoot(
             callHistoryOpen -> callHistoryOpen = false
             routinesSheetOpen -> routinesSheetOpen = false
             capabilitySheetOpen -> capabilitySheetOpen = false
-            activeTab == SolTab.CONTROL -> activeTab = SolTab.SETTINGS
+            phonePanel.isNotEmpty() -> onOpenMobileCodex?.invoke()
+            activeTab == SolTab.CONTROL -> closeFeaturePermissions()
             activeTab != SolTab.CHAT -> activeTab = SolTab.CHAT
             voiceState.active -> app.liveVoice.stop()
         }
@@ -1704,12 +2044,14 @@ private fun SolCanvasWorkspaceRoot(
         }
     }
 
-    ModalNavigationDrawer(
+    SolCanvasNavigation(
+        directTool = phonePanel.isNotEmpty(),
+        isDark = isThemeDark,
         drawerState = drawerState,
         gesturesEnabled = activeTab == SolTab.CHAT || activeTab == SolTab.TASKS || drawerOpen,
-        scrimColor = DawnTokens.Scrim,
         drawerContent = {
             SolOrbitNavDrawer(
+                onOpenMobileCodex = onOpenMobileCodex,
                 onOpenProjects = { scope.launch { drawerState.close() }; openAssistantPanel("projects") },
                 isDark = isThemeDark,
                 mode = orbitMode,
@@ -1810,12 +2152,30 @@ private fun SolCanvasWorkspaceRoot(
     ) {
         // Hoist a single OrbitPalette instance for the entire root shell & modal sheets
         val orbitPalette = ai.sol.next.canvas.orbit.rememberOrbitPalette(isThemeDark)
-        Box(Modifier.fillMaxSize().background(orbitPalette.bg)) {
+        Box(Modifier.fillMaxSize().background(if (directSheet) Color.Transparent else orbitPalette.bg)) {
             // Normalize SolTab.CHAT & SolTab.TASKS to the same AnimatedContent route key so switching between
             // Chat and Task modes NEVER tears down & remounts SolOrbitMainScreen / EditText (preserving draft
             // text, IME connection, and SolComposerPrefillBus across mode switches and external intents!).
-            val animatedScreenTab = if (activeTab == SolTab.TASKS) SolTab.CHAT else activeTab
-            AnimatedContent(
+            val animatedScreenTab = when {
+                directVoice -> SolTab.VOICE_LIVE
+                directCalls -> SolTab.CALL
+                activeTab == SolTab.TASKS -> SolTab.CHAT
+                else -> activeTab
+            }
+            // Never mount the old chat or animate through Settings beneath a Codex tool.
+            if (directSheet && onOpenMobileCodex != null) {
+                when (phonePanel) {
+                    "termux" -> ai.sol.next.superapp.SolTermuxTerminalSheet(app, onOpenMobileCodex)
+                    "models" -> ai.sol.next.canvas.orbit.SolCcSwitchStudioSheet(
+                        palette = orbitPalette.forMobileSetup(), app = app,
+                        onDismiss = onOpenMobileCodex,
+                        onLaunchBrowserTest = { app.interactiveBrowser.open("https://www.bing.com") },
+                        onToast = ::showToast,
+                    )
+                    // Connectors and GitHub share the original sheets and their child actions below.
+                    else -> Unit
+                }
+            } else AnimatedContent(
                 targetState = animatedScreenTab,
                 transitionSpec = {
                     val forward = targetState.depth() >= initialState.depth()
@@ -1845,6 +2205,7 @@ private fun SolCanvasWorkspaceRoot(
                             LocalPhotoDraft provides mediaDraft, LocalScreenAttachment provides clearScreen
                         ) {
                         SolOrbitMainScreen(
+                        onRuntimeGitHub = { githubSheetOpen = true },
                         onOpenWorkspace = { openAssistantPanel("workspace") },
                         onOpenMission = { openAssistantPanel("desk") },
                         onOpenResults = { openAssistantPanel("results") },
@@ -2167,7 +2528,7 @@ private fun SolCanvasWorkspaceRoot(
                             }
                         },
                         onReturnToChatKeepingVoice = {
-                            activeTab = SolTab.CHAT
+                            if (directVoice) onOpenMobileCodex?.invoke() else activeTab = SolTab.CHAT
                         },
                         onStopCurrentTask = {
                             app.session.stopCurrent()
@@ -2185,13 +2546,15 @@ private fun SolCanvasWorkspaceRoot(
                         },
                         onOpenModelSettings = {
                             app.liveVoice.stop()
-                            settingsInitialSheet = "model"
-                            activeTab = SolTab.SETTINGS
+                            if (directVoice) onChangePhonePanel("models") else {
+                                settingsInitialSheet = "model"
+                                activeTab = SolTab.SETTINGS
+                            }
                         },
                         onHangUp = {
                             app.liveVoice.stop()
                             app.liveVoice.setMicMuted(false)
-                            activeTab = SolTab.CHAT
+                            if (directVoice) onOpenMobileCodex?.invoke() else activeTab = SolTab.CHAT
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -2402,7 +2765,8 @@ private fun SolCanvasWorkspaceRoot(
                             isDark = isThemeDark,
                             app = app,
                             callState = callState,
-                            onBack = { activeTab = SolTab.CHAT },
+                            onBack = { if (directCalls) onOpenMobileCodex?.invoke() else activeTab = SolTab.CHAT },
+                            startOnAnswer = directCalls,
                             onOpenCallHistory = { callHistoryOpen = true },
                             onRequestCallPermissions = onRequestCallPermissions,
                             onStartWirelessPairing = onStartWirelessPairing,
@@ -2504,7 +2868,7 @@ private fun SolCanvasWorkspaceRoot(
                             editingCustomProfile = profile
                             addCustomModelDialogOpen = true
                         },
-                        onOpenPermissionsHub = { activeTab = SolTab.CONTROL },
+                        onOpenPermissionsHub = { openFeaturePermissions(SolTab.SETTINGS) },
                         onOpenConnectorPlugins = { connectorPluginsSheetOpen = true },
                         onOpenReportArchive = { reportArchiveSheetOpen = true },
                         onOpenFrontierHub = { frontierHubSheetOpen = true },
@@ -2536,7 +2900,7 @@ private fun SolCanvasWorkspaceRoot(
                         app = app,
                         osConnected = osConnected,
                         permissionRefreshTick = permissionRefreshTick,
-                        onBack = { activeTab = SolTab.SETTINGS },
+                        onBack = ::closeFeaturePermissions,
                         onRequestMicPermission = onRequestAllRuntimePermissions,
                         onRequestCallPermissions = onRequestCallPermissions,
                         onStartWirelessPairing = onStartWirelessPairing,
@@ -2586,7 +2950,7 @@ private fun SolCanvasWorkspaceRoot(
             }
 
             // Living 3D Pet Dynamic Island Bar (placed cleanly below OrbitTopBar so it NEVER blocks TopBar clicks!)
-            if (!anyOverlaySheetOpen && !drawerOpen && !loginSheetOpen && activeTab != SolTab.VOICE_LIVE) {
+            if (!directSheet && !anyOverlaySheetOpen && !drawerOpen && !loginSheetOpen && activeTab != SolTab.VOICE_LIVE) {
                 ai.sol.next.pet.Sol3DPetDynamicIslandBar(
                     app = app,
                     onOpenPetCenter = { starPetSheetOpen = true },
@@ -2835,6 +3199,29 @@ private fun SolCanvasWorkspaceRoot(
                     "events" -> ai.sol.next.personal.SolEventRulesSheet(app,closeCenter)
                     "followups" -> ai.sol.next.personal.SolFollowUpSheet(app,closeCenter)
                     "duty" -> ai.sol.next.personal.SolDutySheet(app,closeCenter)
+                    "experience" -> ai.sol.next.canvas.orbit.SolExperienceSheet(app,closeCenter)
+                    "team" -> androidx.compose.runtime.key(centerAccount?.uid, activeThreadId) {
+                        ai.sol.next.swarm.SwarmWorkspace(app, planDraft, closeCenter) { target, draft ->
+                            when (target) {
+                                "chat" -> {
+                                    closeCenter()
+                                    activeTab = SolTab.CHAT
+                                    ai.sol.next.canvas.orbit.SolComposerPrefillBus.requestPrefill(
+                                        listOf(mediaDraft.text,draft).filter(String::isNotBlank).joinToString("\n")
+                                    )
+                                }
+                                "workbench" -> { desktopDraft=draft; centerPanel=target }
+                                else -> { openAssistantPanel(target); planDraft=draft }
+                            }
+                        }
+                    }
+                    "dsh" -> ai.sol.next.dsh.HarnessSheet(app, planDraft, closeCenter) { text ->
+                        closeCenter()
+                        activeTab = SolTab.CHAT
+                        ai.sol.next.canvas.orbit.SolComposerPrefillBus.requestPrefill(
+                            listOf(mediaDraft.text,text).filter(String::isNotBlank).joinToString("\n")
+                        )
+                    }
                     "workspace" -> ai.sol.next.canvas.orbit.SolOrbitWorkspace(app,isThemeDark,closeCenter,::navigateWorkspace)
                     "language" -> ai.sol.next.canvas.orbit.OrbitGlobalLanguagePickerDialog(
                         palette=orbitPalette,savedLanguageCode=appLanguageCode,
@@ -2842,12 +3229,14 @@ private fun SolCanvasWorkspaceRoot(
                     "capabilities" -> ai.sol.next.superapp.SolCapabilitySheet(app,planDraft,closeCenter,
                         onPlan={planDraft=it;planning=true;centerPanel="codex"},
                         onDevice=runCenter,
-                        onDesktop={desktopDraft=it;centerPanel="workbench"})
+                        onDesktop={desktopDraft=it;centerPanel="workbench"},
+                        onTermux={centerPanel="termux"})
                     "codex" -> ai.sol.next.superapp.SolCodexSheet(app,codexHub,planDraft,planning,closeCenter) { goal,steps ->
                         planDraft=goal
                         planSteps=steps
                         centerPanel="steps"
                     }
+                    "termux" -> ai.sol.next.superapp.SolTermuxTerminalSheet(app,closeCenter)
                     "steps" -> ai.sol.next.superapp.SolStepStudioSheet(app,planDraft,planSteps,closeCenter)
                     "results" -> ai.sol.next.superapp.SolResultsCenterSheet(app,closeCenter)
                     "trip" -> ai.sol.next.superapp.SolTripRevisionSheet(app,closeCenter,runCenter)
@@ -3311,7 +3700,7 @@ private fun SolCanvasWorkspaceRoot(
                 onDismiss = { callHistoryOpen = false },
                 onOpenPermissions = {
                     callHistoryOpen = false
-                    activeTab = SolTab.CONTROL
+                    openFeaturePermissions(SolTab.CALL)
                 },
                 onRequestCallPermissions = onRequestCallPermissions,
                 onStartWirelessPairing = onStartWirelessPairing,
@@ -3466,26 +3855,10 @@ private fun SolCanvasWorkspaceRoot(
             }
 
             // 120Hz Mature Built-in Browser Overlay (Desktop/Mobile UA toggle + multi-tab + seamless AI <-> Human alternating takeover!)
-            if (browserOverlayState.visible) {
-                ai.sol.next.superapp.SolInteractiveBrowserOverlay(
-                    controller = app.interactiveBrowser,
-                    fileAssistant = app.fileAssistant,
-                    onAskAgentOnPage = { url, title ->
-                        // Keep live WebView open with preserved cookies, login & SPA state!
-                        app.session.submitIntent("用内置浏览器分析当前页面「${title.ifBlank { url }}」($url) 并总结核心要点")
-                    },
-                    onRunCommandOnPage = { command, url, title ->
-                        val trimmed = command.trim()
-                        val fullPrompt = if (trimmed.contains("浏览器") || trimmed.contains("browser", ignoreCase = true)) {
-                            trimmed
-                        } else {
-                            "在当前内置浏览器页面「${title.ifBlank { url }}」上执行：$trimmed"
-                        }
-                        app.session.submitIntent(fullPrompt)
-                    },
-                    onNotify = ::showToast,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            if (browserOverlayState.visible && (!BuildConfig.SOL_CODEX_MOBILE ||
+                (phonePanel.isEmpty() && !callActive && !voiceState.active && !callHistoryOpen &&
+                    activeTab != SolTab.CALL && !ccSwitchStudioOpen && !multiVScreenWallOpen))) {
+                AgentBrowserContent(app, ::showToast)
             }
 
             // Explicit user confirmation dialog for incoming browsable deep links (`ccswitch://`, `solnext://v1`, `solbridge://`, `sol://skill`)
@@ -3521,7 +3894,7 @@ private fun SolCanvasWorkspaceRoot(
                                 color = radarPal.ink,
                             )
                             Text(
-                                text = ai.sol.next.i18n.SolLabels.show("确认后，Sol Next 将读取当前屏幕内容并提交给已配置的 AI 模型进行分析。如非本人主动发起，请点击取消拦截。"),
+                                text = ai.sol.next.i18n.SolLabels.show("确认后，${ai.sol.next.clientDisplayName} 将读取当前屏幕内容并提交给已配置的 AI 模型进行分析。如非本人主动发起，请点击取消拦截。"),
                                 style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                                 color = radarPal.ink2,
                             )
@@ -3581,12 +3954,14 @@ private fun SolCanvasConfirmationAndAskDialogs(
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = m3Pal.ink3,
                     )
+                    // Modal windows block the stop controls behind them.
+                    if (BuildConfig.SOL_CODEX_MOBILE) MobileScreenStops(app, m3Pal, rememberMobileStops(app))
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = confirm.detail.ifBlank { "请确认是否允许 Sol Next 继续执行这一步操作。" },
+                        text = confirm.detail.ifBlank { "请确认是否允许 ${ai.sol.next.clientDisplayName} 继续执行这一步操作。" },
                         style = SolType.Body.copy(fontSize = 14.5.sp, lineHeight = 21.sp),
                         color = m3Pal.ink,
                     )
@@ -3651,6 +4026,10 @@ private fun SolCanvasConfirmationAndAskDialogs(
     val askNow = activeAsk
     if (askNow != null && pendingConfirm == null) {
         var askReplyDraft by remember(askNow.id) { mutableStateOf("") }
+        val stops = if (BuildConfig.SOL_CODEX_MOBILE) rememberMobileStops(app) else emptyList()
+        val options = if (stops.any { askNow.turnId == "slot_${it.id}" }) {
+            askNow.options.filterNot { ai.sol.next.interaction.SolTaskInteractionHub.isStopOption(it) }
+        } else askNow.options
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {
                 if (askNow.immediateChoice) ai.sol.next.interaction.SolTaskInteractionHub.cancelPrompt(
@@ -3673,6 +4052,7 @@ private fun SolCanvasConfirmationAndAskDialogs(
                         style = SolType.Micro.copy(fontSize = 11.5.sp),
                         color = m3Pal.ink3,
                     )
+                    if (stops.isNotEmpty()) MobileScreenStops(app, m3Pal, stops)
                 }
             },
             text = {
@@ -3682,9 +4062,9 @@ private fun SolCanvasConfirmationAndAskDialogs(
                         style = SolType.Body.copy(fontSize = 14.5.sp, lineHeight = 21.sp),
                         color = m3Pal.ink,
                     )
-                    if (askNow.options.isNotEmpty()) {
+                    if (options.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            askNow.options.forEachIndexed { idx, opt ->
+                            options.forEachIndexed { idx, opt ->
                                 val cleanOpt = opt.trim()
                                 val isStopOption = cleanOpt == "停止任务" ||
                                     cleanOpt == "停止" ||
@@ -3918,32 +4298,48 @@ private fun SolPendingDeepLinkConfirmDialog(
                 onClick = {
                     when (payload) {
                         is SolPendingDeepLinkConfirm.ModelProviderImport -> {
-                            val saved = app.settings.addCustomModelProfile(
-                                displayName = payload.displayName,
-                                baseUrl = payload.baseUrl,
-                                modelId = payload.modelId.ifBlank { "deepseek-chat" },
-                                apiKey = payload.apiKey,
-                                effort = "low",
-                                activateNow = true,
-                                authMode = "api_key",
-                                protocol = payload.protocol,
-                            )
-                            runCatching {
-                                app.ccSwitch.upsertProfile(
-                                    id = "settings_${saved.id}",
-                                    name = saved.displayName,
-                                    kind = saved.protocol,
-                                    category = "all",
-                                    baseUrl = saved.baseUrl,
-                                    protocol = saved.protocol,
-                                    apiKey = saved.apiKey,
-                                    chatModel = saved.modelId,
-                                    imageModel = "",
-                                    videoModel = "",
-                                    activateFor = "",
+                            if (BuildConfig.SOL_CODEX_MOBILE) {
+                                val imported = runCatching {
+                                    require(!ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(payload.baseUrl))
+                                    require(payload.apiKey.isNotBlank() || ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(payload.baseUrl))
+                                    val previous = app.activeManagedModel()
+                                    val route = app.ccSwitch.upsertProfile(
+                                        id = null, name = payload.displayName, kind = payload.protocol, category = "chat",
+                                        baseUrl = payload.baseUrl, protocol = payload.protocol, apiKey = payload.apiKey,
+                                        chatModel = payload.modelId, imageModel = "", videoModel = "", activateFor = "chat",
+                                    )
+                                    require(route.chatModel.isNotBlank() && app.ccSwitch.isProfileConfigured(route))
+                                    previous?.let(app::clearManagedModel)
+                                }
+                                onToast(if (imported.isSuccess) "已导入 CC Switch 并切换对话模型" else "无法保存线路，请检查服务地址与密钥")
+                            } else {
+                                val saved = app.settings.addCustomModelProfile(
+                                    displayName = payload.displayName,
+                                    baseUrl = payload.baseUrl,
+                                    modelId = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(payload.modelId.ifBlank { "deepseek-flash" }, payload.baseUrl),
+                                    apiKey = payload.apiKey,
+                                    effort = ai.sol.next.settings.defaultChatEffort,
+                                    activateNow = true,
+                                    authMode = "api_key",
+                                    protocol = payload.protocol,
                                 )
+                                runCatching {
+                                    app.ccSwitch.upsertProfile(
+                                        id = "settings_${saved.id}",
+                                        name = saved.displayName,
+                                        kind = saved.protocol,
+                                        category = "all",
+                                        baseUrl = saved.baseUrl,
+                                        protocol = saved.protocol,
+                                        apiKey = saved.apiKey,
+                                        chatModel = saved.modelId,
+                                        imageModel = "",
+                                        videoModel = "",
+                                        activateFor = "",
+                                    )
+                                }
+                                onToast("✓ ${ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "已导入并切换", "Imported & activated")}: ${payload.displayName}")
                             }
-                            onToast("✓ ${ai.sol.next.i18n.SolZeroBlindspotLocalizer.tr(activeLang, "已导入并切换", "Imported & activated")}: ${payload.displayName}")
                         }
                         is SolPendingDeepLinkConfirm.DesktopBridgePair -> {
                             val res = app.desktopBridge.pairFromUri(payload.rawUri)
@@ -4451,4 +4847,3 @@ private fun SolLiveTurnScope(
     }
     content(liveTurn, chatTurn, taskPill)
 }
-

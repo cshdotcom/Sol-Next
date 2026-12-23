@@ -2,11 +2,11 @@ package ai.sol.next.i18n
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.MutableState
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
-import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
@@ -16,20 +16,79 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/**
+ * A single activation owns its catalogue, queue and translations. Build all cells
+ * on IO before publishing the pack. Readers only observe the requested cell.
+ */
+internal class MobileLanguagePack(
+    val code: String,
+    catalog: Set<String>,
+    cached: Map<String, *>,
+) {
+    private val scheduled = ConcurrentHashMap.newKeySet<String>()
+    val work = Channel<String>(Channel.UNLIMITED)
+    var count = 0
+        private set
+
+    // The APK catalogue bounds both storage and pending requests. Even stale
+    // preference keys cannot make arbitrary user text observable or translatable.
+    private val entries = catalog.associateWith { key ->
+        val value = (cached[key] as? String)?.takeIf { it.isNotBlank() && it != key }
+        if (value != null) count++
+        mutableStateOf(value)
+    }
+
+    fun lookup(language: String, key: String): String? {
+        if (language != code || key.length > 320) return null
+        val entry = entries[key] ?: return null
+        entry.value?.let { return it }
+        // Remember visible misses even while the model is downloading.
+        if (scheduled.add(key)) work.trySend(key)
+        return null
+    }
+
+    fun retryLater(key: String) {
+        scheduled.remove(key)
+    }
+
+    fun publish(batch: Map<String, String>) {
+        for ((key, result) in batch) {
+            val entry = entries[key] ?: continue
+            if (result.isBlank() || result == key) continue
+            if (entry.value == null) count++
+            entry.value = result
+        }
+    }
+}
+
+/** Create the observable reference before the first UI snapshot. In particular, never
+ * create a global state from inside an older composition that is about to read it. */
+internal class MobileLanguageSelection {
+    @Volatile private var selected: MutableState<MobileLanguagePack?>? = null
+
+    @Synchronized fun initialize() {
+        if (selected == null) selected = mutableStateOf(null)
+    }
+
+    var value: MobileLanguagePack?
+        get() = selected?.value
+        set(pack) { checkNotNull(selected).value = pack }
+}
+
 /** Only strings from the public, build-time UI catalogue enter this queue. No conversation data. */
 object SolLanguagePacks {
     data class Status(val code:String="",val phase:String="idle",val count:Int=0)
     private val state=MutableStateFlow(Status())
     val progress=state.asStateFlow()
-    private val main=CoroutineScope(SupervisorJob()+Dispatchers.IO)
-    private val translated=mutableStateMapOf<String,String>()
-    private val scheduled=ConcurrentHashMap.newKeySet<String>()
-    private val work=Channel<String>(Channel.UNLIMITED)
-    @Volatile private var catalog=emptySet<String>()
-    @Volatile private var owner=""
-    @Volatile private var installed=false
-    private var active:Job?=null
-    private val basics=mapOf(
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val current = MobileLanguageSelection()
+    internal fun initialize() = current.initialize()
+    @Volatile private var catalog = emptySet<String>()
+    private var active: Job? = null
+    private val basicKeys by lazy {
+        "任务中心|成果与版本|任务|助理|工具|技能|触控|执行中|已完成|取消|发送|设置|步骤|计划|重试".split('|')
+    }
+    private val basics by lazy { mapOf(
         "ja" to "タスク管理|成果とバージョン|タスク|アシスタント|ツール|スキル|タッチ|実行中|完了|キャンセル|送信|設定|手順|計画|再試行",
         "ko" to "작업 센터|결과 및 버전|작업|도우미|도구|스킬|터치|실행 중|완료|취소|보내기|설정|단계|계획|다시 시도",
         "es" to "Centro de tareas|Resultados y versiones|Tareas|Asistente|Herramientas|Habilidades|Toque|En curso|Completado|Cancelar|Enviar|Ajustes|Pasos|Plan|Reintentar",
@@ -62,66 +121,106 @@ object SolLanguagePacks {
         "ta" to "பணி மையம்|முடிவுகளும் பதிப்புகளும்|பணிகள்|உதவியாளர்|கருவிகள்|திறன்கள்|தொடுதல்|இயங்குகிறது|முடிந்தது|ரத்துசெய்|அனுப்பு|அமைப்புகள்|படிகள்|திட்டம்|மீண்டும் முயல்க",
         "tl" to "Sentro ng gawain|Mga resulta at bersyon|Mga gawain|Katulong|Mga tool|Mga kasanayan|Pindot|Isinasagawa|Tapos na|Kanselahin|Ipadala|Mga setting|Mga hakbang|Plano|Subukang muli",
         "sw" to "Kituo cha kazi|Matokeo na matoleo|Kazi|Msaidizi|Zana|Ujuzi|Mguso|Inaendelea|Imekamilika|Ghairi|Tuma|Mipangilio|Hatua|Mpango|Jaribu tena"
-    ).mapValues { "任务中心|成果与版本|任务|助理|工具|技能|触控|执行中|已完成|取消|发送|设置|步骤|计划|重试".split('|').zip(it.value.split('|')).toMap() }
+    ).mapValues { (_, text) -> lazy { basicKeys.zip(text.split('|')).toMap() } } }
 
-    fun lookup(code:String,zh:String):String? {
-        basics[code]?.get(zh)?.let {return it}
-        if(code!=owner || zh.length>320) return null
-        val id="$code:$zh"
-        translated[id]?.let {return it}
-        if(installed && zh in catalog && scheduled.add(id)) work.trySend(id)
-        return null
+    fun lookup(code: String, zh: String): String? {
+        if (zh.length > 320 || code.startsWith("zh")) return null
+        basics[code]?.value?.get(zh)?.let { return it }
+        return current.value?.lookup(code, zh)
     }
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Synchronized fun activate(ctx:Context,lang:SolLanguage,allowMobile:Boolean=false) {
-        val code=lang.code
+    // An old download may finish after switching languages or retrying the same
+    // language on mobile data. Check the worker identity even for the same code.
+    @Synchronized private fun publish(worker: Job, block: () -> Unit) {
+        if (active !== worker || !worker.isActive) throw CancellationException("Language pack changed")
+        block()
+    }
+
+    @Synchronized fun activate(ctx: Context, lang: SolLanguage, allowMobile: Boolean = false) {
+        initialize()
+        val code = lang.code
         SolLabels.select(lang)
-        if(owner==code && active?.isActive==true && !allowMobile) return
+        if (state.value.code == code && active?.isActive == true && !allowMobile) return
         active?.cancel()
-        owner=code;installed=false
-        scheduled.clear()
-        state.value=Status(code)
-        if(code.startsWith("zh"))return
-        val target=TranslateLanguage.fromLanguageTag(if(code=="nb") "no" else code) ?: return
-        val app=ctx.applicationContext
-        active=main.launch {
-            val file=app.getSharedPreferences("sol_ui_pack_035_$code",Context.MODE_PRIVATE)
-            if(catalog.isEmpty()) catalog=app.assets.open("sol_ui_catalog.txt").bufferedReader().use { it.readLines().toCollection(LinkedHashSet()) }
-            val cached=file.all.mapNotNull { (key,v)-> (v as? String)?.let { "$code:$key" to it } }.toMap()
-            withContext(Dispatchers.Main) { translated.clear();translated.putAll(cached) }
-            val translator=Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(TranslateLanguage.CHINESE)
-                .setTargetLanguage(target).build())
+        active = null
+        if (state.value.code != code) current.value = null
+        state.value = Status(code)
+        if (code.startsWith("zh")) return
+        val target = TranslateLanguage.fromLanguageTag(if (code == "nb") "no" else code) ?: return
+        val app = ctx.applicationContext
+        val worker = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext.job
             try {
-                state.value=Status(code,"preparing",cached.size)
-                val conditions=DownloadConditions.Builder().apply { if(!allowMobile)requireWifi() }.build()
-                translator.downloadModelIfNeeded(conditions).awaitResult()
-                ensureActive()
-                installed=true
-                state.value=Status(code,"ready",cached.size)
-                val priority=catalog.take(420).filter { translated["$code:$it"]==null }
-                for (key in priority) if(scheduled.add("$code:$key")) work.trySend("$code:$key")
-                val pending=linkedMapOf<String,String>()
-                for(id in work) {
-                    if(!id.startsWith("$code:"))continue
-                    val key=id.substringAfter(':')
-                    val result=try { translator.translate(key).awaitResult() } catch(c:CancellationException){throw c}
-                    catch(_:Exception){scheduled.remove(id);continue}
-                    if(result.isBlank() || result==key) continue
-                    pending[id]=result
-                    if(pending.size>=16 || state.value.count<5 || work.isEmpty) {
-                        val batch=pending.toMap();pending.clear()
-                        withContext(Dispatchers.Main) {
-                            translated.putAll(batch)
-                            state.value=Status(code,"ready",translated.size)
-                        }
-                        file.edit().apply {batch.forEach { (k,v)-> putString(k.substringAfter(':'),v) }}.apply()
-                    }
-                    delay(8)
+                val file = app.getSharedPreferences("sol_ui_pack_035_$code", Context.MODE_PRIVATE)
+                val keys = catalog.ifEmpty {
+                    app.assets.open("sol_ui_catalog.txt").bufferedReader().use {
+                        it.readLines().toCollection(LinkedHashSet())
+                    }.also { catalog = it }
                 }
-            } catch(cancel:CancellationException){throw cancel}
-              catch(_:Exception){if(owner==code)state.value=Status(code,"unavailable",cached.size)}
-              finally { translator.close() }
+                val pack = MobileLanguagePack(code, keys, file.all)
+                try {
+                    withContext(Dispatchers.Main) {
+                        publish(owner) {
+                            current.value = pack
+                            state.value = Status(code, "preparing", pack.count)
+                        }
+                    }
+                    translate(pack, keys, target, file, allowMobile, owner)
+                } finally {
+                    pack.work.cancel()
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                publish(owner) { state.value = Status(code, "unavailable", state.value.count) }
+            }
+        }
+        active = worker
+        worker.start()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun translate(
+        pack: MobileLanguagePack,
+        keys: Set<String>,
+        target: String,
+        file: android.content.SharedPreferences,
+        allowMobile: Boolean,
+        owner: Job,
+    ) {
+        val translator = Translation.getClient(TranslatorOptions.Builder()
+            .setSourceLanguage(TranslateLanguage.CHINESE).setTargetLanguage(target).build())
+        try {
+            val conditions = DownloadConditions.Builder().apply { if (!allowMobile) requireWifi() }.build()
+            translator.downloadModelIfNeeded(conditions).awaitResult()
+            publish(owner) { state.value = Status(pack.code, "ready", pack.count) }
+            for (key in keys.take(420)) pack.lookup(pack.code, key)
+            val pending = linkedMapOf<String, String>()
+            for (key in pack.work) {
+                currentCoroutineContext().ensureActive()
+                val result = try {
+                    translator.translate(key).awaitResult()
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    pack.retryLater(key)
+                    null
+                }
+                if (!result.isNullOrBlank() && result != key) pending[key] = result
+                if (pending.isNotEmpty() && (pending.size >= 16 || pack.count < 5 || pack.work.isEmpty)) {
+                    withContext(Dispatchers.Main) {
+                        publish(owner) {
+                            pack.publish(pending)
+                            state.value = Status(pack.code, "ready", pack.count)
+                        }
+                    }
+                    file.edit().apply { pending.forEach { (key, value) -> putString(key, value) } }.apply()
+                    pending.clear()
+                }
+                delay(8)
+            }
+        } finally {
+            translator.close()
         }
     }
 

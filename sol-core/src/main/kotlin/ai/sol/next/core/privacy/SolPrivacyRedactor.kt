@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -99,7 +99,27 @@ object SolPrivacyRedactor {
     fun redactStrict(text: String): String = redact(text, redactPhones = true)
 
     fun redact(text: String, redactPhones: Boolean): String {
-        if (text.isEmpty()) return text
+        if (isPlainShortText(text)) return text
+        return applyRules(text, redactPhones)
+    }
+
+    // Revisit these exclusions whenever adding a rule. OTPs and all numeric IDs
+    // need at least four digits. Even the shortest supported token/header exceeds
+    // 14 characters. Credential fields require a separator (:, ： or =).
+    // Restrict the alphabet so Unicode digits, controls and punctuation always
+    // receive the full checks. Count digits even when separated by spaces.
+    private fun isPlainShortText(text: String): Boolean {
+        if (text.length > 14) return false
+        var digits = 0
+        for (c in text) when (c) {
+            in '0'..'9' -> if (++digits >= 4) return false
+            in 'a'..'z', in 'A'..'Z', in '\u4e00'..'\u9fff', ' ' -> Unit
+            else -> return false
+        }
+        return true
+    }
+
+    internal fun applyRules(text: String, redactPhones: Boolean): String {
         var hits = 0
         var out = PEM_KEY_REGEX.replace(text) {
             hits++

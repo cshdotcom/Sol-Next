@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! CHI 2012 Adaptive One-Euro Filter (Casiez, Roussel & Vogel) — zero-allocation Rust 2024.
 //! Eliminates micro-tremor at low velocity while preserving zero phase lag on fast flicks.

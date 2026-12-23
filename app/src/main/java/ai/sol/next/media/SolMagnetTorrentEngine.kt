@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v0.3.1 Magnet Link & Torrent Hub Engine)
+ * Copyright (c) 2026 codex go — Sol Next Project (v0.3.1 Magnet Link & Torrent Hub Engine)
  * Licensed under the Apache License, Version 2.0.
  */
 

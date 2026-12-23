@@ -1,6 +1,6 @@
 # Contributing to codex go
 
-Thank you for your interest in **codex go**! This project is created and maintained by **重阳 (Chongyang)** under the [Apache License 2.0](LICENSE).
+Thank you for your interest in **codex go**! This project is created and maintained by **codex go** under the [Apache License 2.0](LICENSE).
 
 ## Licensing
 

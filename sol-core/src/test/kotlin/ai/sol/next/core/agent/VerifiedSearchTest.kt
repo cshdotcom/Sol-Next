@@ -37,6 +37,16 @@ class VerifiedSearchTest {
         suspend fun run(initial:UiSnapshot,gate:()->Boolean={true})=
             VerifiedSearch.run(initial,"耳机",this,{gate()},enter={enters++;true})
     }
+    @Test fun anUnconfirmedSearchIsNeverReplayedByTheNextExecutor() = runBlocking {
+        val port=Port(listOf(frame(typed)))
+        val result=port.run(frame(focus))
+        assertNull(result.evidence)
+        assertTrue(result.dispatchUncertain)
+        assertEquals(1,port.writes)
+        assertEquals(1,port.enters)
+        assertFalse(port.run(frame(other)).dispatchUncertain)
+    }
+
     @Test fun onlyExplicitSearchFieldIsUsedAndResultsAreReadOnce()=runBlocking {
         val port=Port(listOf(frame(other,focus),frame(other,typed),frame(item)))
         val result=port.run(frame(other,field))

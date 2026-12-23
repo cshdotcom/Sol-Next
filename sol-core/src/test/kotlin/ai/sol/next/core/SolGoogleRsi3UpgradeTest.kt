@@ -48,14 +48,14 @@ class SolGoogleRsi3UpgradeTest {
             // 2. Parameter-carrying input step inside a pre-state cycle MUST be preserved while redundant back is pruned
             val cycleWithInput = listOf(
                 SkillStep("os_open_app", """{"app":"登记表"}""", expectedHierarchyHash = "H0"),
-                SkillStep("os_type_text", """{"text":"张重阳"}""", expectedHierarchyHash = "H1"),
+                SkillStep("os_type_text", """{"text":"codex go"}""", expectedHierarchyHash = "H1"),
                 SkillStep("os_global_action", """{"action":"back"}""", expectedHierarchyHash = "H2"),
                 SkillStep("os_click_text", """{"query":"提交"}""", expectedHierarchyHash = "H1"),
             )
             val preservedInput = rsi.compressTrajectoryDreamRsi(cycleWithInput)
             assertEquals(3, preservedInput.size)
             assertEquals("os_type_text", preservedInput[1].tool)
-            assertTrue(preservedInput[1].argsJson.contains("张重阳"))
+            assertTrue(preservedInput[1].argsJson.contains("codex go"))
             assertTrue(preservedInput[2].argsJson.contains("提交"))
 
             // 3. Legitimate adjacent same-screen steps (type + send on ChattingUI hashA) MUST NOT be collapsed

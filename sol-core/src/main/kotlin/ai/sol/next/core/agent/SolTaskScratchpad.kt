@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -211,12 +211,8 @@ class SolTaskScratchpad(
         if (!file.isFile || file.length() <= 2L) return false
         return runCatching {
             val loaded = JSON.decodeFromString<ScratchpadSnapshot>(file.readText())
-            if (loaded.goal.isNotBlank() && goal.isNotBlank() &&
-                !loaded.goal.equals(goal, ignoreCase = true) &&
-                !goal.contains(loaded.goal.take(24))
-            ) {
-                return false
-            }
+            // A shared prefix can hide a different destination, date or user constraint.
+            if (goal.isBlank() || loaded.goal != goal) return false
             stepCount = maxOf(stepCount, loaded.stepCount)
             _completedSubgoals.addAll(loaded.completedSubgoals)
             loaded.extractedFacts.forEach { f -> _extractedFacts[f.key] = f }

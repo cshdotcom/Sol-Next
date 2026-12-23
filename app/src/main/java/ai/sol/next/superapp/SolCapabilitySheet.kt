@@ -29,7 +29,8 @@ import kotlinx.serialization.json.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SolCapabilitySheet(app:SolNextApp,initial:String,onDismiss:()->Unit,
-                       onPlan:(String)->Unit,onDevice:(String)->Unit,onDesktop:(String)->Unit) {
+                       onPlan:(String)->Unit,onDevice:(String)->Unit,onDesktop:(String)->Unit,
+                       onTermux:(()->Unit)?=null) {
     val lang=LocalSolLanguage.current
     fun t(zh:String,en:String,ru:String)=when(lang.code) {
         "en"->en
@@ -42,14 +43,15 @@ fun SolCapabilitySheet(app:SolNextApp,initial:String,onDismiss:()->Unit,
     if(owner?.uid!=uid) { LaunchedEffect(Unit){onDismiss()};return }
     val service=remember { SolCodexExtensions(app) }
     var catalog by remember { mutableStateOf<SolPluginCatalog?>(null) }
-    var goal by remember { mutableStateOf(initial) }
+    val inventory = initial in setOf("/plugins", "/skills", "/mcp")
+    var goal by remember { mutableStateOf(if (inventory) "" else initial) }
     var picked by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<Job?>(null) }
     var ready by remember { mutableStateOf(false) }
-    var advanced by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(inventory) }
     var loginReply by remember { mutableStateOf("") }
-    var action by remember { mutableStateOf(Op.VERSION) }
+    var action by remember { mutableStateOf(when(initial){"/plugins" -> Op.PLUGIN_LIST; "/mcp" -> Op.MCP_LIST; else -> Op.VERSION}) }
     var value by remember { mutableStateOf("") }
     var extra by remember { mutableStateOf("") }
     var replyId by remember { mutableStateOf<String?>(null) }
@@ -121,27 +123,17 @@ fun SolCapabilitySheet(app:SolNextApp,initial:String,onDismiss:()->Unit,
         catalog=withContext(Dispatchers.IO){SolPluginCatalog(app).also { it.items }}
         skillNames=withContext(Dispatchers.IO){service.skills().map { it.name }}
         sessions=withContext(Dispatchers.IO){service.sessions()}
+        when(initial) {
+            "/skills" -> output = skillNames.joinToString("\n").ifBlank { t("尚未安装技能", "No skills installed", "Нет навыков") }
+            "/mcp", "/plugins" -> manage(action)
+        }
         ready=withContext(Dispatchers.IO){runCatching {service.command(Op.LOGIN_STATUS).exitCode==0}.getOrDefault(false)}
     }
     val importer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri->
         if(uri!=null) launch {
-            val text=app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader->
-                val buffer=CharArray(524289)
-                var used=0
-                while(used<buffer.size) {
-                    val n=reader.read(buffer,used,buffer.size-used)
-                    if(n<0)break
-                    used+=n
-                }
-                require(used<buffer.size)
-                String(buffer,0,used)
-            }.orEmpty()
-            val name=Regex("""(?m)^name:\s*([a-z0-9-]+)\s*$""").find(text)?.groupValues?.get(1)
-                ?:error(t("需要含名称的 SKILL.md","Choose a SKILL.md with a name","Выберите SKILL.md с именем"))
-            withContext(Dispatchers.Main) { ask(t("导入技能","Import skill","Импорт навыка")+" · "+name) {
-                launch {service.installSkill(name,text,true);val updated=service.skills().map {it.name}
-                    withContext(Dispatchers.Main){skillNames=updated;output=name}}
-            }}
+            val added=checkNotNull(app.contentResolver.openInputStream(uri)).use { service.importSkill(it) }
+            val updated=service.skills().map {it.name}
+            withContext(Dispatchers.Main){skillNames=updated;output=added.name}
         }
     }
     ModalBottomSheet(onDismissRequest={if(pending==null)onDismiss()},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
@@ -168,11 +160,7 @@ fun SolCapabilitySheet(app:SolNextApp,initial:String,onDismiss:()->Unit,
             }
             if(goal.isNotBlank() && pending==null) {
                 Button({
-                    ask(t("允许 Sol Next 在独立工作区内使用已启用的扩展处理以下任务？这会向服务提供方发送任务内容。",
-                        "Allow Sol Next to use enabled extensions in its workspace and send this request to the service?",
-                        "Разрешить Sol Next использовать расширения в рабочей области и отправить запрос сервису?")+"\n\n"+goal.take(320)) {
-                        runGoal(!ready)
-                    }
+                    runGoal(!ready)
                 },enabled=catalog!=null,modifier=Modifier.fillMaxWidth()) {
                     Text(if(ready)t("使用 Sol Next 执行","Run with Sol Next","Выполнить в Sol Next") else
                         t("连接后继续","Connect and continue","Подключиться и продолжить"))
@@ -204,10 +192,10 @@ fun SolCapabilitySheet(app:SolNextApp,initial:String,onDismiss:()->Unit,
                 jobs.filter {it.name.contains(filter,true) || it.category.contains(filter,true)}.forEach { item->
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                         TextButton({picked=item.name;browse=false},enabled=pending==null) {Text(item.name)}
-                        TextButton({ask("OpenAI / plugins · "+item.name) {launch {
+                        TextButton({launch {
                             val id=catalog!!.install(item.name,::notifyLine)
                             notifyLine(t("已安装","Installed","Установлено")+" · "+id)
-                        }}},enabled=pending==null){Text(t("安装","Install","Установить"))}
+                        }},enabled=pending==null){Text(t("安装","Install","Установить"))}
                     }
                 }
             }
@@ -216,7 +204,10 @@ fun SolCapabilitySheet(app:SolNextApp,initial:String,onDismiss:()->Unit,
                 Text(t("Sol Next 工具会话","Sol Next tools","Инструменты Sol Next")+" · "+if(ready)"✓" else "—")
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     TextButton({replyId=null;output=""}) {Text(solUi("新对话"))}
-                    OutlinedButton({importer.launch(arrayOf("text/*","application/octet-stream"))},enabled=pending==null){Text(t("导入技能","Import skill","Импорт навыка"))}
+                    if (onTermux != null) {
+                        OutlinedButton({onTermux()},enabled=pending==null){Text(t("内置 Termux 终端","Built-in Termux","Терминал Termux"))}
+                    }
+                    OutlinedButton({importer.launch(arrayOf("text/*","application/octet-stream","application/zip","application/x-zip-compressed"))},enabled=pending==null){Text(t("导入 SKILL.md 或 ZIP","Import SKILL.md or ZIP","Импорт SKILL.md или ZIP"))}
                     TextButton({manage(Op.PLUGIN_LIST)},enabled=pending==null){Text(t("已装插件","Installed plugins","Плагины"))}
                 }
                 for(s in sessions.take(6)) {
@@ -245,7 +236,9 @@ fun SolCapabilitySheet(app:SolNextApp,initial:String,onDismiss:()->Unit,
                 }
                 OutlinedButton({
                     if(action.name.endsWith("LIST") || action==Op.VERSION || action==Op.LOGIN_STATUS) manage(action)
-                    else ask("Sol Next · "+action.name+"\n"+value+"\n"+extra) {
+                    else if (action.name.endsWith("REMOVE")) ask("Sol Next · "+action.name+"\n"+value) {
+                        manage(action,value,extra)
+                    } else {
                         if(action==Op.MCP_ADD && stdio) launch {
                             val args=Json.parseToJsonElement(extra).jsonArray.map { it.jsonPrimitive.content }
                             notifyLine(service.addMcpStdio(value,args,true,::notifyLine).output)

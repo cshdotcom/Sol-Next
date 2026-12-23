@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Universal Model Accelerator & Wire Healer)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Universal Model Accelerator & Wire Healer)
  */
 
 package ai.sol.next.core.net
@@ -69,6 +69,14 @@ object SolUniversalModelAdapter {
             onThinking: (String) -> Unit,
         ) {
             if (chunk.isEmpty()) return
+            // Keep ordinary deltas intact. Only potential or split tags need the pending buffer.
+            if (pending.isEmpty() && '<' !in chunk) {
+                if (activeCloseTag == null) {
+                    emittedAnyVisible = true
+                    onVisible(chunk)
+                } else onThinking(chunk)
+                return
+            }
             pending.append(chunk)
             drain(onVisible = onVisible, onThinking = onThinking)
         }

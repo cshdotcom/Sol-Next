@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0)
  */
 
 package ai.sol.next.voice
@@ -29,8 +29,8 @@ import java.util.Locale
  * - [CUSTOM_REALTIME_API]: Connects directly to user's custom Realtime WebSocket API (OpenAI Realtime, Qwen-Omni-Realtime, Volcengine Duplex, or any compatible relay).
  */
 enum class SolVoiceEngineMode(val id: String, val labelZh: String, val subtitleZh: String) {
-    AUTO("auto", "智能极速优选", "优先使用已配云端 SOTA 语音 / 实时 API，无密钥时自动回退系统原生语音"),
-    LOCAL_ONLY("local_only", "免配系统语音", "使用系统内置语音识别与合成 + 零依赖声学 VAD，0 云端语音费、零模型体积"),
+    AUTO("auto", "智能极速优选", "优先使用已配语音 API，未配置时默认使用内置免费云端语音，断网自动回退本地"),
+    LOCAL_ONLY("local_only", "免配系统语音", "仅使用手机本地与系统内置语音，不走云端语音服务"),
     CUSTOM_REALTIME_API("custom_realtime", "自定义实时语音 API", "直连 OpenAI Realtime / 通义千问 Omni / 豆包全双工或任意中转"),
     ;
 
@@ -89,7 +89,12 @@ data class SolRealtimeVoiceConfig(
     val cloudTtsVoice: String = DEFAULT_CLOUD_TTS_VOICE,
     val ttsSpeechRate: Float = DEFAULT_TTS_SPEECH_RATE,
     val ttsPitch: Float = DEFAULT_TTS_PITCH,
+    // Zero-config built-in Free Cloud Voice (ASR + Natural Neural TTS), enabled by default in AUTO mode
+    val freeCloudVoiceEnabled: Boolean = true,
 ) {
+    val useBuiltInFreeCloudVoice: Boolean
+        get() = freeCloudVoiceEnabled && engineMode != SolVoiceEngineMode.LOCAL_ONLY
+
     val customRealtimeConfigured: Boolean
         get() = when (protocol) {
             CallVoiceProtocol.OPENAI_REALTIME ->
@@ -100,13 +105,14 @@ data class SolRealtimeVoiceConfig(
 
     val hasCloudAsrConfigured: Boolean
         get() = when (asrProvider) {
-            SolAsrProvider.SYSTEM_NATIVE -> false
+            SolAsrProvider.SYSTEM_NATIVE, SolAsrProvider.SOL_FREE_CLOUD -> false
             SolAsrProvider.CUSTOM_OPENAI_COMPAT -> asrBaseUrl.isNotBlank() && asrApiKey.isNotBlank()
             else -> asrApiKey.isNotBlank()
         }
 
     val hasCloudTtsConfigured: Boolean
         get() = cloudTtsEnabled &&
+            engineMode != SolVoiceEngineMode.LOCAL_ONLY &&
             cloudTtsProvider != SolTtsProvider.SYSTEM_BUILTIN &&
             SolCloudAsrClient.isAllowedAsrUrl(cloudTtsBaseUrl) &&
             cloudTtsApiKey.trim().isNotEmpty()
@@ -408,6 +414,32 @@ class SolRealtimeVoicePrefs(context: Context) {
             clearCloudAsr(keepLanguage = cleanLang)
             return true
         }
+        if (provider == SolAsrProvider.SOL_FREE_CLOUD) {
+            prefs.edit()
+                .putString(K_ASR_PROVIDER, provider.id)
+                .putString(K_ASR_LANG, cleanLang)
+                .putBoolean(K_FREE_CLOUD_VOICE_ENABLED, true)
+                .remove(K_ASR_URL)
+                .remove(K_ASR_KEY_ENC)
+                .remove(K_ASR_MODEL)
+                .apply()
+            synchronized(keyLock) {
+                pendingEncryptedAsrKey = ""
+                asrKeyHydrated = true
+                _state.value = _state.value.copy(
+                    asrProvider = provider,
+                    asrBaseUrl = provider.defaultEndpoint,
+                    asrApiKey = "",
+                    asrModel = provider.defaultModel,
+                    asrLanguage = cleanLang,
+                    freeCloudVoiceEnabled = true,
+                )
+            }
+            runCatching { (appContext as? ai.sol.next.SolNextApp)?.liveVoice?.asrPrefs?.clear() }
+            SolFreeCloudVoice.resetCircuitBreakers()
+            _configVersion.value = _configVersion.value + 1L
+            return true
+        }
         val effectiveUrl = baseUrl.trim().ifBlank { provider.defaultEndpoint }
         val cleanKey = apiKey.trim()
         if (effectiveUrl.isBlank() || cleanKey.isBlank() || !SolCloudAsrClient.isAllowedAsrUrl(effectiveUrl)) {
@@ -479,6 +511,15 @@ class SolRealtimeVoicePrefs(context: Context) {
             _state.value = _state.value.copy(asrLanguage = cleanLang)
         }
         runCatching { (appContext as? ai.sol.next.SolNextApp)?.liveVoice?.asrPrefs?.setLanguage(cleanLang) }
+    }
+
+    fun setFreeCloudVoiceEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(K_FREE_CLOUD_VOICE_ENABLED, enabled).apply()
+        synchronized(keyLock) {
+            _state.value = _state.value.copy(freeCloudVoiceEnabled = enabled)
+        }
+        if (enabled) SolFreeCloudVoice.resetCircuitBreakers()
+        _configVersion.value = _configVersion.value + 1L
     }
 
     // ------------------------------------------------------------------ Built-In & Optional BYOK Cloud TTS Helpers
@@ -685,6 +726,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             .ifBlank { SolRealtimeVoiceConfig.DEFAULT_CLOUD_TTS_VOICE }
         val ttsRate = prefs.getFloat(K_TTS_RATE, SolRealtimeVoiceConfig.DEFAULT_TTS_SPEECH_RATE).coerceIn(0.6f, 1.8f)
         val ttsPitch = prefs.getFloat(K_TTS_PITCH, SolRealtimeVoiceConfig.DEFAULT_TTS_PITCH).coerceIn(0.6f, 1.6f)
+        val freeCloudVoiceEnabled = prefs.getBoolean(K_FREE_CLOUD_VOICE_ENABLED, true)
 
         return SolRealtimeVoiceConfig(
             engineMode = mode,
@@ -712,6 +754,7 @@ class SolRealtimeVoicePrefs(context: Context) {
             cloudTtsVoice = cloudTtsVoice,
             ttsSpeechRate = ttsRate,
             ttsPitch = ttsPitch,
+            freeCloudVoiceEnabled = freeCloudVoiceEnabled,
         )
     }
 
@@ -749,5 +792,6 @@ class SolRealtimeVoicePrefs(context: Context) {
         const val K_CLOUD_TTS_VOICE = "cloud_tts_voice_v1"
         const val K_TTS_RATE = "tts_speech_rate_v1"
         const val K_TTS_PITCH = "tts_pitch_v1"
+        const val K_FREE_CLOUD_VOICE_ENABLED = "free_cloud_voice_enabled_v1"
     }
 }

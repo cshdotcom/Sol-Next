@@ -1,4 +1,4 @@
-// Copyright 2026 重阳. SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 import { SHA256 } from "./sha256.js";
 
 const CHUNK = 2 * 1024 * 1024;

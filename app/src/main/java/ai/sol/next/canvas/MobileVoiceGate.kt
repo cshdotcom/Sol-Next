@@ -1,0 +1,234 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Freefall contributors
+ * Copyright (c) 2026 codex go
+ * Android adaptation of src/freefall/audio/vad.py at
+ * https://github.com/walidboulanouar/freefall/tree/30085234f8fe4fee8a42e2bc31a25843f294ed7a
+ * Full license in assets/licenses/Freefall-MIT.txt.
+ */
+package ai.sol.next.canvas
+
+import kotlin.math.log10
+
+/** Audio-thread owned, 240 ms of 16 kHz mono PCM16. Never retain a recorder's scratch array. */
+internal class MobileVoicePreRoll {
+    private val frames = Array(12) { ByteArray(640) }
+    private var next = 0
+    private var size = 0
+
+    fun push(frame: ByteArray) {
+        require(frame.size == 640)
+        frame.copyInto(frames[next])
+        next = (next + 1) % frames.size
+        if (size < frames.size) size++
+    }
+
+    fun seed(gate: MobileVoiceGate, triggerFrames: Int = size) {
+        gate.seed(size, triggerFrames) { i -> frames[(next + frames.size - size + i) % frames.size] }
+    }
+
+    fun clear() {
+        next = 0
+        size = 0
+    }
+}
+
+/**
+ * Single utterance, mono 16 kHz signed little-endian PCM. The recorder may reuse
+ * its 20 ms input buffer immediately. One instance belongs to one mic turn.
+ * This acoustic gate is not an intent, speaker or authorization check.
+ */
+internal class MobileVoiceGate(
+    private val silenceMs: Int = SILENCE_MS,
+    initialNoiseDb: Double = -60.0,
+) {
+    private companion object {
+        const val FRAME_BYTES = 640
+        const val FRAME_MS = 20
+        const val START_MS = 90
+        // The original 30 ms capture first crosses 500 ms at 510 ms. On
+        // 20 ms chunks wait one more chunk at exactly 500 ms: trailing.wav
+        // resumes on that frame. Otherwise the last clause would be lost.
+        const val SILENCE_MS = 500 + FRAME_MS
+        const val STEADY_MS = 750
+        const val MAX_FRAMES = 20_000 / FRAME_MS
+        const val PRE_FRAMES = 10 // Includes the frames that opened the gate.
+        const val TAIL_FRAMES = 100 / FRAME_MS
+        const val STEADY_RANGE_DB = 6.0
+        const val PEAK_DROP_DB = 10.0
+        const val MIN_DB = -45.0
+        const val MARGIN_DB = 12.0
+        const val FULL_SCALE = 32768.0 * 32768.0 * (FRAME_BYTES / 2)
+    }
+
+    var speechDetected = false
+        private set
+    val active: Boolean get() = speechDetected && !finished
+
+    // A seeded candidate keeps the entire pre-roll until the 5th voiced frame opens it.
+    private val pre = ByteArray((12 + 4) * FRAME_BYTES)
+    private var preCapacity = PRE_FRAMES
+    private var preNext = 0
+    private var preSize = 0
+    private var interruptCandidate = false
+    private var noiseDb = initialNoiseDb.takeIf { it.isFinite() }?.coerceIn(-120.0, 0.0) ?: -60.0
+    val currentNoiseDb: Double get() = noiseDb
+    private var peakDb = -120.0
+    private var onset = 0
+    private var coherent = 0
+    private var silent = 0
+    private var steady = 0
+    private var steadyLow = 0.0
+    private var steadyHigh = 0.0
+    private var steadyStart = 0
+    private var frames = 0
+    private var finished = false
+    private var pcm: ByteArray? = null
+
+    fun seedPreRoll(frames: List<ByteArray>) {
+        val count = frames.size.coerceAtMost(12)
+        seed(count, count) { frames[frames.size - count + it] }
+    }
+
+    internal fun seed(count: Int, triggerFrames: Int, at: (Int) -> ByteArray) {
+        require(count in 0..12 && triggerFrames in 0..count)
+        check(!finished && frames == 0 && preSize == 0)
+        preCapacity = maxOf(PRE_FRAMES, count + 4)
+        interruptCandidate = triggerFrames in 1..4
+        // Playback preceding the interrupt is audio context only. Do not use it to
+        // calibrate ambient noise or to start a candidate on the assistant's voice.
+        for (i in 0 until count) {
+            val frame = at(i)
+            require(frame.size == FRAME_BYTES)
+            if (i < count - triggerFrames) buffer(frame) else accept(frame)
+        }
+    }
+
+    private fun buffer(frame: ByteArray) {
+        frame.copyInto(pre, preNext * FRAME_BYTES)
+        preNext = (preNext + 1) % preCapacity
+        preSize = minOf(preCapacity, preSize + 1)
+    }
+
+    /** Returns true on the first end boundary. A completed gate stays closed. */
+    fun accept(frame: ByteArray): Boolean {
+        if (finished || frame.isEmpty()) return finished
+        require(frame.size == FRAME_BYTES)
+        var energy = 0L
+        var variation = 0L
+        var previous = 0
+        var i = 0
+        while (i < FRAME_BYTES) {
+            val sample = (frame[i].toInt() and 255) or (frame[i + 1].toInt() shl 8)
+            energy += sample.toLong() * sample
+            if (i != 0 && !speechDetected) {
+                val delta = sample - previous
+                variation += delta.toLong() * delta
+            }
+            previous = sample
+            i += 2
+        }
+        val db = if (energy == 0L) -120.0 else 10.0 * log10(energy / FULL_SCALE)
+        // A confirmed interruption has already passed the route-specific energy check.
+        // Reapplying the full 12 dB onset margin would reject a soft headset speaker.
+        val voiced = db > maxOf(MIN_DB, noiseDb + if (interruptCandidate) 4.0 else MARGIN_DB)
+        // Extra Android guard: the upstream energy detector alone can open on
+        // a fan already running at start. Require two non-DC, smooth voiced
+        // frames before exposing any PCM. A leading sibilant stays buffered.
+        if (!speechDetected && voiced && variation > energy * 0.00075 && variation < energy * 0.10) {
+            coherent++
+        }
+        if (frames == 0) {
+            buffer(frame)
+            if (!voiced) {
+                noiseDb = 0.95 * noiseDb + 0.05 * db
+                resetCandidate()
+                return false
+            }
+            peakDb = maxOf(peakDb, db)
+            onset++
+            if (onset * FRAME_MS < START_MS) return false
+            val dest = pcm ?: ByteArray(MAX_FRAMES * FRAME_BYTES).also { pcm = it }
+            // Once per candidate, put the circular pre-roll back in time order.
+            val split = if (preSize == preCapacity) preNext * FRAME_BYTES else 0
+            val end = preSize * FRAME_BYTES
+            pre.copyInto(dest, 0, split, end)
+            if (split > 0) pre.copyInto(dest, end - split, 0, split)
+            frames = preSize
+            speechDetected = coherent >= 2
+            return false
+        }
+        frame.copyInto(checkNotNull(pcm), frames * FRAME_BYTES)
+        frames++
+        if (voiced) {
+            peakDb = maxOf(peakDb, db)
+            silent = 0
+            trackSteady(db)
+        } else {
+            silent++
+        }
+        if (!speechDetected) {
+            if (coherent >= 2) speechDetected = true
+            else if (silent * FRAME_MS >= silenceMs || (frames - preSize + onset) * FRAME_MS >= STEADY_MS) {
+                // A steady fan can start above the cold-start threshold. Learn only from a
+                // sustained rejected candidate, never from an isolated chime or a voiced turn.
+                if (coherent == 0 && silent == 0) {
+                    noiseDb = maxOf(noiseDb, db.coerceAtMost(-30.0))
+                }
+                resetCandidate()
+                preSize = 0
+                preNext = 0
+                return false
+            }
+        }
+        val escaped = steady * FRAME_MS >= STEADY_MS
+        if (escaped || silent * FRAME_MS >= silenceMs || frames >= MAX_FRAMES) {
+            if (!speechDetected) {
+                resetCandidate()
+                return false
+            }
+            val lastVoice = if (escaped) steadyStart else frames - silent
+            if (escaped) noiseDb = maxOf(noiseDb, steadyLow.coerceAtMost(-30.0))
+            frames = minOf(frames, lastVoice + TAIL_FRAMES)
+            finished = true
+        }
+        return finished
+    }
+
+    /** Independent copy for automatic end or an explicit stop while speaking. */
+    fun audio(): ByteArray {
+        if (!speechDetected) return ByteArray(0)
+        val kept = if (finished) frames else frames - (silent - TAIL_FRAMES).coerceAtLeast(0)
+        return checkNotNull(pcm).copyOf(kept * FRAME_BYTES)
+    }
+
+    private fun resetCandidate() {
+        interruptCandidate = false
+        onset = 0
+        coherent = 0
+        peakDb = -120.0
+        steady = 0
+        silent = 0
+        frames = 0
+    }
+
+    /** Only above-threshold chunks count. Silence neither adds to nor resets this run. */
+    private fun trackSteady(db: Double) {
+        if (db > peakDb - PEAK_DROP_DB) {
+            steady = 0
+            return
+        }
+        val low = minOf(steadyLow, db)
+        val high = maxOf(steadyHigh, db)
+        if (steady > 0 && high - low <= STEADY_RANGE_DB) {
+            steadyLow = low
+            steadyHigh = high
+            steady++
+        } else {
+            steadyLow = db
+            steadyHigh = db
+            steadyStart = frames - 1
+            steady = 1
+        }
+    }
+}

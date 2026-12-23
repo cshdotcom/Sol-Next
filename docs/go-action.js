@@ -1,4 +1,4 @@
-// Copyright 2026 重阳. SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 (() => {
   'use strict';
 

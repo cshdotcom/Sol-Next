@@ -1,5 +1,7 @@
 package ai.sol.next.core.graph
 
+import ai.sol.next.core.agent.LocalScreenAgent
+
 /** A choice belongs to one run. The pool treats the chosen limit as a ceiling, not a target. */
 /** Lowering concurrency never revokes an in-flight action. Only the next admissions change. */
 class BatchScreenControl {
@@ -36,6 +38,54 @@ object ScreenChoice {
         return explicitMultiScreen.containsMatchIn(clean)
     }
     fun withoutMode(text:String)=text.replaceFirst(prefix,"").trim()
+
+    /** A count limits simultaneous work, never the number of user goals. */
+    private val countedScreens = Regex(
+        """^(?:(?:请帮我|请|帮我)?(?:同时)?(?:使用|用|打开|开启|新建|创建|启动|开)?\s*([一两二三四双多1234])\s*(?:个|块)?(?:空白|独立|并行)?(?:虚拟)?屏(?:幕)?|(?:please\s+)?(?:use|open|create|launch|start)\s+(one|two|three|four|multiple|[1-4])\s+(?:blank\s+|parallel\s+)?(?:virtual\s+)?screens?\b(?:\s+in\s+parallel)?(?:\s+for\s+work)?)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private fun MatchResult.screenNumber() = groupValues[1].ifEmpty { groupValues[2] }
+    private fun capacity(match: MatchResult): Int? {
+        return when (match.screenNumber().lowercase()) {
+            "一", "1", "one" -> 1
+            "两", "二", "2", "two", "双" -> 2
+            "三", "3", "three" -> 3
+            "四", "4", "four" -> 4
+            else -> null
+        }
+    }
+
+    /** A request for empty displays authorizes no app launches, searches or other tasks. */
+    fun standbyCount(text: String): Int? {
+        val command = text.trim().trimEnd('。', '.', '!', '！')
+        val match = countedScreens.matchEntire(command) ?: return null
+        if ("虚拟" !in command && !command.contains("virtual", true)) return null
+        if (command.startsWith(match.screenNumber())) return null
+        return capacity(match) ?: 2
+    }
+
+    /** Strip only a leading mode instruction. "打开2号屏" is an address, not a count. */
+    internal fun screenPrefix(text: String): String? = countedScreens.find(text)?.value
+
+    /** A search target on the page isn't an app. Count repeated visits once for capacity only. */
+    private fun appKey(goal: String): String {
+        val app = LocalScreenAgent.parse(goal)?.steps?.firstOrNull()
+            ?.takeIf { it.verb == LocalScreenAgent.Verb.OPEN }?.target
+        val target = app ?: goal
+        return explicitPackage.find(target)?.value ?: SolMultiTaskSplitter.extractTargetAppKey(target) ?:
+            app?.let { SolInstantIntentLauncher.resolvePackageName(it) } ?: target
+    }
+
+    fun standbyOffer(count: Int, chinese: Boolean): Offer {
+        require(count in 2..4)
+        return if (chinese) Offer(count,
+            "为你准备 $count 块空白虚拟屏，暂不启动应用。30 秒未选择时只开一块。",
+            listOf("只开一块","打开 $count 块","取消"))
+        else Offer(count,
+            "Prepare $count empty virtual screens without launching apps? After 30 seconds only one will open.",
+            listOf("Open one","Open $count","Cancel"))
+    }
+
     fun offer(
         intent:String, goals:List<String>, available:Int, relay:Boolean=false, plan:AssignmentPlan?=null,
         lookup:SharedLookup?=null, travel:Boolean=false, additional:Boolean=false, chinese:Boolean=true
@@ -43,8 +93,7 @@ object ScreenChoice {
         if(goals.isEmpty() || relay || single.containsMatchIn(intent) || (!travel && order.containsMatchIn(intent))) return null
         val labels=goals.map { SolTeamJournal.clean(it,30).ifBlank { if(chinese) "独立任务" else "Independent task" } }
         val keys=goals.mapIndexed { i,g ->
-            plan?.tasks?.getOrNull(i)?.pkg ?: lookup?.apps?.getOrNull(i) ?: explicitPackage.find(g)?.value ?:
-                SolMultiTaskSplitter.extractTargetAppKey(g) ?: "job-$i"
+            plan?.tasks?.getOrNull(i)?.pkg ?: lookup?.apps?.getOrNull(i) ?: appKey(g)
         }
         val distinct=keys.indices.distinctBy { keys[it].lowercase() }
         val candidates=if(plan!=null && plan.tasks.size==goals.size) {
@@ -55,8 +104,11 @@ object ScreenChoice {
             }
             goals.indices.groupBy { depths[it] }.values.map { group -> group.distinctBy { keys[it] } }.maxByOrNull { it.size }.orEmpty()
         } else distinct
-        val count=minOf(available.coerceIn(0,4),candidates.size)
+        val requested = countedScreens.find(intent.trim())?.let(::capacity) ?: 4
+        val count=minOf(available.coerceIn(0,requested),candidates.size)
         if(count < (if(additional) 1 else 2)) return null
+        val firstWave=candidates.take(count)
+        val remaining=goals.indices.filterNot { it in firstWave }
         val options=when {
             additional && chinese -> listOf("排队依次执行","另开屏执行","取消新增任务")
             additional -> listOf("Queue for later","Use extra screen","Cancel new task")
@@ -72,14 +124,16 @@ object ScreenChoice {
                     else -> "以下步骤可以独立执行，建议用 $count 块虚拟屏同时处理，减少等待。"
                 })
                 appendLine("建议分工")
-                candidates.take(count).forEachIndexed { i,j -> appendLine("屏 ${i+1} · ${labels[j]}") }
+                firstWave.forEachIndexed { i,j -> appendLine("屏 ${i+1} · ${labels[j]}") }
                 if(goals.size>count) appendLine("其余 ${goals.size-count} 项会按依赖和空闲情况接续。")
+                if(remaining.isNotEmpty()) appendLine(remaining.joinToString("、",prefix="后续 · ",limit=3) { labels[it] })
                 append(if(additional) "不另开屏也能排队执行。30 秒未选择时排队。" else "单屏也会保留所有步骤。30 秒未选择时按单屏执行。")
             } else {
                 appendLine(if(additional) "The new request can run independently on $count extra screen(s) without interrupting the current task." else
                     "These steps can run independently. Using $count screens can reduce waiting.")
-                candidates.take(count).forEachIndexed { i,j -> appendLine("${i+1} · ${labels[j]}") }
+                firstWave.forEachIndexed { i,j -> appendLine("${i+1} · ${labels[j]}") }
                 if(goals.size>count) appendLine("${goals.size-count} more steps will follow when ready.")
+                if(remaining.isNotEmpty()) appendLine(remaining.joinToString(", ",prefix="Later · ",limit=3) { labels[it] })
                 append(if(additional) "No reply in 30 seconds queues this task." else "All steps are kept. One screen is used after 30 seconds without a reply.")
             }
         }

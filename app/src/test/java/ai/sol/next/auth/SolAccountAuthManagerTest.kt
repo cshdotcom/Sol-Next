@@ -4,6 +4,8 @@ import ai.sol.next.auth.SolAccountAuthManager.PasswordStrength
 import ai.sol.next.os.SolPermissionBootstrap
 import ai.sol.next.os.SolPermissionBootstrap.StartupGateStage
 import android.content.SharedPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -19,9 +21,78 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SolAccountAuthManagerTest {
+
+    @Test
+    fun `logout prevents a late response from signing the user back in`() = delayedLogin(false)
+
+    @Test
+    fun `an earlier response cannot replace the newly selected account`() = delayedLogin(true)
+
+    private fun delayedLogin(switchAccount: Boolean) = runBlocking {
+        MockWebServer().use { server ->
+            val received = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (received.count != 0L) {
+                    received.countDown()
+                    check(release.await(8, TimeUnit.SECONDS))
+                }
+                response
+            }.build()
+            val prefs = MapPrefs(ConcurrentHashMap())
+            val base = server.url("/auth").toString()
+            fun manager() = SolAccountAuthManager(prefs, "test-late-login", base, client)
+            val auth = manager()
+            server.enqueue(MockResponse().setBody("""{"ok":true,"uid":"old","token":"sol_sess_old"}"""))
+            val old = async(Dispatchers.Default) { auth.loginWithPassword("old@example.com", "TestPass123") }
+            try {
+                assertTrue(received.await(5, TimeUnit.SECONDS))
+                auth.signOut()
+                if (switchAccount) {
+                    server.enqueue(MockResponse().setBody("""{"ok":true,"uid":"new","token":"sol_sess_new"}"""))
+                    assertTrue(auth.loginWithPassword("new@example.com", "TestPass456").ok)
+                }
+            } finally {
+                release.countDown()
+            }
+            assertFalse(old.await().ok)
+            val expected = if (switchAccount) "new" else null
+            assertEquals(expected, auth.account.value?.uid)
+            assertEquals(expected, manager().account.value?.uid)
+        }
+    }
+
+    @Test
+    fun `pasting multiple lines into GitHub sign-in cannot create an invalid HTTP header`() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected request") }.build()
+        val auth = SolAccountAuthManager(MapPrefs(ConcurrentHashMap()), httpClient = client)
+        assertFalse(auth.signInWithGitHubToken("invalid-token\nsecond-line").ok)
+    }
+
+    @Test
+    fun `logout invalidates pending browser authorization in memory and after restart`() = runBlocking {
+        MockWebServer().use { server ->
+            val prefs = MapPrefs(ConcurrentHashMap())
+            val base = server.url("/auth").toString()
+            fun manager() = SolAccountAuthManager(prefs, "test-late-oauth", base, OkHttpClient())
+            val auth = manager()
+            val state = auth.issueOAuthState("google")
+            auth.signOut()
+            for (instance in listOf(manager(), auth)) {
+                val result = instance.handleOAuthCallbackParams(
+                    "solnext", "auth", "google", null, null, null, state = state,
+                )
+                assertEquals(403, result?.statusCode)
+                assertFalse(instance.isSignedIn)
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
 
     @Test
     fun `validates unified phone and email identifiers and password strength accurately`() {
@@ -236,7 +307,7 @@ class SolAccountAuthManagerTest {
     }
 
     @Test
-    fun `startup gate strictly enforces login before permissions and permissions before workspace`() {
+    fun `guided editions strictly enforce login before permissions and permissions before workspace`() {
         assertEquals(
             StartupGateStage.LOGIN_REQUIRED,
             SolPermissionBootstrap.evaluateStartupGate(
@@ -249,6 +320,7 @@ class SolAccountAuthManagerTest {
                 isHarmonySystem = true,
                 mandatoryPermissionsVerifiedOnce = true,
                 wirelessDeferredAfterMandatory = true,
+                onDemand = false,
             ),
         )
 
@@ -270,6 +342,7 @@ class SolAccountAuthManagerTest {
                     isHarmonySystem = false,
                     mandatoryPermissionsVerifiedOnce = false,
                     wirelessDeferredAfterMandatory = true,
+                    onDemand = false,
                 ),
             )
         }
@@ -286,6 +359,7 @@ class SolAccountAuthManagerTest {
                 isHarmonySystem = false,
                 mandatoryPermissionsVerifiedOnce = false,
                 wirelessDeferredAfterMandatory = false,
+                onDemand = false,
             ),
         )
 
@@ -301,6 +375,7 @@ class SolAccountAuthManagerTest {
                 isHarmonySystem = false,
                 mandatoryPermissionsVerifiedOnce = true,
                 wirelessDeferredAfterMandatory = true,
+                onDemand = false,
             ),
         )
     }

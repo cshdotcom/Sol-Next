@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Sol Next</string>
-    <string name="a11y_service_label">Sol Next 辅助操控</string>
+    <string name="app_name">codex go</string>
+    <string name="a11y_service_label">codex go 辅助操控</string>
     <string name="a11y_service_desc">帮助你理解当前屏幕内容，并在你发出指令后完成点按、滑动、填写等手机操作。</string>
-    <string name="process_text_label">交给 Sol Next</string>
-    <string name="quick_tile_label">Sol Next</string>
-    <string name="widget_label">Sol Next 语音伙伴</string>
+    <string name="process_text_label">交给 codex go</string>
+    <string name="quick_tile_label">codex go</string>
+    <string name="widget_label">codex go 语音伙伴</string>
+    <string name="device_admin_label">codex go 系统管理引擎</string>
+    <string name="device_admin_desc">授权 codex go 系统级设备管理权限，用于强化底层锁屏控制、后台虚拟屏防杀保活与全自动任务执行（不含擦除数据策略）。</string>
 </resources>

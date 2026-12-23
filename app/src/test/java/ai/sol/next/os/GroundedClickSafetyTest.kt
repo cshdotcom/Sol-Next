@@ -47,6 +47,24 @@ class GroundedClickSafetyTest {
         assertFalse(GroundedClickSafety.shouldEscalateSilentClick("确认删除", isToggle = false, longPress = false, changed = false))
     }
 
+    @Test fun acceptedDigitsAndOperatorsWaitForReadbackInsteadOfAnImmediateSecondTap() {
+        for (label in ('0'..'9').map { it.toString() } + ('０'..'９').map { it.toString() } + listOf(
+            "00", "０００", "七", " 数字 3 ", "數字鍵８", "Digit 7", "Eight", "3, button",
+            "+", "＋", "-", "−", "－", "*", "＊", "×", "÷", "/", "／", "=", "＝", "%", "％",
+            ".", "．", "±", "+/-", "＋／－", "乘以", "除以", "減", "加", "加号", "減號", "等于", "等於", "小數點",
+            "PLUS", "Minus", "Multiply", "Divide", "Equals", "Decimal point", "Percent",
+        )) assertFalse(label, GroundedClickSafety.shouldEscalateSilentClick(label, false, false, false))
+    }
+
+    @Test fun backspaceWaitsForReadbackWhileOrdinaryNavigationStillAllowsRecovery() {
+        for (label in listOf("⌫", "⌦", "退格", "退格键", "退格鍵", "退位", "刪除", "Backspace", "Back space key", "DEL")) {
+            assertFalse(label, GroundedClickSafety.shouldEscalateSilentClick(label, false, false, false))
+        }
+        for (label in listOf("返回", "Back", "Next", "下一页", "第 3 页", "2026", "3 条消息", "1+1", "加入收藏", "Plus plan", "Key settings")) {
+            assertTrue(label, GroundedClickSafety.shouldEscalateSilentClick(label, false, false, false))
+        }
+    }
+
     @Test fun pageScopedDeadTapKeyAndContainerImeSafeScrollSegmentWork() {
         val k1 = GroundedClickSafety.pageScopedActivityKey("MainActivity", "hashA")
         val k2 = GroundedClickSafety.pageScopedActivityKey("MainActivity", "hashB")

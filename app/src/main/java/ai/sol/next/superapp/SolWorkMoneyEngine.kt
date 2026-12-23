@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -878,7 +878,7 @@ $liveWeb"""
             append("1. **黄金开头钩子**：用具体价格/痛点数字在 3 秒内抓住精准买家。\n")
             append("2. **信任证据**：展示真实实拍/前后对比/成本拆解，消除下单顾虑。\n")
             append("3. **明确成交指令**：给出单一低门槛动作（评论关键词/领券/加微领清单）。\n\n")
-            append("> 配置任意云端模型或领取 ¥5 DeepSeek 试用额度后，将为您针对产品定制完整逐字稿与竞品定价表。")
+            append("> 在模型设置中接入云端模型后，即可生成完整逐字稿和竞品定价表。")
         }
 
         controller.updateStep(RunStepView(index = 0, state = "ok", op = "growth_$kind", target = "✓ 变现方案已生成", durationMs = elapsedMs(t0)))
@@ -928,7 +928,7 @@ $liveWeb"""
         for ((idx, active) in candidates.withIndex()) {
             val apiKey = active.apiKey.trim()
             val baseUrl = active.baseUrl.trim()
-            val model = active.chatModel.trim().ifBlank { "deepseek-chat" }
+            val model = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(active.chatModel.trim().ifBlank { "deepseek-flash" }, active.baseUrl)
             if (!app.ccSwitch.isProfileConfigured(active)) continue
             val normBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).ifBlank { baseUrl.trimEnd('/') }
             val endpoint = if (normBase.endsWith("/chat/completions")) normBase else "$normBase/chat/completions"

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -10,6 +10,7 @@ import ai.sol.next.auth.SolAccountAuthManager
 import ai.sol.next.i18n.solTr
 import ai.sol.next.os.SolOsAccessibilityService
 import ai.sol.next.os.SolPermissionBootstrap
+import ai.sol.next.os.SolRomAdapter
 import ai.sol.next.os.UpgradePermissionReview
 import ai.sol.next.ui.theme.SolType
 import android.content.ComponentName
@@ -17,6 +18,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -59,7 +62,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.rememberCoroutineScope
 
 /** Permission setup. The existing permission audit determines which actions are offered. */
@@ -89,6 +98,15 @@ fun SolOrbitOnboardingScreen(
     val activeLang = ai.sol.next.i18n.LocalSolLanguage.current
     val isZh = activeLang == ai.sol.next.i18n.SolLanguage.ZH_CN || activeLang == ai.sol.next.i18n.SolLanguage.ZH_TW
     val wirelessState by app.wirelessAdb.state.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var sysRefreshTick by remember { mutableStateOf(0) }
+    var oneTapBusy by remember { mutableStateOf(false) }
+    var oneTapCascadeActive by remember { mutableStateOf(false) }
+    var visitedCascadeIds by remember { mutableStateOf(emptySet<String>()) }
+    var oneTapFeedback by remember { mutableStateOf("") }
+    val sysAdminAudit = remember(permAudit, bgConnected, serviceConnected, sysRefreshTick) {
+        SolPermissionBootstrap.systemManagementAudit(context)
+    }
 
     LaunchedEffect(Unit) {
         if (!isHarmonySystem) {
@@ -98,6 +116,86 @@ fun SolOrbitOnboardingScreen(
 
     val micGranted = permAudit.allRuntimeGranted
     val step1Granted = micGranted && notifGranted && callPermsGranted
+
+    fun advanceOneTapCascade() {
+        val latest = SolPermissionBootstrap.systemManagementAudit(context)
+        val missingIds = latest.missingItems.map { it.id }
+        val nextId = SolPermissionBootstrap.nextOneTapCascadeStep(missingIds, visitedCascadeIds)
+        if (nextId != null) {
+            visitedCascadeIds = visitedCascadeIds + nextId
+            val label = latest.items.firstOrNull { it.id == nextId }?.title ?: nextId
+            oneTapFeedback = if (isZh) "正在一键引导：$label（开启后返回自动跳转下一项）" else "Guiding: $label (return to auto-continue)"
+            SolPermissionBootstrap.launchSpecialPermission(context, nextId)
+        } else {
+            oneTapCascadeActive = false
+            oneTapFeedback = if (latest.allGranted) {
+                if (isZh) "✓ 全部系统管理权限已就绪" else "✓ All system management permissions ready"
+            } else {
+                if (isZh) "已完成本轮一键引导（已授权 ${latest.grantedCount}/${latest.totalCount} 项）"
+                else "Guided setup finished (${latest.grantedCount}/${latest.totalCount} granted)"
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, oneTapCascadeActive, visitedCascadeIds) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                sysRefreshTick++
+                onManualRefresh()
+                if (oneTapCascadeActive) {
+                    advanceOneTapCascade()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun runOneTapFullSystemSetup() {
+        if (oneTapBusy) return
+        oneTapBusy = true
+        visitedCascadeIds = emptySet()
+        scope.launch {
+            try {
+                // Fast Path A: If Wireless ADB helper is online (or paired), configure all runtime + AppOps + A11y in <1s!
+                var helperOnline = app.bgHelper.connected.value
+                if (!helperOnline && wirelessState.paired) {
+                    oneTapFeedback = if (isZh) "正在连接无线调试助手以一键批量授权…" else "Connecting helper for instant 1-tap grant…"
+                    withTimeoutOrNull(2_000L) {
+                        app.wirelessAdb.connectAndLaunchHelper(silent = true)
+                    }
+                    helperOnline = app.bgHelper.connected.value
+                }
+                if (helperOnline) {
+                    val shellMsg = withContext(Dispatchers.IO) {
+                        SolRomAdapter.applyShellPermissionFixes(context) { cmd ->
+                            app.bgHelper.runShellCommand(cmd)
+                        }
+                    }
+                    oneTapFeedback = shellMsg
+                    sysRefreshTick++
+                    onManualRefresh()
+                    // Device Admin is the only Android privilege that requires an explicit user tap in the OS dialog
+                    if (!SolPermissionBootstrap.hasDeviceAdminEnabled(context)) {
+                        visitedCascadeIds = setOf("device_admin")
+                        SolPermissionBootstrap.launchSpecialPermission(context, "device_admin")
+                    }
+                    return@launch
+                }
+
+                // Fast Path B: No ADB helper yet — trigger single batched runtime prompt, then auto-cascade on resume!
+                oneTapCascadeActive = true
+                if (!step1Granted) {
+                    oneTapFeedback = if (isZh) "第 1 步：请允许语音/通知/通话批量弹窗，之后自动串联系统管理权限" else "Step 1: Grant batched permissions, then auto-guiding system settings"
+                    onRequestAllRuntimePermissions()
+                } else {
+                    advanceOneTapCascade()
+                }
+            } finally {
+                oneTapBusy = false
+            }
+        }
+    }
     val a11yEnabled = permAudit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
     val a11yGranted = if (updateReview) serviceConnected else a11yEnabled
     val a11yNeedsReconnect = updateReview && a11yEnabled && !serviceConnected
@@ -214,7 +312,7 @@ fun SolOrbitOnboardingScreen(
                         text = if (a11yGranted) {
                             solTr(
                                 "版本已更新，请顺手复查下方各项权限，确认无障碍、悬浮窗与后台副屏均正常连接，也可点击任意项重新设置。",
-                                "Sol Next was updated. Review the permissions below to confirm accessibility, overlay, and background display are active, or tap any item to reconfigure.",
+                                "${ai.sol.next.clientDisplayName} was updated. Review the permissions below to confirm accessibility, overlay, and background display are active, or tap any item to reconfigure.",
                             )
                         } else {
                             solTr(
@@ -245,8 +343,81 @@ fun SolOrbitOnboardingScreen(
                 Text(
                     text = solTr("推荐权限配置（可随时在设置中调整）", "Recommended Permissions (adjustable anytime in Settings)"),
                     style = SolType.Body.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                    color = palette.ink2, modifier = Modifier.padding(top = 5.dp, bottom = 16.dp)
+                    color = palette.ink2, modifier = Modifier.padding(top = 5.dp, bottom = 12.dp)
                 )
+
+                // Prominent 1-Tap Complete System Management Permission Card (eliminates repetitive manual toggling)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.blue.copy(alpha = if (isDark) 0.16f else 0.08f),
+                    border = BorderStroke(1.dp, palette.blue.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp).testTag("orbit-onetap-sysadmin-card"),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = solTr(
+                                    "⚡ 一键完成系统管理与底层全权限（${sysAdminAudit.grantedCount}/${sysAdminAudit.totalCount}）",
+                                    "⚡ 1-Tap System Management Setup (${sysAdminAudit.grantedCount}/${sysAdminAudit.totalCount})",
+                                ),
+                                style = SolType.BodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (oneTapCascadeActive) {
+                                TextButton(onClick = { oneTapCascadeActive = false; oneTapFeedback = "" }) {
+                                    Text(solTr("结束引导", "Stop"), color = palette.blue, fontSize = 12.5.sp)
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (bgConnected || wirelessState.paired) {
+                                solTr(
+                                    "检测到无线调试助手：点击下方按钮 1 秒批量授权全部运行时权限、无障碍、全盘文件(/sdcard)、修改系统设置、使用感知、勿扰管理与后台保活，免去逐个翻找设置。",
+                                    "Wireless helper ready: tap once to batch-grant runtime, accessibility, all-files (/sdcard), system settings, usage access, DND, and keep-alive in 1 second.",
+                                )
+                            } else {
+                                solTr(
+                                    "涵盖全盘文件(/sdcard)、设备管理器、修改系统设置、应用使用感知、勿扰管理、无障碍与悬浮窗；点一次后每返回自动跳转下一项，大幅减少手动翻找。",
+                                    "Covers all-files (/sdcard), device admin, system settings, usage access, DND, accessibility & overlay with automatic step-by-step continuation on return.",
+                                )
+                            },
+                            style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                            color = palette.ink2,
+                        )
+                        if (oneTapFeedback.isNotBlank()) {
+                            Text(
+                                text = oneTapFeedback,
+                                style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                color = palette.blue,
+                            )
+                        }
+                        Button(
+                            onClick = ::runOneTapFullSystemSetup,
+                            enabled = !oneTapBusy && !(sysAdminAudit.allGranted && step1Granted),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.blue,
+                                contentColor = palette.onBlue,
+                            ),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("orbit-onetap-sysadmin-btn"),
+                        ) {
+                            Text(
+                                text = when {
+                                    oneTapBusy -> solTr("正在一键配置全部权限…", "Configuring all permissions…")
+                                    sysAdminAudit.allGranted && step1Granted -> solTr("✓ 全部系统管理权限已满血就绪", "✓ All System Management Permissions Ready")
+                                    bgConnected || wirelessState.paired -> solTr("⚡ 一键自动批量配置全部底层权限", "⚡ 1-Tap Batch-Configure All Permissions")
+                                    else -> solTr("⚡ 一键串联引导全部系统管理权限", "⚡ 1-Tap Guided Full Permission Setup")
+                                },
+                                style = SolType.BodyStrong.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                    }
+                }
 
                 OrbitOnboardingStepCard(
                     palette = palette,
@@ -276,7 +447,7 @@ fun SolOrbitOnboardingScreen(
                     } else {
                         solTr(
                             "让助手读懂屏幕内容，代你自动完成比价、查路线、点餐与日常繁琐操作",
-                            "Lets Sol Next understand screen context and automate multi-app workflows for you",
+                            "Lets ${ai.sol.next.clientDisplayName} understand screen context and automate multi-app workflows for you",
                         )
                     },
                     grantedLabel = solTr("已就绪 · 跨应用自动操作已启用", "Ready · Cross-app automation enabled"),
@@ -327,13 +498,33 @@ fun SolOrbitOnboardingScreen(
                         onAction = ::triggerWireless,
                     )
                 }
+
+                OrbitOnboardingStepCard(
+                    palette = palette,
+                    index = if (wirelessNeeded) 5 else 4,
+                    title = solTr(
+                        "安卓系统管理全权限（${sysAdminAudit.grantedCount}/${sysAdminAudit.totalCount}）",
+                        "Android System Management (${sysAdminAudit.grantedCount}/${sysAdminAudit.totalCount})",
+                    ),
+                    subtitle = solTr(
+                        "全盘文件(/sdcard) · 设备管理器 · 修改系统设置 · 应用使用感知 · 勿扰控制 · 允许安装应用，强化 ${ai.sol.next.agentDisplayName} CLI 与虚拟屏底层能力",
+                        "All-files (/sdcard), Device Admin, Write Settings, Usage Access, DND & App Install to supercharge ${ai.sol.next.agentDisplayName} CLI and Virtual Screen",
+                    ),
+                    grantedLabel = solTr("已满血 · 全部底层系统管理能力已解锁", "Ready · Full low-level Android system management unlocked"),
+                    granted = sysAdminAudit.allGranted,
+                    requiredBadge = solTr("强力", "Power"),
+                    actionLabel = solTr("一键补齐", "1-Tap"),
+                    allowReconfigure = updateReview,
+                    reconfigureLabel = solTr("一键复查", "Recheck"),
+                    onAction = ::runOneTapFullSystemSetup,
+                )
                 HorizontalDivider(color = palette.hairline, thickness = .8.dp)
                 Row(
                     Modifier.fillMaxWidth().clickable { showDetails = !showDetails }.padding(vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = solTr("开启 Sol Next 旗舰体验", "Unlock Sol Next"), color = palette.blue,
+                        text = solTr("开启 ${ai.sol.next.clientDisplayName} 旗舰体验", "Unlock ${ai.sol.next.clientDisplayName}"), color = palette.blue,
                         style = SolType.BodyStrong.copy(fontSize = 14.sp), modifier = Modifier.weight(1f)
                     )
                     OrbitIcon(if (showDetails) OrbitIconKind.CHEVRON_UP else OrbitIconKind.CHEVRON_DOWN, palette.blue, 16.dp)
@@ -400,11 +591,11 @@ fun SolOrbitOnboardingScreen(
                             solTr("第 4 步：配对独立后台副屏", "Step 4: Pair Virtual Display")
                         }
                     UpgradePermissionReview.GuideStep.COMPLETE ->
-                        solTr("权限已确认 · 进入 Sol Next", "Permissions Ready · Enter Sol Next")
+                        solTr("权限已确认 · 进入 ${ai.sol.next.clientDisplayName}", "Permissions Ready · Enter ${ai.sol.next.clientDisplayName}")
                 }
             } else {
                 when {
-                    allDone -> solTr("全部就绪 · 进入 Sol Next", "All Ready · Enter Sol Next")
+                    allDone -> solTr("全部就绪 · 进入 ${ai.sol.next.clientDisplayName}", "All Ready · Enter ${ai.sol.next.clientDisplayName}")
                     !step1Granted -> solTr("第 1 步：一键开启语音、通知与通话权限", "Step 1: Grant Voice, Notifications & Calls")
                     !a11yGranted -> solTr("第 2 步：开启跨应用智能代办（无障碍）", "Step 2: Enable Cross-App Accessibility")
                     !overlayGranted -> solTr("第 3 步：开启跨应用悬浮窗显示", "Step 3: Allow Floating Overlay")

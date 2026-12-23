@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.personal
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import android.Manifest
 import android.app.Notification
@@ -20,6 +21,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,10 +36,16 @@ import kotlinx.coroutines.flow.asStateFlow
  *     login/work verification flows without leaving the current screen.
  */
 class SolNoticeListenerService : NotificationListenerService() {
+    private var mobileConnectedAt = 0L
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            mobileConnectedAt = System.currentTimeMillis()
+            mobileListener = WeakReference(this)
+        }
         _connected.value = true
+        if (BuildConfig.SOL_CODEX_MOBILE) return
         val app = application as? SolNextApp ?: return
         SolDutyDesk.get(app).bind(this)
         runCatching {
@@ -51,12 +59,26 @@ class SolNoticeListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         _connected.value = false
-        (application as? SolNextApp)?.let { SolDutyDesk.get(it).bind(null) }
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            mobileConnectedAt = 0L
+            mobileListener = null
+            replySlots.clear()
+            otpEntries.clear()
+        } else {
+            (application as? SolNextApp)?.let { SolDutyDesk.get(it).bind(null) }
+        }
         super.onListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null) return
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            if (mobileConnectedAt > 0 && mobileListener?.get() === this) {
+                val app = application as? SolNextApp ?: return
+                runCatching { DotAlerts.onPosted(app, sbn, mobileConnectedAt) }
+            }
+            return
+        }
         // Accept notifications from BOTH the primary profile AND App Clones (Samsung Dual Messenger user 95,
         // MIUI/HyperOS Dual Apps user 999, Huawei App Twin, OPPO/Vivo Clone, Work Profile)!
         captureReplyAndOtp(sbn)
@@ -67,7 +89,9 @@ class SolNoticeListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn:StatusBarNotification?) {
-        if(sbn!=null) (application as? SolNextApp)?.let { SolDutyDesk.get(it).onRemoved(sbn.key) }
+        if (!BuildConfig.SOL_CODEX_MOBILE && sbn != null) {
+            (application as? SolNextApp)?.let { SolDutyDesk.get(it).onRemoved(sbn.key) }
+        }
         super.onNotificationRemoved(sbn)
     }
 
@@ -80,7 +104,7 @@ class SolNoticeListenerService : NotificationListenerService() {
         val userHandle = runCatching { sbn.user }.getOrNull()
         val isCloneProfile = userHandle != null && userHandle != Process.myUserHandle()
         val userKey = userHandle?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "u0"
-        val now = System.currentTimeMillis()
+        val now = if (BuildConfig.SOL_CODEX_MOBILE) sbn.postTime else System.currentTimeMillis()
 
         // 1. Capture inline RemoteInput reply actions (WeChat, DingTalk, Feishu, QQ, SMS, Slack, Telegram...)
         // Keyed by (sbn.user, packageName, sender) so main & Dual Messenger / App Clone profiles NEVER collide!
@@ -137,6 +161,7 @@ class SolNoticeListenerService : NotificationListenerService() {
         }
 
         // 3. Optional opt-in WeChat / WeCom trusted-sender remote command trigger (OFF by default)
+        if (BuildConfig.SOL_CODEX_MOBILE) return
         val app = application as? SolNextApp ?: return
         val cmd = runCatching { app.connectorPlugins.matchIncomingWechatCommand(pkg, title, text) }.getOrNull()
         if (!cmd.isNullOrBlank()) {
@@ -157,6 +182,22 @@ class SolNoticeListenerService : NotificationListenerService() {
     }
 
     companion object {
+        @Volatile private var mobileListener: WeakReference<SolNoticeListenerService>? = null
+
+        // Only an explicit notification tool may inspect current notifications on mobile.
+        // Preserve the original post time so querying a second time cannot extend the expiry.
+        private fun refreshForTask() {
+            if (!BuildConfig.SOL_CODEX_MOBILE) return
+            val service = mobileListener?.get() ?: return
+            val now = System.currentTimeMillis()
+            runCatching {
+                service.activeNotifications?.take(24)
+                    ?.filter { it.postTime in (now - REPLY_TTL_MS)..now }
+                    ?.sortedBy { it.postTime }
+                    ?.forEach(service::captureReplyAndOtp)
+            }
+        }
+
         private const val REPLY_TTL_MS = 15L * 60L * 1000L
         private const val OTP_TTL_MS = 10L * 60L * 1000L
 
@@ -320,6 +361,7 @@ class SolNoticeListenerService : NotificationListenerService() {
             val cleanMsg = message.trim()
             val hint = senderHint.trim()
             if (cleanMsg.isEmpty() || hint.isEmpty()) return null
+            refreshForTask()
             val now = System.currentTimeMillis()
             pruneReplySlots(now)
 
@@ -356,6 +398,7 @@ class SolNoticeListenerService : NotificationListenerService() {
         }
 
         fun listReplyableSenders(): List<String> {
+            refreshForTask()
             pruneReplySlots(System.currentTimeMillis())
             return replySlots.map {
                 val cloneTag = if (it.isCloneProfile) "[分身]" else ""
@@ -374,6 +417,7 @@ class SolNoticeListenerService : NotificationListenerService() {
 
         /** Reads latest OTP from 10-minute ephemeral notification cache or Android SMS Inbox. */
         fun readLatestVerificationCode(context: Context, sourceHint: String = ""): String {
+            refreshForTask()
             val now = System.currentTimeMillis()
             pruneOtpEntries(now)
             val hint = sourceHint.trim()

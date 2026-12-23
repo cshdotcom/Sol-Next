@@ -132,9 +132,37 @@ class SolFrontierPlanningAndCliTest {
             assertEquals("high", nativeCalledWithEffort)
             assertEquals("已在工作区完成分析与命令校验", res.reply)
             assertTrue(res.routeLabel.contains("Sol 全权限 CLI"))
+            var dispatched = 0
+            val noReply = SolWorkbenchCliEngine(
+                workspaceRoot = dir,
+                meshProvider = { SolMeshClient(routerBaseUrl = "", worldDirectUrl = "", worldPublicUrl = "") },
+                chatCliRouteProvider = { chatRoute },
+                nativeAgentPort = { _, _, _, _, _, _, _ ->
+                    dispatched++
+                    SolWorkbenchCliEngine.NativeAgentRunResult("", listOf("phone"), toolCallsExecuted = 1)
+                },
+            ).runChatSession("继续上一条", "test", listOf(SolMeshClient.ChatMessage("assistant","查看手机状态")), allowTools = true)
+            assertEquals(1, dispatched)
+            assertFalse(noReply.resultReceived)
+            assertTrue(noReply.reply.contains("未自动重试"))
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun explicitFirstActionIsNeverACompletedCompoundGoal() {
+        val launcher = ai.sol.next.core.graph.SolInstantIntentLauncher
+        assertEquals("去哪儿旅行", launcher.explicitFirstOpen("打开去哪儿，查询明天从北京到上海的车票",""))
+        assertEquals("欢乐斗地主", launcher.explicitFirstOpen("帮我打一局斗地主",""))
+        assertEquals(null, launcher.explicitFirstOpen("打开去哪儿，然后查一下机票","com.Qunar"))
+        assertEquals(null, launcher.explicitFirstOpen("不要打开去哪儿，查询车票",""))
+        assertEquals(null, launcher.explicitFirstOpen("如果打开去哪儿，查询车票",""))
+        assertEquals(null, launcher.explicitFirstOpen("在去哪儿搜索火车票",""))
+        assertEquals(null, launcher.explicitFirstOpen("打开去哪儿，然后打开微信",""))
+        assertEquals(null, launcher.explicitFirstOpen("打开去哪儿，查询车票并付款",""))
+        assertEquals(null, launcher.explicitFirstOpen("怎么打开斗地主怎么玩？",""))
+        assertFalse(SolWorkbenchCliEngine.shouldUseCodexCliPlanner("帮我打一局斗地主，进入免费练习场然后打到结算，并告诉我结果"))
     }
 
     @Test

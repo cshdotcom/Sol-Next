@@ -15,6 +15,36 @@ import java.nio.ByteBuffer
 class SolVirtualDisplayStabilityTest {
 
     @Test
+    fun hiddenDisplaySignatureSamplingIsDemandDriven() {
+        val idle = SolVirtualDisplay.shouldComputeFrameSignature(
+            reflex = false, preview = false, interactive = false,
+            activeWatchers = 0, lastRequestedMs = 0L, nowMs = 10_000L,
+        )
+        assertFalse("An idle hidden display must not hash every producer frame", idle)
+
+        assertTrue(SolVirtualDisplay.shouldComputeFrameSignature(
+            reflex = false, preview = false, interactive = false,
+            activeWatchers = 1, lastRequestedMs = 0L, nowMs = 10_000L,
+        ))
+        assertTrue(SolVirtualDisplay.shouldComputeFrameSignature(
+            reflex = false, preview = false, interactive = false,
+            activeWatchers = 0, lastRequestedMs = 9_900L, nowMs = 10_000L,
+        ))
+        assertFalse(SolVirtualDisplay.shouldComputeFrameSignature(
+            reflex = false, preview = false, interactive = false,
+            activeWatchers = 0, lastRequestedMs = 8_499L, nowMs = 10_000L,
+        ))
+        assertFalse(SolVirtualDisplay.shouldComputeFrameSignature(
+            reflex = true, preview = true, interactive = true,
+            activeWatchers = 5, lastRequestedMs = 9_999L, nowMs = 10_000L,
+        ))
+        assertTrue(SolVirtualDisplay.shouldComputeFrameSignature(
+            reflex = false, preview = true, interactive = false,
+            activeWatchers = 0, lastRequestedMs = 0L, nowMs = 10_000L,
+        ))
+    }
+
+    @Test
     fun optimalVirtualDisplaySpecPreservesAspectLogicalDpAnd8PxAlignment() {
         // 1080x2400 @ 420dpi stays EXACT 1:1 1080x2400 @ 420dpi (zero giant-font scaling bug!)
         assertEquals(
@@ -363,6 +393,24 @@ class SolVirtualDisplayStabilityTest {
         assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = null, display0ImeVisible = true))
         assertFalse(SolBgShellService.shouldRestoreDefaultDisplayFocusAfterVdOp(sdkInt = 33, displayId = 5, d0TaskId = 0, display0ImeVisible = true))
 
+        // Display-0 user-input grace window protects opening IME during active VirtualDisplay tasks across Android 10-17
+        assertFalse(SolBgShellService.withinDisplay0UserInputGrace(nowMs = 5_000L, lastRequestMs = 0L))
+        assertTrue(SolBgShellService.withinDisplay0UserInputGrace(nowMs = 5_000L, lastRequestMs = 5_000L))
+        assertTrue(SolBgShellService.withinDisplay0UserInputGrace(nowMs = 7_999L, lastRequestMs = 5_000L))
+        assertTrue(SolBgShellService.withinDisplay0UserInputGrace(nowMs = 8_000L, lastRequestMs = 5_000L))
+        assertFalse(SolBgShellService.withinDisplay0UserInputGrace(nowMs = 8_001L, lastRequestMs = 5_000L))
+        assertFalse(SolBgShellService.withinDisplay0UserInputGrace(nowMs = 4_999L, lastRequestMs = 5_000L))
+
+        // WebView composer hit-test reliably distinguishes bottom composer taps from chat transcript taps
+        val measured = ai.sol.next.canvas.ComposerSpace.measured(0f, 1f, 0.08f, 0.80f, available = true)
+        assertTrue(ai.sol.next.canvas.isWebTouchInComposerZone(touchY = 850f, viewHeight = 1000, space = measured))
+        assertTrue(ai.sol.next.canvas.isWebTouchInComposerZone(touchY = 780f, viewHeight = 1000, space = measured))
+        assertFalse(ai.sol.next.canvas.isWebTouchInComposerZone(touchY = 400f, viewHeight = 1000, space = measured))
+        val unavailable = ai.sol.next.canvas.ComposerSpace(available = false)
+        assertTrue(ai.sol.next.canvas.isWebTouchInComposerZone(touchY = 820f, viewHeight = 1000, space = unavailable))
+        assertFalse(ai.sol.next.canvas.isWebTouchInComposerZone(touchY = 500f, viewHeight = 1000, space = unavailable))
+        assertFalse(ai.sol.next.canvas.isWebTouchInComposerZone(touchY = 800f, viewHeight = 0, space = measured))
+
         // Active-typing yield pauses ONLY on API <= 33 when Display-0 IME is open in a 3rd-party app & user typed recently
         assertEquals(
             SolDualDisplayDriver.LEGACY_TYPING_YIELD_SLICE_MS,
@@ -694,6 +742,21 @@ class SolVirtualDisplayStabilityTest {
         } finally {
             SolGameRuntimeClassifier.clearDisplay(testDisplayId)
         }
+    }
+
+    @Test
+    fun naturalLaunchQueueRetainsShortLabelsAndOverflowBeyondScreenCapacity() {
+        assertNull(SolMultiVirtualScreenPool.parseParallelRequestStatic("请打开两个虚拟屏"))
+        assertNull(SolMultiVirtualScreenPool.parseParallelRequestStatic("Open two virtual screens for work"))
+        assertNull(SolMultiVirtualScreenPool.parseParallelRequestStatic("不要同时打开设置、打开时钟"))
+        assertNull(SolMultiVirtualScreenPool.parseParallelRequestStatic("如何同时打开设置、打开时钟？"))
+        val two = "同时打开设置、打开时钟"
+        assertEquals(listOf("打开设置","打开时钟"), SolMultiVirtualScreenPool.parseParallelRequestStatic(two))
+        assertNull(SolMultiVirtualScreenPool.parseParallelRequestStatic(two, shellConnected = false))
+        val launches = listOf("打开行程样例","打开晴朗样例","打开时钟","打开通讯录","打开设置")
+        assertEquals(launches, SolMultiVirtualScreenPool.parseParallelRequestStatic("同时" + launches.joinToString("、")))
+        val searches = listOf("查高德路线","美团评分","看京东价格","看淘宝价格","搜百度地图")
+        assertEquals(searches, SolMultiVirtualScreenPool.parseParallelRequestStatic("同时" + searches.joinToString("、")))
     }
 
     @Test

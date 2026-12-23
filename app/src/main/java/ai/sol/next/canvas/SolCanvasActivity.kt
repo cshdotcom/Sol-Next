@@ -1,12 +1,15 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.os.MobileStartupPolicy
+import ai.sol.next.os.MobileStartupRead
 import ai.sol.next.os.SolPermissionBootstrap
+import ai.sol.next.os.SolRuntimeInstall
 import ai.sol.next.ui.theme.SolKeyboardDismissArea
 import ai.sol.next.ui.theme.SolTheme
 import ai.sol.next.ui.theme.solAnimationsOff
@@ -18,8 +21,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
+import android.os.MessageQueue
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,10 +43,16 @@ import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 /**
  * Staged payload from a browsable deep link that MUST receive explicit user confirmation
@@ -219,7 +232,16 @@ class SolCanvasActivity : ComponentActivity() {
         private const val KEY_RUNTIME_REQUESTED_PREFIX = "rt_perm_req_"
         private const val KEY_HANDLED_VOICE_SHEET_TOKEN = "sol_handled_voice_sheet_token"
         private const val MAX_ADAPTIVE_REFRESH_HZ = 144f
-        private const val TOUCH_BOOST_HOLD_MS = 1_500L
+        private const val TOUCH_BOOST_HOLD_MS = 1800L
+
+        // Main-thread creation. The worker captures the Application only, never an Activity.
+        private var mobileUiStores: MobileStartupRead? = null
+        private fun mobileStores(app: SolNextApp): MobileStartupRead =
+            mobileUiStores ?: MobileStartupRead {
+                ai.sol.next.ui.theme.SolOpticsThemeEngine.hydrateEyeCareWarmth(app)
+                // The constructor reads the saved update policy. It never launches an installer.
+                app.otaManager.mobileChannelAvailable
+            }.also { mobileUiStores = it }
     }
 
     private val incomingIntent = mutableStateOf<String?>(null)
@@ -238,11 +260,15 @@ class SolCanvasActivity : ComponentActivity() {
     private val reduceMotionState = mutableStateOf(false)
     private var pendingDuplexRequest = false
 
-    // Adaptive 144Hz Active Boost state (boosts up to 144Hz on live tasks, multi-screen wall, or touch; releases to 0f LTPO idle)
+    // A background task or model request doesn't require the physical display to run at 144 Hz.
     private val touchBoostActive = kotlinx.coroutines.flow.MutableStateFlow(false)
     private val mainUiHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val releaseTouchBoostRunnable = Runnable { touchBoostActive.value = false }
     private var lastAppliedRefreshRateHz: Float = -1f
+    private var mobileTouchRefresh: MobileTouchRefresh? = null
+    private var mobileActivityStartup: MobileActivityStartup? = null
+    private var pendingMobileTouch = false
+    private var appliedMobileBarTheme: Boolean? = null
 
     /** True ONLY while Screen 1 Voice Home is active with drawer/sheets closed. */
     @Volatile
@@ -269,7 +295,9 @@ class SolCanvasActivity : ComponentActivity() {
             if (wantDuplex) lv?.toggleContinuousDuplex() else lv?.start(continuous = true)
         } else {
             val elapsed = android.os.SystemClock.uptimeMillis() - lastRuntimePermLaunchAtMs
-            if (elapsed in 0L..350L && !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)) {
+            if (!SolPermissionBootstrap.permissionsOnDemand() && elapsed in 0L..350L &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)
+            ) {
                 openAppSettingsWithHint()
             }
         }
@@ -323,7 +351,7 @@ class SolCanvasActivity : ComponentActivity() {
         // If Android/OEM silently suppressed the permission prompt (<350ms, 0 newly granted, rationale=false),
         // redirect straight to system App Info -> Permissions so even the first tap after OS lock is actionable!
         val elapsed = android.os.SystemClock.uptimeMillis() - lastRuntimePermLaunchAtMs
-        if (results.isNotEmpty() &&
+        if (!SolPermissionBootstrap.permissionsOnDemand() && results.isNotEmpty() &&
             results.values.none { it } &&
             elapsed in 0L..350L &&
             results.keys.all { !ActivityCompat.shouldShowRequestPermissionRationale(this, it) }
@@ -332,17 +360,55 @@ class SolCanvasActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Requests `POST_NOTIFICATIONS` (Android 13+) and `ACCESS_LOCAL_NETWORK` (Android 17+)
-     * before opening Wireless Debugging so both the zero-switch pairing notification and
-     * local-network mDNS port discovery work immediately.
-     */
+    private var wirelessStartJob: Job? = null
+    private var wirelessPermissionPending = false
+
     private val wirelessPermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
-        markRuntimePermissionsRequested(results.keys)
+        wirelessPermissionPending = false
         permissionRefreshTick.intValue += 1
-        (application as? SolNextApp)?.wirelessAdb?.startAutoPairingAndOpenSettings(this)
+        if (results.isNotEmpty()) checkWirelessPairingPermissions(results.keys)
+    }
+
+    internal fun requestNotificationsAndStartWirelessPairing() {
+        if (wirelessPermissionPending || wirelessStartJob?.isActive == true ||
+            lifecycle.currentState != Lifecycle.State.RESUMED || isFinishing || isDestroyed) return
+        checkWirelessPairingPermissions()
+    }
+
+    private fun checkWirelessPairingPermissions(resultKeys: Set<String>? = null) {
+        val app = application as? SolNextApp ?: return
+        wirelessStartJob = lifecycleScope.launch {
+            // Permission results may arrive between onStart and onResume.
+            lifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+            val (missing, requested) = withContext(Dispatchers.IO) {
+                if (resultKeys != null) markRuntimePermissionsRequested(resultKeys)
+                val missing = SolPermissionBootstrap.missingWirelessAdbPermissions(app)
+                val requested = if (resultKeys == null && missing.isNotEmpty() &&
+                    SolPermissionBootstrap.permissionsOnDemand()) requestedBeforeSet(missing) else emptySet()
+                missing to requested
+            }
+            if (lifecycle.currentState != Lifecycle.State.RESUMED || isFinishing || isDestroyed) return@launch
+            if (missing.isEmpty()) {
+                withContext(Dispatchers.IO) { app.wirelessAdb.preparePairingAndOpenSettings(this@SolCanvasActivity) }
+            } else if (resultKeys != null) {
+                val reason = if (Manifest.permission.POST_NOTIFICATIONS in missing) {
+                    "配对尚未开始。请启用无障碍或允许通知，也可在分屏中手动配对。"
+                } else "配对尚未开始。请允许本地网络访问，以便发现配对端口。"
+                android.widget.Toast.makeText(app, ai.sol.next.i18n.SolLabels.show(reason), android.widget.Toast.LENGTH_LONG).show()
+            } else if (SolPermissionBootstrap.shouldRedirectToAppSettings(
+                    missing, requested, { ActivityCompat.shouldShowRequestPermissionRationale(this@SolCanvasActivity, it) },
+                )) {
+                openAppSettingsWithHint()
+            } else {
+                wirelessPermissionPending = true
+                runCatching { wirelessPermissionsLauncher.launch(missing.toTypedArray()) }.onFailure {
+                    wirelessPermissionPending = false
+                    openAppSettingsWithHint()
+                }
+            }
+        }
     }
 
     /** Routes Google login directly through the real browser OAuth 2.0 flow with persisted anti-CSRF state. */
@@ -378,14 +444,33 @@ class SolCanvasActivity : ComponentActivity() {
         if (savedInstanceState != null) {
             handledVoiceSheetToken = savedInstanceState.getLong(KEY_HANDLED_VOICE_SHEET_TOKEN, 0L)
         }
-        reduceMotionState.value = solAnimationsOff(this)
-        configureGpuWindowAndTouchBoost()
-        runCatching { ai.sol.next.ui.theme.SolOpticsThemeEngine.hydrateEyeCareWarmth(this) }
-        runCatching { ai.sol.next.pet.SolDynamicIslandPrefs.hydrate(this) }
-        consumeIntent(intent)
         val app = application as SolNextApp
+        val mobile = ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
+        val startup = if (mobile) MobileActivityStartup(mobileStores(app)).also {
+            mobileActivityStartup = it
+            it.preload(app.appScope)
+        } else null
+        configureGpuWindowAndTouchBoost()
+        if (mobile) {
+            // Establish edge-to-edge before the first measurement. Applying it from
+            // a later effect changes the content bounds and relays out the login form.
+            val night = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+            val dark = night == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            solSystemBarsFor(dark)
+            appliedMobileBarTheme = dark
+        } else {
+            reduceMotionState.value = solAnimationsOff(this)
+            runCatching { ai.sol.next.ui.theme.SolOpticsThemeEngine.hydrateEyeCareWarmth(this) }
+            runCatching { ai.sol.next.pet.SolDynamicIslandPrefs.hydrate(this) }
+        }
+        consumeIntent(intent)
 
         setContent {
+            if (startup != null) {
+                val dark = isSystemInDarkTheme()
+                if (!mobileReadReady(app.mobileSettings.read, dark) || !mobileReadReady(startup.stores, dark))
+                    return@setContent
+            }
             val themeMode by app.settings.themeMode.collectAsState()
             val appLanguage by app.settings.appLanguage.collectAsState()
             val systemDark = isSystemInDarkTheme()
@@ -395,31 +480,15 @@ class SolCanvasActivity : ComponentActivity() {
                 else -> systemDark
             }
             val reduceMotion = reduceMotionState.value
-            var statusBarLightIcons by remember { mutableStateOf(false) }
+            var statusBarLightIcons by remember { mutableStateOf(mobile && isDark) }
 
             // Synchronize Android OS LocaleManager (API 33+) & JVM default Locale when user switches app language
             LaunchedEffect(appLanguage) {
                 syncOsLocaleForAppLanguage(appLanguage)
             }
 
-            // Adaptive 144Hz Active Boost: full native 120–144Hz during live tasks, multi-screen wall, or touch;
-            // releases cleanly back to 0f (system LTPO idle) when resting so idle CPU stays < 5%!
-            LaunchedEffect(Unit) {
-                kotlinx.coroutines.flow.combine(
-                    app.session.liveTurn
-                        .map { it?.active == true }
-                        .distinctUntilChanged(),
-                    app.vscreenPool.snapshot
-                        .map { it.visible || it.activeCount > 0 }
-                        .distinctUntilChanged(),
-                    touchBoostActive,
-                ) { turnActive, vscreenActive, touching ->
-                    turnActive || vscreenActive || touching
-                }
-                    .distinctUntilChanged()
-                    .collect { boost ->
-                        applyAdaptiveRefreshRate(activeBoost = boost)
-                    }
+            if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) LaunchedEffect(Unit) {
+                touchBoostActive.collect { applyAdaptiveRefreshRate(it) }
             }
 
             // Zero-recomposition FLAG_KEEP_SCREEN_ON observer: collects active task flag off composition!
@@ -440,7 +509,7 @@ class SolCanvasActivity : ComponentActivity() {
                     }
             }
 
-            LaunchedEffect(Unit) {
+            if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) LaunchedEffect(Unit) {
                 app.liveVoice.state
                     .map { it.systemVoiceSheetRequest }
                     .distinctUntilChanged()
@@ -449,7 +518,10 @@ class SolCanvasActivity : ComponentActivity() {
 
             LaunchedEffect(statusBarLightIcons) {
                 // White status-bar icons ONLY on Screen 1 Dawn sky with drawer closed; dark on every pearl screen & drawer!
-                solSystemBarsFor(dark = statusBarLightIcons)
+                if (!mobile || appliedMobileBarTheme != statusBarLightIcons) {
+                    solSystemBarsFor(dark = statusBarLightIcons)
+                    if (mobile) appliedMobileBarTheme = statusBarLightIcons
+                }
             }
 
             val uiThemePresetId by app.settings.uiThemePreset.collectAsState()
@@ -527,47 +599,160 @@ class SolCanvasActivity : ComponentActivity() {
         }
     }
 
+    private var mobileFrames: MobileFrameReport? = null
+    internal fun frameSnapshot() = mobileFrames?.snapshot()
+    internal fun framePercentiles(): String {
+        val source = mobileFrames ?: return "—"
+        return listOf(50, 95, 99).joinToString(" · ") { p ->
+            val value=source.percentileMs(p)
+            "P$p " + when(value) { 0 -> "—"; 1001 -> ">1000 ms"; else -> "$value ms" }
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+            mobileFrames = MobileFrameReport.start(window)
+        }
         val app = (application as? SolNextApp) ?: return
         app.session.setAppForeground(true)
         bindCaptureHook(app)
-        permissionRefreshTick.intValue += 1
-        app.calls.refreshReadiness(probeShellAudio = false)
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) mobileStartup.onStart()
+        else {
+            permissionRefreshTick.intValue += 1
+            app.calls.refreshReadiness(probeShellAudio = false)
+        }
         // Non-blocking: extraFacts are resolved off the UI thread inside perceptionExecutor!
-        app.personalPerception.refreshLivePerceptionAsync()
+        if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) app.personalPerception.refreshLivePerceptionAsync()
+    }
+
+    private val mobileStartup = MobileStartupPolicy()
+
+    /** Only enqueue speculative work after an actual draw and the following idle queue.
+     * ViewTreeObserver listeners must be removed outside of onDraw. */
+    private suspend fun awaitIdleAfterDraw() = suspendCancellableCoroutine<Unit> { continuation ->
+        val view = window.decorView
+        val queue = Looper.myQueue()
+        val listener = object : View.OnAttachStateChangeListener, ViewTreeObserver.OnDrawListener, MessageQueue.IdleHandler {
+            private var queued = false
+            override fun onViewAttachedToWindow(v: View) {
+                v.removeOnAttachStateChangeListener(this)
+                v.viewTreeObserver.addOnDrawListener(this)
+                v.postInvalidateOnAnimation()
+            }
+            override fun onViewDetachedFromWindow(v: View) = Unit
+            override fun onDraw() {
+                if (!queued) {
+                    queued = true
+                    queue.addIdleHandler(this)
+                }
+            }
+            fun detach() {
+                view.removeOnAttachStateChangeListener(this)
+                view.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(this)
+                queue.removeIdleHandler(this)
+            }
+            override fun queueIdle(): Boolean {
+                detach()
+                if (continuation.isActive) continuation.resume(Unit)
+                return false
+            }
+        }
+        // The first onResume can run before the decor is attached to its final observer.
+        if (view.isAttachedToWindow) listener.onViewAttachedToWindow(view)
+        else view.addOnAttachStateChangeListener(listener)
+        continuation.invokeOnCancellation { listener.detach() }
     }
 
     override fun onResume() {
         super.onResume()
         reduceMotionState.value = solAnimationsOff(this)
-        configureGpuWindowAndTouchBoost()
+        if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) configureGpuWindowAndTouchBoost()
         val app = (application as? SolNextApp) ?: return
         bindCaptureHook(app)
         permissionRefreshTick.intValue += 1
-        app.otaManager.onHostActivityResumed(this)
-        app.wirelessAdb.refreshEnvironmentStatus()
-        ai.sol.next.voice.SolWakeWordService.sync(this, app.realtimeVoicePrefs.state.value.wakeWordEnabled)
-        if (!app.bgHelper.connected.value) {
-            app.appScope.launch(Dispatchers.IO) {
-                if (runCatching { app.bgHelper.ping() }.getOrDefault(false)) {
-                    runCatching { app.permissionGuardian.checkAndHealOnce() }
+        val mobile = ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
+        // Split installs must resume their permission flow immediately. The bundled workspace
+        // and CLI independently call ensureBundledReady() even before the idle callback.
+        if (!mobile || !SolRuntimeInstall.bundled) app.runtimeInstall.resume()
+        if (mobile) mobileStartup.onResume(lifecycleScope, ::awaitIdleAfterDraw,
+            workspaceReady = {
+                app.mobileAccountRead.awaitReady()
+                app.auth.account.map { !it?.uid.isNullOrBlank() }
+            },
+            warmup = {
+                if (SolRuntimeInstall.bundled) app.runtimeInstall.resume()
+                app.session.preloadDeviceLabels()
+            },
+            refreshCalls = {
+                // Thermal, power and display listener registration makes synchronous
+                // system calls. Leave Android in charge until the first draw is idle.
+                if (mobileTouchRefresh == null &&
+                    !MobileTouchRefresh.shouldSkipDynamicTouchHint(
+                        android.os.Build.MANUFACTURER.orEmpty(),
+                        android.os.Build.BRAND.orEmpty(),
+                    )
+                ) {
+                    mobileTouchRefresh = MobileTouchRefresh(this, mainUiHandler, MAX_ADAPTIVE_REFRESH_HZ, TOUCH_BOOST_HOLD_MS)
+                        .also {
+                            it.start()
+                            if (pendingMobileTouch) it.onTouch(android.view.MotionEvent.ACTION_DOWN)
+                            pendingMobileTouch = false
+                        }
+                } else {
+                    pendingMobileTouch = false
                 }
-            }
-        } else {
-            app.appScope.launch(Dispatchers.IO) {
-                runCatching { app.permissionGuardian.checkAndHealOnce() }
+                app.appScope.launch(Dispatchers.IO) {
+                    runCatching { ai.sol.next.pet.SolDynamicIslandPrefs.hydrate(app) }
+                    app.calls.refreshReadiness(probeShellAudio = false)
+                }
+            },
+        )
+        if (mobile) mobileActivityStartup?.resume(lifecycleScope) {
+            if (app.otaManager.mobileChannelAvailable) app.otaManager.onHostActivityResumed(this)
+        } else app.otaManager.onHostActivityResumed(this)
+        if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) ai.sol.next.voice.SolWakeWordService.sync(this, app.realtimeVoicePrefs.state.value.wakeWordEnabled)
+        app.appScope.launch(Dispatchers.IO) {
+            ai.sol.next.bg.SolBgTaskService.restoreOnResume(app)
+            runCatching { app.permissionGuardian.checkAndHealOnce(force = true) }
+            app.wirelessAdb.onHostResumed()
+            if (app.bgHelper.connected.value) {
+                runCatching { app.bgHelper.runShellCommand(ai.sol.next.bg.SolBgShellService.INTERNAL_HEAL_DISPLAY0_TASKS_CMD) }
             }
         }
     }
 
+    override fun onPause() {
+        wirelessStartJob?.cancel()
+        mobileActivityStartup?.pause()
+        mobileStartup.onPause()
+        super.onPause()
+    }
+
     override fun onStop() {
+        wirelessStartJob?.cancel()
+        mobileFrames?.stop(window)
+        mobileFrames = null
+        mobileTouchRefresh?.close()
+        mobileTouchRefresh = null
+        pendingMobileTouch = false
+        mainUiHandler.removeCallbacks(releaseTouchBoostRunnable)
+        touchBoostActive.value = false
         val app = application as? SolNextApp
         if (app != null) {
+            app.runtimeInstall.pause()
             app.session.setAppForeground(false)
+            if (app.bgHelper.connected.value) {
+                app.appScope.launch(Dispatchers.IO) {
+                    // Heal Display-0 task bounds shortly after user switches away to WeChat / Recents so
+                    // ColorOS never traps a previously VirtualDisplay-hosted app in 720p clipped bounds.
+                    kotlinx.coroutines.delay(180L)
+                    runCatching { app.bgHelper.runShellCommand(ai.sol.next.bg.SolBgShellService.INTERNAL_HEAL_DISPLAY0_TASKS_CMD) }
+                }
+            }
             // Stop idle voice when leaving the app, UNLESS a real phone task is actively executing
             // (preserves "边语音边执行任务" when main-screen automation momentarily backgrounds Sol Next!)
-            if (!awaitingVoiceSheetResult && !isChangingConfigurations) {
+            if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && !awaitingVoiceSheetResult && !isChangingConfigurations) {
                 val st = app.liveVoice.state.value
                 val turn = app.session.liveTurn.value
                 val activePhoneTask = turn != null && turn.active && !turn.conversational
@@ -679,23 +864,30 @@ class SolCanvasActivity : ComponentActivity() {
             .onFailure { openAppSettingsWithHint() }
     }
 
-    private fun requestNotificationsAndStartWirelessPairing() {
-        val app = (application as? SolNextApp) ?: return
-        val missing = SolPermissionBootstrap.missingWirelessAdbPermissions(this)
-        if (missing.isNotEmpty()) {
-            runCatching { wirelessPermissionsLauncher.launch(missing.toTypedArray()) }
-                .onFailure { app.wirelessAdb.startAutoPairingAndOpenSettings(this) }
-        } else {
-            app.wirelessAdb.startAutoPairingAndOpenSettings(this)
-        }
-    }
-
     private fun consumeIntent(intent: Intent?) {
         if (intent == null) return
         val app = (application as? SolNextApp) ?: return
+        // Navigation hint only. Ignore supplied IDs, text, goals or instructions.
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && intent.getBooleanExtra("codex_go_dot_checkin",false)) {
+            intent.removeExtra("codex_go_dot_checkin")
+            val login = app.auth.account.value
+            if (login!=null) dotCheckInRequest.value=java.lang.ref.WeakReference<Any>(login)
+            return
+        }
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && intent.getBooleanExtra("codex_go_dot_alert",false)) {
+            intent.removeExtra("codex_go_dot_alert")
+            val login = app.auth.account.value
+            if (login!=null && ai.sol.next.personal.DotAlerts.enabled(app))
+                dotAlertRequest.value=java.lang.ref.WeakReference<Any>(login)
+            return
+        }
         var consumed = false
         runCatching {
-            val deepUri = intent.data
+            val deepUri = intent.data?.takeIf { uri ->
+                !ai.sol.next.BuildConfig.SOL_CODEX_MOBILE ||
+                    (uri.scheme.equals("ccswitch", true) && uri.host.equals("v1", true)) ||
+                    (uri.scheme.equals("solnext", true) && (uri.host.equals("auth", true) || uri.host.equals("v1", true)))
+            }
             if (deepUri != null &&
                 deepUri.scheme.equals("solnext", ignoreCase = true) &&
                 deepUri.host.equals("friend", ignoreCase = true)
@@ -803,7 +995,7 @@ class SolCanvasActivity : ComponentActivity() {
                         rawUri = raw,
                         displayName = imported.displayName,
                         baseUrl = imported.baseUrl,
-                        modelId = imported.modelId.ifBlank { "deepseek-chat" },
+                        modelId = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(imported.modelId.ifBlank { "deepseek-flash" }, imported.baseUrl),
                         apiKey = imported.apiKey,
                         protocol = imported.protocol,
                     )
@@ -935,7 +1127,7 @@ class SolCanvasActivity : ComponentActivity() {
                                         baseUrl = exchanged.baseUrl,
                                         modelId = exchanged.defaultModel.ifBlank { existingOr.modelId },
                                         apiKey = exchanged.apiKey,
-                                        effort = existingOr.effort.ifBlank { "low" },
+                                        effort = existingOr.effort.ifBlank { ai.sol.next.settings.defaultChatEffort },
                                         authMode = "subscription_oauth",
                                         subscriptionProvider = "openrouter",
                                         activateNow = true,
@@ -946,7 +1138,7 @@ class SolCanvasActivity : ComponentActivity() {
                                         baseUrl = exchanged.baseUrl,
                                         modelId = exchanged.defaultModel,
                                         apiKey = exchanged.apiKey,
-                                        effort = "low",
+                                        effort = ai.sol.next.settings.defaultChatEffort,
                                         activateNow = true,
                                         authMode = "subscription_oauth",
                                         subscriptionProvider = "openrouter",
@@ -1063,7 +1255,7 @@ class SolCanvasActivity : ComponentActivity() {
                 consumed = true
             }
             val openMiniAppId = intent.getStringExtra("sol_open_miniapp_id")?.trim().orEmpty()
-            if (openMiniAppId.isNotEmpty()) {
+            if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && openMiniAppId.isNotEmpty()) {
                 if (verifiedInternal &&
                     SolPermissionBootstrap.isStartupGatePassed(this, app) &&
                     app.miniAppStore.hasInstalledMiniApp(openMiniAppId)
@@ -1073,7 +1265,7 @@ class SolCanvasActivity : ComponentActivity() {
                 intent.removeExtra("sol_open_miniapp_id")
                 consumed = true
             }
-            if (intent.getBooleanExtra(EXTRA_OPEN_VOICE_LIVE, false)) {
+            if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && intent.getBooleanExtra(EXTRA_OPEN_VOICE_LIVE, false)) {
                 if (verifiedInternal && SolPermissionBootstrap.isStartupGatePassed(this, app)) {
                     requestedTab.value = SolTab.VOICE_LIVE
                     if (!app.liveVoice.state.value.active) {
@@ -1083,7 +1275,7 @@ class SolCanvasActivity : ComponentActivity() {
                 intent.removeExtra(EXTRA_OPEN_VOICE_LIVE)
                 consumed = true
             }
-            if (intent.getBooleanExtra(EXTRA_SCREEN_RADAR, false)) {
+            if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && intent.getBooleanExtra(EXTRA_SCREEN_RADAR, false)) {
                 if (SolPermissionBootstrap.isStartupGatePassed(this, app)) {
                     if (verifiedInternal) {
                         requestedTab.value = SolTab.CHAT
@@ -1125,7 +1317,7 @@ class SolCanvasActivity : ComponentActivity() {
                 intent.removeExtra(EXTRA_OPEN_TAB)
                 consumed = true
             }
-            if (ai.sol.next.BuildConfig.DEBUG) {
+            if (ai.sol.next.BuildConfig.DEBUG && !ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
                 val selfTestWav = intent.getStringExtra(EXTRA_NEURAL_SELF_TEST_WAV)?.trim().orEmpty()
                 if (selfTestWav.isNotEmpty()) {
                     app.appScope.launch(Dispatchers.IO) {
@@ -1262,12 +1454,17 @@ class SolCanvasActivity : ComponentActivity() {
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         val action = ev.actionMasked
-        if (action == android.view.MotionEvent.ACTION_DOWN || action == android.view.MotionEvent.ACTION_MOVE) {
-            if (!touchBoostActive.value) {
-                touchBoostActive.value = true
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+            mobileStartup.onInput()
+            val refresh = mobileTouchRefresh
+            if (refresh != null) refresh.onTouch(action)
+            else when (action) {
+                android.view.MotionEvent.ACTION_DOWN -> pendingMobileTouch = true
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> pendingMobileTouch = false
             }
+        } else if (action == android.view.MotionEvent.ACTION_DOWN) {
+            touchBoostActive.value = true
             mainUiHandler.removeCallbacks(releaseTouchBoostRunnable)
-            mainUiHandler.postDelayed(releaseTouchBoostRunnable, TOUCH_BOOST_HOLD_MS)
         } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
             mainUiHandler.removeCallbacks(releaseTouchBoostRunnable)
             mainUiHandler.postDelayed(releaseTouchBoostRunnable, TOUCH_BOOST_HOLD_MS)
@@ -1275,18 +1472,36 @@ class SolCanvasActivity : ComponentActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            pendingMobileTouch = false
+            mobileTouchRefresh?.cancelGesture()
+        } else if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+            (application as? SolNextApp)?.let { app ->
+                ai.sol.next.canvas.orbit.SolImeFocusHelper.recoverPendingWebImeOnWindowFocus(app)
+            }
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        configureGpuWindowAndTouchBoost()
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) mobileTouchRefresh?.refreshDisplay()
+        else configureGpuWindowAndTouchBoost()
     }
 
     private fun configureGpuWindowAndTouchBoost() {
         runCatching {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                runCatching { window.frameRateBoostOnTouchEnabled = true }
-            }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                runCatching {
+                    // Disable Android 15/16 frameRateBoostOnTouch on codex go mobile:
+                    // prevents 60Hz<->120Hz mode thrashing on every tap/scroll in Chromium WebView.
+                    window.frameRateBoostOnTouchEnabled = !ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
+                }
+            }
+            if (!ai.sol.next.BuildConfig.SOL_CODEX_MOBILE &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 runCatching {
                     val lp = window.attributes
                     val setter = lp.javaClass.methods.firstOrNull {
@@ -1313,12 +1528,13 @@ class SolCanvasActivity : ComponentActivity() {
     /**
      * Adaptive 144Hz Active Boost:
      * - Detects the display's max native refresh rate (capped at 144Hz) matching current physical resolution.
-     * - Boosts `preferredRefreshRate` up to 144Hz during live tasks, multi-screen wall, or active touch interaction.
-     * - Releases back to `0f` (system LTPO idle) when resting so idle CPU stays < 5% and battery is preserved.
+     * - Leaves refresh rate selection to the OS between gestures and under thermal constraints.
      */
     private fun applyAdaptiveRefreshRate(activeBoost: Boolean) {
         runCatching {
-            val targetHz = if (activeBoost) {
+            val power = getSystemService(android.os.PowerManager::class.java)
+            val targetHz = if (activeBoost && !power.isPowerSaveMode &&
+                power.currentThermalStatus < android.os.PowerManager.THERMAL_STATUS_MODERATE) {
                 val disp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                     display
                 } else {
@@ -1387,6 +1603,9 @@ class SolCanvasActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        mobileTouchRefresh?.close()
+        mobileTouchRefresh = null
+        pendingMobileTouch = false
         mainUiHandler.removeCallbacks(releaseTouchBoostRunnable)
         val app = application as? SolNextApp
         // Unconditionally clear capture hook so rotating/recreating Activity never leaks this instance!
@@ -1395,7 +1614,7 @@ class SolCanvasActivity : ComponentActivity() {
             val turn = app?.session?.liveTurn?.value
             val activePhoneTask = turn != null && turn.active && !turn.conversational
             if (!activePhoneTask) {
-                runCatching { app?.liveVoice?.stop() }
+                runCatching { app?.stopLiveVoiceIfInitialized() }
             }
         }
         super.onDestroy()

@@ -1,12 +1,11 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.frontier
 
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -15,273 +14,308 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.pow
 
 /**
- * On-Device Probabilistic World Model & Bellman Action Rollout Simulator.
- *
- * Inspired by Google DeepMind DreamerV3 & Research World Models (RWM):
- *  - Learns empirical `(stateKey, actionSignature) -> TransitionStats` from every live UI step.
- *  - Predicts success probability, expected next package/screen, and dead-end/loop risk BEFORE
- *    the agent taps the physical screen.
- *  - Supports multi-step discounted Bellman rollout scoring (`γ = 0.92`) to rank candidate paths!
+ * Empirical, bounded UI transition graph. The Android owner supplies encrypted per-account
+ * persistence via [changed]; the optional file is for standalone clients. The graph has no driver.
  */
 class SolWorldModelEngine(
-    private val storeFile: File,
+    private val storeFile: File? = null,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val changed: () -> Unit = {},
 ) {
     @Serializable
     data class TransitionEdge(
-        val fromState: String,
-        val actionSig: String,
-        val toState: String,
-        val successes: Int = 0,
-        val failures: Int = 0,
-        val avgLatencyMs: Long = 220L,
-        val lastSeenMs: Long = System.currentTimeMillis(),
+        val fromState: String, val actionSig: String, val toState: String,
+        val successes: Int = 0, val failures: Int = 0, val avgLatencyMs: Long = 0,
+        val lastSeenMs: Long = 0, val misses: Int = 0,
+        val predictions: Int = 0, val hits: Int = 0,
+        val destinations: Map<String, Int> = emptyMap(),
     ) {
-        val totalTrials: Int get() = successes + failures
-        val successProb: Float get() = (successes + 1.0f) / (totalTrials + 2.0f) // Laplace smoothed
+        val totalTrials get() = successes + failures
+        val successProb get() = (successes + 1f) / (totalTrials + 2f)
+        val stable get() = misses == 0 && successes >= 3 && successProb >= .72f &&
+            toState != fromState && (destinations[toState] ?: 0) * 4 >= successes * 3
     }
 
     @Serializable
     private data class StoreBlob(
-        val version: Int = 1,
-        val totalTransitions: Long = 0L,
+        val version: Int = 2,
         val edges: List<TransitionEdge> = emptyList(),
+        val enabled: Boolean = true,
     )
 
     data class Prediction(
-        val actionSig: String,
-        val predictedSuccessProb: Float,
-        val expectedNextState: String,
-        val riskFlag: String, // HIGH_CONFIDENCE | EXPLORE | KNOWN_DEAD_END | LOOP_LIKELY
-        val priorTrials: Int,
+        val actionSig: String, val predictedSuccessProb: Float, val expectedNextState: String,
+        val riskFlag: String, val priorTrials: Int, val coolingDown: Boolean = false,
     )
-
     data class Snapshot(
-        val totalTransitions: Long = 0L,
-        val uniqueStates: Int = 0,
-        val uniqueEdges: Int = 0,
-        val avgSuccessPct: Int = 0,
+        val totalTransitions: Long = 0, val uniqueStates: Int = 0,
+        val uniqueEdges: Int = 0, val avgSuccessPct: Int = 0, val enabled: Boolean = true,
+        val predictions: Long = 0, val hits: Long = 0, val skills: Int = 0,
+        val recent: List<TransitionEdge> = emptyList(),
+    )
+    data class ShadowPath(
+        val startState: String, val steps: List<Prediction>, val score: Double,
+        val cycle: Boolean, val complete: Boolean,
     )
 
-    private val lock = Any()
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
-    private val edges = LinkedHashMap<String, TransitionEdge>()
-    private var totalTransitions = 0L
-    private val _snapshot = MutableStateFlow(Snapshot())
-    val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
-
-    init {
-        loadFromDisk()
-    }
-
-    fun recordTransition(
-        fromState: String,
-        actionSig: String,
-        toState: String,
-        succeeded: Boolean,
-        latencyMs: Long = 220L,
+    /** Frozen before dispatch: simultaneous displays must not score against a later observation. */
+    class Attempt internal constructor(
+        internal val owner: SolWorldModelEngine, internal val generation: Long,
+        internal val from: String, val prediction: Prediction,
     ) {
-        val cleanFrom = normalizeState(fromState)
-        val cleanAct = actionSig.trim().take(64)
-        val cleanTo = normalizeState(toState)
-        if (cleanFrom.isEmpty() || cleanAct.isEmpty()) return
-
-        synchronized(lock) {
-            totalTransitions++
-            val key = "$cleanFrom||$cleanAct"
-            val prev = edges[key]
-            val next = if (prev != null) {
-                val n = prev.totalTrials + 1
-                val avgLat = ((prev.avgLatencyMs * prev.totalTrials) + latencyMs.coerceAtLeast(1L)) / n
-                prev.copy(
-                    toState = if (succeeded && cleanTo.isNotEmpty()) cleanTo else prev.toState,
-                    successes = prev.successes + if (succeeded) 1 else 0,
-                    failures = prev.failures + if (succeeded) 0 else 1,
-                    avgLatencyMs = avgLat,
-                    lastSeenMs = System.currentTimeMillis(),
-                )
-            } else {
-                TransitionEdge(
-                    fromState = cleanFrom,
-                    actionSig = cleanAct,
-                    toState = cleanTo,
-                    successes = if (succeeded) 1 else 0,
-                    failures = if (succeeded) 0 else 1,
-                    avgLatencyMs = latencyMs.coerceAtLeast(1L),
-                    lastSeenMs = System.currentTimeMillis(),
-                )
-            }
-            edges.remove(key)
-            edges[key] = next
-            while (edges.size > MAX_EDGES) {
-                val oldest = edges.keys.firstOrNull() ?: break
-                edges.remove(oldest)
-            }
-            persistLocked()
-            publishLocked()
-        }
+        internal val consumed = AtomicBoolean()
+        internal val started = System.nanoTime()
     }
 
-    fun predictAction(fromState: String, actionSig: String): Prediction = synchronized(lock) {
-        val cleanFrom = normalizeState(fromState)
-        val cleanAct = actionSig.trim().take(64)
-        val edge = edges["$cleanFrom||$cleanAct"]
-            ?: return Prediction(cleanAct, 0.55f, "", "EXPLORE", 0)
-        val prob = edge.successProb
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val edges = LinkedHashMap<String, TransitionEdge>()
+    private var generation = 0L
+    private var enabled = true
+    private val status = MutableStateFlow(Snapshot())
+    val snapshot = status.asStateFlow()
+
+    init { if (storeFile != null) loadStandalone(storeFile) }
+
+    @Synchronized fun begin(fromState: String, actionSig: String): Attempt? {
+        val from = normalizeState(fromState)
+        val action = normalizeAction(actionSig)
+        if (!enabled || from.isEmpty() || action.isEmpty()) return null
+        return Attempt(this, generation, from, predictAction(from, action))
+    }
+
+    fun recordTransition(fromState: String, actionSig: String, toState: String, succeeded: Boolean, latencyMs: Long = 220L) {
+        begin(fromState, actionSig)?.let { observe(it, toState, succeeded, latencyMs) }
+    }
+
+    @Synchronized fun observe(
+        attempt: Attempt, toState: String, succeeded: Boolean,
+        latencyMs: Long = (System.nanoTime() - attempt.started) / 1_000_000L,
+    ) {
+        if (!enabled || attempt.owner !== this || attempt.generation != generation ||
+            !attempt.consumed.compareAndSet(false, true)) return
+        val to = normalizeState(toState)
+        if (succeeded && to.isBlank()) return
+        val prediction = attempt.prediction
+        val timestamp = now()
+        val key = attempt.from + "|" + prediction.actionSig
+        val edge = edges.remove(key)?.takeIf { it.fresh(timestamp) }
+            ?: TransitionEdge(attempt.from, prediction.actionSig, to)
+        // Abstain on cold starts and ties. Success predictions require the actual destination,
+        // not merely an acknowledgement from the input API.
+        val scored = prediction.priorTrials > 0 && prediction.predictedSuccessProb != .5f
+        val hit = if (prediction.predictedSuccessProb > .5f) succeeded && prediction.expectedNextState == to else !succeeded
+        val counts = edge.destinations.toMutableMap()
+        if (succeeded) {
+            counts[to] = (counts[to] ?: 0) + 1
+            if (counts.size > 8) counts.remove(counts.minBy { it.value }.key)
+        }
+        val weight = edge.totalTrials.toLong()
+        edges[key] = edge.copy(
+            toState = counts.maxByOrNull { it.value }?.key ?: to,
+            successes = edge.successes + if (succeeded) 1 else 0,
+            failures = edge.failures + if (succeeded) 0 else 1,
+            avgLatencyMs = (edge.avgLatencyMs * weight + latencyMs.coerceIn(1, 300_000)) / (weight + 1),
+            lastSeenMs = timestamp,
+            misses = if (succeeded) 0 else if (timestamp - edge.lastSeenMs in 0..COOLDOWN) edge.misses + 1 else 1,
+            predictions = edge.predictions + if (scored) 1 else 0,
+            hits = edge.hits + if (scored && hit) 1 else 0,
+            destinations = counts,
+        )
+        if (edges.size > MAX_EDGES) edges.remove(edges.keys.first())
+        save()
+    }
+
+    private fun TransitionEdge.fresh(at: Long) = at - lastSeenMs in 0..MAX_AGE
+
+    @Synchronized fun predictAction(fromState: String, actionSig: String): Prediction {
+        val from = normalizeState(fromState)
+        val action = normalizeAction(actionSig)
+        val timestamp = now()
+        val edge = edges["$from|$action"]?.takeIf { enabled && it.fresh(timestamp) }
+            ?: return Prediction(action, .5f, "", "EXPLORE", 0)
         val flag = when {
-            edge.totalTrials >= 2 && edge.toState == cleanFrom && prob < 0.45f -> "LOOP_LIKELY"
-            edge.totalTrials >= 2 && prob < 0.35f -> "KNOWN_DEAD_END"
-            prob >= 0.72f -> "HIGH_CONFIDENCE"
+            edge.totalTrials >= 2 && edge.toState == from && edge.successProb < .45f -> "LOOP_LIKELY"
+            edge.totalTrials >= 2 && edge.successProb < .35f -> "KNOWN_DEAD_END"
+            edge.stable -> "HIGH_CONFIDENCE"
             else -> "EXPLORE"
         }
-        Prediction(
-            actionSig = cleanAct,
-            predictedSuccessProb = prob,
-            expectedNextState = edge.toState,
-            riskFlag = flag,
-            priorTrials = edge.totalTrials,
-        )
+        return Prediction(action, edge.successProb, edge.toState.takeIf { edge.successes > 0 }.orEmpty(),
+            flag, edge.totalTrials, edge.misses >= 2 && timestamp - edge.lastSeenMs <= COOLDOWN)
     }
 
-    /** Multi-step discounted Bellman rollout scoring (`γ = 0.92`) with cycle detection for candidate plans. */
-    fun simulatePlanValue(startState: String, plannedActions: List<String>, gamma: Double = 0.92): Double = synchronized(lock) {
-        if (plannedActions.isEmpty()) return 0.0
-        var cur = normalizeState(startState)
-        val visited = HashSet<String>(plannedActions.size + 1).apply { if (cur.isNotEmpty()) add(cur) }
-        var cumulativeProb = 1.0
-        var value = 0.0
-        plannedActions.forEachIndexed { idx, act ->
-            val pred = predictAction(cur, act)
-            val revisitsState = pred.expectedNextState.isNotEmpty() && pred.expectedNextState in visited
-            val stepReward = when {
-                pred.riskFlag == "LOOP_LIKELY" -> -0.8
-                pred.riskFlag == "KNOWN_DEAD_END" -> -0.6
-                revisitsState && pred.priorTrials >= 1 -> -0.35
-                pred.riskFlag == "HIGH_CONFIDENCE" -> 1.0
-                else -> 0.45
-            }
-            cumulativeProb *= pred.predictedSuccessProb.toDouble()
-            value += gamma.pow(idx.toDouble()) * cumulativeProb * stepReward
-            if (pred.expectedNextState.isNotEmpty()) {
-                cur = pred.expectedNextState
-                visited += cur
-            }
+    /** Compare compatible historical start pages, never splice past an unknown or cyclic step. */
+    @Synchronized fun preview(scope: String, actions: List<String>, limit: Int = 3): List<ShadowPath> {
+        if (!enabled || !SCOPE.matches(scope) || actions.size !in 1..12) return emptyList()
+        val first = normalizeAction(actions.first())
+        val timestamp = now()
+        return edges.values.asSequence().filter {
+            it.fromState.startsWith("s:$scope:") && it.actionSig == first && it.fresh(timestamp)
+        }.map { rollout(it.fromState, actions, .92) }
+            .sortedWith(compareByDescending<ShadowPath> { it.complete }.thenByDescending { it.score })
+            .take(limit.coerceIn(1, 6)).toList()
+    }
+
+    @Synchronized fun simulatePlanValue(startState: String, plannedActions: List<String>, gamma: Double = .92): Double =
+        if (enabled) rollout(normalizeState(startState), plannedActions.take(12), gamma).score else 0.0
+
+    private fun rollout(start: String, actions: List<String>, gamma: Double): ShadowPath {
+        val visited = hashSetOf(start)
+        val steps = mutableListOf<Prediction>()
+        var current = start
+        var score = 0.0
+        var probability = 1.0
+        for ((index, action) in actions.withIndex()) {
+            val prediction = predictAction(current, action)
+            steps += prediction
+            if (prediction.priorTrials == 0) return ShadowPath(start, steps, score, false, false)
+            current = prediction.expectedNextState
+            val cycle = current.isNotEmpty() && !visited.add(current)
+            val stop = cycle || current.isBlank() || prediction.coolingDown ||
+                prediction.riskFlag in setOf("LOOP_LIKELY", "KNOWN_DEAD_END")
+            val reward = if (stop) -1.0 else prediction.predictedSuccessProb.toDouble()
+            score += gamma.pow(index) * probability * reward
+            if (stop) return ShadowPath(start, steps, score, cycle, false)
+            probability *= prediction.predictedSuccessProb
         }
-        value
+        return ShadowPath(start, steps, score, false, true)
     }
 
-    /** Formats a high-signal world-model hint for the current screen, surfacing both proven hits and known traps. */
-    fun formatScreenPriors(currentState: String, limit: Int = 4): String = synchronized(lock) {
-        val clean = normalizeState(currentState)
-        if (clean.isEmpty()) return ""
-        val now = System.currentTimeMillis()
-        val matching = edges.values
-            .filter { it.fromState == clean && it.totalTrials >= 1 && (now - it.lastSeenMs) <= MAX_EDGE_AGE_MS }
-            .sortedWith(
-                compareByDescending<TransitionEdge> { e ->
-                    val pct = (e.successProb * 100).toInt()
-                    if (pct < 38 || pct >= 72) 1 else 0
-                }.thenByDescending { it.totalTrials },
-            )
-            .take(limit.coerceIn(1, 8))
-        if (matching.isEmpty()) return ""
-        buildString {
-            append("[World Model 历史先验 · 预测本页动作成功率]\n")
-            matching.forEach { e ->
-                val pct = (e.successProb * 100).toInt()
-                val tag = if (pct < 38) "⚠️易失败" else if (pct >= 72) "✓高成功" else "可试"
-                append("- ").append(e.actionSig).append(" -> ").append(pct).append("% (").append(tag).append(")\n")
-            }
-        }.trim()
-    }
-
-    fun clear() {
-        synchronized(lock) {
-            edges.clear()
-            totalTransitions = 0L
-            persistLocked()
-            publishLocked()
-        }
-    }
-
-    private fun loadFromDisk() {
-        synchronized(lock) {
-            val candidates = listOf(
-                storeFile,
-                File(storeFile.parentFile, "${storeFile.name}.bak"),
-                File(storeFile.parentFile, "${storeFile.name}.tmp"),
-            )
-            var blob: StoreBlob? = null
-            for (cand in candidates) {
-                if (!cand.isFile) continue
-                blob = runCatching { json.decodeFromString<StoreBlob>(cand.readText(Charsets.UTF_8)) }.getOrNull()
-                if (blob != null) break
-            }
-            if (blob != null) {
-                val now = System.currentTimeMillis()
-                totalTransitions = blob.totalTransitions
-                edges.clear()
-                blob.edges
-                    .filter { (now - it.lastSeenMs) <= MAX_EDGE_AGE_MS }
-                    .take(MAX_EDGES)
-                    .forEach { e -> edges["${e.fromState}||${e.actionSig}"] = e }
-                publishLocked()
-            }
-        }
-    }
-
-    private fun persistLocked() {
-        runCatching {
-            storeFile.parentFile?.mkdirs()
-            val payload = json.encodeToString(
-                StoreBlob(totalTransitions = totalTransitions, edges = edges.values.toList()),
-            ).toByteArray(Charsets.UTF_8)
-            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-            val bak = File(storeFile.parentFile, "${storeFile.name}.bak")
-            FileOutputStream(tmp).use { fos ->
-                fos.write(payload)
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            if (storeFile.isFile && storeFile.length() > 2L) {
-                runCatching {
-                    Files.copy(storeFile.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    @Synchronized fun formatScreenPriors(currentState: String, limit: Int = 4): String {
+        if (!enabled) return ""
+        val from = normalizeState(currentState)
+        val timestamp = now()
+        val lines = edges.values.filter { it.fromState == from && it.fresh(timestamp) }
+            .sortedByDescending { it.totalTrials }.take(limit.coerceIn(1, 8)).map {
+                val tag = when {
+                    it.stable -> "高成功"
+                    it.successProb < .38f -> "易失败"
+                    else -> "待核验"
                 }
+                "$tag · ${it.actionSig.substringBefore('#')} · ${it.successes}/${it.totalTrials}"
             }
-            val moved = runCatching {
-                Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                true
-            }.getOrElse {
-                runCatching {
-                    Files.move(tmp.toPath(), storeFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                    true
-                }.getOrDefault(false)
-            }
-            if (!moved && !tmp.renameTo(storeFile)) {
-                storeFile.writeBytes(payload)
-                tmp.delete()
+        return if (lines.isEmpty()) "" else lines.joinToString("\n", prefix = "[本页历史，仅供参考，须实时核验]\n")
+    }
+
+    @Synchronized fun setEnabled(value: Boolean) {
+        if (enabled == value) return
+        generation++
+        enabled = value
+        save()
+    }
+
+    @Synchronized fun clear() {
+        generation++
+        edges.clear()
+        save()
+    }
+
+    @Synchronized fun encode(): String = json.encodeToString(StoreBlob(edges = edges.values.toList(), enabled = enabled))
+
+    @Synchronized fun restore(encoded: String) {
+        val blob = json.decodeFromString<StoreBlob>(encoded)
+        require(blob.version in 1..2)
+        generation++
+        enabled = blob.enabled
+        edges.clear()
+        val timestamp = now()
+        for (e in blob.edges.takeLast(MAX_EDGES)) {
+            if (!e.fresh(timestamp) || e.successes !in 0..100_000_000 || e.failures !in 0..100_000_000 ||
+                e.totalTrials == 0 || e.hits !in 0..e.predictions || e.predictions > e.totalTrials ||
+                e.misses !in 0..e.failures || e.avgLatencyMs !in 0..300_000) continue
+            val from = normalizeState(e.fromState)
+            val action = normalizeAction(e.actionSig)
+            val to = normalizeState(e.toState)
+            if (from.isEmpty() || action.isEmpty() || e.successes > 0 && to.isEmpty()) continue
+            val counts = if (blob.version == 1 && e.successes > 0) mapOf(to to e.successes)
+                else e.destinations.filter { (k, v) -> STATE.matches(k) && v in 1..e.successes }.entries.take(8)
+                    .associate { it.key to it.value }
+            edges["$from|$action"] = e.copy(fromState = from, actionSig = action, toState = to, destinations = counts)
+        }
+        publish()
+    }
+
+    private fun publish() {
+        val timestamp = now()
+        edges.entries.removeAll { !it.value.fresh(timestamp) }
+        val all = edges.values
+        val total = all.sumOf { it.totalTrials.toLong() }
+        val states = all.flatMapTo(hashSetOf()) { listOf(it.fromState, it.toState) }
+        states.remove("")
+        status.value = Snapshot(
+            totalTransitions = total,
+            uniqueStates = states.size,
+            uniqueEdges = all.size,
+            avgSuccessPct = if (total == 0L) 0 else (all.sumOf { it.successes.toLong() } * 100 / total).toInt(),
+            enabled = enabled, predictions = all.sumOf { it.predictions.toLong() }, hits = all.sumOf { it.hits.toLong() },
+            skills = all.count { it.stable }, recent = all.toList().takeLast(8).asReversed(),
+        )
+    }
+
+    private fun loadStandalone(file: File) {
+        // Replace old unscoped records with opaque tokens, including restored backup contents.
+        for (candidate in listOf(file, File("$file.bak"), File("$file.tmp"))) {
+            if (!candidate.isFile || candidate.length() > 4_000_000) continue
+            if (runCatching { restore(candidate.readText()) }.isSuccess) {
+                persist(file)
+                return
             }
         }
     }
 
-    private fun publishLocked() {
-        val states = edges.values.flatMapTo(HashSet()) { listOf(it.fromState, it.toState) }.filter { it.isNotEmpty() }
-        val avgPct = if (edges.isEmpty()) 0 else (edges.values.map { it.successProb }.average() * 100).toInt()
-        _snapshot.value = Snapshot(
-            totalTransitions = totalTransitions,
-            uniqueStates = states.size,
-            uniqueEdges = edges.size,
-            avgSuccessPct = avgPct,
-        )
+    private fun save() {
+        publish()
+        if (storeFile != null) persist(storeFile)
+        changed()
+    }
+
+    private fun persist(file: File) {
+        val tmp = File("$file.tmp")
+        runCatching {
+            file.parentFile?.mkdirs()
+            FileOutputStream(tmp).use { it.write(encode().encodeToByteArray()); it.fd.sync() }
+            runCatching { Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+                .getOrElse { Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            File("$file.bak").delete()
+        }
     }
 
     companion object {
         private const val MAX_EDGES = 600
-        private const val MAX_EDGE_AGE_MS = 30L * 24L * 60L * 60L * 1000L
-        private val WS_REGEX = Regex("\\s+")
-        private fun normalizeState(raw: String): String =
-            WS_REGEX.replace(raw.trim().lowercase(), "_").take(80)
+        private const val MAX_AGE = 30L * 86_400_000L
+        private const val COOLDOWN = 5L * 60_000L
+        private val SCOPE = Regex("[0-9a-f]{24}")
+        private val STATE = Regex("s:[0-9a-f]{24}:[0-9a-f]{24}")
+        private val ACTION = Regex("(press|search|up|down|back|action)#[0-9a-f]{24}")
+        private val TYPES = setOf("press", "search", "up", "down", "back")
+
+        fun scope(packageName: String, version: String) = digest("$packageName|$version")
+        fun page(scope: String, layout: String): String = "s:$scope:${digest(layout)}"
+
+        private fun normalizeState(raw: String): String = when {
+            raw.isBlank() -> ""
+            STATE.matches(raw) -> raw
+            else -> page(digest("standalone"), raw.trim())
+        }
+
+        private fun normalizeAction(raw: String): String {
+            if (raw.isBlank()) return ""
+            if (ACTION.matches(raw)) return raw
+            val type = raw.substringBefore(':').takeIf { it in TYPES } ?: "action"
+            return "$type#${digest(raw)}"
+        }
+
+        private fun digest(raw: String): String {
+            val bytes = MessageDigest.getInstance("SHA-256").digest(raw.encodeToByteArray())
+            val hex = "0123456789abcdef"
+            return CharArray(24) { index ->
+                val b = bytes[index / 2].toInt()
+                hex[(if (index % 2 == 0) b ushr 4 else b) and 15]
+            }.concatToString()
+        }
     }
 }

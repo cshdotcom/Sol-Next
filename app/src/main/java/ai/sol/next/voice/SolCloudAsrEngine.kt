@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -21,7 +21,6 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -43,6 +42,21 @@ enum class SolAsrProvider(
     val fallbackModels: List<String> = emptyList(),
     val requiresApiKey: Boolean = true,
 ) {
+    SOL_FREE_CLOUD(
+        id = "sol_free_cloud",
+        labelZh = "内置免费云端语音（推荐 · 免 API Key）",
+        subtitleZh = "开箱即用，免下载模型、免配置密钥，亚秒级中英多语识别，断网自动回退本地",
+        defaultEndpoint = SolFreeCloudVoiceClient.DEFAULT_ASR_URL,
+        defaultModel = SolFreeCloudVoiceClient.DEFAULT_ASR_MODEL,
+        requiresApiKey = false,
+    ),
+    SILICONFLOW_FREE(
+        id = "siliconflow_free",
+        labelZh = "硅基流动免费语音（国内直连）",
+        subtitleZh = "官方免费语音识别额度，国内直连低延迟，自备硅基流动 API Key 即可使用",
+        defaultEndpoint = "https://api.siliconflow.cn/v1/audio/transcriptions",
+        defaultModel = "FunAudioLLM/SenseVoiceSmall",
+    ),
     GROQ_WHISPER_TURBO(
         id = "groq_whisper_turbo",
         labelZh = "Groq Whisper v3 Turbo",
@@ -110,6 +124,8 @@ enum class SolAsrProvider(
             val host = SolCloudAsrClient.hostOf(rawUrl)
             return when {
                 host.isEmpty() -> SYSTEM_NATIVE
+                host == "api.solnext.app" && rawUrl.contains("/v1/voice", ignoreCase = true) -> SOL_FREE_CLOUD
+                host.contains("siliconflow") -> SILICONFLOW_FREE
                 host.contains("groq.com") -> GROQ_WHISPER_TURBO
                 host == "api.openai.com" -> OPENAI_GPT4O_TRANSCRIBE
                 host.contains("dashscope") -> ALIYUN_FUNASR
@@ -222,6 +238,21 @@ class SolCloudAsrEngine(
         if (provider == SolAsrProvider.SYSTEM_NATIVE) {
             return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "system_native")
         }
+        val language = normalizeLanguageCode(config.language)
+        if (provider == SolAsrProvider.SOL_FREE_CLOUD) {
+            val customEndpoint = config.baseUrl.trim()
+                .takeIf { it.isNotEmpty() && it != SolFreeCloudVoiceClient.DEFAULT_ASR_URL }
+                .orEmpty()
+            return if (customEndpoint.isNotEmpty()) {
+                SolFreeCloudVoiceClient(asrHttp = http).transcribeWav(
+                    wav = wav,
+                    language = language,
+                    endpointOverride = resolveTranscriptionsUrl(customEndpoint),
+                )
+            } else {
+                SolFreeCloudVoice.transcribeWav(wav = wav, language = language)
+            }
+        }
         val apiKey = SolCloudAsrClient.sanitizeHeaderToken(config.apiKey)
         if (apiKey.isEmpty()) {
             return SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "missing_key")
@@ -231,9 +262,16 @@ class SolCloudAsrEngine(
             return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_url")
         }
         val primaryModel = config.effectiveModel
-        val language = normalizeLanguageCode(config.language)
 
         return when (provider) {
+            SolAsrProvider.SILICONFLOW_FREE -> transcribeOpenAiMultipartCascade(
+                wav = wav,
+                endpoint = resolveTranscriptionsUrl(endpoint),
+                apiKey = apiKey,
+                models = (listOf(primaryModel) + provider.fallbackModels).filter { it.isNotBlank() }.distinct(),
+                language = language,
+                viaPrefix = "siliconflow",
+            )
             SolAsrProvider.GROQ_WHISPER_TURBO -> transcribeOpenAiMultipartCascade(
                 wav = wav,
                 endpoint = resolveTranscriptionsUrl(endpoint),
@@ -262,7 +300,7 @@ class SolCloudAsrEngine(
                 )
                 if (direct is SolAsrResult.Text) return direct
                 if (direct is SolAsrResult.Failure &&
-                    (direct.kind == SolAsrResult.Kind.AUTH || direct.kind == SolAsrResult.Kind.RATE_LIMITED || direct.kind == SolAsrResult.Kind.EMPTY)
+                    (direct.kind != SolAsrResult.Kind.UNSUPPORTED)
                 ) {
                     return direct
                 }
@@ -320,6 +358,7 @@ class SolCloudAsrEngine(
                 }
                 direct
             }
+            SolAsrProvider.SOL_FREE_CLOUD -> SolFreeCloudVoice.transcribeWav(wav = wav, language = language)
             SolAsrProvider.SYSTEM_NATIVE -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "system_native")
         }
     }
@@ -364,12 +403,7 @@ class SolCloudAsrEngine(
             when (val res = executeRequest(req, "$viaPrefix:$model") { raw -> parseOpenAiTranscript(raw) }) {
                 is SolAsrResult.Text -> return res
                 is SolAsrResult.Failure -> {
-                    if (res.kind == SolAsrResult.Kind.AUTH ||
-                        res.kind == SolAsrResult.Kind.RATE_LIMITED ||
-                        res.kind == SolAsrResult.Kind.EMPTY
-                    ) {
-                        return res
-                    }
+                    if (res.kind != SolAsrResult.Kind.UNSUPPORTED) return res
                     lastFailure = res
                     if (res.detail == "http_404" || res.detail == "http_405") break
                 }
@@ -431,16 +465,16 @@ class SolCloudAsrEngine(
         }.getOrElse { err ->
             return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
         }
-        return try {
-            http.newCall(req).execute().use { resp ->
+        return retryVoiceAsr {
+            http.newCall(req.singleVoiceUpload()).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 val apiStatus = resp.header("X-Api-Status-Code").orEmpty().trim()
                 val apiMsg = resp.header("X-Api-Message").orEmpty().trim()
                 when {
-                    resp.code == 401 || resp.code == 403 || apiStatus.startsWith("450") || apiStatus == "40000001" ->
-                        SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "doubao_auth_${apiStatus.ifBlank { resp.code.toString() }}")
                     resp.code == 429 || apiStatus == "45000029" ->
                         SolAsrResult.Failure(SolAsrResult.Kind.RATE_LIMITED, "doubao_rate_limit")
+                    resp.code == 401 || resp.code == 403 || apiStatus.startsWith("450") || apiStatus == "40000001" ->
+                        SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "doubao_auth_${apiStatus.ifBlank { resp.code.toString() }}")
                     resp.code in 500..599 ->
                         SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "doubao_http_${resp.code}")
                     !resp.isSuccessful ->
@@ -450,6 +484,8 @@ class SolCloudAsrEngine(
                     else -> {
                         val parsed = parseDoubaoTranscript(raw)?.trim()
                         when {
+                            raw.isBlank() || raw.trimStart().startsWith('{') && !raw.trimEnd().endsWith('}') ->
+                                SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "incomplete_response")
                             parsed == null -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "doubao_unparseable")
                             parsed.isEmpty() -> SolAsrResult.Failure(SolAsrResult.Kind.EMPTY, "empty")
                             else -> SolAsrResult.Text(SolCloudAsrClient.cleanTranscript(parsed), "doubao:$modelName")
@@ -457,8 +493,6 @@ class SolCloudAsrEngine(
                     }
                 }
             }
-        } catch (e: IOException) {
-            SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, e.javaClass.simpleName)
         }
     }
 
@@ -508,31 +542,8 @@ class SolCloudAsrEngine(
         }
     }
 
-    private inline fun executeRequest(
-        req: Request,
-        via: String,
-        parse: (String) -> String?,
-    ): SolAsrResult = try {
-        http.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            when {
-                resp.code == 401 || resp.code == 403 -> SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "http_${resp.code}")
-                resp.code == 429 -> SolAsrResult.Failure(SolAsrResult.Kind.RATE_LIMITED, "http_429")
-                resp.code in 500..599 && resp.code != 501 -> SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "http_${resp.code}")
-                !resp.isSuccessful -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "http_${resp.code}")
-                else -> {
-                    val parsed = parse(raw)?.trim()
-                    when {
-                        parsed == null -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "unparseable")
-                        parsed.isEmpty() -> SolAsrResult.Failure(SolAsrResult.Kind.EMPTY, "empty")
-                        else -> SolAsrResult.Text(SolCloudAsrClient.cleanTranscript(parsed), via)
-                    }
-                }
-            }
-        }
-    } catch (e: IOException) {
-        SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, e.javaClass.simpleName)
-    }
+    private fun executeRequest(req: Request, via: String, parse: (String) -> String?): SolAsrResult =
+        executeAsrRequest(http, req, via, parse = parse)
 
     internal fun parseOpenAiTranscript(raw: String): String? {
         val trimmed = raw.trim()
@@ -658,8 +669,11 @@ class SolCloudAsrEngine(
             )
         }
 
-        /** True when ANY speech recognition engine (BYOK Cloud ASR or Android built-in SpeechRecognizer) is ready. */
-        fun isAvailable(context: Context): Boolean =
-            hasCloudAsrConfigured(context) || isSystemRecognizerAvailable(context)
+        /** True when ANY speech recognition engine (Built-in Free Cloud, BYOK Cloud ASR, or Android built-in SpeechRecognizer) is ready. */
+        fun isAvailable(context: Context): Boolean {
+            val app = context.applicationContext as? ai.sol.next.SolNextApp
+            if (app != null && app.realtimeVoicePrefs.state.value.useBuiltInFreeCloudVoice) return true
+            return hasCloudAsrConfigured(context) || isSystemRecognizerAvailable(context)
+        }
     }
 }

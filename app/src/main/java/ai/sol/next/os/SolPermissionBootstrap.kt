@@ -1,40 +1,54 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
 
 import ai.sol.next.BuildConfig
+import ai.sol.next.core.graph.CodexCapability
+import ai.sol.next.core.graph.SolSystemReadIntent
+import ai.sol.next.core.graph.UnifiedInput
 import ai.sol.next.personal.SolNoticeListenerService
+import ai.sol.next.os.SolPermissionGuardian.AccessibilityHealth
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.AppOpsManager
+import android.app.NotificationManager
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
 
-/**
- * Ultra-minimal, privacy-first permission inspector for Sol Next 9.0.1.
- *
- * Core launch permissions are strictly limited to ONLY 2 items:
- *  1. Microphone (`RECORD_AUDIO`) — real-time voice dialogue & commands
- *  2. Accessibility (`SolOsAccessibilityService`) — understanding the screen & executing actions
- *
- * All other permissions (AI Calls, Floating Ball, Battery Keep-Alive) are strictly optional & on-demand.
- * Zero SolIME keyboard, zero Default Digital Assistant takeover, zero Device Admin, zero Location/Camera/SMS!
- */
+/** Separate workspace access from the permissions each device feature needs. */
 object SolPermissionBootstrap {
     private const val PREFS = "sol_next_perm_bootstrap"
     private const val KEY_AUTO_REQUESTED_VERSION = "auto_requested_version_code"
     private const val KEY_SPECIAL_PROMPT_DISMISSED_VERSION = "special_prompt_dismissed_version_code"
+
+    /** Keep the existing Sol Next onboarding contract for other application IDs. */
+    internal fun permissionsOnDemand(applicationId: String = BuildConfig.APPLICATION_ID): Boolean =
+        applicationId == "ai.sol.next.aurora" || (applicationId == BuildConfig.APPLICATION_ID && BuildConfig.SOL_CODEX_MOBILE)
+
+    /** Called only for a new task, after chat, CLI, attachments and in-flight replies have routed. */
+    internal fun requestsScreenControl(text: String, installed: Set<String>): Boolean {
+        if (text.startsWith('/') || SolSystemReadIntent.parse(text) != null) return false
+        val lane = CodexCapability.route(text)
+        if (lane == CodexCapability.Lane.CODE || lane == CodexCapability.Lane.PLAN ||
+            lane == CodexCapability.Lane.EXTENSION) return false
+        return UnifiedInput.route(text, installed = installed) == UnifiedInput.Route.TASK
+    }
 
     data class LowLevelPermissionItem(
         val id: String,
@@ -62,9 +76,9 @@ object SolPermissionBootstrap {
     enum class StartupGateStage {
         /** Stage 1: Account login is strictly required before using the app. Zero bypass. */
         LOGIN_REQUIRED,
-        /** Stage 2: Mandatory system permissions must be granted after login before entering workspace. */
+        /** Legacy editions can present their guided device setup before the workspace. */
         PERMISSIONS_REQUIRED,
-        /** Stage 3: Signed in AND permissions satisfied -> workspace unlocked. */
+        MODEL_REQUIRED,
         READY,
     }
 
@@ -85,9 +99,10 @@ object SolPermissionBootstrap {
         mandatoryPermissionsVerifiedOnce: Boolean,
         wirelessDeferredAfterMandatory: Boolean,
         onboardingCompletedOnce: Boolean = false,
+        onDemand: Boolean = permissionsOnDemand(),
     ): StartupGateStage {
         if (!isSignedIn) return StartupGateStage.LOGIN_REQUIRED
-        if (onboardingCompletedOnce) return StartupGateStage.READY
+        if (onDemand || onboardingCompletedOnce) return StartupGateStage.READY
 
         val mandatoryGrantedNow = runtimeStepGranted && accessibilityGranted && overlayGranted && batteryGranted
         // Once the user genuinely completed ALL mandatory permissions at least once (never skipped!),
@@ -123,11 +138,17 @@ object SolPermissionBootstrap {
     }
 
     /**
-     * Unified workspace-access predicate shared across Compose root (`SolCanvasRoot`) and Activity/Widget/Tile/Voice
-     * entry points: admits signed-in account users, active Trial/Charity quota users, BYOK API key users, AND
-     * user-configured/selected local/LAN model users identically (never counting untouched bundled localhost templates).
+     * Background entries and the floating capsule must respect the mobile sign-in
+     * and initial device review even when a model or trial is already configured.
+     * Other editions retain their model-based access policy.
      */
     fun hasWorkspaceAccess(app: ai.sol.next.SolNextApp): Boolean {
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            val uid = app.auth.account.value?.uid.orEmpty()
+            return uid.isNotBlank() && app.settings.onboardingCompletedOnce.value &&
+                app.settings.modelReviewOwner.value == ai.sol.next.settings.SolSettingsStore.modelReviewId(uid) &&
+                mobileChatModel(app).isNotEmpty()
+        }
         if (app.auth.isSignedIn) return true
         val trialState = runCatching { app.trialGateway.state.value }.getOrNull()
         if (trialState != null && trialState.signedIn) {
@@ -157,13 +178,29 @@ object SolPermissionBootstrap {
         return false
     }
 
-    /**
-     * Single source of truth for external entrypoints (Widget / Tile / Intent voice trigger).
-     * Aligned directly with [audit]: only core startup runtime permissions (Microphone) and critical
-     * special permissions (Accessibility) gate launch — optional Call/Contacts/Notification/Overlay/Battery
-     * permissions NEVER permanently block startup.
-     */
+    /** The mobile client always has a real account and a first-run permission review.
+     * Individual system grants remain optional and are checked by the feature that uses them. */
+    /** Resolve the same route as the mobile app-server, without contacting a provider. */
+    internal fun mobileChatModel(app: ai.sol.next.SolNextApp): String {
+        app.activeManagedModel()?.let { return ai.sol.next.auth.SolModelServiceProtocol.CLI_MODEL }
+        val route = runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull() ?: return ""
+        return route.model.trim().takeIf { model ->
+            model.isNotBlank() && model.none { it.isISOControl() } &&
+                !ai.sol.next.superapp.SolCcSwitchStore.isPlaceholderEndpoint(route.baseUrl) &&
+                (route.apiKey.isNotBlank() || route.allowKeylessLocal) &&
+                ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(model, route.baseUrl)
+        }.orEmpty()
+    }
+
+    internal fun mobileStage(signedIn: Boolean, reviewed: Boolean, modelReady: Boolean): StartupGateStage = when {
+        !signedIn -> StartupGateStage.LOGIN_REQUIRED
+        !reviewed -> StartupGateStage.PERMISSIONS_REQUIRED
+        !modelReady -> StartupGateStage.MODEL_REQUIRED
+        else -> StartupGateStage.READY
+    }
+
     fun isStartupGatePassed(context: Context, app: ai.sol.next.SolNextApp): Boolean {
+        if (BuildConfig.SOL_CODEX_MOBILE || permissionsOnDemand()) return hasWorkspaceAccess(app)
         val audit = audit(context)
         val runtimeStep = audit.allRuntimeGranted
         val a11y = audit.specialItems.firstOrNull { it.id == "a11y" }?.granted == true
@@ -193,7 +230,7 @@ object SolPermissionBootstrap {
         val totalCount: Int,
         val nextMissingSpecial: LowLevelPermissionItem?,
     ) {
-        /** Core onboarding completes ONLY once Microphone + Accessibility are BOTH granted! */
+        /** The voice and accessibility features are both available. */
         val allReady: Boolean get() = runtimeReady && specialsReady
         val missingCount: Int get() = (totalCount - completedCount).coerceAtLeast(0)
     }
@@ -217,26 +254,64 @@ object SolPermissionBootstrap {
         )
     }
 
-    /** Core runtime permissions required on startup: strictly Microphone ONLY! */
+    /** Runtime permission measured by the microphone row in the feature audit. */
     fun allRuntimePermissions(): List<String> = listOf(Manifest.permission.RECORD_AUDIO)
 
-    /** Full-power runtime permissions guided in Step 1 of first-launch onboarding (Mic + Notifications + AI Phone/Contacts). */
-    fun onboardingRuntimePermissions(): List<String> = buildList {
-        add(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    /** Also used by the microphone row. Never bundle other features into that button in Aurora. */
+    fun onboardingRuntimePermissions(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        onDemand: Boolean = permissionsOnDemand(),
+    ): List<String> = buildList {
+        addAll(allRuntimePermissions())
+        if (onDemand) return@buildList
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        addAll(callRuntimePermissions())
+        addAll(callRuntimePermissions(sdkInt, onDemand))
     }
 
-    /** On-demand runtime permissions requested ONLY when the user explicitly uses AI Phone Calls. */
-    fun callRuntimePermissions(): List<String> = buildList {
+    /** Complete list of declared runtime permissions eligible for 1-tap uid=2000 `pm grant`. */
+    fun fullShellGrantableRuntimePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> = buildList {
+        add(Manifest.permission.RECORD_AUDIO)
         add(Manifest.permission.CALL_PHONE)
         add(Manifest.permission.READ_PHONE_STATE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        add(Manifest.permission.READ_CONTACTS)
+        add(Manifest.permission.READ_CALENDAR)
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (sdkInt >= Build.VERSION_CODES.O) {
             add(Manifest.permission.ANSWER_PHONE_CALLS)
         }
-        add(Manifest.permission.READ_CONTACTS)
+        if (sdkInt >= Build.VERSION_CODES.S) {
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        }
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+            add(Manifest.permission.READ_MEDIA_IMAGES)
+            add(Manifest.permission.READ_MEDIA_VIDEO)
+            add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (SolAndroid17Compat.requiresLocalNetworkPermission(sdkInt)) {
+            add(SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK)
+        }
+        add(Manifest.permission.WRITE_SECURE_SETTINGS)
+    }.distinct()
+
+    /** On-demand runtime permissions requested ONLY when the user explicitly uses AI Phone Calls. */
+    fun callRuntimePermissions(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        onDemand: Boolean = permissionsOnDemand(),
+    ): List<String> = buildList {
+        add(Manifest.permission.CALL_PHONE)
+        add(Manifest.permission.READ_PHONE_STATE)
+        if (sdkInt >= Build.VERSION_CODES.O) {
+            add(Manifest.permission.ANSWER_PHONE_CALLS)
+        }
+        if (!onDemand) add(Manifest.permission.READ_CONTACTS)
     }
 
     /**
@@ -244,8 +319,11 @@ object SolPermissionBootstrap {
      * - Android 13+ (`API 33+`): `POST_NOTIFICATIONS` for zero-switch pairing code input.
      * - Android 17+ (`API 37+`): `ACCESS_LOCAL_NETWORK` for mDNS/NSD port discovery.
      */
-    fun wirelessAdbRuntimePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> = buildList {
-        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+    fun wirelessAdbRuntimePermissions(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        notificationInput: Boolean = true,
+    ): List<String> = buildList {
+        if (notificationInput && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
         if (SolAndroid17Compat.requiresLocalNetworkPermission(sdkInt)) {
@@ -254,7 +332,9 @@ object SolPermissionBootstrap {
     }
 
     fun missingWirelessAdbPermissions(context: Context): List<String> =
-        wirelessAdbRuntimePermissions().filter { perm ->
+        wirelessAdbRuntimePermissions(
+            notificationInput = !permissionsOnDemand() || !SolOsAccessibilityService.connected.value,
+        ).filter { perm ->
             ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
         }
 
@@ -283,9 +363,155 @@ object SolPermissionBootstrap {
     fun hasMicrophonePermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    fun hasUsageStatsPermission(context: Context): Boolean = false
+    fun hasManageAllFilesPermission(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }.getOrDefault(false)
 
-    fun hasDndPolicyAccess(context: Context): Boolean = false
+    fun hasWriteSettingsPermission(context: Context): Boolean = runCatching {
+        Settings.System.canWrite(context)
+    }.getOrDefault(false)
+
+    fun hasUsageStatsPermission(context: Context): Boolean = runCatching {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+        }
+        if (mode == AppOpsManager.MODE_ALLOWED) return true
+        if (mode == AppOpsManager.MODE_DEFAULT) {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED
+        }
+        false
+    }.getOrDefault(false)
+
+    fun hasDndPolicyAccess(context: Context): Boolean = runCatching {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm?.isNotificationPolicyAccessGranted == true
+    }.getOrDefault(false)
+
+    fun hasDeviceAdminEnabled(context: Context): Boolean = SolDeviceAdminReceiver.isActive(context)
+
+    fun hasWriteSecureSettingsPermission(context: Context): Boolean = runCatching {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    data class SystemManagementAudit(
+        val items: List<LowLevelPermissionItem>,
+        val hasWriteSecureSettings: Boolean,
+    ) {
+        val grantedCount: Int get() = items.count { it.granted }
+        val totalCount: Int get() = items.size
+        val missingItems: List<LowLevelPermissionItem> get() = items.filter { !it.granted }
+        val allGranted: Boolean get() = items.all { it.granted }
+    }
+
+    /** Full Android low-level system management permission inventory powering Sol Next's OS capabilities. */
+    fun systemManagementAudit(context: Context): SystemManagementAudit {
+        val a11y = accessibilityHealth(context)
+        val allFiles = hasManageAllFilesPermission(context)
+        val deviceAdmin = hasDeviceAdminEnabled(context)
+        val writeSettings = hasWriteSettingsPermission(context)
+        val usageStats = hasUsageStatsPermission(context)
+        val dndPolicy = hasDndPolicyAccess(context)
+        val overlay = hasOverlayPermission(context)
+        val battery = hasBatteryOptimizationIgnored(context)
+        val installPkgs = hasInstallPackagesPermission(context)
+        val noticeListener = hasNotificationListenerEnabled(context)
+        val writeSecure = hasWriteSecureSettingsPermission(context)
+
+        val items = listOf(
+            accessibilityItem(a11y, "跨应用无障碍驱动"),
+            LowLevelPermissionItem(
+                id = "all_files",
+                title = "所有文件管理权限（全盘读写）",
+                desc = if (allFiles) "已开启 · ${ai.sol.next.agentDisplayName} CLI 与内置 Termux 可直读写 /sdcard 全盘文件" else "允许 ${ai.sol.next.agentDisplayName} CLI 与 Termux 直接读写下载、文档与相册文件",
+                granted = allFiles,
+                actionLabel = if (allFiles) "已开启" else "去授权",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "device_admin",
+                title = "系统设备管理器权限",
+                desc = if (deviceAdmin) "已激活 · 原生一键锁屏与高级防杀保活已启用" else "解锁免 ADB 原生硬件锁屏与系统级防杀保活（不含清除数据策略）",
+                granted = deviceAdmin,
+                actionLabel = if (deviceAdmin) "已激活" else "去激活",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "write_settings",
+                title = "修改系统设置权限",
+                desc = if (writeSettings) "已开启 · 免 ADB 直接调节亮度、息屏与自动旋转" else "允许免 ADB 原生修改屏幕亮度、自动旋转与息屏时长",
+                granted = writeSettings,
+                actionLabel = if (writeSettings) "已开启" else "去开启",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "usage_stats",
+                title = "应用使用情况访问权限",
+                desc = if (usageStats) "已开启 · ${ai.sol.next.agentDisplayName} 规划师与执行内核可实时感知活跃应用" else "用于毫秒级识别前台与近期活跃应用，显著提高规划与纠偏准确率",
+                granted = usageStats,
+                actionLabel = if (usageStats) "已开启" else "去授权",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "dnd_policy",
+                title = "勿扰模式系统管理权限",
+                desc = if (dndPolicy) "已开启 · 免 ADB 原生切换静音与免打扰模式" else "允许免 ADB 原生开关勿扰模式并避免静音调音被系统拦截",
+                granted = dndPolicy,
+                actionLabel = if (dndPolicy) "已开启" else "去开启",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "overlay",
+                title = "跨应用悬浮窗权限",
+                desc = if (overlay) "已开启 · 虚拟屏浮窗与悬浮操控随时可用" else "支持后台虚拟屏画中画与跨应用一键接管/暂停",
+                granted = overlay,
+                actionLabel = if (overlay) "已开启" else "去开启",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "battery",
+                title = "忽略电池优化（后台保活）",
+                desc = if (battery) "已开启 · 长任务与虚拟屏后台持续稳定运行" else "防止系统休眠挂起后台虚拟屏与 ${ai.sol.next.agentDisplayName} CLI 工作流",
+                granted = battery,
+                actionLabel = if (battery) "已开启" else "去开启",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "install",
+                title = "允许安装应用（自动补齐缺失 App）",
+                desc = if (installPkgs) "已开启 · OTA 升级与缺失应用安装流程畅通" else "用于应用内自动更新与任务缺 App 时的顺畅安装闭环",
+                granted = installPkgs,
+                actionLabel = if (installPkgs) "已开启" else "去开启",
+                critical = false,
+            ),
+            LowLevelPermissionItem(
+                id = "notice",
+                title = "系统通知读取与快捷回复",
+                desc = if (noticeListener) "已开启 · 通知栏直读、验证码直取与零界面回复" else "允许 15ms 零界面直读验证码与通知栏消息回复",
+                granted = noticeListener,
+                actionLabel = if (noticeListener) "已开启" else "去授权",
+                critical = false,
+            ),
+        )
+        return SystemManagementAudit(items = items, hasWriteSecureSettings = writeSecure)
+    }
+
+    /**
+     * Pure deterministic next-step selector for the non-ADB 1-tap auto-advancing permission wizard:
+     * picks the first missing system-management permission that has NOT already been visited in this
+     * cascade session so declining a permission advances cleanly without ever looping.
+     */
+    fun nextOneTapCascadeStep(
+        missingSpecialIds: List<String>,
+        visitedSpecialIds: Set<String>,
+    ): String? = missingSpecialIds.firstOrNull { it !in visitedSpecialIds }
 
     fun hasOverlayPermission(context: Context): Boolean = runCatching {
         Settings.canDrawOverlays(context)
@@ -300,30 +526,73 @@ object SolPermissionBootstrap {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
     }.getOrDefault(false)
 
-    fun hasAccessibilityEnabled(context: Context): Boolean {
-        if (SolOsAccessibilityService.connected.value) return true
+    /**
+     * Returns the persisted system switch state without treating a live service
+     * connection as a substitute. This distinction lets the UI explain the
+     * common OEM state where Android shows the switch as enabled while the
+     * service process has already been disconnected.
+     */
+    fun isAccessibilityConfigured(context: Context): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return cachedGuard(context).accessibilityConfigured
         val pkg = context.packageName
         val cls = SolOsAccessibilityService::class.java.name
-        val shortName = "$pkg/.os.SolOsAccessibilityService"
-        val fullName = "$pkg/$cls"
-        val viaManager = runCatching {
+        // Android may still list a bound service for a short time after the switch was disabled.
+        val settings = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        }.getOrNull()
+        if (settings != null) return containsAccessibilityService(settings, pkg, cls)
+        return runCatching {
             val am = context.getSystemService(AccessibilityManager::class.java)
             am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-                ?.any { it.resolveInfo?.serviceInfo?.packageName == pkg } == true
-        }.getOrDefault(false)
-        if (viaManager) return true
-        return runCatching {
-            val enabled = Settings.Secure.getString(
-                context.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ).orEmpty()
-            enabled.split(':').any { token ->
-                token.equals(fullName, ignoreCase = true) ||
-                    token.equals(shortName, ignoreCase = true) ||
-                    token.startsWith("$pkg/")
-            }
+                ?.any {
+                    val info = it.resolveInfo?.serviceInfo
+                    info?.packageName == pkg && info.name == cls
+                } == true
         }.getOrDefault(false)
     }
+
+    internal fun containsAccessibilityService(settings: String, pkg: String, cls: String): Boolean {
+        val full = "$pkg/$cls"
+        val short = if (cls.startsWith("$pkg.")) "$pkg/${cls.removePrefix(pkg)}" else null
+        return settings.splitToSequence(':').any { it == full || it == short }
+    }
+
+    private fun cachedGuard(context: Context) =
+        (context.applicationContext as? ai.sol.next.SolNextApp)?.permissionGuardian?.state?.value
+            ?: SolPermissionGuardian.GuardState()
+
+    private fun accessibilityHealth(context: Context): AccessibilityHealth {
+        val guard = cachedGuard(context)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return guard.healthWithLiveConnection(SolOsAccessibilityService.connected.value)
+        }
+        return guard.observeAccessibility(
+            isAccessibilityConfigured(context), SolOsAccessibilityService.connected.value,
+        ).accessibilityHealth
+    }
+
+    fun hasAccessibilityEnabled(context: Context): Boolean =
+        accessibilityHealth(context) == AccessibilityHealth.READY
+
+    internal fun accessibilityItem(health: AccessibilityHealth, title: String) = LowLevelPermissionItem(
+        id = "a11y",
+        title = title,
+        desc = when (health) {
+            AccessibilityHealth.CHECKING -> "正在检查无障碍服务"
+            AccessibilityHealth.OFF -> "请在系统无障碍设置中开启本应用的服务，允许读取界面、点击和输入"
+            AccessibilityHealth.CONNECTING -> "开关已开启，正在等待系统连接无障碍服务"
+            AccessibilityHealth.DISCONNECTED -> "开关已开启，但服务未连接。请在无障碍设置中关闭再开启本应用的服务"
+            AccessibilityHealth.READY -> "服务已连接，可读取界面、点击和输入"
+        },
+        granted = health == AccessibilityHealth.READY,
+        actionLabel = when (health) {
+            AccessibilityHealth.CHECKING -> "检查中"
+            AccessibilityHealth.OFF -> "去开启"
+            AccessibilityHealth.CONNECTING -> "连接中"
+            AccessibilityHealth.DISCONNECTED -> "去重连"
+            AccessibilityHealth.READY -> "已连接"
+        },
+    )
 
     fun hasNotificationListenerEnabled(context: Context): Boolean {
         if (SolNoticeListenerService.connected.value) return true
@@ -356,19 +625,12 @@ object SolPermissionBootstrap {
 
     fun audit(context: Context): PermissionAudit {
         val missingRuntime = missingRuntimePermissions(context)
-        val a11y = hasAccessibilityEnabled(context)
+        val a11y = accessibilityHealth(context)
         val overlay = hasOverlayPermission(context)
         val battery = hasBatteryOptimizationIgnored(context)
 
         val specials = listOf(
-            LowLevelPermissionItem(
-                id = "a11y",
-                title = "辅助操控（无障碍服务）",
-                desc = if (a11y) "已开启 · 可理解界面并自动完成操作" else "用于理解当前界面并代你点击、滑动与输入",
-                granted = a11y,
-                actionLabel = if (a11y) "已开启" else "去开启",
-                critical = true,
-            ),
+            accessibilityItem(a11y, "辅助操控（无障碍服务）"),
             LowLevelPermissionItem(
                 id = "overlay",
                 title = "悬浮球（可选）",
@@ -416,29 +678,93 @@ object SolPermissionBootstrap {
                 if (direct.resolveActivity(context.packageManager) != null) direct
                 else Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             }
-            "a11y" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            "notice" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            "a11y" -> {
+                val cn = ComponentName(context.packageName, SolOsAccessibilityService::class.java.name).flattenToString()
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    putExtra(":settings:fragment_args_key", cn)
+                    putExtra(
+                        ":settings:show_fragment_args",
+                        android.os.Bundle().apply { putString(":settings:fragment_args_key", cn) },
+                    )
+                }
+            }
+            "notifications" -> notificationSettings(context)
+            "promoted_notifications" -> if (Build.VERSION.SDK_INT >= 36) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            } else null
+            "exact_alarm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkgUri)
+            } else null
+            "notice" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        ComponentName(context, SolNoticeListenerService::class.java).flattenToString())
+            } else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri)
             "install" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
             } else null
+            "all_files" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val direct = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
+                if (direct.resolveActivity(context.packageManager) != null) direct
+                else Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+            }
+            "write_settings" -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, pkgUri)
+            "usage_stats" -> {
+                val direct = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, pkgUri)
+                if (direct.resolveActivity(context.packageManager) != null) direct
+                else Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            }
+            "dnd_policy" -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+            "device_admin" -> SolDeviceAdminReceiver.buildActivationIntent(context)
             else -> null
         }
     }
 
-    fun launchSpecialPermission(context: Context, id: String, launchForResult: ((Intent) -> Unit)? = null) {
-        val intent = intentForSpecial(context, id) ?: return
-        runCatching {
-            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure {
-            if (id == "battery") {
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            }
+    private fun notificationSettings(context: Context) = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+
+    private fun specialDestinations(context: Context, id: String): List<Intent> = buildList {
+        runCatching { intentForSpecial(context, id) }.getOrNull()?.let { add(it) }
+        when (id) {
+            "battery" -> add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            "all_files" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                add(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            "usage_stats" -> add(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            "notice" -> add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            "a11y" -> add(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            "overlay" -> add(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+            "write_settings" -> add(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS))
+            "install" -> add(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES))
+            "promoted_notifications" -> if (Build.VERSION.SDK_INT >= 36) add(notificationSettings(context))
+            "exact_alarm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                add(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
         }
+    }.distinctBy { Triple(it.action, it.dataString, it.extras != null) }
+
+    internal fun hasSpecialDestination(context: Context, id: String): Boolean =
+        specialDestinations(context, id).any { intent ->
+            intent.action != Settings.ACTION_APPLICATION_DETAILS_SETTINGS &&
+                runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+        }
+
+    /** True means a relevant settings page opened. The caller must reread the actual grant. */
+    fun launchSpecialPermission(
+        context: Context, id: String, launchForResult: ((Intent) -> Unit)? = null,
+    ): Boolean {
+        val destinations = specialDestinations(context, id)
+        if (destinations.isEmpty()) return false
+        for (intent in destinations) {
+            val opened = runCatching {
+                if (launchForResult != null) launchForResult(intent)
+                else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.isSuccess
+            if (opened) return intent.action != Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+        }
+        openAppPermissionsSettings(context)
+        return false
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -106,10 +106,11 @@ class SolTouchGuardOverlay(private val service: SolOsAccessibilityService) {
                     handbackSeq = takeover.handbackSeq,
                 )
             }
+            val settings = app.awaitSettings()
             combine(
                 taskFlow,
-                app.settings.keepScreenOnDuringTask,
-                app.settings.touchGuardDuringTask,
+                settings.keepScreenOnDuringTask,
+                settings.touchGuardDuringTask,
             ) { surface, keepOn, touchGuard ->
                 GuardRenderState(surface, keepOn, touchGuard)
             }.collect { st ->

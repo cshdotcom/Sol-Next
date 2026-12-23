@@ -1,4 +1,4 @@
-// Copyright 2026 重阳. SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 (() => {
   "use strict";
   const text = {
@@ -36,7 +36,7 @@
       sign:"在 Android 10 或更高版本上安装。注册或登录后，按引导授权任务所需的权限。",
       models:"打开侧栏「模型设置」里的「模型配置」。可以添加自己的模型，也可以开通模型服务，选择「用于对话」并确认。使用模型可能产生费用。",
       price:"查看模型价格",send:"新建聊天并粘贴任务。用到虚拟屏时，你可以查看执行过程，随时接管。",
-      publisher:"由重阳独立发行，与 OpenAI 无隶属关系。公开源码对应早期版本。"
+      publisher:"由 codex go 独立发行，与 OpenAI 无隶属关系。公开源码对应早期版本。"
     },
     ja: {
       lang:"言語",title:"Android で codex go を試す",download:"ダウンロード",headline:"2つのアプリに、",accent:"ひとことで。",
@@ -54,7 +54,7 @@
       sign:"Android 10 以降の端末にインストールします。登録またはログイン後、案内に沿って必要な権限を許可してください。",
       models:"モデル設定のプロファイルで、自分のモデルを追加するか、提供サービスを有効にしてチャット用に選択します。利用料がかかる場合があります。",
       price:"モデル料金（英語）",send:"新しいチャットにタスクを貼り付けます。仮想画面で作業を確認し、いつでも自分で操作できます。",
-      publisher:"重陽による独立配布で、OpenAI とは提携していません。公開ソースコードは初期版のものです。"
+      publisher:"codex goによる独立配布で、OpenAI とは提携していません。公開ソースコードは初期版のものです。"
     },
     ko: {
       lang:"언어",title:"Android에서 codex go 사용해 보기",download:"다운로드",headline:"앱 두 개를",accent:"한마디로.",

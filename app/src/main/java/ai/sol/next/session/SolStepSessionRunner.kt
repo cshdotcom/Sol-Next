@@ -38,6 +38,7 @@ class SolStepSessionRunner private constructor(private val app:SolNextApp,val ru
                             .map { (role,value)->ai.sol.next.core.net.SolMeshClient.ChatMessage(role,value) }
                         app.session.submitIntent(instruction,speakReply=false,cancelRunning=false,workflowOwner=currentCoroutineContext().job,
                             historyOverride=history.takeIf{it.isNotEmpty()},
+                            skipCodexPlanner=true,
                             onTurnAssigned={ assigned -> id.set(assigned);turn.set(assigned) },
                             conversationalCallback={_,error -> if(id.get()==null && error!=null)rejected.complete(error) })
                         while(!outcome.isCompleted) {

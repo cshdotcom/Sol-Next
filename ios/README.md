@@ -11,7 +11,7 @@ Native iOS edition of **Codex Go** (`ai.sol.next.ios`) built with SwiftUI, featu
 - **iPhone / iPad（iOS 17+，推荐直接下载预编译 `.ipa`）**：
   - 文件名：**`CodexGo-v0.3.8-build.1085-iOS.ipa`**（ARM64，`338,699` 字节）
   - 官网高速直连：https://dl.solnext.app/v0.3.8/CodexGo-v0.3.8-build.1085-iOS.ipa
-  - GitHub Release：https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1086/CodexGo-v0.3.8-build.1085-iOS.ipa
+  - GitHub Release：https://github.com/chongyangzhang92-hub/codex-go/releases/download/v0.3.8-build.1093/CodexGo-v0.3.8-build.1085-iOS.ipa
   - SHA-256：`15e8ee81ef056d008135285f2622a1f8742f277cb75866ab43d300c02f190d38`
 - **开发者源码编译**：直接克隆仓库并使用本目录 [`ios/`](./)。
 

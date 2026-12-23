@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -13,6 +13,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SolAnyModelMasterEngineTest {
+
+    @Test
+    fun visionCapabilityIsConsistentAcrossProviderAliasesAndTextOnlySiblings() {
+        val visionModels = listOf(
+            "deepseek-flash",
+            "deepseek-v4.1-flash-1214",
+            "vendor/deepseek-v4.1-flash:free",
+            "deepseek-v41-flash-20261222",
+            "qwen3-vl-8b",
+            "claude-sonnet-4-5",
+            "gpt-4o",
+            "gemini-2.5-pro",
+        )
+        for (model in visionModels) {
+            assertTrue("Expected image support for $model", SolAnyModelMasterEngine.isKnownVisionModel(model))
+            assertFalse("Vision model cannot be classified text-only: $model",
+                SolAnyModelMasterEngine.isKnownTextOnlyModel(model))
+        }
+        val textOnlyModels = listOf("deepseek-r1", "deepseek-v3.2", "o1-mini", "o3-mini", "glm-4-flash")
+        for (model in textOnlyModels) {
+            assertFalse("Expected text-only capability for $model", SolAnyModelMasterEngine.isKnownVisionModel(model))
+            assertTrue("Expected text-only classification for $model",
+                SolAnyModelMasterEngine.isKnownTextOnlyModel(model))
+        }
+    }
 
     @Test
     fun normalizesEveryModelFamilyAndThinkingIntensitySafely() {

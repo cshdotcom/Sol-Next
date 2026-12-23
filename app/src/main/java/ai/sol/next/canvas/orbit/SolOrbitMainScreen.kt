@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -140,6 +140,7 @@ import java.util.Locale
  */
 @Composable
 fun SolOrbitMainScreen(
+    onRuntimeGitHub: () -> Unit = {},
     isDark: Boolean,
     mode: SolOrbitMode = SolOrbitMode.CHAT,
     onModeChange: (SolOrbitMode) -> Unit = {},
@@ -299,7 +300,8 @@ fun SolOrbitMainScreen(
         val result = ArrayList<DisplayedConversationTurn>(base.size + 1)
         base.forEachIndexed { idx, t ->
             val uniqueKey = if (seenIds.add(t.id)) "turn_${t.id}" else "turn_${t.id}_$idx"
-            val turnIsTask = t.logs.isNotEmpty() || (!t.routeInfo.startsWith("对话") && t.routeInfo.isNotBlank())
+            val isCliTurn = t.id.startsWith("c_") || t.routeInfo.startsWith("对话") || t.routeInfo.startsWith("CLI")
+            val turnIsTask = !isCliTurn && (t.logs.isNotEmpty() || t.routeInfo.isNotBlank())
             result += DisplayedConversationTurn(
                 listKey = uniqueKey,
                 turnId = t.id,
@@ -311,7 +313,8 @@ fun SolOrbitMainScreen(
                 totalMs = t.totalMs,
                 steerCount = 0,
                 isRunning = false,
-                isStopped = t.replyText == "已停止本次执行。",
+                isStopped = t.taskState == "stopped" || t.replyText == "已停止本次执行。",
+                result = ExecutionResultLabel.from(t),
                 isTaskTurn = turnIsTask,
                 genUi = richGenUi[t.id],
                 mediaAttachments = t.mediaAttachments,
@@ -331,6 +334,7 @@ fun SolOrbitMainScreen(
                 steerCount = activeTurnForMode.steerCount,
                 isRunning = true,
                 isStopped = false,
+                result = null,
                 isTaskTurn = !activeTurnForMode.conversational,
                 genUi = activeTurnForMode.genUi ?: richGenUi[activeTurnForMode.id],
                 mediaAttachments = activeTurnForMode.mediaAttachments,
@@ -422,8 +426,8 @@ fun SolOrbitMainScreen(
             .background(palette.bg)
             .testTag("sol-orbit-main"),
     ) {
-        // Bottom atmospheric luminous studio wash
-        Box(
+        // Keep the terminal background flat and avoid a full-width translucent layer during streaming.
+        if (isTaskMode) Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(320.dp)
@@ -615,6 +619,7 @@ fun SolOrbitMainScreen(
                                 steerCount = turn.steerCount,
                                 isRunning = turn.isRunning,
                                 isStopped = turn.isStopped,
+                                result = turn.result,
                                 isTaskTurn = turn.isTaskTurn,
                                 virtualScreen = virtualScreen,
                                 genUi = turn.genUi,
@@ -745,6 +750,7 @@ fun SolOrbitMainScreen(
                     OrbitTurnUsage(activeUsage.id,palette,pinned=true)
                 }
             }
+            if (ai.sol.next.os.SolRuntimeInstall.enabled) RuntimeNotice(onRuntimeGitHub, palette.ink)
             OrbitConversationTools(
                 palette = palette,
                 mode = mode,
@@ -784,12 +790,12 @@ fun SolOrbitMainScreen(
                 onRemoveAttachedFile = onRemoveAttachedFile,
                 placeholder = when {
                     isPhoneTaskRunning && mode == SolOrbitMode.TASK ->
-                        if (activeLang.code == "ru") "Уточните задачу или спросите прогресс" else solTr("任务模式 · 补充要求、纠偏或问进度", "Task mode · Steer or ask progress")
+                        if (activeLang.code == "ru") "Уточните задачу или спросите прогресс" else solTr("补充要求，或问问进度", "Task mode · Steer or ask progress")
                     mode == SolOrbitMode.TASK ->
-                        if (activeLang.code == "ru") "Режим задачи · поручите действие на телефоне" else solTr("任务模式 · 输入目标，自动操控手机执行", "Task mode · Tell Sol Next what to run")
+                        if (activeLang.code == "ru") "Режим задачи · поручите действие на телефоне" else solTr("想让虚拟屏帮你做什么？", "What should I do on the virtual screen?")
                     activeAgent != null -> "${activeAgent.name}"
-                    activeLang.code == "ru" -> "Режим чата · вопрос, код или планирование"
-                    else -> solTr("对话模式 · 聊天、深度问答或内置 CLI", "Chat mode · Ask, write, or code with CLI")
+                    activeLang.code == "ru" -> "CLI режим · ${ai.sol.next.agentDisplayName} CLI, Termux и инструменты ($ для shell)"
+                    else -> solTr("描述目标，或输入 / 查看命令", "Describe a task or type / for commands")
                 },
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
             )
@@ -923,6 +929,7 @@ private data class DisplayedConversationTurn(
     val steerCount: Int,
     val isRunning: Boolean,
     val isStopped: Boolean,
+    val result: ExecutionResultLabel?,
     val isTaskTurn: Boolean,
     val genUi: SolGenerativeUiSpec?,
     val mediaAttachments: List<SolConversationStore.PersistedMediaAttachment> = emptyList(),
@@ -1012,7 +1019,45 @@ internal fun OrbitCenteredIdleStage(
         isTaskMode -> globalCopy.homeTitleTask
         else -> globalCopy.greetingForHour(hour)
     }
-    SolParisHome(palette,activeLang.code,title,activeAgent?.subtitle,isTaskMode,imeOpen,
+    if (!isTaskMode) {
+        val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as ai.sol.next.SolNextApp
+        val installed = remember { app.workbenchRuntime.embeddedRuntime.isAvailable() }
+        Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("› " + (activeAgent?.name ?: if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) "codex go  /  CLI" else if (installed) "Sol Next  /  Codex CLI" else "Sol Next  /  CLI"),
+                color = palette.ink, fontFamily = FontFamily.Monospace, fontSize = 19.sp)
+            Text(activeAgent?.subtitle ?: solTr("直接说要做什么，可以随时补充要求。", "Describe a task. Add instructions as you go."),
+                color = palette.ink2, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+            androidx.compose.material3.HorizontalDivider(color = palette.border)
+            val shortcuts = listOf(
+                "/workspace" to solTr("工作区", "Workspace"),
+                "/resume" to solTr("继续会话", "Resume"),
+                "/skills" to solTr("技能", "Skills"),
+                "/plugins" to solTr("插件", "Plugins"),
+                "/mcp" to solTr("工具服务", "Tool servers"),
+                "/termux" to solTr("本地终端", "Terminal")
+            )
+            for ((command,label) in shortcuts) {
+                Row(Modifier.fillMaxWidth().clickable { onQuickPrompt(command) }.heightIn(min=44.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Text(command, Modifier.width(118.dp), color=palette.blue, fontFamily=FontFamily.Monospace)
+                    Text(label, color=palette.ink2, fontFamily=FontFamily.Monospace)
+                }
+            }
+            if (!imeOpen) {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    androidx.compose.material3.TextButton(onOpenStarPet) { Text(starPetState?.name.orEmpty().ifBlank { solTr("伙伴","Pet") }) }
+                    androidx.compose.material3.TextButton(onOpenResults) { Text(solTr("成果","Results")) }
+                    androidx.compose.material3.TextButton({ expanded = true }) { Text(solTr("更多工具","More tools")) }
+                }
+                activeAgent?.starterPrompts?.take(3)?.forEach { prompt ->
+                    Text(prompt, Modifier.clickable { onQuickPrompt(prompt) }.padding(vertical=8.dp), color=palette.ink2)
+                }
+                Spacer(Modifier.height(6.dp))
+                SolHomeCommunityRow(app, palette)
+            }
+        }
+    } else SolParisHome(palette,activeLang.code,title,activeAgent?.subtitle,isTaskMode,imeOpen,
         starPetState?.name.orEmpty(),virtualScreen.appName,virtualScreen.ready||virtualScreen.active,
         runningParallelCount,starterCards,onOpenStarPet,onOpenWorkspace,onOpenMission,onOpenResults,onOpenVirtualScreen,
         {expanded=true},onQuickPrompt,modifier)
@@ -1259,6 +1304,7 @@ private fun OrbitConversationTurn(
     steerCount: Int,
     isRunning: Boolean,
     isStopped: Boolean,
+    result: ExecutionResultLabel?,
     isTaskTurn: Boolean,
     virtualScreen: SolVirtualScreenStatus,
     genUi: SolGenerativeUiSpec?,
@@ -1308,19 +1354,18 @@ private fun OrbitConversationTurn(
         if (userText.isNotBlank()) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.End,
+                horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 296.dp)
-                        .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp))
-                        .background(palette.userBubble)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(palette.userBubble).padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Text("›", color = palette.blue, fontFamily = FontFamily.Monospace, fontSize = 18.sp)
                     Text(
                         text = visibleUserText,
-                        style = SolType.Body.copy(fontSize = 15.5.sp, lineHeight = 22.sp),
+                        style = SolType.Body.copy(fontFamily = FontFamily.Monospace, fontSize = 15.sp, lineHeight = 22.sp),
                         color = palette.ink,
                         maxLines = if(longUserText)12 else Int.MAX_VALUE,
                         overflow = TextOverflow.Ellipsis,
@@ -1384,20 +1429,8 @@ private fun OrbitConversationTurn(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier.padding(top = 2.dp).size(28.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isRunning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(28.dp),
-                        strokeWidth = 2.dp,
-                        color = palette.blue,
-                        trackColor = palette.blueContainer,
-                    )
-                }
-                SolOrbitLogoMark(size = 24.dp)
-            }
+            Text("•", color = if (isRunning) palette.blue else palette.ink3,
+                fontSize = 18.sp, fontFamily = FontFamily.Monospace)
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -1415,6 +1448,7 @@ private fun OrbitConversationTurn(
                         steerCount = steerCount,
                         isRunning = isRunning,
                         isStopped = isStopped,
+                        result = result,
                         isTaskTurn = isTaskTurn,
                         virtualScreen = virtualScreen,
                         expanded = thoughtExpanded,
@@ -1439,11 +1473,11 @@ private fun OrbitConversationTurn(
                     }
                     isRunning -> {
                         Text(
-                            text = if (isTaskTurn) {
+                            text = statusHint.ifBlank { if (isTaskTurn) {
                                 solTr("正在规划步骤并同步虚拟屏状态…", "Planning steps & syncing virtual display…")
                             } else {
                                 solTr("正在思考…", "Thinking…")
-                            },
+                            } },
                             style = SolType.Body.copy(fontSize = 15.sp, lineHeight = 22.sp),
                             color = palette.ink3,
                         )
@@ -1705,6 +1739,7 @@ private fun OrbitExecutionAccordion(
     steerCount: Int,
     isRunning: Boolean,
     isStopped: Boolean,
+    result: ExecutionResultLabel?,
     isTaskTurn: Boolean,
     virtualScreen: SolVirtualScreenStatus,
     expanded: Boolean,
@@ -1762,14 +1797,21 @@ private fun OrbitExecutionAccordion(
             "Paused · Step ${replayIndex + 1}/${humanLogs.size}",
         )
         isRunning -> solTr("执行中 · 第 $stepCount 步", "Running · Step $stepCount")
-        isStopped -> solTr("已暂停 · 完成 ${humanLogs.size} 步", "Stopped · ${humanLogs.size} steps done")
-        else -> solTr("已完成 ${stepCount.coerceAtLeast(1)} 步", "Completed ${stepCount.coerceAtLeast(1)} steps")
+        isStopped -> solTr("已停止", "Stopped")
+        result?.state == "failed" -> result.exitCode?.let {
+            solTr("执行失败，退出码 $it", "Failed · exit $it")
+        } ?: solTr("执行失败", "Failed")
+        result?.state == "partial" -> solTr("部分完成", "Partially completed")
+        result?.state == "verified" -> solTr("已核验 · $stepCount 步", "Verified · $stepCount steps")
+        result?.state == "chat" -> solTr("已回复", "Replied")
+        result?.state == "recall" -> solTr("已调取记录", "Retrieved")
+        else -> solTr("结果待核验", "Unverified")
     }
 
     val headerLabel = when {
         replaySessionActive && replayIndex in humanLogs.indices -> humanLogs[replayIndex].second.headline
         isRunning -> solTr(liveStatusHeadline, liveStatusHeadline)
-        isStopped -> humanLogs.lastOrNull()?.second?.headline ?: solTr("已暂停本次执行，可展开查看过程", "Execution paused · Tap to expand steps")
+        isStopped -> solTr("已停止本次执行，可展开查看过程", "Stopped · Tap to expand steps")
         else -> humanLogs.lastOrNull()?.second?.headline ?: solTr("点此展开查看全部执行过程", "Tap to expand full execution trace")
     }
 
@@ -1812,7 +1854,9 @@ private fun OrbitExecutionAccordion(
                             when {
                                 isRunning || replaying -> palette.blue
                                 isStopped -> palette.ink3
-                                else -> palette.green
+                                result?.state == "failed" -> palette.red
+                                result?.state == "verified" -> palette.green
+                                else -> palette.ink3
                             },
                         ),
                 )
@@ -2313,7 +2357,7 @@ private fun parseOrbitMarkdownBlocks(raw: String): List<OrbitMdBlock> {
     return blocks
 }
 
-private fun buildOrbitRichAnnotatedText(
+internal fun buildOrbitRichAnnotatedText(
     raw: String,
     palette: OrbitPalette,
 ): AnnotatedString = buildAnnotatedString {
@@ -2516,13 +2560,7 @@ private fun OrbitBufferedMarkdownText(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             blocks.forEachIndexed { idx, block ->
-                val blockKey: Any = when (block) {
-                    is OrbitMdBlock.RichText -> block.text
-                    is OrbitMdBlock.CodeFence -> "${block.language}:${block.code}"
-                    is OrbitMdBlock.Table -> "${block.headers}:${block.rows}"
-                    OrbitMdBlock.Divider -> "divider"
-                }
-                key(idx, blockKey) {
+                key(idx, block::class) {
                     when (block) {
                         is OrbitMdBlock.RichText -> {
                             val annotated = remember(block.text, palette) {
@@ -2530,7 +2568,7 @@ private fun OrbitBufferedMarkdownText(
                             }
                             Text(
                                 text = annotated,
-                                style = SolType.Body.copy(fontSize = 15.5.sp, lineHeight = 24.sp),
+                                style = SolType.Body.copy(fontFamily = FontFamily.Monospace, fontSize = 15.sp, lineHeight = 23.sp),
                                 color = palette.ink,
                             )
                         }

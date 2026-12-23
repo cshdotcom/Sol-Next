@@ -1,0 +1,22 @@
+--- a/webview/assets/app-initial-6350d04672d0.js
++++ b/webview/assets/app-initial-6350d04672d0.js
+@@ -615740,7 +615740,7 @@
+     c = Pr(),
+     l = Cc(),
+     u = n != null,
+-    d = o?.prefillPrompt,
++    d = o?.prefillPrompt ?? new URLSearchParams(c.search).get(`prompt`),
+     f = o?.prefillPromptFormat,
+     p = o?.prefillPromptOnlyIfEmpty,
+     m = o?.prefillLibraryFolders,
+--- a/webview/assets/app-primary-6f60e9ac4103.js
++++ b/webview/assets/app-primary-6f60e9ac4103.js
+@@ -140846,7 +140846,7 @@
+   let ie =
+       g?.prefillPromptOnlyIfEmpty && g.prefillPrompt != null
+         ? void 0
+-        : (g?.prefillPrompt ?? void 0),
++        : (g?.prefillPrompt ?? new URLSearchParams(m).get(`prompt`) ?? void 0),
+     ae;
+   t[41] === m ? (ae = t[42]) : ((ae = Wg(m)), (t[41] = m), (t[42] = ae));
+   let oe = ae,

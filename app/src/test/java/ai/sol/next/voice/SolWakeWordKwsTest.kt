@@ -27,8 +27,8 @@ class SolWakeWordKwsTest {
             SolKwsPhonemeCompiler.splitWakeAliases("小星, 你好索尔, Hey Sol"),
         )
         assertEquals(
-            listOf("小重阳", "索尔同学"),
-            SolKwsPhonemeCompiler.splitWakeAliases("小重阳, 索尔同学"),
+            listOf("小codex go", "索尔同学"),
+            SolKwsPhonemeCompiler.splitWakeAliases("小codex go, 索尔同学"),
         )
         assertEquals(
             listOf("你好，小星", "Hey, Sol"),

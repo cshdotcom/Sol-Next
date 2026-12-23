@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -12,6 +12,9 @@ import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,7 +89,7 @@ class SolBgHelperHub(context: Context) {
         if (!alive) {
             clearShellIfSame(sh)
         }
-        return alive
+        return alive && _shell.value === sh && _connected.value
     }
 
     fun probeCallAudio(mode: Int): Bundle? {
@@ -158,14 +161,19 @@ class SolBgHelperHub(context: Context) {
 
     /** Revokes all outstanding nonces and drops the active helper reference. */
     fun resetAndDisconnect() {
-        synchronized(nonceLock) {
-            prefs.edit().clear().commit()
-            _nonceVersion.value += 1
+        val prev = synchronized(this) {
+            synchronized(nonceLock) {
+                prefs.edit().clear().commit()
+                _nonceVersion.value += 1
+            }
+            val previous = _shell.value
+            _shell.value = null
+            _connected.value = false
+            _status.value = HelperStatus()
+            previous
         }
-        val prev = _shell.getAndUpdateNull()
+        // A remote call may block or trigger a death callback. Never hold the handoff lock here.
         runCatching { prev?.destroyAll() }
-        _connected.value = false
-        _status.value = HelperStatus()
     }
 
     @Synchronized
@@ -197,6 +205,11 @@ class SolBgHelperHub(context: Context) {
             return reject("RemoteIdentityMismatch")
         }
 
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && ids.getOrNull(2) != ai.sol.next.BuildConfig.VERSION_CODE) {
+            return reject("StaleHelper")
+        }
+        // Do not publish a transient or already-dead Binder as an online helper.
+        if (!runCatching { remote.ping() }.getOrDefault(false)) return reject("HelperNotReady")
         val nextResumeNonce = consumeAndRotateNonce(nonce) ?: return reject("NonceConsumed")
         try {
             binder.linkToDeath({ clearShellIfSame(remote) }, 0)
@@ -206,6 +219,21 @@ class SolBgHelperHub(context: Context) {
 
         _shell.value = remote
         _connected.value = true
+        // Recovery and full automatic permission setup must run immediately on connect,
+        // even during first-run onboarding before the lazy virtual-screen pool is initialized.
+        CoroutineScope(Dispatchers.IO).launch {
+            if (_shell.value === remote) VirtualScreenAudio.reconnect(app, remote)
+            if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE && _shell.value === remote) {
+                runCatching {
+                    ai.sol.next.os.SolRomAdapter.applyCodexMobileAutoAllShellSetup(app) { cmd ->
+                        runShellCommand(cmd)
+                    }
+                }
+                runCatching {
+                    (app as? ai.sol.next.SolNextApp)?.permissionGuardian?.checkAndHealOnce(force = true)
+                }
+            }
+        }
         _status.value = HelperStatus(
             connected = true,
             helperUid = callingUid,
@@ -245,8 +273,10 @@ class SolBgHelperHub(context: Context) {
         fresh
     }
 
+    @Synchronized
     private fun clearShellIfSame(target: ISolBgShell) {
-        if (_shell.compareAndSet(target, null)) {
+        if (_shell.value === target) {
+            _shell.value = null
             _connected.value = false
             _status.value = _status.value.copy(connected = false)
             Log.i(TAG, "Background shell helper disconnected")
@@ -260,12 +290,6 @@ class SolBgHelperHub(context: Context) {
             putBoolean(SolBgHandoff.KEY_ACCEPTED, false)
             putString(SolBgHandoff.KEY_REASON, reason)
         }
-    }
-
-    private fun MutableStateFlow<ISolBgShell?>.getAndUpdateNull(): ISolBgShell? {
-        val current = value
-        value = null
-        return current
     }
 
     companion object {

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -20,7 +20,8 @@ import androidx.compose.runtime.Composable
  */
 object SolZeroBlindspotLocalizer {
 
-    private val PHRASE_MAP: Map<String, Map<String, String>> = mapOf(
+    private val PHRASE_MAP by lazy { buildPhraseMap() }
+    private fun buildPhraseMap(): Map<String, Map<String, String>> = mapOf(
         // ---------- Settings & Top Navigation ----------
         "设置" to mapOf("zh-tw" to "設定", "en" to "Settings", "ja" to "設定", "ko" to "설정", "es" to "Ajustes", "fr" to "Paramètres", "de" to "Einstellungen", "pt" to "Configurações", "ru" to "Настройки", "ar" to "الإعدادات", "id" to "Pengaturan", "vi" to "Cài đặt", "th" to "การตั้งค่า", "hi" to "सेटिंग्स", "tr" to "Ayarlar", "it" to "Impostazioni"),
         "账号与模型服务" to mapOf("zh-tw" to "帳號與模型服務", "en" to "Account & AI Models", "ja" to "アカウントとAIモデル", "ko" to "계정 및 AI 모델", "es" to "Cuenta y Modelos IA", "fr" to "Compte et Modèles IA", "de" to "Konto & KI-Modelle", "pt" to "Conta e Modelos IA", "ru" to "Аккаунт и AI-модели", "ar" to "الحساب ونماذج الذكاء الاصطناعي", "id" to "Akun & Model AI", "vi" to "Tài khoản & Mô hình AI", "th" to "บัญชีและโมเดล AI", "hi" to "खाता और AI मॉडल", "tr" to "Hesap ve Yapay Zeka Modelleri", "it" to "Account e Modelli IA"),
@@ -540,65 +541,80 @@ object SolZeroBlindspotLocalizer {
         "添加附件与工具" to mapOf("zh-tw" to "新增附件與工具", "en" to "Add attachments & tools", "ja" to "添付ファイルとツールを追加", "ko" to "첨부 파일 및 도구 추가", "es" to "Añadir adjuntos y herramientas", "fr" to "Ajouter pièces jointes et outils", "de" to "Anhänge & Tools hinzufügen", "ru" to "Добавить вложения и инструменты", "ar" to "إضافة مرفقات وأدوات"),
     )
 
-    // Strictly anchored FULL-STRING dynamic pattern matchers (never partial substring .replace()!)
-    private val RX_RUNNING_PORT = Regex("""^运行中\s*:(\d+)$""")
-    private val RX_NEW_VERSION_BADGE = Regex("""^新版本\s+v?([0-9A-Za-z._-]+)$""")
-    private val RX_UPDATE_NOW_VER = Regex("""^立即更新\s+v?([0-9A-Za-z._-]+)$""")
-    private val RX_OTA_READY_BANNER = Regex("""^新版本\s+v?([0-9A-Za-z._-]+)\s*已就绪\s*·\s*点击极速更新$""")
-    private val RX_CONNECTED_COUNT = Regex("""^已接入\s*(\d+)\s*项$""")
-    private val RX_ENABLED_ROUTINES = Regex("""^(\d+)\s*条启用$""")
-    private val RX_REPORT_COUNT = Regex("""^(\d+)\s*份$""")
-    private val RX_SKILL_COUNT = Regex("""^(\d+)\s*项技能$""")
-    private val RX_FRIEND_COUNT = Regex("""^(\d+)\s*位好友$""")
-    private val RX_BALANCE = Regex("""^余额\s+(.+)$""")
-    private val RX_REMAINING = Regex("""^剩余额度\s+(.+)$""")
-    private val RX_QUOTA = Regex("""^总额度\s+(.+)$""")
-    private val RX_USED = Regex("""^已用\s+(.+)$""")
-    private val RX_VD_APP = Regex("""^独立虚拟屏\s*·\s*(.+)$""")
-    private val RX_VD_APP_PREVIEW = Regex("""^独立虚拟屏运行中\s*·\s*(.+?)\s*·\s*点击预览$""")
-    private val RX_MULTI_VSCREEN_COUNT = Regex("""^多虚拟屏·(\d+)$""")
-    private val RX_PARALLEL_BANNER = Regex("""^(\d+)\s*个任务正在并发运行\s*·\s*点击集中管理$""")
-    private val RX_NOW_PLAYING = Regex("""^正在播放\s*·\s*(.+)$""")
-    private val RX_PAUSED_PLAYING = Regex("""^已暂停\s*·\s*(.+)$""")
-    private val RX_APPEARANCE_SUB = Regex("""^主题：(.+?)\s*·\s*语言：(.+?)\s*·\s*当前版本\s*(.+)$""")
-    private val RX_STEP_RUNNING = Regex("""^执行中\s*·\s*第\s*(\d+)\s*步$""")
-    private val RX_STEP_DONE = Regex("""^已完成\s*(\d+)\s*步$""")
-    private val RX_STEP_STOPPED = Regex("""^已暂停\s*·\s*完成\s*(\d+)\s*步$""")
-    private val RX_STEP_INDEX = Regex("""^第\s*(\d+)\s*步$""")
-    private val RX_OLDER_STEPS = Regex("""^展开更早的\s*(\d+)\s*步记录\s*▴$""")
-    private val RX_STEER_COUNT = Regex("""^已实时调整\s*(\d+)\s*次$""")
-    private val RX_REPLAY_STEP = Regex("""^回放第\s*(\d+)/(\d+)\s*步$""")
-    private val RX_PAUSED_STEP = Regex("""^已暂停\s*·\s*第\s*(\d+)/(\d+)\s*步$""")
-    private val RX_REPLAY_ACTIVE = Regex("""^过程回放中\s*·\s*(\d+)/(\d+)$""")
-    private val RX_REPLAY_PAUSED = Regex("""^回放已暂停\s*·\s*(\d+)/(\d+)$""")
-    private val RX_REPLAY_DONE = Regex("""^回放完成\s*·\s*(\d+)\s*步全览$""")
-    private val RX_BG_VD_APP = Regex("""^后台独立虚拟屏\s*·\s*(.+)$""")
-    private val RX_SAVINGS_COUNT = Regex("""^省流直达\s*(\d+)\s*次$""")
-    private val RX_OTA_DOWNLOADING_PCT = Regex("""^高速下载中\s*(\d+)%$""")
-    private val RX_OTA_ETA_SEC = Regex("""^预计剩余\s*(\d+)\s*秒$""")
-    private val RX_OTA_ETA_MIN = Regex("""^预计剩余\s*(\d+)\s*分\s*(\d+)\s*秒$""")
-    private val RX_OTA_ETA_HR = Regex("""^预计剩余\s*(\d+)\s*小时\+$""")
-    private val RX_SCREEN_COUNT = Regex("""^(\d+)\s*/\s*(\d+)\s*屏$""")
-    private val RX_DISPLAY_SLOT = Regex("""^(.+?)\s*·\s*(\d+)号屏$""")
-    private val RX_TOOLS_COUNT = Regex("""^已连接\s*·\s*(\d+)\s*工具$""")
-    private val RX_GKD_SKIPS = Regex("""^已开启\s*·\s*今日跳过\s*(\d+)\s*次\s*/\s*累计\s*(\d+)\s*次\s*·\s*支持导入 GKD 订阅$""")
-    private val RX_ARCHIVE_REPORTS = Regex("""^已永久归档\s*(\d+)\s*份任务报告\s*·\s*支持 Markdown / HTML 导出$""")
-    private val RX_ENABLED_ROUTINES_SUB = Regex("""^已启用\s*(\d+)\s*条自动化例程\s*·\s*到点静默执行并汇总推送$""")
-    private val RX_ONBOARDING_REM = Regex("""^开启以上推荐权限可解锁完整语音与跨应用自动化（还差\s*(\d+)\s*项）$""")
-    private val RX_PET_TAIL = Regex("""^(.+?)轻晃光尾回应了你，默契值\s*\+(\d+)\s*✦$""")
-    private val RX_PET_ENCOURAGE = Regex("""^收到你的鼓励，(.+?)随时准备投入下一项任务$""")
-    private val RX_PET_FULL = Regex("""^状态满格！今天有什么想交给(.+?)分担的？$""")
-    private val RX_PET_COMFORT = Regex("""^好舒服～(.+?)的能量环正柔和亮起\s*✦$""")
-    private val RX_PET_FEED = Regex("""^(.+?)吸收了星尘能量，活力值充能至\s*(\d+)%\s*✦$""")
-    private val RX_PET_WATER_GOAL = Regex("""^今日喝水\s*(\d+)/(\d+)\s*杯达标，(.+?)为你庆祝\s*✦$""")
-    private val RX_PET_WATER_EXTRA = Regex("""^第\s*(\d+)\s*杯水记录完成，水分充足\s*✦$""")
-    private val RX_PET_WATER_CUP = Regex("""^今日第\s*(\d+)/(\d+)\s*杯水打卡完成，继续保持\s*✦$""")
-    private val RX_PET_WATER_PROG = Regex("""^补水进度\s*(\d+)/(\d+)，活力值\s*(\d+)%\s*✦$""")
-    private val RX_INSTALLED_PLAZA = Regex("""^已装\s*(\d+)\s*个$""")
-    private val RX_SCREEN_INDEX = Regex("""^(\d+)号屏$""")
-    private val RX_MULTI_SCREEN_PILL = Regex("""^多虚拟屏\s*·\s*(\d+)\s*屏$""")
+    // Most labels never match a dynamic template. Only compile a pattern when its
+    // fixed prefix is possible, and always run the original full match for candidates.
+    private class UiPattern(source: String) {
+        private val pattern by lazy { Regex(source) }
+        private val prefix = source.removePrefix("^").takeWhile { it in '\u3400'..'\u9fff' }
+        private val startsWithNumber = source.startsWith("""^(\d""")
 
-    private val ZH_CN_TO_TW_CHARS: Map<Char, Char> = mapOf(
+        fun matchEntire(text: String): MatchResult? {
+            if (!text.startsWith(prefix)) return null
+            if (startsWithNumber && text.firstOrNull()?.isDigit() != true) return null
+            return pattern.matchEntire(text)
+        }
+    }
+
+    // Strictly anchored FULL-STRING dynamic pattern matchers (never partial substring .replace()!)
+    private val RX_RUNNING_PORT = UiPattern("""^运行中\s*:(\d+)$""")
+    private val RX_NEW_VERSION_BADGE = UiPattern("""^新版本\s+v?([0-9A-Za-z._-]+)$""")
+    private val RX_UPDATE_NOW_VER = UiPattern("""^立即更新\s+v?([0-9A-Za-z._-]+)$""")
+    private val RX_OTA_READY_BANNER = UiPattern("""^新版本\s+v?([0-9A-Za-z._-]+)\s*已就绪\s*·\s*点击极速更新$""")
+    private val RX_CONNECTED_COUNT = UiPattern("""^已接入\s*(\d+)\s*项$""")
+    private val RX_ENABLED_ROUTINES = UiPattern("""^(\d+)\s*条启用$""")
+    private val RX_REPORT_COUNT = UiPattern("""^(\d+)\s*份$""")
+    private val RX_SKILL_COUNT = UiPattern("""^(\d+)\s*项技能$""")
+    private val RX_FRIEND_COUNT = UiPattern("""^(\d+)\s*位好友$""")
+    private val RX_BALANCE = UiPattern("""^余额\s+(.+)$""")
+    private val RX_REMAINING = UiPattern("""^剩余额度\s+(.+)$""")
+    private val RX_QUOTA = UiPattern("""^总额度\s+(.+)$""")
+    private val RX_USED = UiPattern("""^已用\s+(.+)$""")
+    private val RX_VD_APP = UiPattern("""^独立虚拟屏\s*·\s*(.+)$""")
+    private val RX_VD_APP_PREVIEW = UiPattern("""^独立虚拟屏运行中\s*·\s*(.+?)\s*·\s*点击预览$""")
+    private val RX_MULTI_VSCREEN_COUNT = UiPattern("""^多虚拟屏·(\d+)$""")
+    private val RX_PARALLEL_BANNER = UiPattern("""^(\d+)\s*个任务正在并发运行\s*·\s*点击集中管理$""")
+    private val RX_NOW_PLAYING = UiPattern("""^正在播放\s*·\s*(.+)$""")
+    private val RX_PAUSED_PLAYING = UiPattern("""^已暂停\s*·\s*(.+)$""")
+    private val RX_APPEARANCE_SUB = UiPattern("""^主题：(.+?)\s*·\s*语言：(.+?)\s*·\s*当前版本\s*(.+)$""")
+    private val RX_STEP_RUNNING = UiPattern("""^执行中\s*·\s*第\s*(\d+)\s*步$""")
+    private val RX_STEP_DONE = UiPattern("""^已完成\s*(\d+)\s*步$""")
+    private val RX_STEP_STOPPED = UiPattern("""^已暂停\s*·\s*完成\s*(\d+)\s*步$""")
+    private val RX_STEP_INDEX = UiPattern("""^第\s*(\d+)\s*步$""")
+    private val RX_OLDER_STEPS = UiPattern("""^展开更早的\s*(\d+)\s*步记录\s*▴$""")
+    private val RX_STEER_COUNT = UiPattern("""^已实时调整\s*(\d+)\s*次$""")
+    private val RX_REPLAY_STEP = UiPattern("""^回放第\s*(\d+)/(\d+)\s*步$""")
+    private val RX_PAUSED_STEP = UiPattern("""^已暂停\s*·\s*第\s*(\d+)/(\d+)\s*步$""")
+    private val RX_REPLAY_ACTIVE = UiPattern("""^过程回放中\s*·\s*(\d+)/(\d+)$""")
+    private val RX_REPLAY_PAUSED = UiPattern("""^回放已暂停\s*·\s*(\d+)/(\d+)$""")
+    private val RX_REPLAY_DONE = UiPattern("""^回放完成\s*·\s*(\d+)\s*步全览$""")
+    private val RX_BG_VD_APP = UiPattern("""^后台独立虚拟屏\s*·\s*(.+)$""")
+    private val RX_SAVINGS_COUNT = UiPattern("""^省流直达\s*(\d+)\s*次$""")
+    private val RX_OTA_DOWNLOADING_PCT = UiPattern("""^高速下载中\s*(\d+)%$""")
+    private val RX_OTA_ETA_SEC = UiPattern("""^预计剩余\s*(\d+)\s*秒$""")
+    private val RX_OTA_ETA_MIN = UiPattern("""^预计剩余\s*(\d+)\s*分\s*(\d+)\s*秒$""")
+    private val RX_OTA_ETA_HR = UiPattern("""^预计剩余\s*(\d+)\s*小时\+$""")
+    private val RX_SCREEN_COUNT = UiPattern("""^(\d+)\s*/\s*(\d+)\s*屏$""")
+    private val RX_DISPLAY_SLOT = UiPattern("""^(.+?)\s*·\s*(\d+)号屏$""")
+    private val RX_TOOLS_COUNT = UiPattern("""^已连接\s*·\s*(\d+)\s*工具$""")
+    private val RX_GKD_SKIPS = UiPattern("""^已开启\s*·\s*今日跳过\s*(\d+)\s*次\s*/\s*累计\s*(\d+)\s*次\s*·\s*支持导入 GKD 订阅$""")
+    private val RX_ARCHIVE_REPORTS = UiPattern("""^已永久归档\s*(\d+)\s*份任务报告\s*·\s*支持 Markdown / HTML 导出$""")
+    private val RX_ENABLED_ROUTINES_SUB = UiPattern("""^已启用\s*(\d+)\s*条自动化例程\s*·\s*到点静默执行并汇总推送$""")
+    private val RX_ONBOARDING_REM = UiPattern("""^开启以上推荐权限可解锁完整语音与跨应用自动化（还差\s*(\d+)\s*项）$""")
+    private val RX_PET_TAIL = UiPattern("""^(.+?)轻晃光尾回应了你，默契值\s*\+(\d+)\s*✦$""")
+    private val RX_PET_ENCOURAGE = UiPattern("""^收到你的鼓励，(.+?)随时准备投入下一项任务$""")
+    private val RX_PET_FULL = UiPattern("""^状态满格！今天有什么想交给(.+?)分担的？$""")
+    private val RX_PET_COMFORT = UiPattern("""^好舒服～(.+?)的能量环正柔和亮起\s*✦$""")
+    private val RX_PET_FEED = UiPattern("""^(.+?)吸收了星尘能量，活力值充能至\s*(\d+)%\s*✦$""")
+    private val RX_PET_WATER_GOAL = UiPattern("""^今日喝水\s*(\d+)/(\d+)\s*杯达标，(.+?)为你庆祝\s*✦$""")
+    private val RX_PET_WATER_EXTRA = UiPattern("""^第\s*(\d+)\s*杯水记录完成，水分充足\s*✦$""")
+    private val RX_PET_WATER_CUP = UiPattern("""^今日第\s*(\d+)/(\d+)\s*杯水打卡完成，继续保持\s*✦$""")
+    private val RX_PET_WATER_PROG = UiPattern("""^补水进度\s*(\d+)/(\d+)，活力值\s*(\d+)%\s*✦$""")
+    private val RX_INSTALLED_PLAZA = UiPattern("""^已装\s*(\d+)\s*个$""")
+    private val RX_SCREEN_INDEX = UiPattern("""^(\d+)号屏$""")
+    private val RX_MULTI_SCREEN_PILL = UiPattern("""^多虚拟屏\s*·\s*(\d+)\s*屏$""")
+
+    private val ZH_CN_TO_TW_CHARS by lazy { buildTraditionalChars() }
+    private fun buildTraditionalChars(): Map<Char, Char> = mapOf(
         '设' to '設', '置' to '置', '账' to '帳', '号' to '號', '关' to '關', '闭' to '閉',
         '开' to '開', '启' to '啟', '语' to '語', '言' to '言', '隐' to '隱', '私' to '私',
         '权' to '權', '限' to '限', '虚' to '虛', '拟' to '擬', '屏' to '屏', '动' to '動',
@@ -639,9 +655,10 @@ object SolZeroBlindspotLocalizer {
     )
 
     private fun toTraditionalChinese(simplified: String): String {
+        val chars = ZH_CN_TO_TW_CHARS
         val sb = StringBuilder(simplified.length)
         for (ch in simplified) {
-            sb.append(ZH_CN_TO_TW_CHARS[ch] ?: ch)
+            sb.append(chars[ch] ?: ch)
         }
         return sb.toString()
     }
@@ -701,7 +718,8 @@ object SolZeroBlindspotLocalizer {
         val trimmed = zh.trim()
         if (trimmed.isEmpty()) return zh
 
-        if(lang==SolLanguage.EN || lang==SolLanguage.RU) SolProductLocalizer.tr(lang, zh)?.let { return it }
+        val productFirst = lang == SolLanguage.EN || lang == SolLanguage.RU
+        if (productFirst) SolProductLocalizer.tr(lang, zh)?.let { return it }
 
         // 1. Native 36-language match from SolStrings (covers all 36 languages including SV/NB/DA/FI/CS/HU/RO/EL/HE/FA/UR/BN/TA/TL/SW)
         val resolvedStrings = strings ?: SolI18n.stringsFor(lang)
@@ -713,7 +731,7 @@ object SolZeroBlindspotLocalizer {
         if (table != null) {
             table[key]?.let { return it }
         }
-        SolProductLocalizer.tr(lang,zh)?.let { return it }
+        if (!productFirst) SolProductLocalizer.tr(lang, zh)?.let { return it }
         SolLanguagePacks.lookup(lang.code,zh)?.let { return it }
         table?.get("en")?.let { return it }
 
@@ -1444,6 +1462,7 @@ object SolZeroBlindspotLocalizer {
 @Composable
 fun solTr(zh: String, en: String = ""): String {
     val lang = LocalSolLanguage.current
+    if (lang == SolLanguage.ZH_CN) return zh
     val strings = LocalSolStrings.current
     return SolZeroBlindspotLocalizer.tr(lang, zh, en, strings)
 }

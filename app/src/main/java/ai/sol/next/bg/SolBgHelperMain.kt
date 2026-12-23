@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -193,6 +193,9 @@ object SolBgHelperMain {
             if (appToken !== deadToken) return
             appToken = null
             runCatching { service.destroyAll() }
+            // Never resurrect a crashed/force-stopped application by polling its ContentProvider.
+            // A user reopening the app can reconnect using the existing pairing.
+            if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) exitProcess(0)
             if (!isPackageStillInstalled()) {
                 Log.i(TAG, "$packageName uninstalled; exiting helper")
                 exitProcess(0)

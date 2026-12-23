@@ -191,6 +191,22 @@ class TravelWorkflow(val plan: ItineraryPlan) {
      * so complex multi-city app-only itineraries execute reliably on EITHER Virtual Display OR Main Display
      * with full vision, OCR, popup dismissal, and zero blind-loop dead-ends.
      */
+    /** Only a dated, visible result can retire a ticket from the serial agent's list.
+     * Notes may contain plans and guesses. Never use the note itself as screen proof. */
+    internal fun observeTicket(key:String,value:String,pkg:String,labels:List<String>):Boolean {
+        val ticket=byId[key]?.takeIf { it.kind==Kind.TICKET } ?: return false
+        if (pkg.isBlank() || pkg!=SolInstantIntentLauncher.resolvePackageName(ticket.lane)) return false
+        val fields=value.split('|').map { it.trim() }
+        val screen=labels.joinToString("\n")
+        val day=plan.legs[ticket.index].day
+        // Do not infer the selected day from a date carousel.
+        val dates=Regex("""(?<!\d)(?:\d{4}[年./-])?\d{1,2}[月./-]\d{1,2}日?(?!\d)""").findAll(screen)
+        if (dates.any { !hasDate(it.value,day) }) return false
+        if (labels.none { validate(ticket,fields,screen,it)==null } &&
+            validate(ticket,fields,screen,screen)!=null) return false
+        return graph.finishObserved(key,fields)
+    }
+
     fun buildAgentExecutionBrief(): String = buildString {
         appendLine("【多城多阶段纯App行程规划执行蓝图（共 ${plan.legs.size} 段 · ${plan.legs.sumOf { it.nights }} 晚）】")
         appendLine("硬性约束：")
@@ -200,12 +216,17 @@ class TravelWorkflow(val plan: ItineraryPlan) {
         appendLine("- 每个过夜目的地须留宿并核对入住/退房日期，不得排成当天来回；返程中转须保证衔接时间合理（预留至少 60 分钟）。")
         appendLine("- 若任意指定 App（如「${plan.intercityApp}」或「${plan.localApp}」）本机尚未安装，绝不放弃，立即通过应用商店自动下载安装并启动后再无缝继续全部查询。")
         appendLine("分阶段核验清单（先集中打开「${plan.intercityApp}」逐段查完大交通与住宿，再集中打开「${plan.localApp}」逐城查完小交通与餐饮，减少来回切换 App 耗时）：")
+        appendLine("在有日期和车次的结果页用 task_note 记录，key 为段号 T1、T2 等，value 严格按原文填写：${Kind.TICKET.fields}。已核验车票不重复查，住宿和市内事项分别核对。")
         for ((i, leg) in plan.legs.withIndex()) {
             val stayPart = if (leg.nights > 0) "，住 ${leg.nights} 晚（${leg.day}入住/${leg.day.plusDays(leg.nights.toLong())}退房）" else "（返程中转/结束）"
             val spotPart = if (leg.attraction.isNotBlank()) "，游玩：${leg.attraction}" else ""
             val mealPart = if (plan.needsMeals && (leg.nights > 0 || leg.attraction.isNotBlank())) "，并查附近餐饮" else ""
-            appendLine("${i + 1}. ${leg.day} ${leg.from}→${leg.to}$stayPart$spotPart$mealPart")
+            val id="T${i+1}"
+            val verified=result(id).takeIf { it.isNotEmpty() }?.joinToString(" ")
+            val status=if (verified==null) "车票待核验" else "车票已核验，沿用 $verified"
+            appendLine("$id. ${leg.day} ${leg.from}→${leg.to} [$status]$stayPart$spotPart$mealPart")
         }
+        if (plan.clarifications.isNotEmpty()) appendLine("补充待确认项（若影响查询再询问用户）：" + plan.clarifications.joinToString("；"))
         append("执行完上述真实 App 查询后，请按日期顺序列出完整、可直接照走的行程方案（含真实查到的车次/航班与时刻价格、酒店名称与价格、高德市内路线与时长、推荐餐馆及人均）。")
     }.trim()
 

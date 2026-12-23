@@ -1,0 +1,31 @@
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
+import org.gradle.api.tasks.testing.Test
+
+// Separate Test tasks retain the original classpaths and compiler dependencies without
+// executing either whole suite or replacing its XML, binary results, HTML or task history.
+gradle.projectsEvaluated { build ->
+    [':sol-core': 'test', ':app': 'testDebugUnitTest'].each { path, sourceName ->
+        def module = build.rootProject.findProject(path)
+        if (module == null) return
+        def original = module.tasks.named(sourceName, Test).get()
+        module.tasks.register('virtualScreenTest', Test) { selected ->
+            selected.group = 'verification'
+            selected.description = 'Run the virtual screen regression suites selected by scripts/test-virtual-screen.sh'
+            selected.dependsOn(original.dependsOn)
+            selected.testClassesDirs = original.testClassesDirs
+            selected.classpath = original.classpath
+            selected.javaLauncher.set(original.javaLauncher)
+            selected.workingDir = original.workingDir
+            selected.systemProperties = original.systemProperties
+            selected.jvmArgs = original.jvmArgs
+            selected.maxHeapSize = original.maxHeapSize
+            selected.maxParallelForks = original.maxParallelForks
+            def results = module.layout.buildDirectory.dir('test-results/virtualScreenTest')
+            selected.binaryResultsDirectory.set(module.layout.buildDirectory.dir('test-results/virtualScreenTest/binary'))
+            selected.reports.junitXml.outputLocation.set(results)
+            selected.reports.html.outputLocation.set(module.layout.buildDirectory.dir('reports/tests/virtualScreenTest'))
+            selected.useJUnit()
+            selected.filter.failOnNoMatchingTests = true
+        }
+    }
+}

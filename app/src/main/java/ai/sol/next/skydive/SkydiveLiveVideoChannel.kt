@@ -1,0 +1,684 @@
+/*
+ * Copyright (c) 2026 Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
+ */
+
+package ai.sol.next.skydive
+
+import ai.sol.next.core.net.SolProviderGateway as Gateway
+import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONObject
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Native Real-Time Multimodal Video-Frame Stream Protocol & WebSocket Channel (`Track 1`).
+ *
+ * Replicates WebRTC-grade continuous live screen frame streaming + real-time phone-control tool calls
+ * directly against open live-stream model APIs — **ZERO ChatGPT official login & ZERO relay server**:
+ *  - **Gemini Live API** (`BidiGenerateContent` WebSocket): pushes adaptive `1–2 FPS` change-driven
+ *    JPEG video frames (`realtimeInput.mediaChunks`) + spatial context + live `toolCall` execution.
+ *  - **OpenAI / Qwen-Omni / GLM Realtime** (`wss://.../realtime?model=...`): pushes rotating live
+ *    `input_image` frames + live `function_call` execution.
+ *
+ * Always falls back seamlessly to Track 2+3 (`UniversalSkydiveModelSession` + `SkydiveLiveFrameRing`)
+ * if the endpoint does not support WebSocket live streaming or if the socket drops.
+ */
+internal enum class LiveVideoBackend(val labelZh: String) {
+    GEMINI_LIVE("Gemini 实时帧流"),
+    OPENAI_REALTIME("Realtime 实时帧流"),
+}
+
+internal sealed interface LiveServerEvent {
+    data object SetupComplete : LiveServerEvent
+    data class TextDelta(val text: String) : LiveServerEvent
+    data class ToolCall(
+        val callId: String,
+        val name: String,
+        val argsJson: String,
+    ) : LiveServerEvent
+    data object TurnComplete : LiveServerEvent
+    data class Error(val message: String) : LiveServerEvent
+}
+
+internal object SkydiveLiveVideoProtocol {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val GEMINI_LIVE_MODEL_RE = Regex(
+        """^(?:models/)?gemini-(?:2\.0-flash-exp|2\.[0-9]+-flash-(?:live|native-audio)[\w.-]*|live-[\w.-]+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OPENAI_REALTIME_MODEL_RE = Regex(
+        """^(?:gpt-realtime[\w.-]*|gpt-4o-(?:mini-)?realtime[\w.-]*|qwen[\w.-]*omni[\w.-]*realtime[\w.-]*|glm[\w.-]*realtime[\w.-]*)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    const val TOOL_NAME = "phone_action"
+    const val MIN_DYNAMIC_FRAME_INTERVAL_MS = 500L        // up to 2 FPS idle watch
+    const val MIN_ACTIVE_TURN_FRAME_INTERVAL_MS = 333L    // up to 3 FPS while actively executing/speaking
+    const val MIN_MAJOR_SCENE_FRAME_INTERVAL_MS = 180L    // instant push on page/app jump
+    const val MAX_STATIC_HEARTBEAT_MS = 4_000L            // refresh once per 4s if active turn & screen changed slightly
+    const val MAX_SOCKET_QUEUE_BYTES = 512L * 1024L
+
+    fun detectBackend(protocol: String, baseUrl: String, model: String): LiveVideoBackend? {
+        val cleanModel = model.trim()
+        val cleanProto = protocol.trim().lowercase(Locale.ROOT)
+        val cleanUrl = baseUrl.trim().lowercase(Locale.ROOT)
+        if (cleanModel.isEmpty()) return null
+        val isGeminiHost = cleanProto == Gateway.PROTO_GEMINI || "generativelanguage.googleapis.com" in cleanUrl
+        if (isGeminiHost && GEMINI_LIVE_MODEL_RE.matches(cleanModel)) {
+            return LiveVideoBackend.GEMINI_LIVE
+        }
+        val isOpenAiFamily = cleanProto in setOf(
+            "", "auto", Gateway.PROTO_OPENAI, Gateway.PROTO_OPENAI_RESPONSES, "newapi", "sub2api",
+        )
+        if (isOpenAiFamily && OPENAI_REALTIME_MODEL_RE.matches(cleanModel)) {
+            return LiveVideoBackend.OPENAI_REALTIME
+        }
+        return null
+    }
+
+    /**
+     * Resolves a validated HTTPS (OkHttp WS upgrade) URL + auth headers.
+     * Never allows plaintext non-HTTPS remote URLs, userinfo, fragments, or header-breaking keys.
+     */
+    fun buildEndpointUrl(
+        backend: LiveVideoBackend,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+    ): Pair<String, Map<String, String>>? {
+        val key = apiKey.trim()
+        val cleanModel = model.trim()
+        if (key.isEmpty() || cleanModel.isEmpty()) return null
+        if (key.any { it.isISOControl() || it == '\r' || it == '\n' }) return null
+        val raw = baseUrl.trim().trimEnd('/')
+            .replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        if (uri.rawUserInfo != null || uri.rawFragment != null || uri.host.isNullOrBlank()) return null
+        val parsed = raw.toHttpUrlOrNull() ?: return null
+        if (!parsed.isHttps) return null
+
+        return when (backend) {
+            LiveVideoBackend.GEMINI_LIVE -> {
+                val url = parsed.newBuilder()
+                    .encodedPath("/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+                    .query(null)
+                    .addQueryParameter("key", key)
+                    .build()
+                    .toString()
+                url to emptyMap()
+            }
+            LiveVideoBackend.OPENAI_REALTIME -> {
+                val trimmedPath = parsed.encodedPath.trimEnd('/')
+                    .removeSuffix("/chat/completions")
+                    .removeSuffix("/responses")
+                    .removeSuffix("/realtime")
+                val nextPath = when {
+                    trimmedPath.isEmpty() || trimmedPath == "/" -> "/v1/realtime"
+                    trimmedPath.endsWith("/v1") -> "$trimmedPath/realtime"
+                    else -> "$trimmedPath/realtime"
+                }
+                val url = parsed.newBuilder()
+                    .encodedPath(nextPath)
+                    .query(null)
+                    .addQueryParameter("model", cleanModel)
+                    .build()
+                    .toString()
+                url to mapOf("Authorization" to "Bearer $key")
+            }
+        }
+    }
+
+    /** Pure adaptive frame-push pacing policy (0 wasted frames when static, up to 2 FPS when changing). */
+    fun shouldPushFrame(
+        nowMs: Long,
+        lastPushedAtMs: Long,
+        lastPushedEpoch: Long,
+        frameEpoch: Long,
+        diffCells: Int,
+        majorChange: Boolean,
+        queueBytes: Long,
+        turnActive: Boolean,
+    ): Boolean {
+        if (queueBytes >= MAX_SOCKET_QUEUE_BYTES) return false
+        if (frameEpoch <= 0L) return false
+        if (lastPushedAtMs <= 0L) return true // first frame establishes live visual state immediately
+        val elapsed = (nowMs - lastPushedAtMs).coerceAtLeast(0L)
+        if (frameEpoch == lastPushedEpoch) return false
+        if (majorChange && elapsed >= MIN_MAJOR_SCENE_FRAME_INTERVAL_MS) return true
+        val dynamicMin = if (turnActive) MIN_ACTIVE_TURN_FRAME_INTERVAL_MS else MIN_DYNAMIC_FRAME_INTERVAL_MS
+        if (diffCells >= 2 && elapsed >= dynamicMin) return true
+        return turnActive && elapsed >= MAX_STATIC_HEARTBEAT_MS
+    }
+
+    fun buildSetupMessage(backend: LiveVideoBackend, model: String, systemPrompt: String): String {
+        val toolSchema = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("type") {
+                    put("type", "string")
+                    put("description", "click|double_click|long_press|drag|scroll|pinch|type_text|press_key|open_app|open_url|back|home|recents|spotlight|wait|done|need_user")
+                }
+                putJsonObject("element") { put("type", "integer") }
+                putJsonObject("target") { put("type", "string") }
+                putJsonObject("x") { put("type", "integer") }
+                putJsonObject("y") { put("type", "integer") }
+                putJsonObject("to_x") { put("type", "integer") }
+                putJsonObject("to_y") { put("type", "integer") }
+                putJsonObject("direction") { put("type", "string") }
+                putJsonObject("text") { put("type", "string") }
+                putJsonObject("key") { put("type", "string") }
+                putJsonObject("clear") { put("type", "boolean") }
+                putJsonObject("submit") { put("type", "boolean") }
+                putJsonObject("label") { put("type", "string") }
+                putJsonObject("say") { put("type", "string") }
+            }
+            putJsonArray("required") { add(JsonPrimitive("type")) }
+        }
+        return when (backend) {
+            LiveVideoBackend.GEMINI_LIVE -> {
+                val modelRef = if (model.startsWith("models/")) model else "models/$model"
+                buildJsonObject {
+                    putJsonObject("setup") {
+                        put("model", modelRef)
+                        putJsonObject("generationConfig") {
+                            putJsonArray("responseModalities") { add(JsonPrimitive("TEXT")) }
+                        }
+                        putJsonObject("systemInstruction") {
+                            putJsonArray("parts") {
+                                add(buildJsonObject { put("text", systemPrompt) })
+                            }
+                        }
+                        putJsonArray("tools") {
+                            add(buildJsonObject {
+                                putJsonArray("functionDeclarations") {
+                                    add(buildJsonObject {
+                                        put("name", TOOL_NAME)
+                                        put("description", "Execute one verified action on the live Android virtual screen.")
+                                        put("parameters", toolSchema)
+                                    })
+                                }
+                            })
+                        }
+                    }
+                }.toString()
+            }
+            LiveVideoBackend.OPENAI_REALTIME -> {
+                buildJsonObject {
+                    put("type", "session.update")
+                    putJsonObject("session") {
+                        put("type", "realtime")
+                        put("instructions", systemPrompt)
+                        putJsonArray("output_modalities") { add(JsonPrimitive("text")) }
+                        putJsonArray("tools") {
+                            add(buildJsonObject {
+                                put("type", "function")
+                                put("name", TOOL_NAME)
+                                put("description", "Execute one verified action on the live Android virtual screen.")
+                                put("parameters", toolSchema)
+                            })
+                        }
+                        put("tool_choice", "auto")
+                    }
+                }.toString()
+            }
+        }
+    }
+
+    fun buildVideoFrameMessage(
+        backend: LiveVideoBackend,
+        jpegBase64: String,
+        frameEpoch: Long,
+    ): String = when (backend) {
+        LiveVideoBackend.GEMINI_LIVE -> buildJsonObject {
+            putJsonObject("realtimeInput") {
+                putJsonArray("mediaChunks") {
+                    add(buildJsonObject {
+                        put("mimeType", "image/jpeg")
+                        put("data", jpegBase64)
+                    })
+                }
+            }
+        }.toString()
+        LiveVideoBackend.OPENAI_REALTIME -> buildJsonObject {
+            put("type", "conversation.item.create")
+            putJsonObject("item") {
+                put("type", "message")
+                put("role", "user")
+                putJsonArray("content") {
+                    add(buildJsonObject {
+                        put("type", "input_text")
+                        put("text", "[LIVE_FRAME #$frameEpoch]")
+                    })
+                    add(buildJsonObject {
+                        put("type", "input_image")
+                        put("image_url", "data:image/jpeg;base64,$jpegBase64")
+                    })
+                }
+            }
+        }.toString()
+    }
+
+    fun buildUserTurnMessage(
+        backend: LiveVideoBackend,
+        promptText: String,
+    ): String = when (backend) {
+        LiveVideoBackend.GEMINI_LIVE -> buildJsonObject {
+            putJsonObject("clientContent") {
+                putJsonArray("turns") {
+                    add(buildJsonObject {
+                        put("role", "user")
+                        putJsonArray("parts") {
+                            add(buildJsonObject { put("text", promptText) })
+                        }
+                    })
+                }
+                put("turnComplete", true)
+            }
+        }.toString()
+        LiveVideoBackend.OPENAI_REALTIME -> buildJsonObject {
+            put("type", "conversation.item.create")
+            putJsonObject("item") {
+                put("type", "message")
+                put("role", "user")
+                putJsonArray("content") {
+                    add(buildJsonObject {
+                        put("type", "input_text")
+                        put("text", promptText)
+                    })
+                }
+            }
+        }.toString()
+    }
+
+    fun buildResponseCreateMessage(): String = buildJsonObject {
+        put("type", "response.create")
+    }.toString()
+
+    fun buildToolResponseMessage(
+        backend: LiveVideoBackend,
+        callId: String,
+        name: String,
+        ok: Boolean,
+        detail: String,
+        frameEpoch: Long,
+    ): String = when (backend) {
+        LiveVideoBackend.GEMINI_LIVE -> buildJsonObject {
+            putJsonObject("toolResponse") {
+                putJsonArray("functionResponses") {
+                    add(buildJsonObject {
+                        put("id", callId)
+                        put("name", name)
+                        putJsonObject("response") {
+                            put("ok", ok)
+                            put("detail", detail.take(400))
+                            put("frame_epoch", frameEpoch)
+                        }
+                    })
+                }
+            }
+        }.toString()
+        LiveVideoBackend.OPENAI_REALTIME -> buildJsonObject {
+            put("type", "conversation.item.create")
+            putJsonObject("item") {
+                put("type", "function_call_output")
+                put("call_id", callId)
+                put(
+                    "output",
+                    buildJsonObject {
+                        put("ok", ok)
+                        put("detail", detail.take(400))
+                        put("frame_epoch", frameEpoch)
+                    }.toString(),
+                )
+            }
+        }.toString()
+    }
+
+    /** Parses incoming Gemini Live or OpenAI/Qwen/GLM Realtime JSON frames into unified [LiveServerEvent]s. */
+    fun parseServerEvent(backend: LiveVideoBackend, rawJson: String): List<LiveServerEvent> {
+        val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<LiveServerEvent>()
+        when (backend) {
+            LiveVideoBackend.GEMINI_LIVE -> {
+                if ("setupComplete" in root) out += LiveServerEvent.SetupComplete
+                root["error"]?.let { err ->
+                    val msg = runCatching { err.jsonObject["message"]?.jsonPrimitive?.content }.getOrNull() ?: "Gemini Live error"
+                    out += LiveServerEvent.Error(msg)
+                }
+                val toolCalls = runCatching { root["toolCall"]?.jsonObject?.get("functionCalls")?.jsonArray }.getOrNull()
+                if (toolCalls != null) {
+                    for (el in toolCalls) {
+                        val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
+                        val id = obj["id"]?.jsonPrimitive?.content.orEmpty().ifBlank { "call_${System.nanoTime()}" }
+                        val name = obj["name"]?.jsonPrimitive?.content.orEmpty()
+                        val args = obj["args"]?.toString().orEmpty().ifBlank { "{}" }
+                        if (name.isNotBlank()) out += LiveServerEvent.ToolCall(id, name, args)
+                    }
+                }
+                val sc = runCatching { root["serverContent"]?.jsonObject }.getOrNull()
+                if (sc != null) {
+                    val parts = runCatching { sc["modelTurn"]?.jsonObject?.get("parts")?.jsonArray }.getOrNull()
+                    if (parts != null) {
+                        for (p in parts) {
+                            val txt = runCatching { p.jsonObject["text"]?.jsonPrimitive?.content }.getOrNull()
+                            if (!txt.isNullOrEmpty()) out += LiveServerEvent.TextDelta(txt)
+                        }
+                    }
+                    if (runCatching { sc["turnComplete"]?.jsonPrimitive?.content == "true" }.getOrDefault(false)) {
+                        out += LiveServerEvent.TurnComplete
+                    }
+                }
+            }
+            LiveVideoBackend.OPENAI_REALTIME -> {
+                val type = runCatching { root["type"]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+                when (type) {
+                    "session.updated", "session.created" -> out += LiveServerEvent.SetupComplete
+                    "response.output_text.delta", "response.text.delta" -> {
+                        val delta = runCatching { root["delta"]?.jsonPrimitive?.content }.getOrNull()
+                        if (!delta.isNullOrEmpty()) out += LiveServerEvent.TextDelta(delta)
+                    }
+                    "response.function_call_arguments.done" -> {
+                        val id = runCatching { root["call_id"]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+                        val name = runCatching { root["name"]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+                        val args = runCatching { root["arguments"]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+                        if (id.isNotBlank() && name.isNotBlank()) out += LiveServerEvent.ToolCall(id, name, args)
+                    }
+                    "response.done" -> out += LiveServerEvent.TurnComplete
+                    "error" -> {
+                        val msg = runCatching { root["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content }.getOrNull()
+                            ?: "Realtime error"
+                        out += LiveServerEvent.Error(msg)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** Converts a tool call's JSON arguments directly into a [SolUniversalSkydiveEngine.StepDecision]. */
+    fun toolCallToDecision(argsJson: String): SolUniversalSkydiveEngine.StepDecision? {
+        val obj = runCatching { JSONObject(argsJson) }.getOrNull() ?: return null
+        val wrapped = JSONObject()
+            .put("say", obj.optString("say", ""))
+            .put("label", obj.optString("label", ""))
+            .put("action", obj)
+        return SolUniversalSkydiveEngine.parseDecision(wrapped.toString())
+    }
+}
+
+/**
+ * Live WebSocket client for Track 1 continuous video-frame input (Gemini Live / OpenAI / Qwen-Omni / GLM Realtime).
+ * Keeps zero-overhead idle posture when screen is static and pushes change-driven 540p JPEG frames up to 2 FPS.
+ */
+internal data class LiveTurnResult(
+    val text: String,
+    val toolCalls: List<LiveServerEvent.ToolCall>,
+)
+
+internal class SkydiveLiveVideoChannel(
+    val backend: LiveVideoBackend,
+    private val baseUrl: String,
+    private val apiKey: String,
+    private val model: String,
+    private val systemPrompt: String,
+    private val onEvent: (LiveServerEvent) -> Unit = {},
+) : AutoCloseable {
+
+    companion object {
+        private const val TAG = "SkydiveLiveVideo"
+        private val sharedHttp by lazy {
+            OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .writeTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS) // persistent bidirectional WebSocket
+                .pingInterval(15, TimeUnit.SECONDS)
+                .build()
+        }
+    }
+
+    private class PendingTurn(
+        val onTextDelta: (String) -> Unit,
+        val done: CompletableDeferred<LiveTurnResult?> = CompletableDeferred(),
+    ) {
+        val text = StringBuilder()
+        val toolCalls = mutableListOf<LiveServerEvent.ToolCall>()
+    }
+
+    private val closed = AtomicBoolean(false)
+    private val readyFlag = AtomicBoolean(false)
+    private val socketRef = AtomicReference<WebSocket?>(null)
+    private val setupReady = CompletableDeferred<Boolean>()
+    private val activeTurnRef = AtomicReference<PendingTurn?>(null)
+    private val lastPushedAtMs = AtomicLong(0L)
+    private val lastPushedEpoch = AtomicLong(-1L)
+
+    val isReady: Boolean get() = !closed.get() && readyFlag.get() && socketRef.get() != null
+    val pushedFrameCount = AtomicLong(0L)
+
+    suspend fun connect(timeoutMs: Long = 6_000L): Boolean {
+        if (closed.get()) return false
+        val endpoint = SkydiveLiveVideoProtocol.buildEndpointUrl(backend, baseUrl, apiKey, model) ?: return false
+        val reqBuilder = Request.Builder().url(endpoint.first)
+        endpoint.second.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val ws = runCatching {
+            sharedHttp.newWebSocket(
+                reqBuilder.build(),
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (closed.get()) {
+                            webSocket.cancel()
+                            return
+                        }
+                        val setup = SkydiveLiveVideoProtocol.buildSetupMessage(backend, model, systemPrompt)
+                        if (!webSocket.send(setup)) {
+                            setupReady.complete(false)
+                        }
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (closed.get()) return
+                        val events = SkydiveLiveVideoProtocol.parseServerEvent(backend, text)
+                        for (ev in events) {
+                            when (ev) {
+                                is LiveServerEvent.SetupComplete -> {
+                                    readyFlag.set(true)
+                                    setupReady.complete(true)
+                                }
+                                is LiveServerEvent.TextDelta -> {
+                                    activeTurnRef.get()?.let { turn ->
+                                        turn.text.append(ev.text)
+                                        runCatching { turn.onTextDelta(turn.text.toString()) }
+                                    }
+                                }
+                                is LiveServerEvent.ToolCall -> {
+                                    activeTurnRef.get()?.let { turn ->
+                                        turn.toolCalls += ev
+                                        // Gemini Live delivers toolCall without waiting for a separate turnComplete.
+                                        if (backend == LiveVideoBackend.GEMINI_LIVE) {
+                                            if (activeTurnRef.compareAndSet(turn, null)) {
+                                                turn.done.complete(LiveTurnResult(turn.text.toString(), turn.toolCalls.toList()))
+                                            }
+                                        }
+                                    }
+                                }
+                                is LiveServerEvent.TurnComplete -> {
+                                    activeTurnRef.getAndSet(null)?.let { turn ->
+                                        turn.done.complete(LiveTurnResult(turn.text.toString(), turn.toolCalls.toList()))
+                                    }
+                                }
+                                is LiveServerEvent.Error -> {
+                                    if (!readyFlag.get()) setupReady.complete(false)
+                                    activeTurnRef.getAndSet(null)?.done?.complete(null)
+                                }
+                            }
+                            runCatching { onEvent(ev) }
+                        }
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        if (closed.get()) return
+                        // Gemini Live may send UTF-8 JSON payloads inside binary WebSocket frames!
+                        onMessage(webSocket, bytes.utf8())
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        Log.w(TAG, "${backend.name} socket failure: ${t.javaClass.simpleName}")
+                        readyFlag.set(false)
+                        setupReady.complete(false)
+                        activeTurnRef.getAndSet(null)?.done?.complete(null)
+                        if (!closed.get()) runCatching { onEvent(LiveServerEvent.Error(t.javaClass.simpleName)) }
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        readyFlag.set(false)
+                        setupReady.complete(false)
+                        activeTurnRef.getAndSet(null)?.done?.complete(null)
+                    }
+                },
+            )
+        }.getOrNull() ?: return false
+        socketRef.set(ws)
+        val ok = withTimeoutOrNull(timeoutMs) { setupReady.await() } == true
+        if (!ok) close()
+        return ok
+    }
+
+    /** Pushes a live JPEG video frame ONLY when change/pacing policy approves (0 waste on static screens). */
+    fun maybePushFrame(
+        nowMs: Long,
+        frameEpoch: Long,
+        diffCells: Int,
+        majorChange: Boolean,
+        turnActive: Boolean,
+        jpegBase64Supplier: () -> String?,
+    ): Boolean {
+        val ws = socketRef.get() ?: return false
+        if (!isReady) return false
+        val allowed = SkydiveLiveVideoProtocol.shouldPushFrame(
+            nowMs = nowMs,
+            lastPushedAtMs = lastPushedAtMs.get(),
+            lastPushedEpoch = lastPushedEpoch.get(),
+            frameEpoch = frameEpoch,
+            diffCells = diffCells,
+            majorChange = majorChange,
+            queueBytes = ws.queueSize(),
+            turnActive = turnActive,
+        )
+        if (!allowed) return false
+        val jpeg = jpegBase64Supplier()?.takeIf { it.isNotEmpty() } ?: return false
+        val payload = SkydiveLiveVideoProtocol.buildVideoFrameMessage(backend, jpeg, frameEpoch)
+        val sent = runCatching { ws.send(payload) }.getOrDefault(false)
+        if (sent) {
+            lastPushedAtMs.set(nowMs)
+            lastPushedEpoch.set(frameEpoch)
+            pushedFrameCount.incrementAndGet()
+        }
+        return sent
+    }
+
+    fun sendUserTurn(promptText: String): Boolean {
+        val ws = socketRef.get() ?: return false
+        if (!isReady) return false
+        val sent = runCatching { ws.send(SkydiveLiveVideoProtocol.buildUserTurnMessage(backend, promptText)) }.getOrDefault(false)
+        if (!sent) return false
+        if (backend == LiveVideoBackend.OPENAI_REALTIME) {
+            return runCatching { ws.send(SkydiveLiveVideoProtocol.buildResponseCreateMessage()) }.getOrDefault(false)
+        }
+        return true
+    }
+
+    fun sendToolResponse(callId: String, name: String, ok: Boolean, detail: String, frameEpoch: Long): Boolean {
+        val ws = socketRef.get() ?: return false
+        if (!isReady) return false
+        val sent = runCatching {
+            ws.send(SkydiveLiveVideoProtocol.buildToolResponseMessage(backend, callId, name, ok, detail, frameEpoch))
+        }.getOrDefault(false)
+        if (!sent) return false
+        if (backend == LiveVideoBackend.OPENAI_REALTIME) {
+            return runCatching { ws.send(SkydiveLiveVideoProtocol.buildResponseCreateMessage()) }.getOrDefault(false)
+        }
+        return true
+    }
+
+    /** Runs one live turn over the persistent video-frame stream, returning null cleanly for Track 2+3 fallback. */
+    suspend fun executeTurn(
+        promptText: String,
+        timeoutMs: Long = 16_000L,
+        onTextDelta: (String) -> Unit = {},
+    ): LiveTurnResult? {
+        if (!isReady) return null
+        val turn = PendingTurn(onTextDelta)
+        activeTurnRef.getAndSet(turn)?.done?.complete(null)
+        if (!sendUserTurn(promptText)) {
+            activeTurnRef.compareAndSet(turn, null)
+            return null
+        }
+        return try {
+            withTimeoutOrNull(timeoutMs) { turn.done.await() }
+        } finally {
+            activeTurnRef.compareAndSet(turn, null)
+        }
+    }
+
+    /** Continues a turn right after sending a verified [sendToolResponse]. */
+    suspend fun awaitAfterToolResponse(
+        callId: String,
+        name: String,
+        ok: Boolean,
+        detail: String,
+        frameEpoch: Long,
+        timeoutMs: Long = 16_000L,
+        onTextDelta: (String) -> Unit = {},
+    ): LiveTurnResult? {
+        if (!isReady) return null
+        val turn = PendingTurn(onTextDelta)
+        activeTurnRef.getAndSet(turn)?.done?.complete(null)
+        if (!sendToolResponse(callId, name, ok, detail, frameEpoch)) {
+            activeTurnRef.compareAndSet(turn, null)
+            return null
+        }
+        return try {
+            withTimeoutOrNull(timeoutMs) { turn.done.await() }
+        } finally {
+            activeTurnRef.compareAndSet(turn, null)
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        readyFlag.set(false)
+        setupReady.complete(false)
+        activeTurnRef.getAndSet(null)?.done?.complete(null)
+        runCatching { socketRef.getAndSet(null)?.cancel() }
+    }
+}

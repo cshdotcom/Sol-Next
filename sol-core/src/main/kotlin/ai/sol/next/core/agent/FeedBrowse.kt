@@ -5,9 +5,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Bounded, read-only feed navigation. No simulated dwell or coordinate randomization. */
+/** Bounded, read-only feed navigation. Time on a card is counted only when explicitly requested. */
 object FeedBrowse {
-    data class Request(val app:String,val count:Int,val defaultCount:Boolean=false)
+    data class Request(val app:String,val count:Int,val defaultCount:Boolean=false,val secondsPerItem:Int?=null)
     private const val apps="抖音极速版|快手极速版|抖音|快手|TikTok"
     private const val number="[0-9一二两三四五六七八九十百]+"
     private const val verb="(?:刷(?:一下|一刷)?|浏览|看看|看)"
@@ -24,11 +24,20 @@ object FeedBrowse {
     // Unknown apps must explicitly request a short-video feed and then prove the surface.
     private val namedFeed=Regex("""^(?:进入|打开|启动|用|在)([\p{L}\d._-]{2,28}?)(?:里|中|上)?[，,。；;、]?(?:然后|接着|再|并)?$modifier$verb$countGroup(?:短视频|视频流)$""")
     private val spaces=Regex("""\s+""")
+    private val dwellSuffix=Regex("""[，,。；;、]?(?:每(?:一)?(?:个|条)(?:短?视频)?|每个?短?视频)(?:都)?(?:刷|看|播放|停留|观看)?($number)秒(?:钟)?$""")
     private val supported=setOf("com.ss.android.ugc.aweme","com.ss.android.ugc.aweme.lite",
         "com.smile.gifmaker","com.kuaishou.nebula","com.zhiliaoapp.musically","com.ss.android.ugc.trill")
     fun parse(text:String):Request? {
         if(text.length !in 1..160) return null
-        val s=courtesy.replaceFirst(text.trim().replace(spaces,"").trimEnd('。','！','!','吧'),"")
+        val clean=courtesy.replaceFirst(text.trim().replace(spaces,"").trimEnd('。','！','!','吧','，',','),"")
+        val dwell=dwellSuffix.find(clean) ?: return parseAction(clean)
+        val seconds=count(dwell.groupValues[1])?.takeIf { it in 1..600 } ?: return null
+        val action=clean.substring(0,dwell.range.first)
+        // "下一条" is a navigation instruction, not a request to time the current card.
+        if ("下一条" in action) return null
+        return parseAction(action)?.copy(secondsPerItem=seconds)
+    }
+    private fun parseAction(s:String):Request? {
         namedFeed.matchEntire(s)?.let { m->
             val name=m.groupValues[1]
             if(name.none { it in "，,。；;" } && !name.contains("然后") && !name.contains("搜索"))
@@ -88,6 +97,24 @@ object FeedBrowse {
                 !chrome.matches(it) && !blocker.containsMatchIn(it) }
         return if(lower.isEmpty()) emptySet() else authors+lower.map { "c:$it" }
     }
+    // OCR can omit the author on one frame. For timed viewing only, accept one stable
+    // lower caption with a full action rail. Never count a change in counters or author.
+    private fun timedKey(s:UiSnapshot):Set<String> {
+        val normal=identity(s)
+        if(s.elements.any { it.editable } || normal.count { it.startsWith("a:") }>1) return normal
+        val actions=s.elements.asSequence().filter { it.enabled && it.bounds.isValid &&
+            it.bounds.centerX>=760 && it.bounds.centerY in 180..900 }
+            .map { it.label.trim().lowercase() }.filter { feedChrome.matches(it) }.distinct().take(3).count()
+        if(actions<3) return normal
+        val caption=s.elements.asSequence().filter { it.enabled && it.bounds.isValid &&
+            it.bounds.centerY in 650..875 && it.bounds.centerX<760 && it.bounds.left<250 &&
+            !changingId.containsMatchIn(it.resourceId) && !authorId.containsMatchIn(it.resourceId) }
+            .map { it.label.trim() }.filter { it.length>=8 && !it.startsWith("@") && !counter.matches(it) &&
+                !clockText.containsMatchIn(it) && !chrome.matches(it) && !blocker.containsMatchIn(it) }
+            .distinct().singleOrNull() ?: return normal
+        if(normal.isNotEmpty() && normal.filter { it.startsWith("c:") }!=listOf("c:$caption")) return normal
+        return setOf("c:$caption")
+    }
     private val drawerItem=Regex("^(?:我的钱包|我的订单|我的收藏|观看历史|我的客服|我的小程序|创作者中心|设置与隐私|钱包|扫一扫|设置|订单|我的足迹|观看记录|历史记录|小程序|更多功能)$")
     private val drawerPanel=Regex("""(?:side_?bar|drawer|side_?menu)(?:_?(?:panel|content|menu|list|container|root))?$""",RegexOption.IGNORE_CASE)
     private fun blocked(s:UiSnapshot):Boolean {
@@ -120,9 +147,10 @@ object FeedBrowse {
                     gate:suspend ()->Boolean,onProgress:(String)->Unit):LocalScreenAgent.Outcome {
         var completed=0
         var pinned=display
-        val defaultNote=if(request.defaultCount) "未指定数量，默认切换并核验 3 条。\n" else ""
+        val seconds=request.secondsPerItem
+        val defaultNote=if(request.defaultCount) "未指定数量，默认核验 3 条。\n" else ""
         fun finish(ok:Boolean,message:String)=LocalScreenAgent.Outcome(ok,defaultNote+message,completed)
-        if(pkg.isBlank() || pkg !in supported && (request.app.isBlank() || pkg.startsWith("ai.sol.next") || SolSensitiveGuard.isFinancePackageOrName(pkg)) || request.count !in 1..10000 || !driver.isConnected())
+        if(pkg.isBlank() || pkg !in supported && (request.app.isBlank() || pkg.startsWith("ai.sol.next") || SolSensitiveGuard.isFinancePackageOrName(pkg)) || request.count !in 1..10000 || seconds!=null && seconds !in 1..600 || !driver.isConnected())
             return finish(false,"当前应用不支持本地短视频浏览。")
         suspend fun capture(visual:Boolean):UiSnapshot? {
             currentCoroutineContext().ensureActive()
@@ -132,14 +160,15 @@ object FeedBrowse {
             pinned=s.displayId
             return s
         }
+        fun cardKey(s:UiSnapshot)=if(seconds==null) identity(s) else timedKey(s)
         suspend fun observe():UiSnapshot? {
             val native=capture(false) ?: return null
             if(blocked(native)) return native
-            return if(identity(native).isNotEmpty()) native else capture(true) ?: native
+            return if(cardKey(native).isNotEmpty()) native else capture(true) ?: native
         }
         suspend fun waitForItem(previous:UiSnapshot?,seen:Set<Set<String>>):UiSnapshot? {
             // Pagers may expose both the departing card and the new one for a frame.
-            val captions=previous?.let(::identity).orEmpty().filter { it.startsWith("c:") }
+            val captions=previous?.let(::cardKey).orEmpty().filter { it.startsWith("c:") }
             var pending:Set<String>?=null
             var observedAt=0L
             repeat(48) { attempt->
@@ -157,10 +186,10 @@ object FeedBrowse {
                 if(blocked(s))return null
                 if(previous!=null && (s.widthPx!=previous.widthPx || s.heightPx!=previous.heightPx ||
                     s.activity.isNotBlank() && previous.activity.isNotBlank() && s.activity!=previous.activity))return null
-                val key=identity(s)
+                val key=cardKey(s)
                 if(!surface(s) || key.isEmpty() || key in seen || key.any { it in captions }) {
                     pending=null
-                } else if(previous==null || key==pending) {
+                } else if(key==pending || previous==null && key.any { it.startsWith("a:") }) {
                     return s
                 } else pending=key
             }
@@ -168,8 +197,24 @@ object FeedBrowse {
         }
         var frame=withTimeoutOrNull(3000L){waitForItem(null,emptySet())}
             ?: return finish(false,"未确认推荐视频，可能仍在加载、侧栏、弹窗或输入界面。未滑动。")
-        val seen=mutableSetOf(identity(frame))
-        repeat(request.count) {
+        val seen=mutableSetOf(cardKey(frame))
+        repeat(request.count) { index ->
+            // Timed viewing includes the first confirmed card. Re-read after a cancellable
+            // sleep, using the fresh surface handle for the next swipe. No per-frame polling.
+            if(seconds!=null) {
+                val key=cardKey(frame)
+                onProgress("第 ${index+1}/${request.count} 条 · 停留 $seconds 秒")
+                kotlinx.coroutines.delay(seconds*1000L)
+                if(!gate() || driver.currentForegroundPackage()!=pkg) return finish(false,"任务或应用已切换，已核验 $completed 条。")
+                driver.refreshObservedPage(frame)
+                val end=observe()
+                if(end==null || blocked(end) || !surface(end) || cardKey(end)!=key ||
+                    end.widthPx!=frame.widthPx || end.heightPx!=frame.heightPx || end.activity!=frame.activity)
+                    return finish(false,"未确认停留期间仍为同一条视频，已停止。已核验 $completed 条。")
+                frame=end
+                completed++
+                if(completed==request.count) return finish(true,"已核验 $completed 条短视频，每条停留 $seconds 秒。")
+            }
             currentCoroutineContext().ensureActive()
             if(!gate() || driver.currentForegroundPackage()!=pkg) return finish(false,"任务已暂停或页面变化。")
             val result=driver.advanceFeed(frame,nextVideo)
@@ -178,9 +223,11 @@ object FeedBrowse {
                 ?: return finish(false,"未确认下一条视频，已停止滑动。已核验 $completed 条。")
             if(!gate())return finish(false,"任务已切换，当前结果待核验。")
             frame=fresh
-            seen+=identity(frame)
-            completed++
-            onProgress("已切换并核验 $completed/${request.count} 条")
+            seen+=cardKey(frame)
+            if(seconds==null) {
+                completed++
+                onProgress("已切换并核验 $completed/${request.count} 条")
+            }
         }
         return finish(true,"已切换并核验 $completed 条短视频内容。")
     }

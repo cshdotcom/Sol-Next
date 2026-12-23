@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- The mobile client has no nearby social discovery, map, receipt calendar or
+         media-library scanner. Attachments come through the system document picker. -->
+    <uses-feature android:name="android.hardware.nfc" tools:node="remove" />
+    <uses-feature android:name="android.hardware.bluetooth_le" tools:node="remove" />
+    <uses-permission android:name="android.permission.NFC" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" tools:node="remove" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" tools:node="remove" />
+    <!-- Android 10 uses the legacy read grant for optional shared storage.
+         Later versions use the separate all-files settings page. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" tools:replace="android:maxSdkVersion" />
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
+        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
+        <intent><action android:name="android.intent.action.ALL_APPS" /></intent>
+    </queries>
+    <application>
+        <!-- The shared activity also accepts legacy social, car and desktop links.
+             Keep Android sharing and the account and model-provider callbacks. -->
+        <activity android:name=".canvas.SolCanvasActivity">
+            <intent-filter tools:node="removeAll" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="solnext" android:host="auth" />
+                <data android:scheme="solnext" android:host="v1" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ccswitch" android:host="v1" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".canvas.MobileShareConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".canvas.MobileScreenShareService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <service
+            android:name=".canvas.MobileDockVoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <service
+            android:name=".bg.LongScreenJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service android:name=".os.SolQuickTileService" tools:node="remove" />
+        <receiver android:name=".os.SolNextWidgetProvider" tools:node="remove" />
+        <receiver android:name=".personal.SolRoutineReceiver" tools:node="remove" />
+        <service android:name=".personal.SolRoutineWatchdogJobService" tools:node="remove" />
+        <receiver android:name=".bridge.SolExternalApiReceiver" tools:node="remove" />
+
+        <!-- These are the old system assistant and car integrations. Phone call
+             standby, in-call controls and task notifications remain in main. -->
+        <activity android:name=".os.SolAssistActivity" tools:node="remove" />
+        <service android:name=".os.SolVoiceInteractionService" tools:node="remove" />
+        <service android:name=".os.SolVoiceInteractionSessionService" tools:node="remove" />
+        <service android:name=".os.SolRecognitionService" tools:node="remove" />
+        <service android:name=".voice.SolWakeWordService" tools:node="remove" />
+        <service android:name=".auto.SolCarAppService" tools:node="remove" />
+        <service android:name=".auto.SolCarMediaBrowserService" tools:node="remove" />
+        <meta-data android:name="com.google.android.gms.car.application" tools:node="remove" />
+        <meta-data android:name="androidx.car.app.minCarApiLevel" tools:node="remove" />
+    </application>
+</manifest>

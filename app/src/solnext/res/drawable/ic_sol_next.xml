@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-channel mask for Android system surfaces that discard RGB. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="104" android:viewportHeight="104">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M24,24 C28,7 48,2 62,14 C79,9 96,24 91,42 C103,55 96,76 80,80 C76,97 56,102 42,91 C24,95 9,80 13,62 C1,49 8,28 24,24 Z M29,42 A3.4,3.4 0,0 1,35,38 L42,50 Q43.5,52 42,54 L35,66 A3.4,3.4 0,0 1,29,62 L35,52 Z M55,61 H72 A3.5,3.5 0,0 1,72,68 H55 A3.5,3.5 0,0 1,55,61 Z" />
+</vector>

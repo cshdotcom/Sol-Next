@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -163,10 +163,68 @@ object SolMultiTaskSplitter {
         if (maxTasks < 2) emptyList()
         else splitParallelTasksOrdered(rawInput).takeIf { it.size <= maxTasks }.orEmpty()
 
+    // Split at the next launch, not at punctuation within an app's instructions. In particular,
+    // "Open A; read screen" must remain one goal even if the next launch uses a different language.
+    private const val LAUNCH = """(?:打开|启动|进入|(?:open|launch)\s+)"""
+    private const val PARALLEL = """(?:同时|并行|一起|(?:使用|用)?(?:多屏|分屏|双屏|三屏|四屏)(?:并行|同时)?|simultaneously\b|in parallel\b|meanwhile\b)"""
+    private val launchHeader = Regex(
+        """^(?:请帮我|请|帮我|please\b)?\s*($PARALLEL)?[\s，,：:]*+(?:请帮我|请|帮我|please\b)?\s*(?=$LAUNCH)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val launchBoundary = Regex(
+        """(?:[、，,。；;\n]+\s*+|(?:以及|和|与|同时|并行|\b(?:and|meanwhile)\b)\s*+)(?:$PARALLEL[\s，,：:]*+)?(?:请帮我|帮我|请|please\b)?\s*(?=$LAUNCH)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val concurrentCue = Regex(PARALLEL, RegexOption.IGNORE_CASE)
+    private val launchVerb = Regex("^$LAUNCH", RegexOption.IGNORE_CASE)
+    private val firstLaunch = Regex(
+        """^[，,：:；;\s]*+(?:并行执行|并行|同时|分别|执行|to\b)?[，,：:；;\s]*+(?:一个|one\s+to\s+)?(?=$LAUNCH)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val nextLaunch = Regex("""([，,、；;]\s*+)(?:另一个|一个|another\s+to\s+)(?=$LAUNCH)""", RegexOption.IGNORE_CASE)
+    private val sharedNames = Regex("""[、，,和与及]|\band\b""", RegexOption.IGNORE_CASE)
+    private val extraClause = Regex("""[，,。；;\n、]""")
+    private val orderedOrConditional = Regex(
+        """然后|之后|接着|再打开|如果|否则|不要|请勿|禁止|先别|根据以上|上述结果|(?:全局条件|统一要求|条件)[:：]|\b(?:then|unless|if|never|without|don't|do not)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Explicit parallel launches only. Return the whole ordered queue, regardless of screen capacity. */
+    fun concurrentLaunches(input: String, installed: Set<String> = emptySet()): List<String> {
+        if (input.length !in 6..4096) return emptyList()
+        val original = input.trim().trimEnd('。', '！', '!')
+        val screens = ScreenChoice.screenPrefix(original)
+        val text = if (screens == null) original else {
+            val rest = original.substring(screens.length)
+            if (!firstLaunch.containsMatchIn(rest)) return emptyList()
+            "同时" + nextLaunch.replace(firstLaunch.replaceFirst(rest, ""), "$1")
+        }
+        val header = launchHeader.find(text) ?: return emptyList()
+        if (!concurrentCue.containsMatchIn(text) || ScreenChoice.singleOnly(original) ||
+            orderedOrConditional.containsMatchIn(text) || SEQUENTIAL_DATA_DEPENDENCY_RE.containsMatchIn(text) ||
+            ExecutionPolicy.risky(text)) return emptyList()
+        val body = text.substring(header.value.length)
+        val separators = launchBoundary.findAll(body).toList()
+        if (header.groupValues[1].isEmpty() && separators.none { concurrentCue.containsMatchIn(it.value) }) return emptyList()
+        if (separators.isNotEmpty()) {
+            val goals = launchBoundary.split(body).map { it.trim() }
+            if (goals.any { launchVerb.replaceFirst(it, "").isBlank() ||
+                    (extraClause.containsMatchIn(it) && ai.sol.next.core.agent.LocalScreenAgent.parse(it) == null) }) return emptyList()
+            return goals
+        }
+        // Expand a shared verb only for independently identifiable labels. Never split query terms.
+        val verb = launchVerb.find(body)?.value ?: return emptyList()
+        val names = sharedNames.split(body.substring(verb.length)).map { it.trim() }
+        if (names.size < 2 || names.any { it.isBlank() ||
+                (it !in installed && SolInstantIntentLauncher.resolvePackageName(it) == null) }) return emptyList()
+        return names.map { verb + it }
+    }
+
     /** Returns every independent task in source order. An empty list leaves the original request intact. */
     fun splitParallelTasksOrdered(rawInput: String): List<String> {
         val text = rawInput.trim()
         if (text.length < 6 || relayHeader.containsMatchIn(text)) return emptyList()
+        concurrentLaunches(text).takeIf { it.isNotEmpty() }?.let { return it }
         // Never parallelize sequential cross-app data-flow chains (e.g. "复制微信地址再导航")
         if (SEQUENTIAL_DATA_DEPENDENCY_RE.containsMatchIn(text)) return emptyList()
 

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Sol-Next 7.0 · Tesla FSD v14 HydraNet 7-Head End-to-End Neural Backbone (Rust v5.00).
 //!

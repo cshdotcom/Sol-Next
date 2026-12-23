@@ -1,4 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Zero-dependency Rust 2024 SenseVoice-Small On-Device ASR Acoustic Frontend +
 //! Real-Time Adaptive Acoustic VAD / Spectral-Subtraction Noise Gate / Barge-In Kernel.

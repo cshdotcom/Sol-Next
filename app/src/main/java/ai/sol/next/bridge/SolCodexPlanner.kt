@@ -41,7 +41,7 @@ class SolCodexPlanner(
         val config=File(root,"config").apply {mkdirs()}
         val temp=File(root,"tmp").apply {mkdirs()}
         val binary=File(app.applicationInfo.nativeLibraryDir,SolEmbeddedAgentRuntime.BINARY_NAME)
-        check(binary.isFile && binary.canExecute()) { "此安装包未提供可运行的 Codex CLI" }
+        check(binary.isFile && binary.canExecute()) { "此安装包未提供可运行的 ${ai.sol.next.agentDisplayName} CLI" }
         val token=ByteArray(32).also {SecureRandom().nextBytes(it)}.joinToString(""){"%02x".format(it)}
         val server=ServerSocket(0,8,InetAddress.getByName("127.0.0.1"))
         val sockets=ConcurrentHashMap.newKeySet<Socket>()
@@ -81,7 +81,7 @@ class SolCodexPlanner(
                     thread(name="sol-codex-readonly-http",isDaemon=true) {
                         try {
                             while(!server.isClosed) {
-                                val socket=server.accept();sockets+=socket
+                                val socket=server.accept();runCatching {socket.tcpNoDelay=true};sockets+=socket
                                 modelScope.launch {
                                     socket.use {
                                         try {

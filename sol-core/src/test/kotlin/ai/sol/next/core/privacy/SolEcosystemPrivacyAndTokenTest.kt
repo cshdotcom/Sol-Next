@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -141,7 +141,7 @@ class SolEcosystemPrivacyAndTokenTest {
     fun `bump-to-befriend URI round-trip and X-style social square feed work cleanly`() = runBlocking {
         val card = SolSocialSquareClient.BumpFriendCard(
             uid = "sol_u12345",
-            displayName = "重阳",
+            displayName = "codex go",
             handle = "@chongyang",
             bio = "Sol Next Creator",
             featuredPluginId = "dev.sol.quad-price-hunter",
@@ -152,7 +152,7 @@ class SolEcosystemPrivacyAndTokenTest {
         val parsed = SolSocialSquareClient.parseBumpFriendUri(uri, via = "nfc")
         assertNotNull(parsed)
         assertEquals("sol_u12345", parsed!!.uid)
-        assertEquals("重阳", parsed.displayName)
+        assertEquals("codex go", parsed.displayName)
         assertEquals("@chongyang", parsed.handle)
         assertEquals("nfc", parsed.via)
 

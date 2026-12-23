@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -38,6 +38,12 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         File(app.filesDir, "sol_workbench").apply { mkdirs() }
     }
 
+    // Voice-only text turns keep the same history, streaming and cancellation path, without
+    // borrowing tools, ASR or speech-provider credentials from a different configuration.
+    private val voiceTextEngine by lazy {
+        SolWorkbenchCliEngine(workspaceRoot = workspaceRoot, meshProvider = { app.voiceTextMesh })
+    }
+
     /**
      * One conversation and cancellation boundary for the native text engine, model tools, files
      * and live phone tasks. Routing is decided before dispatch. A failed call is never replayed.
@@ -47,11 +53,13 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         history:List<ai.sol.next.core.net.SolMeshClient.ChatMessage>,
         imageBase64Png:String?,imageMime:String,allowTools:Boolean,
         onStatus:(String)->Unit,onLog:(String)->Unit,
-        imageBatch:List<ai.sol.next.core.net.SolInputImage> = emptyList(),onToken:(String)->Unit,
+        imageBatch:List<ai.sol.next.core.net.SolInputImage> = emptyList(),voiceMode:Boolean=false,onToken:(String)->Unit,
     ):SolWorkbenchCliEngine.WorkbenchRunResult {
         // Chat Mode always gets full native CLI + workbench capabilities (shell, fs/patch, grep,
         // web search/fetch, MCP tools, mini-app, media & hybrid task bridge) instead of read-only mode.
-        return engine.runChatSession(
+        val activeEngine = if (voiceMode && !allowTools && ai.sol.next.BuildConfig.SOL_CODEX_MOBILE)
+            voiceTextEngine else engine
+        return activeEngine.runChatSession(
             userText=userText,systemBasePrompt=systemBasePrompt,history=history,
             imageBase64Png=imageBase64Png,imageMime=imageMime,allowTools=allowTools,imageBatch=imageBatch,
             onStatus=onStatus,onLog=onLog,onToken=onToken)
@@ -59,6 +67,14 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
 
     val embeddedRuntime: SolEmbeddedAgentRuntime by lazy {
         SolEmbeddedAgentRuntime(app, this)
+    }
+
+    val taskArchitect: SolCodexTaskArchitect by lazy {
+        SolCodexTaskArchitect(app)
+    }
+
+    val skillJit: SolSkillJitCompiler by lazy {
+        SolSkillJitCompiler(app.termuxEnv)
     }
 
     val engine: SolWorkbenchCliEngine by lazy {
@@ -124,7 +140,12 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             miniAppListPort = {
                 app.miniAppStore.formatListSummary()
             },
-            builderRouteProvider = { resolveActiveBuilderRoute() },
+            builderRouteProvider = {
+                // Use the selected chat model unless a dedicated builder or automatic fallback was chosen.
+                if (app.settings.softwareBuilderProfileId.value.isBlank() && !app.settings.softwareBuilderAutoConsent.value)
+                    resolveActiveChatCliRoute()
+                else resolveActiveBuilderRoute()
+            },
             chatCliRouteProvider = { resolveActiveChatCliRoute() },
             mediaGenPort = { op, prompt, sizeOrAspect, durationSec, saveAs ->
                 runWorkbenchMediaGen(op, prompt, sizeOrAspect, durationSec, saveAs)
@@ -190,6 +211,116 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
 
     internal suspend fun runHybridTaskBridgeDirect(op: String, text: String): String =
         runHybridTaskBridgeAction(op, text)
+
+    /**
+     * Synchronous Codex CLI -> Virtual Screen Execution Kernel bridge (`sol_vscreen_exec`):
+     * lets the session prepare the Virtual Screen once, dispatches [goal] with `skipCodexPlanner = true` (zero
+     * double-planning!), and optionally awaits the verified `TurnOutcome` so Codex CLI receives
+     * real-world observations & reports directly back in its tool loop.
+     */
+    internal suspend fun executeOnVirtualScreenKernelDirect(
+        goal: String,
+        awaitResult: Boolean = true,
+        timeoutMs: Long = 150_000L,
+        explicitFeed: Boolean = false,
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val clean = goal.trim()
+        if (clean.isEmpty()) return@withContext false to "缺少虚拟屏执行目标 goal"
+        val channelLabel = "虚拟屏任务"
+        if (!awaitResult) {
+            app.session.submitIntent(
+                text = clean,
+                speakReply = false,
+                cancelRunning = false,
+                skipCodexPlanner = true,
+            )
+            return@withContext true to "✓ 已派发至 $channelLabel（异步执行）：$clean"
+        }
+        val budget = timeoutMs.coerceIn(15_000L, 300_000L)
+        val out = kotlinx.coroutines.withTimeoutOrNull(budget) {
+            awaitKernelOutcome(app.session.turnOutcomes) { assigned, rejected ->
+                app.session.submitIntent(
+                    text = clean,
+                    speakReply = false,
+                    cancelRunning = explicitFeed && app.session.replacesCurrentWithFeed(clean),
+                    skipCodexPlanner = true,
+                    onTurnAssigned = assigned,
+                    conversationalCallback = rejected,
+                )
+            }
+        } ?: return@withContext false to "等待结果超时（${budget / 1000}s），请先查询进展，勿重复执行。"
+        out.succeeded to buildString {
+            appendLine("channel=$channelLabel turn=${out.turnId} verified=${out.succeeded} partial=${out.partial}")
+            if (out.reply.isNotBlank()) appendLine(out.reply.take(4000))
+            if (out.error != null) appendLine("[error] ${out.error.take(400)}")
+            else if (!out.succeeded) appendLine(if (out.partial) "部分完成，仍有未核验项" else "没有取得完成证据")
+        }.trim()
+    }
+
+    // One registry survives WebView reloads and CLI process replacement within a login.
+    internal val mobileScreens by lazy { MobileScreenBridge(app) }
+
+    /** Direct Codex CLI -> Android System Management bridge (`sol_system_admin`). */
+    internal suspend fun runSystemAdminDirect(
+        op: String,
+        action: String = "",
+        value: Int? = null,
+        domains: List<String> = emptyList(),
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        when (op.trim().lowercase(Locale.ROOT)) {
+            "audit", "status" -> {
+                val res = app.dualDriver.querySystemAdminStatus(listOf("admin", "usage", "device", "storage", "battery"))
+                true to res
+            }
+            "query", "read" -> {
+                val list = domains.ifEmpty { listOf("admin", "usage", "battery", "network", "storage", "memory", "display", "audio") }
+                true to app.dualDriver.querySystemAdminStatus(list)
+            }
+            "control", "exec" -> {
+                val act = action.trim()
+                if (act.isBlank()) return@withContext false to "缺少 action 参数（如 brightness_set / dnd_on / dnd_off / screen_timeout_set / lock_screen / wifi_on / volume_set）"
+                val out = app.dualDriver.runSystemAdminAction(act, value)
+                val ok = out.startsWith("已") || out.startsWith("当前剪贴板")
+                ok to out
+            }
+            else -> false to "不支持的 sol_system_admin op：$op（支持 audit / query / control）"
+        }
+    }
+
+    /** Direct Codex CLI -> On-Device JIT Executable Skill Engine bridge (`sol_jit_skill`). */
+    internal suspend fun runJitSkillDirect(
+        op: String,
+        id: String = "",
+        runtime: String = "python3",
+        description: String = "",
+        code: String = "",
+        args: List<String> = emptyList(),
+        triggers: List<String> = emptyList(),
+        timeoutSec: Int = 60,
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        when (op.trim().lowercase(Locale.ROOT)) {
+            "list", "catalog", "" -> true to skillJit.formatCatalog()
+            "compile", "save", "register" -> skillJit.compileSkill(
+                rawId = id,
+                runtime = runtime,
+                description = description,
+                code = code,
+                triggers = triggers,
+            )
+            "run", "exec" -> skillJit.runSkill(
+                rawId = id,
+                args = args,
+                timeoutSec = timeoutSec,
+            )
+            "delete", "remove" -> skillJit.deleteSkill(id)
+            else -> false to "不支持的 sol_jit_skill op：$op（支持 list / compile / run / delete）"
+        }
+    }
+
+    /** Captures `<10ms` phone-wide Hyper Neural Context Bus snapshot (`sol_hyper_context`). */
+    internal fun captureHyperContextBrief(): String =
+        runCatching { ai.sol.next.os.SolHyperSystemBus.capture(app).formatCompactBrief() }
+            .getOrDefault("【Sol Hyper System Bus】当前上下文采集暂不可用")
 
     internal suspend fun runOsActionDirect(op: String, target: String, extra: String): String =
         runWorkbenchOsAction(op, target, extra)
@@ -281,18 +412,22 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
      * native CLI route so Chat Mode always has full CLI capabilities without software-builder prompts.
      */
     fun resolveActiveChatCliRoute(): ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? {
-        val snap = runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull() ?: return null
+        val managed = app.activeManagedModel()
+        val snap = if (managed == null) {
+            runCatching { app.resolvePrimaryRouteSnapshot() }.getOrNull() ?: return null
+        } else ManagedChatRoute.snapshot()
         if (snap.baseUrl.isBlank() || snap.model.isBlank()) return null
-        if (snap.apiKey.isBlank() && !snap.allowKeylessLocal) return null
-        val eff = when (app.settings.deepseekEffort.value.trim().lowercase(Locale.ROOT)) {
+        if (managed == null && snap.apiKey.isBlank() && !snap.allowKeylessLocal) return null
+        val eff = when (app.settings.deepseekEffort.value.trim().lowercase(Locale.ROOT).ifBlank { ai.sol.next.settings.defaultChatEffort }) {
             "max", "xhigh", "ultra" -> "max"
+            "auto" -> ai.sol.next.settings.defaultChatEffort
             "high", "deep" -> "high"
             "medium", "med", "balanced" -> "medium"
             else -> "low"
         }
         val candidate = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
-            profileId = "active_chat_cli",
-            displayName = snap.model,
+            profileId = managed?.let(ManagedChatRoute::profile) ?: "active_chat_cli",
+            displayName = if (managed != null) ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL else snap.model,
             baseUrl = snap.baseUrl,
             modelId = snap.model,
             apiKey = snap.apiKey,
@@ -307,6 +442,289 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
             autoStrongestFallback = false,
             capabilityScore = 100,
         )
+    }
+
+    /** A configured chat model selectable directly in the Codex chat page model dropdown. */
+    data class ConfiguredChatRoute(
+        val routeKey: String,
+        val catalogSlug: String,
+        val displayName: String,
+        val selected: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute,
+        val isPrimary: Boolean,
+        val isManaged: Boolean,
+    )
+
+    private fun currentNormalizedChatEffort(raw: String = app.settings.deepseekEffort.value): String =
+        when (raw.trim().lowercase(Locale.ROOT).ifBlank { ai.sol.next.settings.defaultChatEffort }) {
+            "max", "xhigh", "ultra" -> "max"
+            "auto" -> ai.sol.next.settings.defaultChatEffort
+            "high", "deep" -> "high"
+            "medium", "med", "balanced" -> "medium"
+            else -> "low"
+        }
+
+    /**
+     * Collects the active chat model plus every configured chat-capable model across Custom Profiles,
+     * CC-Switch / Provider Studio, and active Managed Model Service so the chat page model dropdown
+     * lets the user hot-switch across ALL configured models without leaving the chat.
+     */
+    fun collectConfiguredChatRoutes(
+        active: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? = resolveActiveChatCliRoute(),
+    ): List<ConfiguredChatRoute> {
+        val result = ArrayList<ConfiguredChatRoute>()
+        val seenEndpoints = HashSet<String>()
+        val usedSlugs = HashSet<String>()
+
+        fun endpointDedupKey(baseUrl: String, model: String, protocol: String): String =
+            "${ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).lowercase(Locale.ROOT)}|${model.trim().lowercase(Locale.ROOT)}|${ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)}"
+
+        fun allocateSlug(modelId: String, providerLabel: String, forceExact: Boolean): Pair<String, String> {
+            val cleanModel = modelId.trim()
+            val cleanProv = providerLabel.trim()
+            if (forceExact || usedSlugs.add(cleanModel)) {
+                usedSlugs.add(cleanModel)
+                val label = if (!forceExact && cleanProv.isNotBlank() && !cleanProv.equals(cleanModel, ignoreCase = true)) {
+                    "$cleanModel · $cleanProv"
+                } else ""
+                return cleanModel to label
+            }
+            var n = 2
+            var candidateSlug = "${cleanModel}@$n"
+            while (!usedSlugs.add(candidateSlug)) {
+                n++
+                candidateSlug = "${cleanModel}@$n"
+            }
+            val label = if (cleanProv.isNotBlank() && !cleanProv.equals(cleanModel, ignoreCase = true)) {
+                "$cleanModel · $cleanProv"
+            } else "$cleanModel #$n"
+            return candidateSlug to label
+        }
+
+        fun addRoute(
+            routeKey: String,
+            providerLabel: String,
+            snap: ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot,
+            effort: String,
+            profileId: String,
+            isPrimary: Boolean,
+            isManaged: Boolean,
+        ) {
+            val model = snap.model.trim()
+            val baseUrl = snap.baseUrl.trim()
+            if (model.isBlank() || baseUrl.isBlank()) return
+            if (!isManaged && snap.apiKey.isBlank() && !snap.allowKeylessLocal) return
+            if (!ai.sol.next.core.net.SolProviderGateway.isAllowedDeepSeekModel(model, baseUrl)) return
+            val dedup = if (isManaged) "managed:$model" else endpointDedupKey(baseUrl, model, snap.protocol)
+            if (!seenEndpoints.add(dedup)) return
+            val (slug, prettyDisplay) = allocateSlug(model, providerLabel, forceExact = isPrimary)
+            val cand = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
+                profileId = profileId,
+                displayName = providerLabel.ifBlank { model },
+                baseUrl = baseUrl,
+                modelId = model,
+                apiKey = snap.apiKey,
+                protocol = snap.protocol,
+                allowKeylessLocal = snap.allowKeylessLocal,
+                isBuiltInCharity = snap.isBuiltInCharity,
+            )
+            result += ConfiguredChatRoute(
+                routeKey = routeKey,
+                catalogSlug = slug,
+                displayName = if (isPrimary && isManaged) ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL else prettyDisplay,
+                selected = ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute(
+                    candidate = cand,
+                    routeSnapshot = snap,
+                    effort = effort,
+                    autoStrongestFallback = false,
+                    capabilityScore = if (isPrimary) 100 else 80,
+                ),
+                isPrimary = isPrimary,
+                isManaged = isManaged,
+            )
+        }
+
+        if (active != null) {
+            addRoute(
+                routeKey = "active",
+                providerLabel = active.candidate.displayName,
+                snap = active.routeSnapshot,
+                effort = active.effort,
+                profileId = active.candidate.profileId,
+                isPrimary = true,
+                isManaged = ManagedChatRoute.isManaged(active),
+            )
+        }
+
+        val defaultEff = currentNormalizedChatEffort()
+
+        // 1. Custom Model Profiles saved in Settings
+        app.settings.customModelProfiles.value.forEach { p ->
+            val url = p.baseUrl.trim()
+            val key = p.apiKey.trim()
+            val model = p.modelId.trim()
+            val local = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
+            if (url.isNotBlank() && model.isNotBlank() && (key.isNotBlank() || local)) {
+                addRoute(
+                    routeKey = "custom:${p.id}",
+                    providerLabel = p.displayName.ifBlank { model },
+                    snap = ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot(
+                        baseUrl = url,
+                        apiKey = key,
+                        model = model,
+                        protocol = p.protocol,
+                        allowKeylessLocal = local,
+                        isBuiltInCharity = false,
+                    ),
+                    effort = currentNormalizedChatEffort(p.effort.ifBlank { defaultEff }),
+                    profileId = p.id,
+                    isPrimary = false,
+                    isManaged = false,
+                )
+            }
+        }
+
+        // 2. CC-Switch / Provider Studio configured profiles (chatModel + distinct agentModel)
+        runCatching { app.ccSwitch.state.value.profiles }.getOrDefault(emptyList()).forEach { p ->
+            val cat = p.category.trim().lowercase(Locale.ROOT)
+            if (cat !in setOf("", "chat", "all")) return@forEach
+            val url = p.baseUrl.trim()
+            val key = p.apiKey.trim()
+            val local = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
+            if (url.isBlank() || (key.isBlank() && !local)) return@forEach
+            val primaryModel = p.chatModel.trim()
+            if (primaryModel.isNotBlank()) {
+                addRoute(
+                    routeKey = "cc:${p.id}",
+                    providerLabel = p.name.ifBlank { primaryModel },
+                    snap = ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot(
+                        baseUrl = url,
+                        apiKey = key,
+                        model = primaryModel,
+                        protocol = p.protocol,
+                        allowKeylessLocal = local,
+                        isBuiltInCharity = false,
+                    ),
+                    effort = defaultEff,
+                    profileId = "cc_${p.id}",
+                    isPrimary = false,
+                    isManaged = false,
+                )
+            }
+            val agentModel = p.agentModel.trim()
+            if (agentModel.isNotBlank() && !agentModel.equals(primaryModel, ignoreCase = true)) {
+                addRoute(
+                    routeKey = "cc_agent:${p.id}",
+                    providerLabel = p.name.ifBlank { agentModel },
+                    snap = ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot(
+                        baseUrl = url,
+                        apiKey = key,
+                        model = agentModel,
+                        protocol = p.protocol,
+                        allowKeylessLocal = local,
+                        isBuiltInCharity = false,
+                    ),
+                    effort = defaultEff,
+                    profileId = "cc_agent_${p.id}",
+                    isPrimary = false,
+                    isManaged = false,
+                )
+            }
+        }
+
+        // 3. Active Managed Model Service (if consented and not already primary)
+        app.activeManagedModel()?.let { managed ->
+            val snap = ManagedChatRoute.snapshot()
+            addRoute(
+                routeKey = "managed",
+                providerLabel = ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL,
+                snap = snap,
+                effort = defaultEff,
+                profileId = ManagedChatRoute.profile(managed),
+                isPrimary = false,
+                isManaged = true,
+            )
+        }
+
+        return result
+    }
+
+    /** Re-resolves live credentials for a configured chat route (supports live API-key rotation and detects deleted profiles). */
+    fun resolveConfiguredChatRoute(routeKey: String): ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? {
+        if (routeKey == "active") return resolveActiveChatCliRoute()
+        if (routeKey == "managed") {
+            val managed = app.activeManagedModel() ?: return null
+            val snap = ManagedChatRoute.snapshot()
+            val eff = currentNormalizedChatEffort()
+            return ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute(
+                candidate = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
+                    profileId = ManagedChatRoute.profile(managed),
+                    displayName = ai.sol.next.auth.SolModelServiceProtocol.DISPLAY_MODEL,
+                    baseUrl = snap.baseUrl,
+                    modelId = snap.model,
+                    apiKey = snap.apiKey,
+                    protocol = snap.protocol,
+                    allowKeylessLocal = false,
+                    isBuiltInCharity = false,
+                ),
+                routeSnapshot = snap,
+                effort = eff,
+                autoStrongestFallback = false,
+                capabilityScore = 100,
+            )
+        }
+        if (routeKey.startsWith("custom:")) {
+            val id = routeKey.removePrefix("custom:")
+            val p = app.settings.customModelProfiles.value.firstOrNull { it.id == id } ?: return null
+            val url = p.baseUrl.trim()
+            val key = p.apiKey.trim()
+            val model = p.modelId.trim()
+            val local = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
+            if (url.isBlank() || model.isBlank() || (key.isBlank() && !local)) return null
+            val snap = ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot(url, key, model, p.protocol, local, false)
+            return ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute(
+                candidate = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
+                    profileId = p.id, displayName = p.displayName.ifBlank { model },
+                    baseUrl = url, modelId = model, apiKey = key, protocol = p.protocol,
+                    allowKeylessLocal = local, isBuiltInCharity = false,
+                ),
+                routeSnapshot = snap,
+                effort = currentNormalizedChatEffort(p.effort),
+                autoStrongestFallback = false,
+                capabilityScore = 80,
+            )
+        }
+        if (routeKey.startsWith("cc:") || routeKey.startsWith("cc_agent:")) {
+            val useAgent = routeKey.startsWith("cc_agent:")
+            val id = routeKey.substringAfter(':')
+            val p = runCatching { app.ccSwitch.state.value.profiles }.getOrDefault(emptyList())
+                .firstOrNull { it.id == id } ?: return null
+            val url = p.baseUrl.trim()
+            val key = p.apiKey.trim()
+            val model = (if (useAgent) p.agentModel else p.chatModel).trim()
+            val local = ai.sol.next.superapp.SolCcSwitchStore.isLocalEndpoint(url)
+            if (url.isBlank() || model.isBlank() || (key.isBlank() && !local)) return null
+            val snap = ai.sol.next.core.net.SolMeshClient.PrimaryRouteSnapshot(url, key, model, p.protocol, local, false)
+            return ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute(
+                candidate = ai.sol.next.core.hyper.SolBuilderModelSelector.CandidateModel(
+                    profileId = if (useAgent) "cc_agent_${p.id}" else "cc_${p.id}",
+                    displayName = p.name.ifBlank { model },
+                    baseUrl = url, modelId = model, apiKey = key, protocol = p.protocol,
+                    allowKeylessLocal = local, isBuiltInCharity = false,
+                ),
+                routeSnapshot = snap,
+                effort = currentNormalizedChatEffort(),
+                autoStrongestFallback = false,
+                capabilityScore = 80,
+            )
+        }
+        return null
+    }
+
+    /** Key-free structural signature of all configured chat models so adding/removing a model refreshes the chat picker without restarting on API key rotation. */
+    fun configuredChatCatalogSignature(
+        active: ai.sol.next.core.hyper.SolBuilderModelSelector.SelectedBuilderRoute? = resolveActiveChatCliRoute(),
+    ): String = collectConfiguredChatRoutes(active).joinToString("|") { r ->
+        "${r.routeKey}=${r.catalogSlug}@${r.selected.routeSnapshot.baseUrl}#${r.selected.routeSnapshot.model}#${r.selected.routeSnapshot.protocol}"
     }
 
     /**
@@ -347,7 +765,8 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                 externalApiBaseUrl = app.externalApi.state.value.localUrl,
             )
             val runtimeDir = File(workspaceRoot, ".sol-runtime").apply { mkdirs() }
-            File(runtimeDir, "config.toml").writeText(toml, Charsets.UTF_8)
+            val config = File(runtimeDir, "config.toml")
+            if (!config.isFile || config.readText() != toml) config.writeText(toml, Charsets.UTF_8)
         }
     }
 
@@ -510,18 +929,44 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         }
     }
 
+    internal fun browserOwner(): String? = app.auth.account.value?.takeIf { it.uid.isNotBlank() }
+        ?.let { "${it.uid}@${it.loggedInAtMs}" }
+
+    internal suspend fun openMobileTab(
+        owner: String?, target: String, task: String = "", current: () -> Boolean = { true },
+    ): Pair<Boolean, String> {
+        if (owner == null || owner != browserOwner() || !current()) return false to "当前登录已失效，请重新进入对话。"
+        // Never put a task description through DNS as a bare hostname.
+        val raw = target.trim().ifBlank { task.trim().takeIf { it.startsWith("https://", true) }.orEmpty() }
+        if (raw.isEmpty() || raw.any { it.isWhitespace() || it.isISOControl() } ||
+            ("://" !in raw && '.' !in raw.substringBefore('/'))) {
+            return false to "请提供单个公开 HTTPS 网址。标签页只能确认网页加载，未执行额外操作。"
+        }
+        val candidate = if ("://" !in raw && ':' !in raw.substringBefore('/')) "https://$raw" else raw
+        val opened = MobileCodexBrowser.open(owner, candidate) { current() && owner == browserOwner() }
+        if (opened.first && task.isNotBlank() && task.trim() != raw) {
+            return false to "${opened.second} 仅确认页面加载，未执行或核验后续浏览器任务。"
+        }
+        return opened
+    }
+
+    internal suspend fun openBrowserDirect(target: String, ua: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) return@withContext openMobileTab(browserOwner(), target)
+        val browser = app.interactiveBrowser
+        val url = target.trim().ifBlank { ai.sol.next.superapp.SolInteractiveBrowserController.DEFAULT_HOME_URL }
+        when {
+            ua.contains("desk", true) || ua.contains("pc", true) ->
+                browser.setUaMode(ai.sol.next.superapp.SolInteractiveBrowserController.UaMode.DESKTOP, reload = false)
+            ua.contains("mob", true) ->
+                browser.setUaMode(ai.sol.next.superapp.SolInteractiveBrowserController.UaMode.MOBILE, reload = false)
+        }
+        if (browser.openAndWait(url)) true to "已在内置浏览器中打开网页"
+        else false to "未能确认网页加载完成，请检查连接或浏览器状态"
+    }
+
     private suspend fun runWorkbenchOsAction(op: String, target: String, extra: String): String = withContext(Dispatchers.IO) {
         when (op) {
-            "open_url" -> {
-                if (extra.contains("desk", ignoreCase = true) || extra.contains("pc", ignoreCase = true)) {
-                    app.interactiveBrowser.setUaMode(ai.sol.next.superapp.SolInteractiveBrowserController.UaMode.DESKTOP, reload = false)
-                } else if (extra.contains("mob", ignoreCase = true)) {
-                    app.interactiveBrowser.setUaMode(ai.sol.next.superapp.SolInteractiveBrowserController.UaMode.MOBILE, reload = false)
-                }
-                val url = target.ifBlank { ai.sol.next.superapp.SolInteractiveBrowserController.DEFAULT_HOME_URL }
-                app.interactiveBrowser.openAndWait(url)
-                "✓ 已在 120Hz 内置浏览器中打开：$url"
-            }
+            "open_url" -> openBrowserDirect(target, extra).second
             "open_app" -> {
                 if (target.isBlank()) {
                     "缺少目标应用名称"
@@ -574,7 +1019,9 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
                 ai.sol.next.auto.SolCarAutoConnectEngine.autoConnectBestCarLink(app, app, reason = "工作台直接触发")
             }
             "run_phone_task", "browser_task" -> {
-                if (target.isBlank()) {
+                if (op == "browser_task" && ai.sol.next.BuildConfig.SOL_CODEX_MOBILE) {
+                    openMobileTab(browserOwner(), target).second
+                } else if (target.isBlank()) {
                     "缺少任务指令"
                 } else {
                     runHybridTaskBridgeAction("dispatch_parallel", target)
@@ -949,6 +1396,30 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
      *
      * Returns `null` with 0ms latency for trivial 1-step commands, real-time games, or when busy/offline.
      */
+    /**
+     * Unified Codex CLI Task Architect (`Codex CLI 规划 → 虚拟屏执行内核执行`):
+     * invokes [SolCodexTaskArchitect] on an isolated zero-contention loopback proxy with live
+     * installed/missing app probes, Virtual Screen kernel telemetry, system management audit,
+     * and embedded Termux availability.
+     */
+    suspend fun architectTaskWithCodexCli(
+        goal: String,
+        kernelStatus: ai.sol.next.bg.SolDualDisplayDriver.VirtualScreenKernelStatus? = null,
+        existingBrief: String = "",
+        timeoutMs: Long = 16_000L,
+        onStatus: (String) -> Unit = {},
+    ): SolCodexTaskArchitect.ExecutionBlueprint? {
+        val cleanGoal = goal.trim()
+        if (!SolWorkbenchCliEngine.shouldUseCodexCliPlanner(cleanGoal)) return null
+        return taskArchitect.planForVirtualScreen(
+            goal = cleanGoal,
+            kernelStatus = kernelStatus,
+            existingBrief = existingBrief,
+            timeoutMs = timeoutMs,
+            onStatus = onStatus,
+        )
+    }
+
     suspend fun planTaskWithCodexCli(
         goal: String,
         installedAppsHint: String = "",
@@ -956,43 +1427,16 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
         existingBrief: String = "",
         onStatus: (String) -> Unit = {},
     ): String? {
-        val cleanGoal = goal.trim()
-        if (!SolWorkbenchCliEngine.shouldUseCodexCliPlanner(cleanGoal)) return null
-        if (!embeddedRuntime.isAvailable() || embeddedRuntime.isBusy()) return null
-        val baseRoute = resolveActiveChatCliRoute() ?: resolveActiveBuilderRoute() ?: return null
-        val fastPlannerEffort = if (baseRoute.effort == "max") "medium" else "low"
-        val plannerRoute = baseRoute.copy(effort = fastPlannerEffort)
-        val userPrompt = buildString {
-            appendLine("用户任务：$cleanGoal")
+        val extra = buildString {
             if (foregroundHint.isNotBlank()) appendLine("当前前台：$foregroundHint")
             if (installedAppsHint.isNotBlank()) appendLine("已安装相关应用：${installedAppsHint.take(400)}")
-            if (existingBrief.isNotBlank()) {
-                appendLine("已有结构化预解析参考（请在其基础上优化步骤顺序与操作细节，勿丢失任何城市/约束）：")
-                appendLine(existingBrief.take(1200))
-            }
-            append("请立即输出精炼的一次性执行蓝图（禁止调用工具）。")
-        }
-        return runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(7_500L) {
-                onStatus("内置 Codex CLI 并行规划蓝图…")
-                val res = embeddedRuntime.executeTurn(
-                    userText = userPrompt,
-                    systemPrompt = SolWorkbenchCliEngine.buildCodexCliTaskArchitectSystemPrompt(),
-                    history = emptyList(),
-                    selectedBuilder = plannerRoute,
-                    onStatus = {},
-                    onLog = {},
-                    onToken = {},
-                    planOnlyNoMcp = true,
-                )
-                val reply = res?.reply?.trim().orEmpty()
-                if (reply.length >= 24) {
-                    "【内置 Codex CLI 任务执行蓝图 · 一次性闭环】\n${reply.take(1600)}"
-                } else {
-                    null
-                }
-            }
-        }.getOrNull()
+            if (existingBrief.isNotBlank()) append(existingBrief)
+        }.trim()
+        return architectTaskWithCodexCli(
+            goal = goal,
+            existingBrief = extra,
+            onStatus = onStatus,
+        )?.promptBlock
     }
 
     fun bindingSummaryLine(): String {
@@ -1002,23 +1446,46 @@ class SolAndroidWorkbenchRuntime(private val app: SolNextApp) {
     }
 
     /**
-     * Workspace-jailed allowlisted command executor: runs ONLY pure-Kotlin read-only commands
-     * (`pwd/ls/find/wc/cat/head/tail/stat/du/grep`) strictly confined inside [workspaceRoot].
-     * Shell metacharacters and arbitrary shell fallthrough are unconditionally blocked.
+     * Executes commands inside Sol Next's embedded Termux GNU Bash workstation when bundled
+     * (supporting full desktop pipelines: bash, python3/pip, bun/node/npm/ts, git, rg, fd, jq,
+     * curl, sqlite3, busybox), falling back cleanly to workspace-jailed Kotlin builtins on JVM
+     * tests or minimal builds without native Termux binaries.
      */
     private suspend fun executeSandboxedCommand(
         rawCmd: String,
         cwd: File,
-        @Suppress("UNUSED_PARAMETER") envVars: Map<String, String>,
+        envVars: Map<String, String>,
     ): String = withContext(Dispatchers.IO) {
         val clean = rawCmd.trim()
         if (clean.isEmpty()) return@withContext "命令不能为空"
-        val tokens = parseAllowlistedArgs(clean)
-            ?: return@withContext "命令被工作区沙箱拦截：禁止 Shell 元字符（; | & > < ` \$()）或未闭合引号。仅允许工作区只读白名单命令：pwd, ls, find, wc, cat, head, tail, stat, du, grep"
-        if (tokens.isEmpty()) return@withContext "命令不能为空"
 
         val rootCanonical = runCatching { workspaceRoot.canonicalFile }.getOrElse { return@withContext "工作区根目录不可访问" }
         val baseDir = resolveInsideWorkspace(rootCanonical, cwd, ".") ?: rootCanonical
+
+        if (runCatching { app.termuxEnv.isBashAvailable() }.getOrDefault(false)) {
+            val res = app.termuxEnv.execCommand(
+                command = clean,
+                cwd = baseDir,
+                timeoutMs = 60_000L,
+                extraEnv = envVars,
+            )
+            val body = buildString {
+                if (res.stdout.isNotBlank()) append(res.stdout)
+                if (res.stderr.isNotBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append("[stderr]\n").append(res.stderr)
+                }
+            }.trim()
+            return@withContext if (res.ok) {
+                if (body.isBlank()) "(命令执行完成，无输出)" else body.take(MAX_SANDBOX_OUTPUT_CHARS * 4)
+            } else {
+                "命令退出码 ${res.exitCode}：\n${body.ifBlank { "(无输出)" }}".take(MAX_SANDBOX_OUTPUT_CHARS * 4)
+            }
+        }
+
+        val tokens = parseAllowlistedArgs(clean)
+            ?: return@withContext "命令被工作区沙箱拦截：禁止 Shell 元字符（; | & > < ` \$()）或未闭合引号。仅允许工作区只读白名单命令：pwd, ls, find, wc, cat, head, tail, stat, du, grep"
+        if (tokens.isEmpty()) return@withContext "命令不能为空"
 
         val pureFastOps = setOf("pwd", "ls", "find", "wc", "cat", "head", "tail", "stat", "du", "grep")
         val cmd = tokens[0].lowercase(Locale.ROOT)

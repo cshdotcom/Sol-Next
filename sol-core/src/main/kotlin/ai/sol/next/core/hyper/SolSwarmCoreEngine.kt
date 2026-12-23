@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -148,7 +148,7 @@ object SolSwarmCoreEngine {
     ) {
         fun formatReport(): String = buildString {
             val okCount = results.count { it.ok }
-            appendLine("⚡ [Swarm 蜂群并行核 · ${workerCount} 路并行完成 $okCount/${results.size} 项 · 实耗 ${wallMs}ms (串行需 ${serialSumMs}ms，净省 ${savedMs}ms)]")
+            appendLine("⚡ [Swarm 蜂群并行核 · ${workerCount} 路并行完成 $okCount/${results.size} 项 · 实耗 ${wallMs}ms (各项累计 ${serialSumMs}ms，估算节省 ${savedMs}ms)]")
             results.forEachIndexed { i, r ->
                 val icon = if (r.ok) "✓" else "✗"
                 appendLine("${i + 1}. [$icon ${r.label} · ${r.durationMs}ms]")
@@ -345,7 +345,8 @@ object SolSwarmCoreEngine {
         isPreempted: () -> Boolean = { false },
         runner: suspend (SwarmSubTask) -> Pair<Boolean, String>,
     ): SwarmFanOutOutcome {
-        val bounded = tasks.take(6)
+        require(tasks.size <= 128) { "Too many subtasks; split into groups of at most 128" }
+        val bounded = tasks.toList()
         if (bounded.isEmpty()) {
             return SwarmFanOutOutcome(emptyList(), 0L, 0L, 0L, 0)
         }

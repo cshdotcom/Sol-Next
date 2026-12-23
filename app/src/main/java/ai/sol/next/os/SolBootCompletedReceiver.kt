@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import android.app.AlarmManager
 import android.content.BroadcastReceiver
@@ -58,10 +59,12 @@ class SolBootCompletedReceiver : BroadcastReceiver() {
             app.appScope.launch(Dispatchers.IO) {
                 try {
                     val completedInTime = withTimeoutOrNull(ASYNC_RECEIVER_TIMEOUT_MS) {
-                        runCatching { app.personalPerception.refreshLivePerceptionAsync() }
-                        runCatching {
-                            val routines = app.routineStore.routines.value
-                            ai.sol.next.personal.SolRoutineScheduler.rescheduleAll(app, routines)
+                        if (!BuildConfig.SOL_CODEX_MOBILE) {
+                            runCatching { app.personalPerception.refreshLivePerceptionAsync() }
+                            runCatching {
+                                val routines = app.routineStore.routines.value
+                                ai.sol.next.personal.SolRoutineScheduler.rescheduleAll(app, routines)
+                            }
                         }
                         runCatching {
                             val callCfg = app.calls.settings.state.value

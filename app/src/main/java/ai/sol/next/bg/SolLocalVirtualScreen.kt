@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -109,6 +109,7 @@ class SolLocalVirtualScreen(
     val liveFrames: StateFlow<Bitmap?> = _liveFrames.asStateFlow()
 
     private val lifecycleLock = Any()
+    private val projectionOwner = ProjectionOwner()
     private val frameLock = Any()
     private var stagingFrame: Bitmap? = null
     private var reflexScratchBitmap: Bitmap? = null
@@ -181,7 +182,9 @@ class SolLocalVirtualScreen(
             val dm = app.getSystemService(DisplayManager::class.java)
             val live = runCatching { dm?.getDisplay(localDisplayId)?.isValid == true }.getOrDefault(true)
             if (!live) {
-                stopProjectionOnly()
+                synchronized(lifecycleLock) {
+                    if (virtualDisplay === vd) stopProjectionOnlyUnlocked()
+                }
                 return false
             }
         }
@@ -241,9 +244,7 @@ class SolLocalVirtualScreen(
         val (rawW, rawH, rawDpi) = resolveDisplaySpec()
         val (capW, capH, capDpi) = SolDisplayGeometry.computeOptimalVirtualDisplaySpec(rawW, rawH, rawDpi)
 
-        val ht = HandlerThread("sol-harmony-bg-vd", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
-        val h = Handler(ht.looper)
-        val imgReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 4)
+        val (ht, h, imgReader) = openReader("sol-harmony-bg-vd", capW, capH) ?: return@synchronized false
         // NOTE: Do NOT set VIRTUAL_DISPLAY_FLAG_PRESENTATION — Android 12–17 / HarmonyOS sets `canHostTasks=false`
         // on PRESENTATION displays! Using OWN_CONTENT_ONLY alone keeps task-hosting enabled whenever allowed!
         val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
@@ -306,8 +307,7 @@ class SolLocalVirtualScreen(
         thread = ht
         handler = h
         localDisplayId = createdId
-        registerDisplayRotationListener(dm, h)
-        attachFrameListener(imgReader, h)
+        if (!bindCaptureListeners(imgReader, h)) return@synchronized false
         _state.value = State(
             mode = Mode.INDEPENDENT_VIRTUAL,
             displayId = createdId,
@@ -320,17 +320,23 @@ class SolLocalVirtualScreen(
     }
 
     /** Starts real 60Hz `MediaProjection` VirtualDisplay using the user-consented system token. */
-    fun startProjection(resultCode: Int, data: Intent): Boolean = synchronized(lifecycleLock) {
-        stopProjectionOnlyUnlocked()
+    fun startProjection(resultCode: Int, data: Intent): Boolean =
+        startProjection(resultCode, data, Any()) { SolMediaProjectionService.stop(app) }
+
+    internal fun startProjection(
+        resultCode: Int, data: Intent, ticket: Any, stopHost: () -> Unit,
+    ): Boolean = synchronized(lifecycleLock) {
+        // The new start already owns the foreground service. A previous start cannot stop it.
+        stopProjectionOnlyUnlocked(stopService = false)
         val mgr = app.getSystemService(MediaProjectionManager::class.java) ?: run {
-            SolMediaProjectionService.stop(app)
+            runCatching { stopHost() }
             return@synchronized false
         }
         val mp = try {
             mgr.getMediaProjection(resultCode, data)
         } catch (err: Throwable) {
             Log.w(TAG, "getMediaProjection failed (${err.javaClass.simpleName}: ${err.message})")
-            SolMediaProjectionService.stop(app)
+            runCatching { stopHost() }
             if (err is SecurityException || err is IllegalStateException) {
                 localDisplayId = Display.DEFAULT_DISPLAY
                 _state.value = _state.value.copy(
@@ -341,26 +347,30 @@ class SolLocalVirtualScreen(
             }
             return@synchronized false
         } ?: run {
-            SolMediaProjectionService.stop(app)
+            runCatching { stopHost() }
             return@synchronized false
         }
-        val (rawW, rawH, rawDpi) = resolveDisplaySpec()
-        // Hardware-aligned 720px short-side capture preserves exact aspect ratio in BOTH portrait & landscape!
-        val (capW, capH, capDpi) = SolDisplayGeometry.computeOptimalVirtualDisplaySpec(rawW, rawH, rawDpi)
-
-        val ht = HandlerThread("sol-local-vscreen", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
-        val h = Handler(ht.looper)
-        val imgReader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 4)
+        val (capW, capH, capDpi) = runCatching {
+            val (width, height, dpi) = resolveDisplaySpec()
+            SolDisplayGeometry.computeOptimalVirtualDisplaySpec(width, height, dpi)
+        }.getOrNull() ?: run {
+            runCatching { mp.stop() }
+            runCatching { stopHost() }
+            return@synchronized false
+        }
+        val (ht, h, imgReader) = openReader("sol-local-vscreen", capW, capH) ?: run {
+            runCatching { mp.stop() }
+            runCatching { stopHost() }
+            return@synchronized false
+        }
 
         val mpCb = object : MediaProjection.Callback() {
             override fun onStop() {
-                Log.i(TAG, "MediaProjection stopped/revoked by system or user — tearing down PiP cleanly")
                 synchronized(lifecycleLock) {
-                    if (projection === mp) {
-                        stopProjectionOnlyUnlocked(revokedBySystem = true)
-                    }
+                    // unregisterCallback does not withdraw an onStop already queued by Android.
+                    if (projection !== mp || !projectionOwner.owns(ticket)) return
+                    stopProjectionOnlyUnlocked(revokedBySystem = true)
                 }
-                SolMediaProjectionService.stop(app)
             }
         }
         val callbackRegistered = try {
@@ -371,7 +381,7 @@ class SolLocalVirtualScreen(
             runCatching { imgReader.close() }
             runCatching { mp.stop() }
             runCatching { ht.quitSafely() }
-            SolMediaProjectionService.stop(app)
+            runCatching { stopHost() }
             if (err is SecurityException || err is IllegalStateException) {
                 localDisplayId = Display.DEFAULT_DISPLAY
                 _state.value = _state.value.copy(
@@ -455,7 +465,7 @@ class SolLocalVirtualScreen(
             runCatching { imgReader.close() }
             runCatching { mp.stop() }
             runCatching { ht.quitSafely() }
-            SolMediaProjectionService.stop(app)
+            runCatching { stopHost() }
             if (sessionTerminated) {
                 localDisplayId = Display.DEFAULT_DISPLAY
                 _state.value = _state.value.copy(
@@ -469,6 +479,7 @@ class SolLocalVirtualScreen(
 
         hasNonBlackFrame = false
         consecutiveBlackFrames = 0
+        projectionOwner.bind(ticket, stopHost)
         projection = mp
         projectionCallback = mpCb
         virtualDisplay = vd
@@ -478,11 +489,7 @@ class SolLocalVirtualScreen(
         runCatching { (app as? SolNextApp)?.liveMediaCompanion?.attachMediaProjection(mp) }
         localDisplayId = runCatching { vd.display?.displayId ?: Display.DEFAULT_DISPLAY }.getOrDefault(Display.DEFAULT_DISPLAY)
         val trueBg = isIndependent && localDisplayId > Display.DEFAULT_DISPLAY
-        val dm = app.getSystemService(DisplayManager::class.java)
-        if (dm != null) {
-            registerDisplayRotationListener(dm, h)
-        }
-        attachFrameListener(imgReader, h)
+        if (!bindCaptureListeners(imgReader, h)) return@synchronized false
         _state.value = State(
             mode = if (trueBg) Mode.INDEPENDENT_VIRTUAL else Mode.MEDIA_PROJECTION,
             displayId = if (trueBg) localDisplayId else Display.DEFAULT_DISPLAY,
@@ -496,6 +503,29 @@ class SolLocalVirtualScreen(
             },
         )
         true
+    }
+
+    private fun openReader(name: String, width: Int, height: Int): Triple<HandlerThread, Handler, ImageReader>? =
+        runCatching {
+            val input = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 4)
+            displayStage(input::close) {
+                val worker = HandlerThread(name, android.os.Process.THREAD_PRIORITY_DISPLAY)
+                displayStage({ worker.quitSafely() }) {
+                    worker.start()
+                    Triple(worker, Handler(worker.looper), input)
+                }
+            }
+        }.onFailure { Log.w(TAG, "Cannot open capture reader: ${it.javaClass.simpleName}") }.getOrNull()
+
+    /** Called only after ownership of all capture resources has moved into this instance. */
+    private fun bindCaptureListeners(input: ImageReader, worker: Handler): Boolean = try {
+        app.getSystemService(DisplayManager::class.java)?.let { registerDisplayRotationListener(it, worker) }
+        attachFrameListener(input, worker)
+        true
+    } catch (failure: Throwable) {
+        stopProjectionOnlyUnlocked()
+        Log.w(TAG, "Cannot attach capture listeners: ${failure.javaClass.simpleName}")
+        false
     }
 
     private fun registerDisplayRotationListener(dm: DisplayManager, h: Handler) {
@@ -512,7 +542,7 @@ class SolLocalVirtualScreen(
                 ) {
                     Log.w(TAG, "Local independent VirtualDisplay #$displayId removed by OS; tearing down cleanly")
                     synchronized(lifecycleLock) {
-                        if (localDisplayId == displayId) {
+                        if (displayListener === this && localDisplayId == displayId) {
                             stopProjectionOnlyUnlocked(revokedBySystem = true)
                         }
                     }
@@ -520,7 +550,7 @@ class SolLocalVirtualScreen(
             }
             override fun onDisplayChanged(displayId: Int) {
                 if (_state.value.mode == Mode.MEDIA_PROJECTION && displayId == Display.DEFAULT_DISPLAY) {
-                    handleMirrorDisplayResize()
+                    handleMirrorDisplayResize(this)
                 }
             }
         }
@@ -529,8 +559,8 @@ class SolLocalVirtualScreen(
     }
 
     /** Cleanly resizes `AUTO_MIRROR` VirtualDisplay + ImageReader when Display 0 rotates between portrait & landscape. */
-    private fun handleMirrorDisplayResize() = synchronized(lifecycleLock) {
-        if (_state.value.mode != Mode.MEDIA_PROJECTION) return@synchronized
+    private fun handleMirrorDisplayResize(source: DisplayManager.DisplayListener) = synchronized(lifecycleLock) {
+        if (displayListener !== source || _state.value.mode != Mode.MEDIA_PROJECTION) return@synchronized
         val vd = virtualDisplay ?: return@synchronized
         val h = handler ?: return@synchronized
         val (rawW, rawH, rawDpi) = resolveDisplaySpec()
@@ -539,6 +569,8 @@ class SolLocalVirtualScreen(
         val freshReader = runCatching { ImageReader.newInstance(newW, newH, PixelFormat.RGBA_8888, 4) }.getOrNull()
             ?: return@synchronized
         val resized = runCatching {
+            // Both listeners run on h, so no new frame is consumed before this swap finishes.
+            attachFrameListener(freshReader, h)
             vd.resize(newW, newH, newDpi)
             vd.surface = freshReader.surface
             true
@@ -560,7 +592,6 @@ class SolLocalVirtualScreen(
         // Close oldReader on its own handler thread (we are already on h for onDisplayChanged).
         runCatching { oldReader?.setOnImageAvailableListener(null, null) }
         runCatching { oldReader?.close() }
-        attachFrameListener(freshReader, h)
         _state.value = _state.value.copy(width = newW, height = newH, dpi = newDpi)
     }
 
@@ -772,17 +803,16 @@ class SolLocalVirtualScreen(
         }
     }
 
-    fun stop() {
-        stopProjectionOnly()
-        _state.value = State(mode = Mode.INACTIVE)
-        SolMediaProjectionService.stop(app)
-    }
-
-    internal fun stopProjectionOnly() = synchronized(lifecycleLock) {
+    fun stop() = synchronized(lifecycleLock) {
         stopProjectionOnlyUnlocked()
+        _state.value = State(mode = Mode.INACTIVE)
     }
 
-    private fun stopProjectionOnlyUnlocked(revokedBySystem: Boolean = false) {
+    internal fun onProjectionServiceDestroyed(ticket: Any) = synchronized(lifecycleLock) {
+        if (projectionOwner.owns(ticket)) stopProjectionOnlyUnlocked(stopService = false)
+    }
+
+    private fun stopProjectionOnlyUnlocked(revokedBySystem: Boolean = false, stopService: Boolean = true) {
         val wasCaptureActive = _state.value.mode == Mode.INDEPENDENT_VIRTUAL || _state.value.mode == Mode.MEDIA_PROJECTION
         val oldDl = displayListener.also { displayListener = null }
         val oldCb = projectionCallback.also { projectionCallback = null }
@@ -832,13 +862,14 @@ class SolLocalVirtualScreen(
             cleanupOnOldThread()
         }
         runCatching { oldMp?.stop() }
+        projectionOwner.clear(stopService)
         runCatching { oldT?.quitSafely() }
+        localDisplayId = Display.DEFAULT_DISPLAY
         previewRing.clearReferencesOnly()
         hasNonBlackFrame = false
         consecutiveBlackFrames = 0
         _liveFrames.value = null
         if (wasCaptureActive) {
-            localDisplayId = Display.DEFAULT_DISPLAY
             _state.value = _state.value.copy(
                 mode = Mode.SANDBOX_VIRTUAL,
                 displayId = Display.DEFAULT_DISPLAY,
@@ -865,7 +896,8 @@ class SolLocalVirtualScreen(
     }
 
     /** Downgrades `INDEPENDENT_VIRTUAL` to `AUTO_MIRROR` cleanly if the OEM ROM blocks untrusted `setLaunchDisplayId`. */
-    private fun switchProjectionToMirrorFallback() = synchronized(lifecycleLock) {
+    private fun switchProjectionToMirrorFallback(expected: VirtualDisplay) = synchronized(lifecycleLock) {
+        if (virtualDisplay !== expected) return@synchronized
         independentLaunchBlocked = true
         romIndependentLaunchUnsupported = true
         val mp = projection
@@ -879,7 +911,6 @@ class SolLocalVirtualScreen(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             Log.i(TAG, "API >= 34 single-use MediaProjection: tearing down independent VD for clean mirror re-consent")
             stopProjectionOnlyUnlocked(revokedBySystem = true)
-            SolMediaProjectionService.stop(app)
             _state.value = _state.value.copy(
                 statusLabel = "系统限制独立后台投屏，请重新点击开启镜像模式",
             )
@@ -1027,8 +1058,8 @@ class SolLocalVirtualScreen(
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
 
         // Tier 1: True Off-Screen Independent VirtualDisplay (`displayId > 0`)!
-        val bgDispId = activeIndependentDisplayId()
-        if (bgDispId > Display.DEFAULT_DISPLAY) {
+        val (bgDispId, expected) = synchronized(lifecycleLock) { activeIndependentDisplayId() to virtualDisplay }
+        if (expected != null && bgDispId > Display.DEFAULT_DISPLAY) {
             val bgIntent = Intent(intent).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             }
@@ -1042,7 +1073,7 @@ class SolLocalVirtualScreen(
             }
             if (!allowedBySystem) {
                 Log.i(TAG, "ROM reported isActivityStartAllowedOnDisplay=false for #$bgDispId; switching to HarmonyOS Mini-Freeform")
-                switchProjectionToMirrorFallback()
+                switchProjectionToMirrorFallback(expected)
             } else {
                 val offscreenOk = try {
                     val ao = ActivityOptions.makeBasic().setLaunchDisplayId(bgDispId)
@@ -1053,7 +1084,7 @@ class SolLocalVirtualScreen(
                     true
                 } catch (se: SecurityException) {
                     Log.w(TAG, "ROM restricted untrusted setLaunchDisplayId($bgDispId); switching to HarmonyOS Mini-Freeform", se)
-                    switchProjectionToMirrorFallback()
+                    switchProjectionToMirrorFallback(expected)
                     false
                 } catch (t: Throwable) {
                     Log.w(TAG, "Off-screen launch on display #$bgDispId failed: ${t.message}")
@@ -1186,6 +1217,7 @@ class SolMediaProjectionActivity : Activity() {
 /** Official Android 14–16 `foregroundServiceType="mediaProjection"` host for Zero-ADB Local Virtual Screen. */
 class SolMediaProjectionService : Service() {
     private var foregroundPromoted = false
+    private var projectionTicket: Any? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1252,8 +1284,13 @@ class SolMediaProjectionService : Service() {
         }
 
         val app = application as? SolNextApp
-        if (app != null && hasValidConsent && data != null) {
-            val ok = app.localVirtualScreen.startProjection(code, data)
+        if (app != null && hasValidConsent) {
+            val ticket = Any()
+            projectionTicket = ticket
+            val ok = app.localVirtualScreen.startProjection(code, data, ticket) {
+                // A newer start may already be enqueued even before its callback reaches Main.
+                stopSelfResult(startId)
+            }
             if (ok) {
                 val snap = app.localVirtualScreen.state.value
                 val isDedicated = snap.isTrueOffscreen
@@ -1263,7 +1300,7 @@ class SolMediaProjectionService : Service() {
                     if (isDedicated) "本地免ADB独立虚拟屏" else "本地免ADB只读镜像",
                 )
             } else {
-                app.localVirtualScreen.activateSandboxMode()
+                runCatching { app.localVirtualScreen.activateSandboxMode() }
                 if (foregroundPromoted) {
                     runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                     foregroundPromoted = false
@@ -1303,7 +1340,10 @@ class SolMediaProjectionService : Service() {
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             foregroundPromoted = false
         }
-        runCatching { (application as? SolNextApp)?.localVirtualScreen?.stopProjectionOnly() }
+        projectionTicket?.let { ticket ->
+            runCatching { (application as? SolNextApp)?.localVirtualScreen?.onProjectionServiceDestroyed(ticket) }
+        }
+        projectionTicket = null
         super.onDestroy()
     }
 

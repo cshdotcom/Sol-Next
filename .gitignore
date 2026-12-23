@@ -42,3 +42,9 @@ rust/target/
 rust/target-linux-musl/
 rust/dist/
 **/vault_blob_sealed.rs
+# Codex mobile frontend upstream archives & build caches
+codex-mobile/upstream/
+codex-mobile/node_modules/
+codex-mobile/dist/
+app/src/main/assets/codex-mobile/desktop.zip
+app/src/main/assets/ppocr6/

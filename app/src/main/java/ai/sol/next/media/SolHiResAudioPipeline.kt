@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.6.0 Hi-Res 32-bit Float Audio Pipeline)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.6.0 Hi-Res 32-bit Float Audio Pipeline)
  * Licensed under the Apache License, Version 2.0.
  */
 

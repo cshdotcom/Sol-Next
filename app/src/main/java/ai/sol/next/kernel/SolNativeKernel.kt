@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -3080,6 +3080,76 @@ object SolNativeKernel {
         appVersionUtf8: ByteArray,
         nowMs: Long,
     ): Boolean
+
+    // ---- Embedded Termux POSIX PTY JNI bindings ----
+
+    external fun nativePtySpawn(specJsonUtf8: ByteArray): ByteArray?
+
+    external fun nativePtyResize(masterFd: Int, pid: Int, rows: Int, cols: Int): Boolean
+
+    external fun nativePtyRead(masterFd: Int, maxBytes: Int, timeoutMs: Int): ByteArray?
+
+    external fun nativePtyWrite(masterFd: Int, data: ByteArray): Int
+
+    external fun nativePtyClose(masterFd: Int): Boolean
+
+    external fun nativePtyKillGroup(pid: Int, signal: Int): Boolean
+
+    external fun nativePtyWaitPid(pid: Int, noHang: Boolean): Int
+
+    fun ptySpawnJson(specJson: String): String? {
+        if (!loaded) return null
+        return runCatching {
+            nativePtySpawn(specJson.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun ptyResize(masterFd: Int, pid: Int, rows: Int, cols: Int): Boolean =
+        loaded && runCatching { nativePtyResize(masterFd, pid, rows, cols) }.getOrDefault(false)
+
+    fun ptyRead(masterFd: Int, maxBytes: Int = 8192, timeoutMs: Int = 120): ByteArray? =
+        if (!loaded) null else runCatching { nativePtyRead(masterFd, maxBytes, timeoutMs) }.getOrNull()
+
+    fun ptyWrite(masterFd: Int, data: ByteArray): Int =
+        if (!loaded) -1 else runCatching { nativePtyWrite(masterFd, data) }.getOrDefault(-1)
+
+    fun ptyClose(masterFd: Int): Boolean =
+        loaded && runCatching { nativePtyClose(masterFd) }.getOrDefault(false)
+
+    fun ptyKillGroup(pid: Int, signal: Int): Boolean =
+        loaded && runCatching { nativePtyKillGroup(pid, signal) }.getOrDefault(false)
+
+    fun ptyWaitPid(pid: Int, noHang: Boolean = true): Int =
+        if (!loaded) -1 else runCatching { nativePtyWaitPid(pid, noHang) }.getOrDefault(-1)
+
+    // ---- Hyper-Execution Spatial Tile Diff, UI Ranker & Causal Verifier JNI bindings ----
+
+    external fun nativeHyperTileDelta(prevLuma: ByteArray, currLuma: ByteArray, width: Int, height: Int): ByteArray?
+
+    external fun nativeHyperRankUi(specJsonUtf8: ByteArray): ByteArray?
+
+    external fun nativeHyperVerifyCausal(specJsonUtf8: ByteArray): ByteArray?
+
+    fun hyperTileDeltaJson(prevLuma: ByteArray, currLuma: ByteArray, width: Int, height: Int): String? {
+        if (!loaded || width <= 0 || height <= 0) return null
+        return runCatching {
+            nativeHyperTileDelta(prevLuma, currLuma, width, height)?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun hyperRankUiJson(specJson: String): String? {
+        if (!loaded || specJson.isBlank()) return null
+        return runCatching {
+            nativeHyperRankUi(specJson.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun hyperVerifyCausalJson(specJson: String): String? {
+        if (!loaded || specJson.isBlank()) return null
+        return runCatching {
+            nativeHyperVerifyCausal(specJson.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
 
     /**
      * Safe Kotlin wrapper around Rust `sol-safety` Deny-First Payment-Only evaluation.

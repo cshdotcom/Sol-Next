@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -683,6 +683,7 @@ class SolVoiceSpeaker(
                 engine = engine,
                 targetLocale = targetLocale,
                 preferMale = effectiveSid == SolLocalNeuralTts.SID_ZH_MALE_CALM,
+                offlineOnly = cfg?.engineMode == ai.sol.next.voice.SolVoiceEngineMode.LOCAL_ONLY,
             )
             val appliedVoiceOk = selected.voice != null && engine.setVoice(selected.voice) == TextToSpeech.SUCCESS
             if (!appliedVoiceOk) {

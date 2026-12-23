@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -826,7 +826,7 @@ internal fun SolGuidedServicesSheet(
                                                                         baseUrl = resolvedBase,
                                                                         modelId = modelToUse,
                                                                         apiKey = cleanToken,
-                                                                        effort = "low",
+                                                                        effort = ai.sol.next.settings.defaultChatEffort,
                                                                         activateNow = true,
                                                                         authMode = "api_key",
                                                                         subscriptionProvider = spec.id,

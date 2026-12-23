@@ -1,5 +1,6 @@
 package ai.sol.next.bridge
 
+import ai.sol.next.core.net.SolSharedHttp
 import java.io.BufferedInputStream
 import java.io.Closeable
 import java.net.InetAddress
@@ -26,6 +27,7 @@ internal class CodexLoopbackProxy(private val targets:Set<String>):Closeable {
         thread(name="sol-codex-connect",isDaemon=true) {
             while(!listener.isClosed) {
                 val socket=try {listener.accept()}catch(_:Exception){break}
+                runCatching { socket.tcpNoDelay = true }
                 sockets+=socket
                 thread(name="sol-codex-tunnel",isDaemon=true) {
                     socket.use { client ->
@@ -54,19 +56,20 @@ internal class CodexLoopbackProxy(private val targets:Set<String>):Closeable {
                                 client.getOutputStream().write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n".toByteArray())
                                 return@thread
                             }
-                            Socket().use { upstream ->
-                                sockets+=upstream
-                                upstream.soTimeout=600_000
-                                upstream.connect(InetSocketAddress(host,port),15000)
+                            val upstream = connectFast(host, port)
+                            upstream.use { remote ->
+                                sockets+=remote
+                                remote.soTimeout=600_000
+                                SolSharedHttp.tuneLowLatencySocket(remote)
                                 client.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                                 val sender=thread(name="sol-codex-tunnel-send",isDaemon=true) {
-                                    runCatching {input.copyTo(upstream.getOutputStream())}
-                                    runCatching {upstream.shutdownOutput()}
+                                    runCatching {input.copyTo(remote.getOutputStream())}
+                                    runCatching {remote.shutdownOutput()}
                                 }
-                                runCatching {upstream.getInputStream().copyTo(client.getOutputStream())}
+                                runCatching {remote.getInputStream().copyTo(client.getOutputStream())}
                                 runCatching {client.shutdownOutput()}
-                                upstream.close();sender.join(1000)
-                                sockets-=upstream
+                                remote.close();sender.join(1000)
+                                sockets-=remote
                             }
                         } catch(_:Exception) { /* Closing an owned process also closes its tunnels. */ }
                         finally {sockets-=client}
@@ -74,6 +77,32 @@ internal class CodexLoopbackProxy(private val targets:Set<String>):Closeable {
                 }
             }
         }
+    }
+    private fun connectFast(host: String, port: Int): Socket {
+        val addrs = runCatching { ai.sol.next.core.net.SolSharedHttp.resilientDns.lookup(host) }
+            .getOrDefault(emptyList())
+        if (addrs.isEmpty()) {
+            return Socket().apply {
+                SolSharedHttp.tuneLowLatencySocket(this)
+                connect(InetSocketAddress(host, port), 15_000)
+                SolSharedHttp.tuneLowLatencySocket(this)
+            }
+        }
+        var lastError: Exception? = null
+        val perAttemptMs = if (addrs.size > 1) 6_000 else 15_000
+        for (addr in addrs) {
+            val s = Socket()
+            try {
+                SolSharedHttp.tuneLowLatencySocket(s)
+                s.connect(InetSocketAddress(addr, port), perAttemptMs)
+                SolSharedHttp.tuneLowLatencySocket(s)
+                return s
+            } catch (e: Exception) {
+                runCatching { s.close() }
+                lastError = e
+            }
+        }
+        throw lastError ?: java.io.IOException("Failed to connect to $host:$port")
     }
     override fun close() {
         runCatching {listener.close()}

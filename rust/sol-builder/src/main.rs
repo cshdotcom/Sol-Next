@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Sol Next v9.3.0 — Pure Rust 2024 Zero-Dependency Native Kernel Builder & Sealed Vault Sealer.
 //!
@@ -1017,6 +1017,43 @@ fn run() -> Result<(), String> {
             .map(|m| m.len())
             .unwrap_or(0);
         println!("[sol-kernel] Built {abi}: {size} bytes");
+
+        // Also build the 16KB-aligned W^X embedded Termux symlink exec dispatcher (`libsol_t_exec.so`).
+        let exec_status = Command::new(&cargo)
+            .args([
+                "build",
+                "--release",
+                "--bin",
+                "sol_t_exec",
+                "--target",
+                target,
+                "--manifest-path",
+            ])
+            .arg(&kernel_manifest)
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .env("SOL_VAULT_BLOB_RS", &vault_blob_path)
+            .env(&linker_env_key, &linker)
+            .env("RUSTFLAGS", &rustflags)
+            .status()
+            .map_err(|e| format!("failed to launch cargo for sol_t_exec ({}): {e}", cargo.display()))?;
+        if !exec_status.success() {
+            return Err(format!(
+                "cargo build sol_t_exec failed for target {target} (exit code {:?})",
+                exec_status.code()
+            ));
+        }
+        let src_exec = target_dir.join(target).join("release/sol_t_exec");
+        let dst_exec = args.output.join(abi).join("libsol_t_exec.so");
+        fs::copy(&src_exec, &dst_exec).map_err(|e| {
+            format!(
+                "failed to copy {} -> {}: {e}",
+                src_exec.display(),
+                dst_exec.display()
+            )
+        })?;
+        let exec_size = fs::metadata(&dst_exec).map(|m| m.len()).unwrap_or(0);
+        println!("[sol-termux-exec] Built {abi}: {exec_size} bytes");
     }
 
     Ok(())

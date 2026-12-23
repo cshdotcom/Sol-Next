@@ -1,0 +1,19 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/sol_skydive_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:contentDescription="codex go 实时语音操控">
+
+    <ImageView
+        android:id="@android:id/background"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:adjustViewBounds="true"
+        android:clipToOutline="true"
+        android:importantForAccessibility="no"
+        android:maxWidth="64dp"
+        android:maxHeight="64dp"
+        android:outlineProvider="bounds"
+        android:src="@drawable/ic_sol_skydive_cursor" />
+</FrameLayout>

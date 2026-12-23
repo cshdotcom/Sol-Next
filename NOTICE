@@ -1,5 +1,5 @@
 codex go
-Copyright (c) 2026 重阳 (Chongyang)
+Copyright (c) 2026 codex go
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 SPDX-License-Identifier: Apache-2.0
@@ -11,3 +11,17 @@ Contact: chongyangzhang92@gmail.com
 Retain applicable copyright and NOTICE statements when redistributing.
 Third-party components retain their own licenses and attribution requirements.
 The separately licensed research manuscript retains its copyright and access conditions.
+
+---
+Third-Party MIT Notice:
+Portions of the Android 13+ Accessibility InputMethod injection, PKCE OAuth loopback login,
+screen ink overlay, voice spectrum visualization, restricted-settings guide video, and
+optional real-time protocol adapter are adapted from Joyride by fun.inc
+(https://github.com/fundotinc/joyride), licensed under the MIT License.
+
+---
+Third-Party Apache-2.0 Notice:
+Portions of this codebase include components adapted under the Apache License, Version 2.0
+from open-source projects including NVIDIA Open Computer Agent (https://github.com/NVIDIA/NOCA),
+Mika (https://github.com/wangzan101/mika), and Freefall (https://github.com/walidboulanouar/freefall).
+Original copyright and license notices are retained in their respective source files.

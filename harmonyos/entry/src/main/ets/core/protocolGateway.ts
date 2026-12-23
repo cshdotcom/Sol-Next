@@ -1,4 +1,4 @@
-// Copyright (c) 2026 重阳 (Chongyang) — Codex Go HarmonyOS NEXT
+// Copyright (c) 2026 codex go — Codex Go HarmonyOS NEXT
 // Licensed under the Apache License, Version 2.0.
 
 export type WireProtocol =

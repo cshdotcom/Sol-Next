@@ -1,9 +1,11 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.privacy
+
+import ai.sol.next.core.net.SolSharedHttp
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -713,6 +715,8 @@ object SolAiTokenAuditor {
                 }
                 val exec = Executors.newCachedThreadPool()
                 val client = OkHttpClient.Builder()
+                    .dns(SolSharedHttp.resilientDns)
+                    .pingInterval(25, TimeUnit.SECONDS)
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(90, TimeUnit.SECONDS)
                     .build()
@@ -753,6 +757,7 @@ object SolAiTokenAuditor {
         private fun handleClient(sock: Socket, upstreamBase: String, client: OkHttpClient) {
             val t0 = System.nanoTime()
             sock.use { s ->
+                runCatching { s.tcpNoDelay = true }
                 s.soTimeout = 30_000
                 val inp = BufferedInputStream(s.getInputStream())
                 val reqLine = readLineAsciiBounded(inp, MAX_PROXY_HEADER_LINE_BYTES) ?: return

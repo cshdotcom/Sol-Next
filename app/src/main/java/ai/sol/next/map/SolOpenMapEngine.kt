@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v10.0 Native Pure-Kotlin Quadtree Navigation Map Engine)
+ * Copyright (c) 2026 codex go — Sol Next Project (v10.0 Native Pure-Kotlin Quadtree Navigation Map Engine)
  * Licensed under the Apache License, Version 2.0.
  */
 

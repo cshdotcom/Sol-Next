@@ -1,8 +1,10 @@
 package ai.sol.next.canvas.orbit
 
 import ai.sol.next.R
+import ai.sol.next.SolNextApp
 import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.theme.LocalSolReduceMotion
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -136,6 +138,12 @@ internal fun SolParisHome(
                         Text(example.title,Modifier.weight(1f),color=p.ink,fontSize=15.sp,lineHeight=21.sp)
                         OrbitIcon(OrbitIconKind.CHEVRON_RIGHT,p.ink3,14.dp)
                     }
+                }
+            }
+            if (!compact) {
+                (LocalContext.current.applicationContext as? SolNextApp)?.let { app ->
+                    Spacer(Modifier.height(14.dp))
+                    SolHomeCommunityRow(app, p)
                 }
             }
         }

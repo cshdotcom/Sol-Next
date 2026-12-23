@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.settings
 
+import ai.sol.next.BuildConfig
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.util.UUID
 import kotlin.math.roundToInt
+
+internal val defaultChatEffort: String
+    get() = if (BuildConfig.SOL_CODEX_MOBILE) "high" else "low"
 
 /**
  * Zero-Config Settings Store for Sol Next.
@@ -70,7 +74,7 @@ class SolSettingsStore internal constructor(
     private val _floatingCapsule = MutableStateFlow(prefs.getBoolean(K_FLOATING_CAPSULE, true))
     val floatingCapsule: StateFlow<Boolean> = _floatingCapsule.asStateFlow()
 
-    private val _deepseekEffort = MutableStateFlow(prefs.getString(K_DEEPSEEK_EFFORT, "low") ?: "low")
+    private val _deepseekEffort = MutableStateFlow(prefs.getString(K_DEEPSEEK_EFFORT, null)?.trim()?.takeUnless { it.isBlank() || it.equals("auto", ignoreCase = true) } ?: defaultChatEffort)
     val deepseekEffort: StateFlow<String> = _deepseekEffort.asStateFlow()
 
     /** Dedicated Software-Builder model profile ID (`""` = Auto-force strongest configured model + max reasoning). */
@@ -194,7 +198,11 @@ class SolSettingsStore internal constructor(
     )
     val notificationReadoutBlockedKeywords: StateFlow<String> = _notificationReadoutBlockedKeywords.asStateFlow()
 
-    private val _themeMode = MutableStateFlow(normalizeThemeMode(prefs.getString(K_THEME_MODE, "light")))
+    // Only a missing setting follows Android by default in the mobile edition.
+    // Do not persist the fallback or replace a user's saved light/dark choice.
+    private val _themeMode = MutableStateFlow(
+        normalizeThemeMode(prefs.getString(K_THEME_MODE, if (BuildConfig.SOL_CODEX_MOBILE) "system" else "light")),
+    )
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
     /** Sol Next original optical color theme preset id (12 original OKLCH / APCA themes). */
@@ -247,6 +255,18 @@ class SolSettingsStore internal constructor(
      * on swipe-away from trapping the user in an endless "开启无障碍" onboarding prompt on every reopen! */
     private val _onboardingCompletedOnce = MutableStateFlow(prefs.getBoolean(K_ONBOARDING_COMPLETED_ONCE, false))
     val onboardingCompletedOnce: StateFlow<Boolean> = _onboardingCompletedOnce.asStateFlow()
+
+    // The provider store is device-local. A different account must explicitly
+    // review the selected route before a session is opened on its behalf.
+    private val _modelReviewOwner = MutableStateFlow(prefs.getString(K_MODEL_REVIEW_OWNER, "").orEmpty())
+    val modelReviewOwner: StateFlow<String> = _modelReviewOwner.asStateFlow()
+
+    fun confirmMobileModels(uid: String) {
+        val owner = modelReviewId(uid)
+        require(owner.isNotEmpty())
+        prefs.edit().putString(K_MODEL_REVIEW_OWNER, owner).apply()
+        _modelReviewOwner.value = owner
+    }
 
     /** Strictly true ONLY after the user has genuinely granted all mandatory permissions (Mic+Notif+Calls, Accessibility, Overlay, Battery). Never set by any skip action. */
     private val _mandatoryPermsVerified = MutableStateFlow(prefs.getBoolean(K_MANDATORY_PERMS_VERIFIED_V2, false))
@@ -307,7 +327,7 @@ class SolSettingsStore internal constructor(
         val baseUrl: String,
         val modelId: String,
         val apiKey: String,
-        val effort: String = "low",
+        val effort: String = defaultChatEffort,
         val authMode: String = "api_key",
         val subscriptionProvider: String = "",
         val protocol: String = "auto",
@@ -531,7 +551,7 @@ class SolSettingsStore internal constructor(
                     val url = (o["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     val model = (o["model"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     val key = (o["key"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                    val eff = (o["effort"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "low" }
+                    val eff = (o["effort"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { defaultChatEffort }
                     val authMode = (o["authMode"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "api_key" }
                     val subProvider = (o["subProvider"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     val protocol = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(
@@ -614,7 +634,7 @@ class SolSettingsStore internal constructor(
         baseUrl: String,
         modelId: String,
         apiKey: String,
-        effort: String = "low",
+        effort: String = defaultChatEffort,
         activateNow: Boolean = true,
         authMode: String = "api_key",
         subscriptionProvider: String = "",
@@ -627,17 +647,23 @@ class SolSettingsStore internal constructor(
         }
         val cleanUrl = ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
             .ifBlank { normalizeByokBaseUrl(baseUrl) }
-        val cleanModel = modelId.trim().ifBlank { defaultModelForBaseUrl(cleanUrl) }
+        val cleanModel = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(
+            modelId.trim().ifBlank { defaultModelForBaseUrl(cleanUrl) },
+            cleanUrl,
+        )
         val cleanName = displayName.trim().ifBlank { cleanModel.take(22) }
         val cleanKey = normalizeApiKey(apiKey)
-        val cleanEffort = when (effort.trim().lowercase()) {
+        val cleanEffort = when (effort.trim().lowercase().ifBlank { defaultChatEffort }) {
             "high", "max" -> "high"
             "medium" -> "medium"
             else -> "low"
         }
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
         val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
-        val cleanModels = (listOf(cleanModel) + cachedModels).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
+        val cleanModels = ai.sol.next.core.net.SolProviderGateway.filterAllowedModels(
+            listOf(cleanModel) + cachedModels,
+            cleanUrl,
+        ).take(60)
         val safeExplicitId = explicitId.trim().takeIf { it.isNotEmpty() }
         val resolvedId = safeExplicitId
             ?: "custom_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
@@ -667,7 +693,7 @@ class SolSettingsStore internal constructor(
         baseUrl: String,
         modelId: String,
         apiKey: String,
-        effort: String = "low",
+        effort: String = "",
         authMode: String = "api_key",
         subscriptionProvider: String = "",
         protocol: String = "auto",
@@ -678,18 +704,23 @@ class SolSettingsStore internal constructor(
         val existing = _customModelProfiles.value.firstOrNull { it.id == profileId } ?: return null
         val cleanUrl = ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
             .ifBlank { normalizeByokBaseUrl(baseUrl) }
-        val cleanModel = modelId.trim().ifBlank { existing.modelId }
+        val cleanModel = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(
+            modelId.trim().ifBlank { existing.modelId },
+            cleanUrl,
+        )
         val cleanName = displayName.trim().ifBlank { existing.displayName }
         val cleanKey = normalizeApiKey(apiKey).ifBlank { existing.apiKey }
-        val cleanEffort = when (effort.trim().lowercase()) {
+        val cleanEffort = when (effort.trim().lowercase().ifBlank { existing.effort }) {
             "high", "max" -> "high"
             "medium" -> "medium"
             else -> "low"
         }
         val cleanAuth = if (authMode == "subscription_oauth") "subscription_oauth" else "api_key"
         val cleanProto = ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(protocol)
-        val mergedModels = ((listOf(cleanModel) + (cachedModels ?: existing.cachedModels)))
-            .map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
+        val mergedModels = ai.sol.next.core.net.SolProviderGateway.filterAllowedModels(
+            listOf(cleanModel) + (cachedModels ?: existing.cachedModels),
+            cleanUrl,
+        ).take(60)
         val updatedProfile = existing.copy(
             displayName = cleanName,
             baseUrl = cleanUrl,
@@ -760,7 +791,7 @@ class SolSettingsStore internal constructor(
                     apiKey = _customApiKey.value,
                     protocol = _customApiProtocol.value,
                     clearCustomPrefs = false,
-                    effortOverride = "low",
+                    effortOverride = if (BuildConfig.SOL_CODEX_MOBILE) null else "low",
                     preserveExistingCustomPrefs = true,
                 )
             }
@@ -772,7 +803,7 @@ class SolSettingsStore internal constructor(
                     apiKey = _customApiKey.value,
                     protocol = _customApiProtocol.value,
                     clearCustomPrefs = false,
-                    effortOverride = "high",
+                    effortOverride = if (BuildConfig.SOL_CODEX_MOBILE) null else "high",
                     preserveExistingCustomPrefs = true,
                 )
             }
@@ -836,7 +867,7 @@ class SolSettingsStore internal constructor(
                     baseUrl = "",
                     modelId = "",
                     apiKey = "",
-                    protocol = "openai",
+                    protocol = ai.sol.next.core.net.SolProviderGateway.PROTO_AUTO,
                     clearCustomPrefs = true,
                     effortOverride = null,
                     preserveExistingCustomPrefs = false,
@@ -905,7 +936,7 @@ class SolSettingsStore internal constructor(
         synchronized(routeLock) {
             val cleanUrl = ai.sol.next.core.net.SolProviderGateway.normalizeGatewayBaseUrl(baseUrl)
                 .ifBlank { normalizeByokBaseUrl(baseUrl) }
-            val cleanModel = modelId.trim()
+            val cleanModel = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(modelId.trim(), cleanUrl)
             val cleanKey = normalizeApiKey(apiKey)
             val cleanProto = protocol?.let { ai.sol.next.core.net.SolProviderGateway.normalizeProtocol(it) }
                 ?: _customApiProtocol.value
@@ -1316,7 +1347,7 @@ class SolSettingsStore internal constructor(
     }
 
     fun setDeepseekEffort(effort: String) {
-        val clean = when (effort.trim().lowercase()) {
+        val clean = when (effort.trim().lowercase().ifBlank { defaultChatEffort }) {
             "none", "off" -> "none"
             "low", "lowest", "minimal", "fast" -> "low"
             "medium", "balanced" -> "medium"
@@ -1425,6 +1456,12 @@ class SolSettingsStore internal constructor(
         private const val K_AUTO_OTA_UPDATE = "auto_ota_update_v1"
         private const val K_ONBOARDING_WIRELESS_SKIPPED = "onboarding_wireless_skipped_v1"
         private const val K_ONBOARDING_COMPLETED_ONCE = "onboarding_completed_once_v1"
+        private const val K_MODEL_REVIEW_OWNER = "mobile_model_review_v1"
+        internal fun modelReviewId(uid: String): String {
+            if (uid.isBlank()) return ""
+            return java.security.MessageDigest.getInstance("SHA-256").digest(uid.toByteArray())
+                .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        }
         private const val K_MANDATORY_PERMS_VERIFIED_V2 = "mandatory_perms_verified_v2"
         private const val K_KEEP_SCREEN_ON_TASK = "keep_screen_on_during_task_v1"
         private const val K_TOUCH_GUARD_TASK = "touch_guard_during_task_v1"
@@ -1440,18 +1477,18 @@ class SolSettingsStore internal constructor(
         private const val K_CUSTOM_API_PROTOCOL = "byok_api_protocol_v1"
         private const val KEY_CIPHER_ALIAS = "sol-next-byok-api-key-aes"
         const val DEFAULT_BYOK_BASE_URL = "https://api.deepseek.com/v1"
-        const val DEFAULT_BYOK_MODEL = "deepseek-chat"
+        const val DEFAULT_BYOK_MODEL = ai.sol.next.core.net.SolProviderGateway.DEEPSEEK_V41_FLASH_MODEL
 
         /** Known OpenAI-compatible hosts -> (required path when user pastes a bare host, sensible default model). */
         private val KNOWN_BYOK_HOSTS: List<Triple<String, String, String>> = listOf(
-            Triple("api.deepseek.com", "/v1", "deepseek-chat"),
+            Triple("api.deepseek.com", "/v1", ai.sol.next.core.net.SolProviderGateway.DEEPSEEK_V41_FLASH_MODEL),
             Triple("api.openai.com", "/v1", "gpt-4o-mini"),
             Triple("api.anthropic.com", "/v1", "claude-3-5-haiku-latest"),
             Triple("generativelanguage.googleapis.com", "/v1beta/openai", "gemini-2.0-flash"),
             Triple("dashscope.aliyuncs.com", "/compatible-mode/v1", "qwen-plus"),
             Triple("dashscope-intl.aliyuncs.com", "/compatible-mode/v1", "qwen-plus"),
-            Triple("api.siliconflow.cn", "/v1", "deepseek-ai/DeepSeek-V3"),
-            Triple("api.siliconflow.com", "/v1", "deepseek-ai/DeepSeek-V3"),
+            Triple("api.siliconflow.cn", "/v1", "Qwen/Qwen2.5-72B-Instruct"),
+            Triple("api.siliconflow.com", "/v1", "Qwen/Qwen2.5-72B-Instruct"),
             Triple("openrouter.ai", "/api/v1", "openrouter/auto"),
             Triple("api.moonshot.cn", "/v1", "moonshot-v1-8k"),
             Triple("api.moonshot.ai", "/v1", "moonshot-v1-8k"),
@@ -1462,7 +1499,7 @@ class SolSettingsStore internal constructor(
             Triple("api.mistral.ai", "/v1", "mistral-small-latest"),
             Triple("api.cloudflare.com", "/client/v4/accounts/{account_id}/ai/v1", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
             Triple("api.together.xyz", "/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
-            Triple("api.fireworks.ai", "/inference/v1", "accounts/fireworks/models/deepseek-v3"),
+            Triple("api.fireworks.ai", "/inference/v1", "accounts/fireworks/models/llama-v3p3-70b-instruct"),
             Triple("api.perplexity.ai", "", "sonar"),
         )
 

@@ -41,7 +41,7 @@ class SolByokReliabilityTest {
         gb10VllmUrl = "",
         primaryBaseUrlProvider = { if (cfg.key.isNotBlank()) cfg.base else "https://api.deepseek.com/v1" },
         primaryApiKeyProvider = { cfg.key },
-        primaryModelProvider = { cfg.model.ifBlank { if (cfg.key.isNotBlank()) "deepseek-chat" else SolMeshClient.DEFAULT_MODEL } },
+        primaryModelProvider = { cfg.model.ifBlank { SolMeshClient.DEFAULT_MODEL } },
     )
 
     private fun okJson(text: String) = MockResponse()
@@ -82,13 +82,17 @@ class SolByokReliabilityTest {
             val mesh = publicEditionMesh(cfg)
             assertFalse(mesh.hasUsableChatEndpoint())
 
-            // User pastes a key in Settings -> no restart, mesh instance unchanged.
+            // User pastes a key in Settings -> DeepSeek models strictly enforce V4.1 Flash (`deepseek-flash`).
             cfg.key = "sk-user-first-key-0000000000"
             cfg.base = srv.url("/v1").toString().trimEnd('/')
             cfg.model = "deepseek-chat"
+            assertFalse(mesh.hasUsableChatEndpoint())
+            assertTrue(runCatching { mesh.quickChat("sys", "blocked") }.exceptionOrNull() is SolMeshClient.ModelPolicyException)
+            assertEquals(0, srv.requestCount)
+            cfg.model = "deepseek-flash"
             assertTrue(mesh.hasUsableChatEndpoint())
             assertEquals("收到", mesh.quickChat("sys", "你好呀"))
-            assertTrue(bodies.last().contains("\"model\":\"deepseek-chat\""))
+            assertTrue(bodies.last().contains("\"model\":\"deepseek-flash\""))
             assertEquals("Bearer sk-user-first-key-0000000000", auths.last())
 
             // Switch provider/model/key again -> next call follows immediately.
@@ -101,6 +105,31 @@ class SolByokReliabilityTest {
             assertFalse(bodies.last().contains("reasoning_effort"))
         } finally {
             srv.shutdown()
+        }
+    }
+
+    @Test
+    fun mismatchedDeepSeekReceiptNeverEmitsTextOrRetries() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(
+            """{"model":"deepseek-pro","choices":[{"message":{"role":"assistant","content":"discard"},"finish_reason":"stop"}]}"""
+        ))
+        server.start()
+        try {
+            val config = LiveConfig().apply {
+                base = server.url("/v1").toString().trimEnd('/')
+                key = "test"
+                model = "deepseek-flash"
+            }
+            val tokens = mutableListOf<String>()
+            val failure = runCatching {
+                publicEditionMesh(config).quickChat("sys", "test", onToken = { tokens += it })
+            }.exceptionOrNull()
+            assertTrue(failure.toString(), failure is SolMeshClient.ModelPolicyException)
+            assertTrue(tokens.isEmpty())
+            assertEquals(1, server.requestCount)
+        } finally {
+            server.shutdown()
         }
     }
 
@@ -119,7 +148,7 @@ class SolByokReliabilityTest {
             val cfg = LiveConfig().apply {
                 key = "sk-text-only-model-key-000000"
                 base = srv.url("/v1").toString().trimEnd('/')
-                model = "deepseek-ai/DeepSeek-V3"
+                model = "moonshot-v1-8k"
             }
             val mesh = publicEditionMesh(cfg)
             assertFalse(mesh.isVisionSupported())

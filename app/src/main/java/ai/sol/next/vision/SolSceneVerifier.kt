@@ -19,7 +19,11 @@ import java.util.Locale
 object SolSceneVerifier {
     private const val SIZE=224
     private const val AREA=SIZE*SIZE
+    private const val IDLE_RELEASE_MS = 60_000L
     private val unit=Mutex()
+    private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var lastUsedAtMs = 0L
+    @Volatile private var idleReaper: Job? = null
     private val mean=floatArrayOf(.48145466f,.4578275f,.40821073f)
     private val scale=floatArrayOf(.26862954f,.26130258f,.27577711f)
     private class Encoder(context:Context) {
@@ -55,6 +59,52 @@ object SolSceneVerifier {
     }
     @Volatile private var encoder:Encoder?=null
     data class Match(val concept:String,val similarity:Float,val margin:Float)
+
+    private fun scheduleIdleRelease() {
+        lastUsedAtMs = android.os.SystemClock.elapsedRealtime()
+        idleReaper?.cancel()
+        idleReaper = idleScope.launch {
+            delay(IDLE_RELEASE_MS)
+            val elapsed = android.os.SystemClock.elapsedRealtime() - lastUsedAtMs
+            if (elapsed >= IDLE_RELEASE_MS && unit.tryLock()) {
+                try {
+                    if (android.os.SystemClock.elapsedRealtime() - lastUsedAtMs >= IDLE_RELEASE_MS) {
+                        closeLocked()
+                    }
+                } finally {
+                    unit.unlock()
+                }
+            }
+        }
+    }
+
+    private fun closeLocked() {
+        val current = encoder ?: return
+        encoder = null
+        runCatching { current.session.close() }
+        runCatching { if (!current.input.isRecycled) current.input.recycle() }
+    }
+
+    fun close() {
+        idleReaper?.cancel()
+        idleReaper = null
+        if (unit.tryLock()) {
+            try {
+                closeLocked()
+            } finally {
+                unit.unlock()
+            }
+        } else {
+            idleScope.launch {
+                unit.lock()
+                try {
+                    closeLocked()
+                } finally {
+                    unit.unlock()
+                }
+            }
+        }
+    }
 
     /** No backlog when calls overlap. A result can only be consumed by the request for its own bitmap. */
     suspend fun observe(context:Context,source:Bitmap):Match?=withContext(ai.sol.next.os.SolWorkQueues.sceneAnalysis) {
@@ -108,7 +158,10 @@ object SolSceneVerifier {
               try {
                   encoder?.let { it.input.eraseColor(android.graphics.Color.TRANSPARENT);it.pixels.fill(0)
                       it.rgba.array().fill(0);it.normalized.fill(0f);it.vector.fill(0f) }
-              } finally { unit.unlock() }
+              } finally {
+                  unit.unlock()
+                  if (encoder != null) scheduleIdleRelease()
+              }
           }
     }
 

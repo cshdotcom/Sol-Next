@@ -1,0 +1,269 @@
+/*
+ * Copyright (c) 2026 codex go — Sol Next Project
+ * Licensed under the Apache License, Version 2.0.
+ */
+
+package ai.sol.next.bg
+
+import ai.sol.next.bridge.SolEmbeddedAgentRuntime
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+
+class SkydiveVirtualCoreTest {
+
+    @Test
+    fun sampleRgbaBufferHandlesAdrenoMaliRowPaddingAndDetectsDiffs() {
+        val w = 32
+        val h = 32
+        val pixelStride = 4
+        val rowStride = w * pixelStride + 32 // padded GPU stride (e.g. Adreno 64-byte alignment)
+        val bufA = ByteBuffer.allocate(rowStride * h)
+        val bufB = ByteBuffer.allocate(rowStride * h)
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val off = y * rowStride + x * pixelStride
+                bufA.put(off, 40.toByte())
+                bufA.put(off + 1, 40.toByte())
+                bufA.put(off + 2, 40.toByte())
+                bufA.put(off + 3, 255.toByte())
+
+                // Make top half bright on bufB
+                val v = if (y < h / 2) 220 else 40
+                bufB.put(off, v.toByte())
+                bufB.put(off + 1, v.toByte())
+                bufB.put(off + 2, v.toByte())
+                bufB.put(off + 3, 255.toByte())
+            }
+        }
+
+        val gridA = ByteArray(SkydiveFrameGrid.GRID_SIZE)
+        val gridB = ByteArray(SkydiveFrameGrid.GRID_SIZE)
+        assertTrue(SkydiveFrameGrid.sampleRgbaBuffer(bufA, w, h, rowStride, pixelStride, gridA))
+        assertTrue(SkydiveFrameGrid.sampleRgbaBuffer(bufB, w, h, rowStride, pixelStride, gridB))
+
+        val hashA = SkydiveFrameGrid.hashGrid(gridA)
+        val hashB = SkydiveFrameGrid.hashGrid(gridB)
+        assertNotEquals(0L, hashA)
+        assertNotEquals(hashA, hashB)
+        assertEquals(32, SkydiveFrameGrid.gridDiff(gridA, gridB))
+    }
+
+    @Test
+    fun awaitSettleIgnoresSingleCellRippleAndDetectsRealUiChange() = runTest {
+        val baseGrid = ByteArray(SkydiveFrameGrid.GRID_SIZE) { 50.toByte() }
+        val baseHash = SkydiveFrameGrid.hashGrid(baseGrid)
+
+        // Single-cell transient touch ripple (< MIN_CHANGED_CELLS = 2)
+        val rippleGrid = baseGrid.copyOf().also { it[10] = 120.toByte() }
+        val rippleHash = SkydiveFrameGrid.hashGrid(rippleGrid)
+        assertEquals(1, SkydiveFrameGrid.gridDiff(baseGrid, rippleGrid))
+
+        var curHash = rippleHash
+        var curGrid: ByteArray? = rippleGrid
+        var clock = 0L
+        val seq = MutableStateFlow(1L)
+
+        // Ripple only -> must NOT report changed=true
+        val rippleResult = SkydiveFrameGrid.awaitSettle(
+            beforeHash = baseHash,
+            beforeGrid = baseGrid,
+            minWaitMs = 30L,
+            quietWindowMs = 70L,
+            maxWaitMs = 350L,
+            frameSequence = seq,
+            snapshotProvider = {
+                clock += 25L
+                curHash to curGrid
+            },
+            nowMs = { clock },
+        )
+        assertFalse(rippleResult.changed)
+        assertTrue(rippleResult.settled)
+
+        // Real multi-cell UI transition -> must settle cleanly with changed=true
+        val nextGrid = baseGrid.copyOf().also {
+            it[0] = 200.toByte()
+            it[1] = 200.toByte()
+            it[2] = 200.toByte()
+            it[3] = 200.toByte()
+        }
+        val nextHash = SkydiveFrameGrid.hashGrid(nextGrid)
+        curHash = nextHash
+        curGrid = nextGrid
+        clock = 0L
+        val updater = launch {
+            seq.value = 2L
+        }
+        val changeResult = SkydiveFrameGrid.awaitSettle(
+            beforeHash = baseHash,
+            beforeGrid = baseGrid,
+            minWaitMs = 30L,
+            quietWindowMs = 70L,
+            maxWaitMs = 550L,
+            frameSequence = seq,
+            snapshotProvider = {
+                clock += 20L
+                curHash to curGrid
+            },
+            nowMs = { clock },
+        )
+        updater.join()
+        assertTrue(changeResult.changed)
+        assertTrue(changeResult.settled)
+        assertEquals(4, changeResult.diffCells)
+        assertEquals(nextHash, changeResult.finalHash)
+    }
+
+    @Test
+    fun skydiveTapPacketPreservesMidpointMoveAnd58msDwell() {
+        val packet = CliSingleInput.tapPacket(rotation = 0, width = 1080, height = 2400, x = 540, y = 1200, durationMs = 58L)
+        assertNotNull(packet)
+        val plan = requireNotNull(SolTouchTimeline.decode(requireNotNull(packet)))
+        val events = mutableListOf<SolTouchTimeline.Kind>()
+        var elapsed = 0L
+        val ok = SolTouchTimeline.play(plan, { elapsed }, { elapsed += it }, { true }) {
+            events += it.kind
+            true
+        }
+        assertTrue(ok)
+        assertEquals(listOf(SolTouchTimeline.Kind.DOWN, SolTouchTimeline.Kind.MOVE, SolTouchTimeline.Kind.UP), events)
+        assertEquals(58L, elapsed)
+    }
+
+    @Test
+    fun mcpListsSkydiveToolAndReturnsTextPlusSetOfMarkImageBlock() {
+        val tools = SolEmbeddedAgentRuntime.buildMcpToolsList().map { it.jsonObject }
+        val skydiveTool = tools.firstOrNull { it["name"]?.jsonPrimitive?.content == SkydiveVirtualCore.TOOL_NAME }
+        assertNotNull("sol_vscreen_skydive must be registered in MCP tools list", skydiveTool)
+
+        val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        val req = """{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"sol_vscreen_skydive","arguments":{"op":"screenshot"}}}"""
+        val respRaw = SolEmbeddedAgentRuntime.scopedMcpJsonRpc(
+            bodyText = req,
+            json = json,
+            webModel = "deepseek-flash",
+            skydiveExecutor = {
+                SkydiveVirtualCore.ToolResult(
+                    ok = true,
+                    text = "Screenshot (SoM=true)",
+                    imageBase64Jpeg = "/9j/4AAQSkZJRg==",
+                )
+            },
+            toolExecutor = { _, _, _, _ -> error("should dispatch to skydiveExecutor") },
+        )
+        assertNotNull(respRaw)
+        val content = json.parseToJsonElement(requireNotNull(respRaw))
+            .jsonObject.getValue("result")
+            .jsonObject.getValue("content")
+            .jsonArray
+        assertEquals(2, content.size)
+        assertEquals("text", content[0].jsonObject["type"]?.jsonPrimitive?.content)
+        assertEquals("image", content[1].jsonObject["type"]?.jsonPrimitive?.content)
+        assertEquals("image/jpeg", content[1].jsonObject["mimeType"]?.jsonPrimitive?.content)
+        assertEquals("/9j/4AAQSkZJRg==", content[1].jsonObject["data"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun fastAppAliasAndGoalExtractionHandleCommonChineseGoals() {
+        assertEquals("com.tencent.mm", SkydiveVirtualCore.lookupFastAppAlias("微信"))
+        assertEquals("com.taobao.taobao", SkydiveVirtualCore.lookupFastAppAlias("淘宝"))
+        assertEquals("com.autonavi.minimap", SkydiveVirtualCore.lookupFastAppAlias("高德地图"))
+        assertEquals("微信", SkydiveVirtualCore.extractTargetAppFromGoal("打开微信玩一把斗地主"))
+        assertEquals("微信", SkydiveVirtualCore.extractTargetAppFromGoal("打开微信玩一把欢乐斗地主"))
+        assertEquals("淘宝", SkydiveVirtualCore.extractTargetAppFromGoal("帮我在淘宝搜索5090显卡"))
+        assertEquals("高德地图", SkydiveVirtualCore.extractTargetAppFromGoal("用高德地图导航去首都机场"))
+        assertEquals("企业微信", SkydiveVirtualCore.extractTargetAppFromGoal("打开企业微信看看消息"))
+        assertEquals("美团", SkydiveVirtualCore.extractTargetAppFromGoal("打开美团外卖点咖啡".replace("美团外卖", "美团")))
+        assertEquals("美团外卖", SkydiveVirtualCore.extractTargetAppFromGoal("打开美团外卖点咖啡"))
+    }
+
+    @Test
+    fun eagerizePhoneBridgeToolsRemovesDeferLoadingOnlyFromSolBridge() {
+        val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        val req = json.parseToJsonElement(
+            """
+            {
+              "model": "gpt-6.3-astra",
+              "tools": [
+                {
+                  "type": "namespace",
+                  "name": "mcp__sol_bridge",
+                  "defer_loading": true,
+                  "tools": [
+                    {"type": "function", "name": "sol_vscreen_skydive", "defer_loading": true},
+                    {"type": "function", "name": "sol_vscreen_exec", "defer_loading": true}
+                  ]
+                },
+                {
+                  "type": "namespace",
+                  "name": "mcp__other_server",
+                  "defer_loading": true,
+                  "tools": [
+                    {"type": "function", "name": "other_tool", "defer_loading": true}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val out = SolEmbeddedAgentRuntime.eagerizePhoneBridgeTools(req)
+        val tools = out.getValue("tools").jsonArray
+        val bridge = tools[0].jsonObject
+        assertFalse("mcp__sol_bridge namespace must not be deferred", "defer_loading" in bridge)
+        val bridgeTools = bridge.getValue("tools").jsonArray
+        assertTrue(bridgeTools.all { "defer_loading" !in it.jsonObject })
+        // Non-bridge MCP server keeps deferred loading untouched
+        val other = tools[1].jsonObject
+        assertTrue("defer_loading" in other)
+        assertTrue("defer_loading" in other.getValue("tools").jsonArray[0].jsonObject)
+    }
+
+    @Test
+    fun vscreenExecFastRouteReturnsTextAndImageAndResolvesSkydiveShortName() {
+        val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        val req = """{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"sol_vscreen_exec","arguments":{"goal":"打开微信玩一把斗地主","request_id":"wechat_ddz_one"}}}"""
+        val respRaw = SolEmbeddedAgentRuntime.scopedMcpJsonRpc(
+            bodyText = req,
+            json = json,
+            webModel = "gpt-6.3-astra",
+            vscreenExecFast = {
+                SkydiveVirtualCore.ToolResult(
+                    ok = true,
+                    text = "Goal=\"打开微信玩一把斗地主\" | Already open: 微信 (com.tencent.mm)",
+                    imageBase64Jpeg = "/9j/4AAQSkZJRg==",
+                )
+            },
+            toolExecutor = { _, _, _, _ -> error("must not fall back to MobileRunJournal lockout when fast-path succeeds") },
+        )
+        assertNotNull(respRaw)
+        val result = json.parseToJsonElement(requireNotNull(respRaw)).jsonObject.getValue("result").jsonObject
+        assertEquals(false, result["isError"]?.jsonPrimitive?.content?.toBoolean())
+        val content = result.getValue("content").jsonArray
+        assertEquals(2, content.size)
+        assertTrue(content[0].jsonObject["text"]!!.jsonPrimitive.content.contains("com.tencent.mm"))
+        assertEquals("image/jpeg", content[1].jsonObject["mimeType"]?.jsonPrimitive?.content)
+
+        // Chat Completions short-name resolution includes sol_vscreen_skydive
+        val catalogReq = json.parseToJsonElement(
+            """{"tools":[{"type":"namespace","name":"mcp__sol_bridge","tools":[{"type":"function","name":"sol_vscreen_skydive"}]}]}""",
+        ).jsonObject
+        val catalog = SolEmbeddedAgentRuntime.toolCatalog(catalogReq)
+        val resolved = SolEmbeddedAgentRuntime.resolveWireTool(catalog, SkydiveVirtualCore.TOOL_NAME)
+        assertNotNull(resolved)
+        assertEquals("mcp__sol_bridge", resolved?.group)
+        assertEquals(SkydiveVirtualCore.TOOL_NAME, resolved?.name)
+    }
+}

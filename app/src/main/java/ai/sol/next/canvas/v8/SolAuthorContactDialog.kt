@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Global & Domestic Author Contact Dialog)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Global & Domestic Author Contact Dialog)
  */
 
 package ai.sol.next.canvas.v8
@@ -92,14 +92,14 @@ fun SolAuthorContactDialog(
     var welfareSelectorOpen by remember { mutableStateOf(false) }
 
     val title = when (lang) {
-        SolLanguage.ZH_CN -> "联系作者 · 全球与国内通道"
-        SolLanguage.ZH_TW -> "聯絡作者 · 全球與國內通道"
-        SolLanguage.JA -> "作者に連絡 · Global & WeChat"
-        SolLanguage.KO -> "개발자 문의 · Global & WeChat"
-        SolLanguage.AR -> "تواصل مع المؤلف · القنوات العالمية"
-        else -> "Contact Author · Global & Direct"
+        SolLanguage.ZH_CN -> "联系方式 · 全球与国内通道"
+        SolLanguage.ZH_TW -> "聯絡方式 · 全球與國內通道"
+        SolLanguage.JA -> "お問い合わせ · Global & WeChat"
+        SolLanguage.KO -> "문의 및 연락처 · Global & WeChat"
+        SolLanguage.AR -> "التواصل · القنوات العالمية"
+        else -> "Contact · Global & Direct"
     }
-    val subtitle = if (isZh) "重阳 (Chongyang) · 欢迎全球用户反馈建议、Bug 或商务合作" else "Chongyang · Global feedback, bug reports & collaborations welcome"
+    val subtitle = if (isZh) "codex go · 欢迎全球用户反馈建议、Bug 或商务合作" else "codex go · Global feedback, bug reports & collaborations welcome"
     val saveQrLabel = when (lang) {
         SolLanguage.ZH_CN -> "保存微信二维码"
         SolLanguage.ZH_TW -> "儲存微信二維碼"
@@ -107,7 +107,7 @@ fun SolAuthorContactDialog(
         SolLanguage.KO -> "WeChat QR 저장"
         else -> "Save WeChat QR"
     }
-    val savedToast = if (isZh) "已保存作者微信二维码到相册" else "Author WeChat QR saved to Gallery"
+    val savedToast = if (isZh) "已保存微信二维码到相册" else "WeChat QR saved to Gallery"
     val saveFailedToast = if (isZh) "保存微信二维码失败，请检查存储/相册权限后重试" else "Failed to save WeChat QR to Gallery"
     val copyFailedToast = if (isZh) "复制失败，系统剪贴板不可用" else "Copy failed: clipboard unavailable"
 
@@ -194,7 +194,7 @@ fun SolAuthorContactDialog(
                         onTapBody = { welfareSelectorOpen = true },
                         onTapAction = { welfareSelectorOpen = true },
                     )
-                    // International Contact Section (Email + GitHub + Global Discussions + Website)
+                    // International Contact Section (Email + GitHub + X Group + Global Discussions + Website)
                     ContactPillRow(
                         palette = palette,
                         label = if (isZh) "国际邮箱：$AUTHOR_EMAIL" else "Email: $AUTHOR_EMAIL",
@@ -202,16 +202,34 @@ fun SolAuthorContactDialog(
                         onTapBody = {
                             copyAndToast("sol_email", AUTHOR_EMAIL, if (isZh) "已复制邮箱：$AUTHOR_EMAIL" else "Copied: $AUTHOR_EMAIL")
                         },
-                        onTapAction = { openExternal("mailto:$AUTHOR_EMAIL?subject=Sol%20Next%20Feedback") },
+                        onTapAction = { openExternal("mailto:$AUTHOR_EMAIL?subject=codex%20go%20Feedback") },
                     )
                     ContactPillRow(
                         palette = palette,
-                        label = "GitHub: @chongyangzhang92-hub",
-                        actionLabel = if (isZh) "打开" else "Open",
+                        label = if (isZh) "X 官方用户交流群 · codex go" else "Official X User Group · codex go",
+                        actionLabel = if (isZh) "加入" else "Join",
                         onTapBody = {
-                            copyAndToast("sol_gh", AUTHOR_GITHUB_URL, if (isZh) "已复制 GitHub 主页链接" else "Copied GitHub URL")
+                            copyAndToast("sol_x_group", AUTHOR_X_GROUP_URL, if (isZh) "已复制 X 用户交流群链接" else "Copied X User Group link")
                         },
-                        onTapAction = { openExternal(AUTHOR_GITHUB_URL) },
+                        onTapAction = { openExternal(AUTHOR_X_GROUP_URL) },
+                    )
+                    ContactPillRow(
+                        palette = palette,
+                        label = "X (Twitter): @sqr5u4",
+                        actionLabel = if (isZh) "关注" else "Follow",
+                        onTapBody = {
+                            copyAndToast("sol_x", AUTHOR_X_PROFILE_URL, if (isZh) "已复制 X 主页链接" else "Copied X profile URL")
+                        },
+                        onTapAction = { openExternal(AUTHOR_X_PROFILE_URL) },
+                    )
+                    ContactPillRow(
+                        palette = palette,
+                        label = if (isZh) "GitHub 开源仓库 · 点个 Star 支持" else "GitHub Repo · Star codex go",
+                        actionLabel = if (isZh) "点 Star" else "Star",
+                        onTapBody = {
+                            copyAndToast("sol_gh_repo", AUTHOR_GITHUB_REPO_URL, if (isZh) "已复制开源仓库链接" else "Copied GitHub repo URL")
+                        },
+                        onTapAction = { openExternal(AUTHOR_GITHUB_REPO_URL) },
                     )
                     ContactPillRow(
                         palette = palette,
@@ -258,7 +276,7 @@ fun SolAuthorContactDialog(
                         )
                     }
                     Text(
-                        text = if (isZh) "微信扫一扫也可直接联系作者，海外用户推荐使用国际邮箱或 GitHub Discussions"
+                        text = if (isZh) "微信扫一扫也可直接联系，海外用户推荐使用国际邮箱或 GitHub Discussions"
                         else "International users: reach out anytime via Email or GitHub Discussions. WeChat QR above is also available.",
                         style = SolType.Micro.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
                         color = palette.ink2,
@@ -393,14 +411,17 @@ private fun ContactPillRow(
 }
 
 const val AUTHOR_EMAIL = "chongyangzhang92@gmail.com"
-const val AUTHOR_GITHUB_URL = "https://github.com/chongyangzhang92-hub"
+const val AUTHOR_GITHUB_URL = "https://github.com/chongyangzhang92-hub/codex-go"
+const val AUTHOR_GITHUB_REPO_URL = "https://github.com/chongyangzhang92-hub/codex-go"
 const val AUTHOR_DISCUSSIONS_URL = "https://github.com/chongyangzhang92-hub/codex-go/discussions"
+const val AUTHOR_X_GROUP_URL = "https://x.com/i/chat/group_join/g2134654169860718706/D3pmacEv3l"
+const val AUTHOR_X_PROFILE_URL = "https://x.com/sqr5u4"
 const val AUTHOR_WEBSITE_URL = "https://solnext.app/"
 
 private fun saveAuthorQrToGallery(context: Context): Boolean = runCatching {
     val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.sol_author_wechat_qr) ?: return@runCatching false
     val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, "SolNext_Author_WeChat_QR.jpg")
+        put(MediaStore.Images.Media.DISPLAY_NAME, "CodexGo_WeChat_QR.jpg")
         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
         put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SolNext")
         put(MediaStore.Images.Media.IS_PENDING, 1)

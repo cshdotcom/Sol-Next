@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -39,6 +39,17 @@ class SolGoalGraphEngine(
 
     init {
         milestones.firstOrNull()?.let { it.status = MilestoneStatus.ACTIVE }
+    }
+
+    /** Only resume unambiguous milestones recorded by this turn. Notes and proposed
+     * steps alone are not evidence of completion. */
+    internal fun restoreCompleted(completed: List<String>) {
+        if (completed.isEmpty() || !isMultiMilestone()) return
+        for (description in completed) {
+            val match = milestones.singleOrNull { it.description == description } ?: continue
+            match.status = MilestoneStatus.DONE
+        }
+        activeMilestone()
     }
 
     fun isMultiMilestone(): Boolean = milestones.size >= 2

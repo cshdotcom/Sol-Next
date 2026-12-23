@@ -92,7 +92,7 @@ internal object CenterProbe {
             "memory" to "Личная память и напоминания", "steps" to "Шаги и обучение",
             "codex" to "Помощник Sol Next", "notice" to "Проверить уведомление и задачу"
         ) else listOf("home" to "工作区", "night" to "工作区", "receipts" to "图片票据核对", "events" to "事件待办","projects" to "项目与会话","duty" to "消息值守","workspace" to "工作区","desk" to "当前会话","tools" to "工具与设备","skills" to "搜索技能或用途",
-            "touch" to "触控体检","results" to "成果中心","trip" to "行程改期")
+            "touch" to "原生 1:1 精准触控","results" to "成果中心","trip" to "行程改期")
         val codex=ai.sol.next.superapp.SolCodexHub(app)
         var presented=0
         val problems=mutableListOf<String>()
@@ -149,7 +149,10 @@ internal object CenterProbe {
             try {
                 val text=withTimeoutOrNull(12000) {
                     var current=""
-                    while(expected !in current) { delay(120);current=visibleText() }
+                    while(expected !in current || (!russian && page=="touch" && "虚拟屏画面" !in current)) {
+                        delay(120)
+                        current=visibleText()
+                    }
                     current
                 } ?: visibleText()
                 val localeMatches=expected in text
@@ -173,6 +176,12 @@ internal object CenterProbe {
                 probe.targetContext.openFileOutput("${prefix}center-$page.txt",0).use { it.write(text.toByteArray(Charsets.UTF_8)) }
                 result.putString("${resultPrefix}center_$page","visible=${if(localeMatches)expected else "missing"}; screenshot=files/${prefix}center-$page.png; text=files/${prefix}center-$page.txt; chars=${text.length}")
                 if(!localeMatches) problems+="$page · expected label $expected missing"
+                if (!russian && page in setOf("home", "night")) {
+                    val missing = setOf("CLI", "虚拟屏任务", "/workspace", "/resume", "/skills", "/plugins", "/mcp", "/termux") -
+                        text.lineSequence().map { it.trim() }.toSet()
+                    if (missing.isNotEmpty()) problems += "$page · missing commands or modes $missing"
+                }
+                if (!russian && page == "touch" && "虚拟屏画面" !in text) problems += "$page · missing screen controls"
                 if(page in setOf("desk","tools","skills","touch","memory") && (if(russian) "Центр задач" else "任务中心") !in text)
                     problems+="$page · task center title missing"
                 val untranslated=result.getString("${resultPrefix}center_${page}_untranslated").orEmpty()

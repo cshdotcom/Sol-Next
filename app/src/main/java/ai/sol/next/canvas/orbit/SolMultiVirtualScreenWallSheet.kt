@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -8,10 +8,14 @@ package ai.sol.next.canvas.orbit
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolMultiVirtualScreenPool
 import ai.sol.next.bg.SlotPreviewPolicy
+import ai.sol.next.bg.WirelessPairingGuide
+import ai.sol.next.bg.WirelessPairingGuide.Entry
+import ai.sol.next.bg.WirelessPairingGuide.Message
 import ai.sol.next.canvas.SolCyanTouchFeedbackCanvas
 import ai.sol.next.canvas.SolMultiTouchFeedbackState
 import ai.sol.next.canvas.SolPipSizing
 import ai.sol.next.canvas.SolFittedActionPointer
+import ai.sol.next.canvas.rememberMobilePreviewFrames
 import ai.sol.next.canvas.runUniversalLiveMultiTouch
 import ai.sol.next.core.graph.SolMultiTaskSplitter
 import ai.sol.next.i18n.LocalSolLanguage
@@ -20,6 +24,7 @@ import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.theme.SolType
 import ai.sol.next.ui.theme.keepsKeyboard
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -148,6 +153,9 @@ internal fun SolMultiVirtualScreenWallSheet(
     val poolState by app.vscreenPool.snapshot.collectAsState()
     val crossScreenSummary by app.vscreenPool.crossScreenSummary.collectAsState()
     val helperConnected by app.bgHelper.connected.collectAsState()
+    val wireless by app.wirelessAdb.state.collectAsState()
+    val usbOnly = mobileWirelessMode(Build.VERSION.SDK_INT, wireless.paired) == MobileWirelessMode.USB_ONLY
+    var showWirelessOptions by remember { mutableStateOf(false) }
     var focusedSlotId by remember { mutableStateOf<String?>(poolState.focusedSlotId) }
     var selectedTargetSlotId by remember { mutableStateOf<String?>(null) }
     var scheduleMode by remember { mutableStateOf(SolMultiVirtualScreenPool.ScheduleMode.PARALLEL) }
@@ -160,6 +168,19 @@ internal fun SolMultiVirtualScreenWallSheet(
     var immersiveGameMode by remember { mutableStateOf(false) }
     var showLandscapeCommandBar by remember { mutableStateOf(false) }
 
+    fun dispatchInstruction(slot: SolMultiVirtualScreenPool.SlotView, text: String): Boolean {
+        val accepted = app.vscreenPool.dispatchToSlot(slot.id, text)
+        onToast(if (accepted) trRuntime("已派发给 ${slot.title}", "Dispatched to ${slot.title}")
+            else trRuntime("该屏未接受指令，已保留输入。", "This screen could not accept the request. Your draft was kept."))
+        return accepted
+    }
+    fun dispatchFocused(slot: SolMultiVirtualScreenPool.SlotView, text: String) {
+        if (!dispatchInstruction(slot, text)) return
+        focusInput = ""
+        app.vscreenPool.setSlotDraftText(slot.id, "")
+        showLandscapeCommandBar = false
+    }
+
     // Sync per-slot independent draft input buffer when switching between the 4 virtual screens,
     // and sync "主副画廊" (stage) pill back to Grid whenever returning to the wall matrix!
     LaunchedEffect(focusedSlotId) {
@@ -170,28 +191,60 @@ internal fun SolMultiVirtualScreenWallSheet(
         }
     }
 
-    val openConnectionSetup: () -> Unit = remember(onOpenConnectionSetup, context) {
+    val reconnecting = remember(app) { AtomicBoolean(false) }
+    val openOptions: () -> Unit = onOpenConnectionSetup ?: { showWirelessOptions = true }
+    val openConnectionSetup: () -> Unit = remember(app, onOpenConnectionSetup, context) {
         {
-            if (onOpenConnectionSetup != null) {
-                onOpenConnectionSetup()
-            } else if (app.wirelessAdb.state.value.paired) {
-                onToast(trRuntime("正在连接已配对的无线调试虚拟屏助手…", "Connecting to paired Wireless ADB virtual display helper…"))
-                scope.launch {
-                    try {
-                        val ok = app.wirelessAdb.connectAndLaunchHelper(silent = false)
-                        if (!ok) {
-                            app.wirelessAdb.startAutoPairingAndOpenSettings(context)
+            val state = app.wirelessAdb.state.value
+            val entry = WirelessPairingGuide.entry(app.bgHelper.connected.value, state.busy, state.autoWatching, state.paired)
+            when (entry) {
+                Entry.CONNECTED, Entry.BUSY -> Unit
+                Entry.RECONNECT -> if (reconnecting.compareAndSet(false, true)) {
+                    onToast(Message.CONNECTING.text(latestLang.code))
+                    scope.launch {
+                        try {
+                            val ok = app.wirelessAdb.connectAndLaunchHelper(silent = false)
+                            if (!ok && !app.bgHelper.connected.value) openOptions()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            Log.w("SolWallSheet", "Wall UI wireless reconnect failed")
+                            if (!app.bgHelper.connected.value) openOptions()
+                        } finally {
+                            reconnecting.set(false)
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        Log.w("SolWallSheet", "Wall UI wireless ADB action failed", t)
                     }
                 }
-            } else {
-                onToast(trRuntime("正在打开无线调试配对设置，开启后自动连接独立虚拟屏", "Opening Wireless Debugging pairing settings…"))
-                app.wirelessAdb.startAutoPairingAndOpenSettings(context)
+                Entry.WAITING, Entry.PAIR -> openOptions()
             }
+            Unit
+        }
+    }
+
+    if (showWirelessOptions) {
+        // Keep the wall, drafts and focus alive. Opening this page never starts a
+        // pairing session until the user explicitly selects Pair or Pair again.
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showWirelessOptions = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+            val mainConnected by ai.sol.next.os.SolOsAccessibilityService.connected.collectAsState()
+            var refresh by remember { mutableStateOf(0) }
+            DisposableEffect(lifecycle) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refresh++
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+            SolFeaturePermissionsScreen(
+                palette = palette, app = app, osConnected = mainConnected,
+                permissionRefreshTick = refresh, onBack = { showWirelessOptions = false },
+                onRequestMic = {}, onRequestCall = {},
+                onPair = { app.wirelessAdb.startAutoPairingAndOpenSettings(context) },
+                modifier = Modifier.fillMaxSize(), page = MobilePermissionPage.VIRTUAL_SCREEN,
+            )
         }
     }
 
@@ -410,13 +463,10 @@ internal fun SolMultiVirtualScreenWallSheet(
                                         focusInput = ""
                                         app.vscreenPool.setSlotDraftText(fid, "")
                                         onToast(trRuntime("已输入到 ${focusedSlot.title}", "Sent text to ${focusedSlot.title}"))
+                                        showLandscapeCommandBar = false
                                     } else {
-                                        app.vscreenPool.dispatchToSlot(fid, txt)
-                                        focusInput = ""
-                                        app.vscreenPool.setSlotDraftText(fid, "")
-                                        onToast(trRuntime("已派发给 ${focusedSlot.title}", "Dispatched to ${focusedSlot.title}"))
+                                        dispatchFocused(focusedSlot, txt)
                                     }
-                                    showLandscapeCommandBar = false
                                 }
                             }
                             Row(
@@ -485,12 +535,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                     onClick = {
                                         val txt = focusInput.trim()
                                         if (txt.isNotEmpty()) {
-                                            val fid = focusedSlot.id
-                                            app.vscreenPool.dispatchToSlot(fid, txt)
-                                            focusInput = ""
-                                            app.vscreenPool.setSlotDraftText(fid, "")
-                                            onToast(trRuntime("已派发给 ${focusedSlot.title}", "Dispatched to ${focusedSlot.title}"))
-                                            showLandscapeCommandBar = false
+                                            dispatchFocused(focusedSlot, txt)
                                         }
                                     },
                                     enabled = canExecuteLandscape,
@@ -531,13 +576,19 @@ internal fun SolMultiVirtualScreenWallSheet(
                     if (focusedSlot.backendMode == "shell_vd") {
                         WallPreviewMenuButton(app, focusedSlot, focusPreview, palette, Modifier.size(40.dp))
                         EditorialRailAction(
-                            label = if (focusedSlot.muted) solTr("有声", "Unmute") else solTr("静音", "Mute"),
+                            label = when {
+                                focusedSlot.muted -> solTr("恢复", "Unmute")
+                                focusedSlot.audioNotice == "failed" -> solTr("重试", "Retry")
+                                focusedSlot.audioNotice == "shared" -> solTr("共用", "Shared")
+                                focusedSlot.audioNotice == "protected" -> solTr("保护中", "Protected")
+                                else -> solTr("静音", "Mute")
+                            },
                             bg = if (focusedSlot.muted) palette.blueContainer else ed.segmentTrack,
                             fg = if (focusedSlot.muted) palette.onBlueContainer else palette.ink,
                             onClick = {
                                 val targetId = focusedSlot.id
                                 launchIoSafe {
-                                    val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId)
+                                    val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId, focusedSlot)
                                     withContext(Dispatchers.Main) { onToast(msg) }
                                 }
                             },
@@ -659,6 +710,12 @@ internal fun SolMultiVirtualScreenWallSheet(
                     Text(
                         text = if (helperConnected) {
                             solTr("真实独立虚拟屏已连接 · 最多 4 屏同步并行", "Virtual displays live · Up to 4 parallel screens")
+                        } else if (usbOnly) {
+                            if (currentLang.code == "zh-TW") "請透過 USB 啟動助手"
+                            else solTr("请通过 USB 启动助手", "Start the helper over USB")
+                        } else if (wireless.paired && !wireless.autoWatching) {
+                            if (wireless.busy) Message.CONNECTING.text(currentLang.code)
+                            else Message.PAIRED_OFFLINE.text(currentLang.code)
                         } else {
                             solTr("虚拟屏已就绪 · 连接无线调试启用独立屏", "Virtual screen wall ready · Connect Wireless ADB")
                         },
@@ -677,13 +734,26 @@ internal fun SolMultiVirtualScreenWallSheet(
                         color = palette.blueContainer,
                     ) {
                         Text(
-                            text = solTr("连接虚拟屏", "Connect"),
+                            text = when {
+                                usbOnly -> Message.CONNECTION_OPTIONS.text(currentLang.code)
+                                wireless.busy -> solTr("连接中", "Connecting")
+                                wireless.autoWatching -> Message.CONNECTION_OPTIONS.text(currentLang.code)
+                                wireless.paired -> Message.RECONNECT.text(currentLang.code)
+                                else -> solTr("连接虚拟屏", "Connect")
+                            },
                             style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = palette.onBlueContainer,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         )
+                    }
+                }
+                if (!helperConnected && wireless.paired && !wireless.autoWatching && !wireless.busy && focusedSlotId == null) {
+                    val options = Message.CONNECTION_OPTIONS.text(currentLang.code)
+                    androidx.compose.material3.IconButton(onClick = openOptions,
+                        modifier = Modifier.testTag("wall-connection-options").semantics { contentDescription = options }) {
+                        OrbitIcon(OrbitIconKind.MORE_HORIZ, palette.blue, 21.dp)
                     }
                 }
 
@@ -722,6 +792,17 @@ internal fun SolMultiVirtualScreenWallSheet(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         )
                     }
+                }
+
+                if (helperConnected) {
+                    ai.sol.next.canvas.MobileVoiceControls(
+                        app = app,
+                        palette = palette,
+                        slots = if (focusedSlot != null) listOf(focusedSlot) else poolState.slots,
+                        header = focusedSlot == null,
+                        allowAutoSpawn = true,
+                        english = currentLang.code.startsWith("en", ignoreCase = true),
+                    )
                 }
 
                 if (poolState.slots.size < SolMultiVirtualScreenPool.MAX_SLOTS) {
@@ -1008,13 +1089,19 @@ internal fun SolMultiVirtualScreenWallSheet(
                     if (focusedSlot.backendMode == "shell_vd") {
                         WallPreviewMenuButton(app, focusedSlot, focusPreview, palette, Modifier, showMode = true)
                         EditorialChipAction(
-                            label = if (focusedSlot.muted) solTr("已静音", "Muted") else solTr("静音", "Mute"),
+                            label = when {
+                                focusedSlot.muted -> solTr("恢复", "Unmute")
+                                focusedSlot.audioNotice == "failed" -> solTr("重试", "Retry")
+                                focusedSlot.audioNotice == "shared" -> solTr("共用", "Shared")
+                                focusedSlot.audioNotice == "protected" -> solTr("保护中", "Protected")
+                                else -> solTr("静音", "Mute")
+                            },
                             bg = if (focusedSlot.muted) palette.blueContainer else ed.segmentTrack,
                             fg = if (focusedSlot.muted) palette.onBlueContainer else palette.ink,
                             onClick = {
                                 val targetId = focusedSlot.id
                                 launchIoSafe {
-                                    val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId)
+                                    val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId, focusedSlot)
                                     withContext(Dispatchers.Main) { onToast(msg) }
                                 }
                             },
@@ -1125,10 +1212,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 app.vscreenPool.setSlotDraftText(focusedSlot.id, "")
                                 onToast(trRuntime("⌨️ 已独立输入到 ${focusedSlot.title}", "⌨️ Sent text to ${focusedSlot.title}"))
                             } else {
-                                app.vscreenPool.dispatchToSlot(focusedSlot.id, txt)
-                                focusInput = ""
-                                app.vscreenPool.setSlotDraftText(focusedSlot.id, "")
-                                onToast(trRuntime("⚡ 已派发给 ${focusedSlot.title}", "⚡ Dispatched to ${focusedSlot.title}"))
+                                dispatchFocused(focusedSlot, txt)
                             }
                         }
                     }
@@ -1201,10 +1285,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                             onClick = {
                                 val txt = focusInput.trim()
                                 if (txt.isNotEmpty()) {
-                                    app.vscreenPool.dispatchToSlot(focusedSlot.id, txt)
-                                    focusInput = ""
-                                    app.vscreenPool.setSlotDraftText(focusedSlot.id, "")
-                                    onToast(trRuntime("⚡ 已派发给 ${focusedSlot.title}", "⚡ Dispatched to ${focusedSlot.title}"))
+                                    dispatchFocused(focusedSlot, txt)
                                 }
                             },
                             enabled = canExecuteFocus,
@@ -1406,7 +1487,8 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 onToast(msg)
                             },
                         )
-                        val anyUnmuted = poolState.slots.any { it.backendMode == "shell_vd" && !it.muted }
+                        val anyUnmuted = poolState.slots.none { it.backendMode == "shell_vd" && it.muted } ||
+                            poolState.slots.any { it.backendMode == "shell_vd" && !it.muted && it.audioNotice.isBlank() }
                         if (poolState.slots.any { it.backendMode == "shell_vd" }) {
                             EditorialChipAction(
                                 label = if (anyUnmuted) solTr("🔇 全静音", "🔇 Mute All") else solTr("🔊 全有声", "🔊 Unmute All"),
@@ -1516,7 +1598,7 @@ internal fun SolMultiVirtualScreenWallSheet(
                                 onToggleMute = {
                                     val targetId = slot.id
                                     launchIoSafe {
-                                        val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId)
+                                        val (_, msg) = app.vscreenPool.toggleSlotAudioMute(targetId, slot)
                                         withContext(Dispatchers.Main) { onToast(msg) }
                                     }
                                 },
@@ -1609,16 +1691,18 @@ internal fun SolMultiVirtualScreenWallSheet(
                     if (raw.isEmpty()) {
                         onToast(trRuntime("请输入指令：支持自然语言多任务并行、同播、接力或赛马比价", "Enter a command for parallel, broadcast, relay, or race mode"))
                     } else if (selectedTargetSlot != null) {
-                        app.vscreenPool.dispatchToSlot(selectedTargetSlot.id, raw)
-                        batchInput = ""
-                        onToast(trRuntime("✓ 已派发到 ${selectedTargetSlot.title}", "✓ Dispatched to ${selectedTargetSlot.title}"))
+                        if (dispatchInstruction(selectedTargetSlot, raw)) batchInput = ""
                     } else {
                         val directed = app.vscreenPool.parseDirectedSlotRequest(raw)
                         if (directed != null) {
                             batchInput = ""
                             launchIoSafe {
-                                val (_, msg) = app.vscreenPool.executeDirectedSlotRequest(directed)
-                                withContext(Dispatchers.Main) { onToast(msg) }
+                                // The wall shows live progress itself. Closing the sheet must not stop the task.
+                                val result = app.vscreenPool.executeDirectedSlotRequest(directed, waitForResult = false)
+                                withContext(Dispatchers.Main) {
+                                    if (result.status == "failed" && batchInput.isEmpty()) batchInput = raw
+                                    onToast(result.message)
+                                }
                             }
                         } else {
                             batchInput = ""
@@ -1734,7 +1818,7 @@ internal fun SolMultiVirtualScreenWallSheet(
     }
 }
 
-/** Keep frame-rate recompositions in this leaf, away from controls and the input dispatcher. */
+/** Live pixels invalidate only the painter. Status copies can never enable input. */
 @Composable
 private fun SlotLiveBitmapLeaf(
     app: SolNextApp,
@@ -1755,10 +1839,9 @@ private fun SlotLiveBitmapLeaf(
         Unit
     } else {
         val source = remember { if (physical) app.vscreenPool.slotLiveFramesFlow(slot.id) else null }
-        val raw = source?.collectAsState()?.value
-        val live = remember(raw, slot.frameWidth, slot.frameHeight) {
-            raw?.takeIf { !it.isRecycled && SlotPreviewPolicy.matches(it.width, it.height, slot.frameWidth, slot.frameHeight) }
-                ?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+        val live = source?.let { rememberMobilePreviewFrames(it) }?.takeIf {
+            val size = it.dimensions
+            SlotPreviewPolicy.matches(size.width, size.height, slot.frameWidth, slot.frameHeight)
         }
         // Give the fast path a frame before requesting a copy. Copies can be status pages, never touch targets.
         val copy by produceState<ImageBitmap?>(null, slot.frameVersion, live == null) {
@@ -1770,8 +1853,11 @@ private fun SlotLiveBitmapLeaf(
             }
             if (app.vscreenPool.snapshot.value.slots.any { it.sameWallPreview(slot) }) value = image
         }
-        val frame = live ?: copy
-        if (frame != null) {
+        val frame = copy
+        if (live != null) {
+            Image(painter = live.painter(), contentDescription = slot.title,
+                contentScale = ContentScale.Fit, modifier = modifier)
+        } else if (frame != null) {
             Image(bitmap = frame, contentDescription = slot.title, contentScale = ContentScale.Fit,
                 filterQuality = androidx.compose.ui.graphics.FilterQuality.Low, modifier = modifier)
         } else {
@@ -1940,9 +2026,12 @@ private fun SlotPreview(
         false
     } else {
         val pool = app.vscreenPool
-        val binding = remember { pool.slotDirectGpuActiveFlow(slot.id) }
+        val supportsDirectGpu = remember(slot.id, slot.displayId, slot.previewEpoch) {
+            pool.slotSupportsDirectGpu(slot.id)
+        }
+        val binding = remember { if (supportsDirectGpu) pool.slotDirectGpuActiveFlow(slot.id) else null }
         val active = binding?.collectAsState()?.value
-        var gate by remember { mutableStateOf(WallFrameGate()) }
+        var gate by remember { mutableStateOf(if (supportsDirectGpu) WallFrameGate() else WallFrameGate().fallback()) }
         var bitmapPresented by remember { mutableStateOf(false) }
         var retryAvailable by remember { mutableStateOf(false) }
         var lastPresentedSurface by remember { mutableStateOf<Any?>(null) }
@@ -2064,6 +2153,14 @@ private fun SlotPreview(
         if (presented) {
             SolFittedActionPointer(slot.displayId, slot.frameWidth, slot.frameHeight,
                 slot.inputWidth, slot.inputHeight, textureModifier)
+            ai.sol.next.bg.SkydiveHudOverlay(
+                displayId = slot.displayId,
+                contentWidth = slot.frameWidth,
+                contentHeight = slot.frameHeight,
+                inputWidth = slot.inputWidth,
+                inputHeight = slot.inputHeight,
+                modifier = textureModifier,
+            )
         }
         presented
     }
@@ -2122,7 +2219,13 @@ private fun VirtualScreenGridCard(
                             }
                             option(solTr("查看画面","View screen"),open)
                             option(if(slot.humanTakeover)solTr("交还","Hand back") else solTr("接管","Take over"),onToggleTakeover)
-                            option(if(slot.muted)solTr("取消静音","Unmute") else solTr("静音","Mute"),onToggleMute)
+                            option(when {
+                                slot.muted -> solTr("解除静音", "Unmute app")
+                                slot.audioNotice == "failed" -> solTr("声音设置未确认 · 重试", "Audio unconfirmed · Retry")
+                                slot.audioNotice == "shared" -> solTr("多屏共用声音", "Shared audio")
+                                slot.audioNotice == "protected" -> solTr("手机声音优先 · 尝试静音", "Phone audio protected · Try mute")
+                                else -> solTr("静音", "Mute app")
+                            }, onToggleMute)
                             option(solTr("返回","Back"),onBack)
                             option(solTr("置顶","Pin first"),onPinFirst)
                             option(solTr("关闭此屏","Close display"),onClose)
@@ -2204,7 +2307,11 @@ private fun VirtualScreenGridCard(
                         modifier = Modifier.size(24.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(if (slot.muted) "🔇" else "🔊", fontSize = 10.sp)
+                            Text(when {
+                                slot.muted -> "🔇"
+                                slot.audioNotice == "failed" -> "!"
+                                else -> "🔊"
+                            }, fontSize = 10.sp)
                         }
                     }
                 }
@@ -2252,6 +2359,8 @@ private fun VirtualScreenGridCard(
                         text = when {
                             slot.isSecureProtected -> solTr("🔒 安全保护", "🔒 Protected")
                             slot.muted -> "${solTr(slotStatusLabel(slot))} · ${solTr("静音", "Muted")}"
+                            slot.audioNotice == "failed" -> solTr("声音未确认", "Audio unconfirmed")
+                            slot.audioNotice == "shared" -> solTr("多屏共用声音", "Shared audio")
                             else -> solTr(slotStatusLabel(slot))
                         },
                         style = SolType.Micro.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
@@ -2368,6 +2477,32 @@ private fun VirtualScreenGridCard(
     }
 }
 
+/** The Codex task tab reuses the wall's GPU preview, touch mapping and takeover safeguards. */
+@Composable
+internal fun CodexSlotPreview(
+    app: SolNextApp,
+    slot: SolMultiVirtualScreenPool.SlotView,
+    palette: OrbitPalette,
+    onPermissions: () -> Unit,
+    modifier: Modifier,
+) {
+    val connected by app.bgHelper.connected.collectAsState()
+    val control = rememberWallControl(slot, slot.frameWidth > slot.frameHeight)
+    LiveSlotTouchCanvas(
+        control = control,
+        app = app,
+        slot = slot,
+        helperConnected = connected,
+        cardBg = palette.surface,
+        hairline = palette.hairline,
+        palette = palette,
+        onOpenConnectionSetup = onPermissions,
+        onHandbackToSol = { app.vscreenPool.setHumanTakeover(slot.id, false) },
+        onMoveToMain = null,
+        modifier = modifier,
+    )
+}
+
 @Composable
 private fun LiveSlotTouchCanvas(
     control: WallPreviewControl,
@@ -2379,7 +2514,7 @@ private fun LiveSlotTouchCanvas(
     palette: OrbitPalette,
     onOpenConnectionSetup: () -> Unit,
     onHandbackToSol: () -> Unit,
-    onMoveToMain: () -> Unit,
+    onMoveToMain: (() -> Unit)?,
     onVirtualInputFieldFocused: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -2510,11 +2645,12 @@ private fun LiveSlotTouchCanvas(
                         color = Color(0xFFFDE68A),
                     )
                     Text(
-                        text = solTr("系统禁止虚拟屏录制敏感窗口，请移至主屏继续操作。", "Android blocks capturing secure screens. Move to main display to continue."),
+                        text = if (onMoveToMain == null) solTr("系统已阻止显示此页面，任务不会转到主屏。", "Android blocked this view. The task stays on the virtual screen.")
+                            else solTr("系统禁止虚拟屏录制敏感窗口，请移至主屏继续操作。", "Android blocks capturing secure screens. Move to main display to continue."),
                         style = SolType.Micro.copy(fontSize = 12.sp),
                         color = Color(0xFFE2E8F0),
                     )
-                    Surface(
+                    if (onMoveToMain != null) Surface(
                         onClick = onMoveToMain,
                         shape = CircleShape,
                         color = Color(0xFFF59E0B),
@@ -2538,7 +2674,9 @@ private fun LiveSlotTouchCanvas(
                     .padding(bottom = 16.dp),
             ) {
                 Text(
-                    text = solTr("轻触连接无线调试虚拟屏助手", "Tap to Connect Wireless ADB Helper"),
+                    text = if (WirelessPairingGuide.canPair(Build.VERSION.SDK_INT))
+                        solTr("轻触连接无线调试虚拟屏助手", "Tap to Connect Wireless ADB Helper")
+                    else Message.CONNECTION_OPTIONS.text(LocalSolLanguage.current.code),
                     style = SolType.Micro.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),

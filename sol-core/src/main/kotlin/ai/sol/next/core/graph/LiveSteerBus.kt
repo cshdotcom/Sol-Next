@@ -1,14 +1,20 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.graph
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.selects.select
 import kotlin.math.abs
 
 /**
@@ -52,6 +58,44 @@ class LiveSteerBus(
     @Volatile
     private var consumedSeq: Int = 0
 
+    // A handoff invalidates observations without fabricating a user message. A version
+    // survives late subscription, even when control is returned before inference stops.
+    private val revision = MutableStateFlow(0L)
+    @Volatile private var refreshRequired = false
+
+    fun invalidateObservation() = synchronized(lock) {
+        refreshRequired = true
+        revision.value = revision.value + 1
+    }
+
+    fun needsReplan(): Boolean = refreshRequired || hasPending()
+
+    internal fun consumeObservationInvalidation(): Boolean = synchronized(lock) {
+        refreshRequired.also { refreshRequired = false }
+    }
+
+    /** Only race a read-only model request. Never cancel a gesture, a tool or a
+     * confirmation in flight. Cancellation of the owning task still propagates. */
+    internal suspend fun <T : Any> inferWhileCurrent(request: suspend () -> T): T? {
+        val start = revision.value
+        if (needsReplan()) return null
+        return coroutineScope {
+            val changed = async(start = CoroutineStart.UNDISPATCHED) { revision.first { it != start } }
+            val inference = async {
+                if (revision.value != start || needsReplan()) null else request()
+            }
+            try {
+                select {
+                    changed.onAwait { null }
+                    inference.onAwait { result -> result.takeIf { revision.value == start && !needsReplan() } }
+                }
+            } finally {
+                changed.cancel()
+                inference.cancel()
+            }
+        }
+    }
+
     private val _signal = MutableSharedFlow<Int>(
         replay = 0,
         extraBufferCapacity = 64,
@@ -87,6 +131,7 @@ class LiveSteerBus(
                 pending.removeAt(0)
             }
             pendingSize = pending.size
+            revision.value = revision.value + 1
             next
         }
         _signal.tryEmit(added.seq)

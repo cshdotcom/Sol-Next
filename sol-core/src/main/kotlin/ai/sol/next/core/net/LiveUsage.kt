@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
+import okio.utf8Size
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -130,7 +131,7 @@ class LiveRequest internal constructor(private val book:UsageBook,private val tu
     }
     fun output(delta:String) {
         if(delta.isEmpty())return
-        val count=delta.toByteArray(Charsets.UTF_8).size.toLong()
+        val count=delta.utf8Size()
         book.change(turn) { now -> if(!receipt.finished)turn.append(now,count) }
     }
     fun finish(success:Boolean) = book.change(turn,true) { now->

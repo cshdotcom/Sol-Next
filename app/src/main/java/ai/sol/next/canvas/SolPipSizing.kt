@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.canvas
 
 import ai.sol.next.bg.SolDisplayGeometry
+import ai.sol.next.bg.SolVirtualDisplay.DisplayContentState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
@@ -19,6 +20,30 @@ import kotlin.math.min
  * virtual displays on both portrait and landscape host screens.
  */
 object SolPipSizing {
+    internal data class ChatStage(val top: Float, val bottom: Float, val canExpand: Boolean)
+
+    // The renderer measures only its own inset viewport. The keyboard replaces the
+    // navigation inset, while the entire draft (including attachments) sits above it.
+    internal fun chatStage(
+        height: Float, safeTop: Float, navBottom: Float, imeBottom: Float,
+        header: Float, composer: Float, minExpandedHeight: Float,
+    ): ChatStage {
+        val top = safeTop + header.coerceAtLeast(0f)
+        val bottom = maxOf(navBottom, imeBottom) + composer.coerceAtLeast(0f)
+        return ChatStage(top, bottom, height - top - bottom >= minExpandedHeight)
+    }
+
+    internal fun chatFrameStatus(state: DisplayContentState): String? = when (state) {
+        DisplayContentState.ACTIVE -> null
+        DisplayContentState.SECURE_CONTENT -> "安全保护"
+        DisplayContentState.STANDBY_EMPTY -> "待命"
+        DisplayContentState.AWAITING_FIRST_FRAME -> "加载中"
+        DisplayContentState.TASK_MOVED_OR_EMPTY -> "已移出"
+        DisplayContentState.FRAME_UNAVAILABLE -> "取帧中"
+        DisplayContentState.RECOVERING_SURFACE -> "恢复中"
+        DisplayContentState.DISPLAY_POWER_OFF -> "已息屏"
+    }
+
     internal data class PreviewGeometry(
         val width: Int,
         val height: Int,

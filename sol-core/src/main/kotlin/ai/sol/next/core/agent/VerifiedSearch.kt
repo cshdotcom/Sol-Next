@@ -6,7 +6,8 @@ import kotlinx.coroutines.ensureActive
 
 /** One search transaction. Retrying an observation never repeats the preceding side effect. */
 object VerifiedSearch {
-    data class Result(val frame:UiSnapshot?,val evidence:String?,val started:Boolean,val submitted:Boolean,val reason:String)
+    data class Result(val frame:UiSnapshot?,val evidence:String?,val started:Boolean,val submitted:Boolean,val reason:String,
+                      val dispatchUncertain:Boolean=false)
     private val search=Regex("""搜索|查找|检索|search|query|検索|검색|buscar|recherch|suchen|поиск""",RegexOption.IGNORE_CASE)
     private val entrance=Regex("""^(?:搜索|搜一搜|搜你|搜点|搜想|搜商品|搜宝贝|搜好物|找宝贝|search\b)""",RegexOption.IGNORE_CASE)
     private val unsafe=Regex("""密码|口令|验证码|手机号码|手机号|地址|账号|用户名|邮箱|聊天|消息|评论|回复|发送|登录|password|passwd|passcode|pwd|otp|account|username|address|email|message|chat|comment|reply|send|compose|пароль|сообщение|адрес""",RegexOption.IGNORE_CASE)
@@ -108,9 +109,11 @@ object VerifiedSearch {
                     enter:(suspend ()->Boolean)?=null):Result {
         var started=false
         var submitted=false
+        var dispatchUncertain=directRequested
         var enteredSearch=false
         var learnedEntry:AppEntryMemory.Ticket?=null
-        fun stop(why:String):Result {learning?.failed(learnedEntry);return Result(null,null,started,submitted,why)}
+        var lastObserved:UiSnapshot?=null
+        fun stop(why:String):Result {learning?.failed(learnedEntry);return Result(null,null,started,submitted,why,dispatchUncertain)}
         suspend fun allowed():Boolean {
             currentCoroutineContext().ensureActive()
             return gate() && driver.currentForegroundPackage().equals(initial.pkg,true) && gate()
@@ -124,8 +127,10 @@ object VerifiedSearch {
                 if(!allowed())return null
                 if(n>0)driver.awaitForegroundChange((55L*n).coerceAtMost(200))
                 if(!allowed())return null
+                lastObserved=null
                 val fresh=driver.captureControlPage() ?: return@repeat
                 if(!valid(fresh) || !allowed())return null
+                lastObserved=fresh
                 if(ready(fresh))return fresh
             }
             return null
@@ -170,12 +175,15 @@ object VerifiedSearch {
             searchField=field(typing)
             editorActivity=typing.activity
         }
+        // An existing result or accepted deep link above is not a new action on this page.
+        val trial=learning?.experience?.begin(typing,LocalScreenAgent.Step(LocalScreenAgent.Verb.SEARCH))
         if(focused(typing)==null) {
             if(searchField==null && typing.elements.any {it.editable})return stop(missing)
             val target=searchField ?: searchEntry(typing,learning) ?: return stop(missing)
             if(!allowed())return stop("指令已变化。")
             started=true
             learnedEntry=learning?.ticket(typing,"search-entry",target)
+            dispatchUncertain=true
             if(!driver.groundedClick(id=target.id).ok)return stop("搜索入口未核验，不重复点击。")
             enteredSearch=true
             typing=observe(12){focused(it,null,enteredSearch)!=null} ?: return stop(missing)
@@ -185,6 +193,7 @@ object VerifiedSearch {
         if(!allowed())return stop("指令已变化。")
         started=true
         if(focused(typing,query,enteredSearch)==null) {
+            dispatchUncertain=true
             val typed=driver.groundedType(id=editor.id,text=query,clear=true,submit=false)
             if(!typed.ok || typed.verifiedReadback.isNotEmpty() && typed.verifiedReadback!=query)
                 return stop("输入内容未核验，未提交。")
@@ -198,13 +207,16 @@ object VerifiedSearch {
         val button=buttons.singleOrNull()
         if(button!=null || enter!=null) {
             if(!allowed())return stop("指令已变化，未提交。")
+            dispatchUncertain=true
             submitted=if(button!=null)driver.groundedClick(id=button.id).ok else checkNotNull(enter).invoke()
             if(!submitted)return stop("提交结果未核验，不重复提交。")
         }
         val base=if(submitted)readback else initial
+        lastObserved=null
         val result=observe(14){evidence(base,it,query)!=null}
-            ?: return stop("未看到新的匹配结果，不重复提交。")
         if(!allowed())return stop("任务已变更，结果待核对。")
+        trial?.observe(result ?: lastObserved,result!=null)
+        if(result==null)return stop("未看到新的匹配结果，不重复提交。")
         learning?.verified(learnedEntry)
         return Result(result,evidence(base,result,query),true,submitted,"")
     }

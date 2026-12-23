@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Sol-Next Rust v3.10 Streaming SSE Incremental Action Extractor (`stream_parser`):
 //! Parses growing partial `os_batch_actions` JSON arguments chunk-by-chunk as tokens arrive,

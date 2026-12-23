@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -34,6 +34,7 @@ class SolAcousticVad(
     private val minSpeechRms: Float = DEFAULT_MIN_SPEECH_RMS,
     private val bargeInMinRms: Float = DEFAULT_BARGE_IN_MIN_RMS,
     private val calibrationFrames: Int = DEFAULT_CALIBRATION_FRAMES,
+    initialNoiseFloor: Float? = null,
 ) {
     enum class VadEvent {
         SILENCE,
@@ -73,7 +74,9 @@ class SolAcousticVad(
     private var denoiseHpPrevOut = 0f
     private var denoiseGateGain = 1f
 
-    var noiseFloor: Float = INITIAL_NOISE_FLOOR
+    private val carriedFloor = initialNoiseFloor?.takeIf { it.isFinite() && it > 0f }
+        ?.coerceIn(MIN_NOISE_FLOOR, MAX_NOISE_FLOOR)
+    var noiseFloor: Float = carriedFloor ?: INITIAL_NOISE_FLOOR
         private set
     var inSpeech: Boolean = false
         private set
@@ -101,7 +104,7 @@ class SolAcousticVad(
         denoiseHpPrevIn = 0f
         denoiseHpPrevOut = 0f
         denoiseGateGain = 1f
-        noiseFloor = INITIAL_NOISE_FLOOR
+        noiseFloor = carriedFloor ?: INITIAL_NOISE_FLOOR
         inSpeech = false
         totalFrames = 0
         speechStartFrame = -1
@@ -230,7 +233,7 @@ class SolAcousticVad(
         val normalizedRms = rmsToUiAmplitude(rawRms, noiseFloor)
 
         // 3. Initial room noise floor calibration (minimum-tracking resists immediate user speech)
-        if (frameIdx < calibrationFrames) {
+        if (carriedFloor == null && frameIdx < calibrationFrames) {
             calibrationMin = minOf(calibrationMin, rawRms)
             if (frameIdx == calibrationFrames - 1) {
                 noiseFloor = calibrationMin.coerceIn(MIN_NOISE_FLOOR, MAX_CALIBRATION_FLOOR)

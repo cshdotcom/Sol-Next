@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -39,6 +39,20 @@ object SolAsrHotwordCorrector {
 
     /** Built-in domain hotword dictionary (`canonical -> ASR phonetic/homophone confusions`). */
     private val BUILT_IN_ENTRIES: List<Pair<String, List<String>>> = listOf(
+        "抖音" to listOf("斗音", "抖因", "抖鹰", "dou yin", "douyin"),
+        "淘宝" to listOf("逃宝", "淘保", "桃宝", "tao bao", "taobao"),
+        "小红书" to listOf("小红树", "小红叔", "小红输", "xiao hong shu", "xiaohongshu"),
+        "微信" to listOf("微芯", "微讯", "wei xin", "wechat"),
+        "支付宝" to listOf("支付保", "支附宝", "知付宝", "alipay"),
+        "美团" to listOf("美团儿", "美团网", "每团", "mei tuan", "meituan"),
+        "拼多多" to listOf("拼多朵", "拼朵朵", "拼多夺", "pin duo duo", "pinduoduo"),
+        "京东" to listOf("京冬", "金东", "精东", "jing dong", "jingdong"),
+        "高德地图" to listOf("高得地图", "高德地途", "高的地图", "gaode map", "amap"),
+        "哔哩哔哩" to listOf("比利比利", "哔里哔里", "哔哩哔里", "bili bili", "bilibili"),
+        "携程" to listOf("协程旅行", "携成", "携城", "xie cheng", "ctrip"),
+        "滴滴" to listOf("嘀嘀打车", "滴地打车", "嘀嘀", "di di", "didi"),
+        "Codex Go" to listOf("扣得克斯狗", "扣德克斯够", "code x go", "codexgo", "codex go"),
+        "Skydive" to listOf("斯凯戴夫", "斯凯戴弗", "sky dive", "skydive"),
         "Sol Next" to listOf(
             "骚耐斯特", "索尔耐斯特", "首耐特", "索耐斯特", "搜耐斯特", "索尔内斯特",
             "so next", "sol next", "soul next", "sole next", "so-next", "sol-next",
@@ -222,7 +236,7 @@ object SolAsrHotwordCorrector {
         prefs.edit().putString(KEY_CUSTOM_HOTWORDS, cleaned.joinToString("\n")).apply()
     }
 
-    /** Adds or updates a single custom hotword (supports plain `"重阳"` or `"重阳=朝阳,中阳"`). */
+    /** Adds or updates a single custom hotword (supports plain `"codex go"` or `"codex go=朝阳,中阳"`). */
     fun addHotword(context: Context, hotword: String): Boolean {
         val trimmed = hotword.trim()
         if (trimmed.isEmpty()) return false
@@ -398,8 +412,13 @@ object SolAsrHotwordCorrector {
         return 1f
     }
 
+    // These common nouns are also valid dictation. Correct them only in an app command.
+    private val APP_CONTEXT = Regex("""(打开|启动|切到|进入|切换到|去|用|上|在)\s*(威信|协程)(?!旅行)""")
+
     private fun applyBuiltInDictionary(text: String): String {
-        var out = text
+        var out = APP_CONTEXT.replace(text) {
+            it.groupValues[1] + if (it.groupValues[2] == "协程") "携程" else "微信"
+        }
         for (rule in BUILT_IN_RULES) {
             out = rule.regex.replace(out) { rule.replacement }
         }

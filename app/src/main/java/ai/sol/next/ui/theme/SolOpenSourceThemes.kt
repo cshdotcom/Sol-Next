@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.6.0 Frontier Optics Theme Engine: OKLCH + APCA + Planckian)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.6.0 Frontier Optics Theme Engine: OKLCH + APCA + Planckian)
  *
  * 100% Original Sol Next Eastern Aesthetics & Optical Ergonomics Theme Engine:
  * - 12 handcrafted original Light & Dark adaptive themes

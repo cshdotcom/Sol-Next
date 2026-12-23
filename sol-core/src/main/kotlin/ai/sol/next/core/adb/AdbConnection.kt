@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -229,6 +229,7 @@ class AdbConnection private constructor(
             tls: AdbTls,
             timeoutMs: Int = 10_000,
             identity: AdbIdentity? = null,
+            requireTls: Boolean = identity == null,
         ): AdbConnection {
             val target = AdbHosts.ownSocketAddress(host, port) ?: throw AdbConnectionException(
                 AdbConnectionException.Reason.NOT_LOCAL,
@@ -244,7 +245,7 @@ class AdbConnection private constructor(
                 throw AdbConnectionException(AdbConnectionException.Reason.CONNECT_FAILED, "cannot connect to $host:$port", e)
             }
             try {
-                return handshake(plain, target, tls, identity, timeoutMs)
+                return handshake(plain, target, tls, identity, timeoutMs, requireTls)
             } catch (e: AdbConnectionException) {
                 runCatching { plain.close() }
                 throw e
@@ -355,6 +356,7 @@ class AdbConnection private constructor(
             tls: AdbTls,
             identity: AdbIdentity?,
             timeoutMs: Int,
+            requireTls: Boolean,
         ): AdbConnection {
             val out = plain.getOutputStream()
             val inputStream = DataInputStream(plain.getInputStream())
@@ -362,6 +364,10 @@ class AdbConnection private constructor(
             out.flush()
             val first = AdbMessage.read(inputStream)
                 ?: throw AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "device closed the connection")
+            // A stale, reused port must never downgrade wireless debugging or trigger RSA authorization.
+            if (requireTls && first.command != AdbMessage.STLS) {
+                throw AdbConnectionException(AdbConnectionException.Reason.TLS_FAILED, "wireless debugging requires STLS")
+            }
             return when (first.command) {
                 AdbMessage.CNXN -> finish(plain, inputStream, out, first, timeoutMs)
                 AdbMessage.AUTH -> {
@@ -418,7 +424,6 @@ class AdbConnection private constructor(
                     if (cnxn.command != AdbMessage.CNXN) throw AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "expected CNXN, got $cnxn")
                     finish(ssl, input, ssl.outputStream, cnxn, timeoutMs)
                 }
-                AdbMessage.AUTH -> throw AdbConnectionException(AdbConnectionException.Reason.UNAUTHORIZED, "device asks for legacy RSA auth (not a wireless-debugging port?)")
                 else -> throw AdbConnectionException(AdbConnectionException.Reason.PROTOCOL, "unexpected $first")
             }
         }

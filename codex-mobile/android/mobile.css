@@ -1,0 +1,443 @@
+/* WebView can resolve desktop percentage heights to zero before its first draw. */
+html, body, #root {
+  height: 100vh !important;
+  height: var(--codex-visible-height, 100dvh) !important;
+  width: 100%;
+  margin: 0;
+}
+/* Samsung WebView can cache a zero small viewport (100svh) at creation. */
+[data-app-shell-frame="true"] {
+  height: calc(var(--codex-visible-height, 100vh) / var(--codex-window-zoom, 1)) !important;
+}
+/* The picker also sizes its *inner* animated track from this variable.
+   A max-height on the outer menu alone leaves that track at zero. Keep
+   the renderer's own limits whenever the platform reports usable units. */
+html[data-codex-zero-vh] [data-radix-menu-content][style*="--app-menu-max-height"] {
+  --app-menu-max-height: min(
+    calc((var(--codex-visible-height) - 16px) / var(--codex-window-zoom, 1)),
+    calc(var(--radix-dropdown-menu-content-available-height, var(--codex-visible-height)) / var(--codex-window-zoom, 1) - 2px)
+  ) !important;
+}
+html[data-codex-zero-vh] [data-radix-popper-content-wrapper] > [role="dialog"] {
+  max-height: min(var(--radix-popper-available-height, var(--codex-visible-height)), calc(var(--codex-visible-height) - 16px)) !important;
+  overflow-y: auto;
+}
+/* Based on the 26.1103 Android mobile-interactions-v3 layout.
+ * These are WebView viewport dimensions. Android provides its own app bar. */
+@media (max-width: 768px) {
+  html,
+  body {
+    overscroll-behavior-x: none;
+  }
+  html[data-codex-drawer-open] [data-pip-obstacle="app-shell-floating-left-panel"] {
+    display: none !important;
+  }
+  /* The titlebar measures a second invisible copy of the same flex row.
+     Keep both copies in flow, including when the new-chat action appears. */
+  [data-app-shell-workspace] header[data-app-shell-titlebar]:has([data-app-shell-sidebar-trigger="true"]) {
+    --spacing-token-safe-header-left: env(safe-area-inset-left, 0px) !important;
+  }
+  [data-app-shell-workspace] button[data-app-shell-sidebar-trigger="true"],
+  [data-app-shell-workspace] [data-app-shell-header-slot-content] button[data-app-shell-sidebar-trigger="true"] + div.flex > button {
+    flex: 0 0 44px !important;
+    width: 44px !important;
+    height: 44px !important;
+    touch-action: manipulation;
+  }
+  aside[data-codex-mobile-drawer] {
+    position: fixed !important;
+    inset: var(--codex-visible-top, 0px) auto auto 0 !important;
+    box-sizing: border-box !important;
+    margin-top: 0 !important;
+    overflow: hidden !important;
+    width: min(86vw, 320px) !important;
+    max-width: calc(100vw - 48px) !important;
+    height: 100vh !important;
+    height: var(--codex-visible-height, 100dvh) !important;
+    z-index: 80 !important;
+    background: var(--color-surface, Canvas) !important;
+    box-shadow: 2px 0 12px #0002;
+    transform: translate3d(var(--codex-drag-x, 0px), 0, 0) !important;
+    transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    touch-action: pan-y pinch-zoom;
+    isolation: isolate;
+    padding-top: calc(48px + env(safe-area-inset-top, 0px)) !important;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  aside[data-codex-mobile-drawer] > div:first-child,
+  aside[data-codex-mobile-drawer] > div:first-child > div {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  aside[data-codex-mobile-drawer][data-codex-dragging] {
+    transition: none !important;
+    will-change: transform;
+    user-select: none;
+  }
+  [data-codex-drawer-shade] {
+    position: fixed;
+    inset: 0;
+    z-index: 79;
+    background: rgba(15, 18, 25, 0.24);
+    touch-action: none;
+    transition: opacity 160ms ease-out;
+  }
+  [data-codex-close] {
+    position: absolute;
+    right: 8px;
+    top: max(2px, env(safe-area-inset-top));
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: inherit;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  [data-codex-close]:active {
+    background: #80808020;
+  }
+  [data-codex-close]:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -4px;
+  }
+  #app-shell-sidebar nav {
+    overscroll-behavior-y: contain;
+  }
+  #app-shell-sidebar button[aria-label="搜索"],
+  #app-shell-sidebar button[aria-label="新聊天"],
+  #app-shell-sidebar button[aria-label="打开个人资料菜单"],
+  [data-app-shell-workspace] button[data-app-shell-workspace-layout-toggle],
+  [data-composer-navigation-target="permissions"],
+  [data-composer-navigation-target="reasoning"],
+  [data-composer-navigation-target="add-context"],
+  button[aria-label="显示侧边栏"],
+  button[aria-label="新建标签页"],
+  button[aria-label="添加文件等内容"],
+  button[aria-label="发送"] {
+    min-height: 44px;
+    min-width: 44px;
+    touch-action: manipulation;
+  }
+  [data-composer-navigation-target="workspace-project"],
+  [data-composer-navigation-target="workspace-branch"] {
+    min-height: 36px;
+    min-width: 44px;
+  }
+  [contenteditable="true"][role="textbox"],
+  textarea,
+  input[type="text"],
+  input[type="search"] {
+    font-size: 16px !important;
+  }
+}
+@media (max-width: 768px) and (prefers-reduced-motion: reduce) {
+  aside[data-codex-mobile-drawer] {
+    transition: none !important;
+  }
+}
+
+/* Retain desktop tabs and their state when returning to the conversation. */
+@media (max-width: 1023px) {
+  /* Menus, sticky chrome and floating desktop pills already have opaque or tinted surfaces.
+     Avoid Skia full-framebuffer readback + multi-pass Gaussian blur on mobile GPUs during scroll/streaming. */
+  [data-radix-popper-content-wrapper] > :is([role="menu"],[role="dialog"]),
+  [data-radix-popper-content-wrapper] [class*="backdrop-blur"],
+  [data-app-shell-titlebar],
+  [data-app-shell-titlebar] [class*="backdrop-blur"],
+  [data-codex-composer-root],
+  [data-codex-composer-root] [class*="backdrop-blur"],
+  [data-app-shell-workspace] [class*="backdrop-blur"],
+  aside [class*="backdrop-blur"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  [data-app-shell-workspace] button,
+  [data-app-shell-workspace] [role="button"] {
+    touch-action: manipulation;
+  }
+  html[data-codex-right-open] [data-app-shell-main-content-layout] {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    min-width: 100% !important;
+  }
+  html[data-codex-right-open] [data-app-shell-thread-edge-divider] {
+    width: 100% !important;
+  }
+  aside[data-codex-right-panel] {
+    position: fixed !important;
+    inset: auto 0 auto auto !important;
+    top: var(--codex-visible-top, 0px) !important;
+    width: 100% !important;
+    max-width: 720px !important;
+    min-width: 0 !important;
+    height: 100vh !important;
+    height: var(--codex-visible-height, 100dvh) !important;
+    z-index: 90 !important;
+    pointer-events: auto !important;
+    background: var(--color-surface, Canvas);
+    box-shadow: -2px 0 12px #0002;
+    isolation: isolate;
+    transform: translate3d(var(--codex-right-drag, 0px), 0, 0) !important;
+    transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    --codex-right-top: calc(48px + env(safe-area-inset-top, 0px));
+    --app-shell-header-height: 48px;
+    --height-toolbar: 48px;
+  }
+  aside[data-codex-right-panel] > div:first-child {
+    top: var(--codex-right-top) !important;
+    bottom: env(safe-area-inset-bottom, 0px) !important;
+    left: env(safe-area-inset-left, 0px) !important;
+    right: env(safe-area-inset-right, 0px) !important;
+  }
+  [data-codex-right-frame] {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-left: 0 !important;
+  }
+  [data-codex-right-clip] {
+    clip-path: none !important;
+  }
+  /* The desktop edge handle uses a fixed ::after hit target. In a phone
+     sheet, old WebViews stretch that target over every tab and its controls.
+     Only remove the outer pane handle, keeping in-tab splitters usable. */
+  [data-codex-right-panel] > div > [class~="group/panel-resizer"],
+  [data-codex-right-panel] > [role="separator"],
+  [data-codex-right-panel] [data-testid="right-panel-tab-bar-header-spacer"] {
+    display: none !important;
+  }
+  [data-codex-right-panel] [data-app-shell-tab-row] {
+    --app-shell-header-height: 48px;
+    min-height: 48px;
+    padding-inline: 8px;
+  }
+  [data-codex-right-panel] [data-app-shell-tab-strip-controller="right"] {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pinch-zoom;
+    scrollbar-width: none;
+  }
+  [data-codex-right-panel] [data-app-shell-tab-controller="right"] [data-tab-id] {
+    min-height: 44px;
+  }
+  [data-codex-right-panel] [role="tab"] > span {
+    padding-inline-end: 32px !important;
+  }
+  [data-codex-right-panel] [data-app-shell-tab-row] button:not([data-app-shell-tab-close-button]),
+  [data-codex-right-panel] nav[aria-label="文件路径"] ~ button {
+    min-width: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+  [data-codex-right-panel] [contenteditable="true"],
+  [data-codex-right-panel] textarea,
+  [data-codex-right-panel] input {
+    font-size: 16px !important;
+  }
+  [data-codex-right-bar] {
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: var(--codex-right-top);
+    padding: env(safe-area-inset-top, 0px) max(8px, env(safe-area-inset-right, 0px)) 0
+      max(8px, env(safe-area-inset-left, 0px));
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    border-bottom: 1px solid var(--color-border, #80808030);
+    touch-action: pan-y pinch-zoom;
+    user-select: none;
+    background: var(--color-surface, Canvas);
+  }
+  [data-codex-right-close] {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 100px;
+    min-height: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font: 500 14px/1.4 system-ui;
+    cursor: pointer;
+    touch-action: manipulation;
+    padding: 0 8px;
+  }
+  [data-codex-right-close]:active {
+    background: #80808020;
+  }
+  [data-codex-right-close]:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+  }
+  [data-codex-right-hint] {
+    color: var(--color-text-secondary, GrayText);
+    font: 12px/1.4 system-ui;
+    padding: 8px;
+    white-space: nowrap;
+    flex: 1;
+    text-align: right;
+  }
+  [data-codex-right-shade] {
+    position: fixed;
+    inset: 0;
+    z-index: 89;
+    background: #10131c50;
+    touch-action: none;
+  }
+  [data-codex-right-dragging] {
+    transition: none !important;
+    will-change: transform;
+  }
+  html[data-codex-right-open] [data-app-shell-titlebar-slot="content"] {
+    pointer-events: none !important;
+    visibility: hidden !important;
+  }
+  [data-radix-menu-content] {
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(var(--codex-visible-height, 100dvh) - 24px) !important;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  [data-app-shell-focus-area="right-panel"] button {
+    touch-action: manipulation;
+  }
+  [data-app-shell-focus-area="right-panel"] [role="tabpanel"] {
+    overscroll-behavior: contain;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  aside[data-codex-right-panel] {
+    transition: none !important;
+  }
+}
+
+@media (max-width: 1023px) {
+  [data-codex-right-host] {
+    z-index: 100 !important;
+    overflow: visible !important;
+  }
+}
+@media (max-width: 1023px) {
+  html:is([data-codex-drawer-open], [data-codex-right-open]) body > [data-radix-popper-content-wrapper] {
+    z-index: 110 !important;
+  }
+  html:is([data-codex-drawer-open], [data-codex-right-open])
+    body
+    > :is([role="alertdialog"], [role="dialog"]):not([data-codex-right-panel]) {
+    z-index: 111 !important;
+  }
+}
+@media (max-width: 1023px) {
+  [data-codex-right-panel] [data-app-shell-tab-close-button] {
+    width: 44px !important;
+    height: 44px !important;
+    right: 0 !important;
+    top: 50% !important;
+    translate: none !important;
+    transform: translateY(-50%) !important;
+  }
+  [data-codex-right-panel] button[aria-label="文件操作"],
+  [data-codex-right-panel] button[aria-label="File actions"],
+  [data-codex-right-panel] button[aria-label="显示更改"] {
+    min-width: 44px !important;
+    min-height: 44px !important;
+  }
+}
+
+/* visualViewport covers WebViews that resize only the visible viewport for IME.
+   Keep Android's native zoom, text selection, and horizontal code scrolling. */
+@media (max-width: 1023px) {
+  html[data-codex-ime] #root {
+    height: var(--codex-visible-height) !important;
+    position: relative;
+    top: var(--codex-visible-top, 0px);
+  }
+  #app-shell-sidebar,
+  [data-app-shell-workspace],
+  [data-app-shell-main-content-layout],
+  [data-composer-body],
+  [data-composer-input-layout] {
+    min-width: 0;
+  }
+  [data-composer-body] [contenteditable="true"][role="textbox"] {
+    overflow-wrap: anywhere;
+    scroll-margin-block: 12px;
+    caret-color: currentColor;
+  }
+  [data-codex-mobile-drawer] > [role="separator"],
+  [data-codex-mobile-drawer] > [class~="group/panel-resizer"] {
+    display: none !important;
+  }
+  [data-codex-mobile-drawer] nav a,
+  [data-codex-mobile-drawer] nav button {
+    touch-action: manipulation;
+  }
+  [data-radix-popper-content-wrapper] [role="menu"],
+  [role="listbox"] {
+    max-width: calc(100vw - 16px);
+    max-height: calc(var(--codex-visible-height, 100dvh) - 24px);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  [data-codex-close],
+  [data-codex-right-close] {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-app-region: no-drag;
+  }
+  [data-codex-right-close] {
+    flex-shrink: 0;
+  }
+  [data-codex-right-bar] {
+    z-index: 2;
+  }
+  [data-codex-close] {
+    z-index: 2;
+  }
+  [data-codex-right-panel] [data-app-shell-tab-row] {
+    min-width: 0;
+  }
+  [data-codex-right-panel] [data-app-shell-tab-strip-controller="right"] {
+    min-width: 0;
+  }
+}
+@media (max-width: 340px) {
+  [data-codex-right-hint] {
+    display: none;
+  }
+}
+/* The 26.1103 welcome page uses a large logo and fixed spacer above the
+   input. Preserve the project picker when the keyboard leaves little room. */
+@media (max-width: 1023px) and (max-height: 460px) {
+  [class~="group/home-composer-layout"] {
+    padding-top: 0 !important;
+  }
+  [class~="group/home-composer-layout"] .pb-24:has([data-testid="home-icon"]) {
+    padding-bottom: 68px !important;
+  }
+  [class~="group/home-composer-layout"] .min-h-28:has([data-testid="home-icon"]) {
+    min-height: 0 !important;
+  }
+  [class~="group/home-composer-layout"] [data-testid="home-icon"][aria-hidden="true"] {
+    display: none;
+  }
+  [class~="group/home-composer-layout"] .heading-xl {
+    font-size: 16px !important;
+    line-height: 1.3 !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-codex-drawer-shade],
+  [data-codex-right-shade] {
+    transition: none !important;
+  }
+}

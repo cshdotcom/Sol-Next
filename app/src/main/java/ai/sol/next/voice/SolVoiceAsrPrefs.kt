@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -25,6 +25,7 @@ data class VoiceAsrConfig(
     val configured: Boolean
         get() = when (provider) {
             SolAsrProvider.SYSTEM_NATIVE -> false
+            SolAsrProvider.SOL_FREE_CLOUD -> true
             SolAsrProvider.CUSTOM_OPENAI_COMPAT -> baseUrl.isNotBlank() && apiKey.isNotBlank()
             else -> apiKey.isNotBlank()
         }
@@ -72,7 +73,7 @@ class SolVoiceAsrPrefs(context: Context) {
         language: String = "zh",
     ): Boolean {
         val cleanLang = SolCloudAsrEngine.normalizeLanguageCode(language)
-        if (provider == SolAsrProvider.SYSTEM_NATIVE) {
+        if (provider == SolAsrProvider.SYSTEM_NATIVE || provider == SolAsrProvider.SOL_FREE_CLOUD) {
             prefs.edit()
                 .putString(K_PROVIDER, provider.id)
                 .putString(K_LANGUAGE, cleanLang)
@@ -81,10 +82,10 @@ class SolVoiceAsrPrefs(context: Context) {
                 .remove(K_MODEL)
                 .apply()
             _state.value = VoiceAsrConfig(
-                baseUrl = "",
+                baseUrl = provider.defaultEndpoint,
                 apiKey = "",
-                model = "",
-                provider = SolAsrProvider.SYSTEM_NATIVE,
+                model = provider.defaultModel,
+                provider = provider,
                 language = cleanLang,
             )
             return true
@@ -140,8 +141,13 @@ class SolVoiceAsrPrefs(context: Context) {
             SolAsrProvider.SYSTEM_NATIVE
         }
 
-        if (provider == SolAsrProvider.SYSTEM_NATIVE) {
-            return VoiceAsrConfig(provider = SolAsrProvider.SYSTEM_NATIVE, language = language)
+        if (provider == SolAsrProvider.SYSTEM_NATIVE || provider == SolAsrProvider.SOL_FREE_CLOUD) {
+            return VoiceAsrConfig(
+                baseUrl = provider.defaultEndpoint,
+                model = provider.defaultModel,
+                provider = provider,
+                language = language,
+            )
         }
         val effectiveUrl = url.ifBlank { provider.defaultEndpoint }
         if (effectiveUrl.isBlank() || enc.isBlank() || !SolCloudAsrClient.isAllowedAsrUrl(effectiveUrl)) {

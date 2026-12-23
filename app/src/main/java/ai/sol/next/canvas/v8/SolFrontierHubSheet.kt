@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -1271,7 +1271,9 @@ private fun FrontierWorldModelTab(
     app: SolNextApp,
     onToast: (String) -> Unit,
 ) {
-    val worldSnap by app.worldModel.snapshot.collectAsState()
+    val account by app.auth.account.collectAsState()
+    val profile = remember(account?.uid) { app.deviceExecution.currentProfile() }
+    val worldSnap by profile.model.snapshot.collectAsState()
     val rsiSnap by app.rsi.snapshot.collectAsState()
     val ledgerSnap by app.tokenCostLedger.snapshotFlow.collectAsState()
     val appFunctionsText = remember { SolAppFunctionBridge.discoverSummary(app) }
@@ -1288,7 +1290,7 @@ private fun FrontierWorldModelTab(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(ai.sol.next.i18n.SolLabels.show("🔮 World Model 概率转移世界模型"), style = SolType.BodyStrong.copy(fontSize = 14.5.sp), color = DawnTokens.Ink)
-                Text(ai.sol.next.i18n.SolLabels.show("DreamerV3 思想 · 学习页面动作转移概率并做 Bellman 推演"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
+                Text(ai.sol.next.i18n.SolLabels.show(if (worldSnap.enabled) "根据本机操作回读预演页面变化" else "本机操作学习已暂停"), style = SolType.Micro.copy(fontSize = 11.sp), color = DawnTokens.Ink3)
             }
             if (worldSnap.uniqueEdges > 0) {
                 Text(
@@ -1300,7 +1302,7 @@ private fun FrontierWorldModelTab(
                         .background(DawnTokens.RedSoft)
                         .dawnPressable(
                             onClick = {
-                                app.worldModel.clear()
+                                profile.model.clear()
                                 onToast(ai.sol.next.i18n.SolLabels.show("已重置 World Model 转移图"))
                             },
                             pressedScale = 0.93f,

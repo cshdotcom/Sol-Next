@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -47,6 +47,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -54,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -62,6 +67,19 @@ internal enum class OtaVisualStage(val stepIndex: Int, val label: String) {
     DOWNLOADING(1, "高速下载"),
     VERIFYING(2, "签名校验"),
     READY_TO_INSTALL(3, "一键安装"),
+}
+
+internal data class OtaScrollThumb(val top: Float, val height: Float)
+
+internal fun otaScrollThumb(
+    viewport: Float, inset: Float, minHeight: Float, value: Int, maxValue: Int,
+): OtaScrollThumb? {
+    // ScrollState reports Int.MAX_VALUE until the first measurement.
+    if (maxValue <= 0 || maxValue == Int.MAX_VALUE || viewport <= inset * 2) return null
+    val track = viewport - inset * 2
+    val height = (track * viewport / (viewport + maxValue)).coerceAtLeast(minHeight).coerceAtMost(track)
+    val progress = value.coerceIn(0, maxValue).toFloat() / maxValue
+    return OtaScrollThumb(inset + (track - height) * progress, height)
 }
 
 internal sealed interface OtaChangelogEntry {
@@ -163,14 +181,17 @@ internal fun SolOtaUpdateSheet(
     otaState: SolOtaManager.OtaState,
     onDismiss: () -> Unit,
     onStartOrInstall: () -> Unit,
+    installing: Boolean = false,
 ) {
     val info = otaState.info ?: return
     val i18n = ai.sol.next.i18n.LocalSolStrings.current
     val apkReady = !otaState.downloadedApkPath.isNullOrBlank()
+    val mobile = BuildConfig.SOL_CODEX_MOBILE
+    val installFeedback = otaState.installMessage?.takeIf { mobile && it.isNotBlank() }
     val stage = remember(otaState.downloading, otaState.progressPct, apkReady, otaState.statusText) {
         computeOtaVisualStage(otaState.downloading, otaState.progressPct, apkReady, otaState.statusText)
     }
-    val totalBytes = if (otaState.totalBytes > 0L) otaState.totalBytes else info.arm64SizeBytes
+    val totalBytes = if (otaState.totalBytes > 0L || otaState.patchStage != null) otaState.totalBytes else info.arm64SizeBytes
     val sizeLabel = remember(totalBytes) { SolI18n.formatSizeMb(totalBytes) }
     val abiBadge = if (info.selectedAbi.equals("universal", ignoreCase = true)) {
         solTr("通用架构", "Universal ABI")
@@ -186,7 +207,7 @@ internal fun SolOtaUpdateSheet(
     val animatedProgress by animateFloatAsState(
         targetValue = when {
             apkReady -> 1f
-            otaState.downloading -> (otaState.progressPct / 100f).coerceIn(0.03f, 1f)
+            otaState.downloading -> (otaState.progressPct / 100f).coerceIn(if (mobile) 0f else 0.03f, 1f)
             else -> 0f
         },
         animationSpec = tween(220),
@@ -248,7 +269,7 @@ internal fun SolOtaUpdateSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Sol Next v${info.latestVersion}",
+                            text = if (mobile) "codex go v${info.latestVersion}" else "Sol Next v${info.latestVersion}",
                             style = SolType.Title.copy(
                                 fontSize = 21.sp,
                                 fontWeight = FontWeight.Bold,
@@ -275,7 +296,9 @@ internal fun SolOtaUpdateSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val versionTransitionText = if (
+                        val versionTransitionText = if (mobile) {
+                            "Build ${BuildConfig.VERSION_CODE} → ${info.latestVersionCode}"
+                        } else if (
                             BuildConfig.VERSION_NAME == info.latestVersion &&
                             info.latestVersionCode > BuildConfig.VERSION_CODE
                         ) {
@@ -313,6 +336,14 @@ internal fun SolOtaUpdateSheet(
             // 2. Clean Minimal 4-Stage Visual Stepper
             OtaStageStepperRow(palette = palette, activeStage = stage)
 
+            if (mobile && !apkReady) {
+                Text(
+                    solTr("优先下载补丁，可使用 Wi-Fi 或移动数据。系统要求时需确认安装。",
+                        "Patches use Wi-Fi or mobile data. Charges may apply. Android may ask for confirmation."),
+                    style = SolType.Micro, color = palette.ink2,
+                )
+            }
+
             // 3. Live Download Telemetry Card with Crisp Slim Linear Progress Bar
             AnimatedVisibility(visible = otaState.downloading) {
                 val speedTxt = SolI18n.formatSpeed(otaState.speedBytesPerSec)
@@ -332,7 +363,15 @@ internal fun SolOtaUpdateSheet(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val dlTitle = solTr("正在下载更新", "Downloading update")
+                            val dlTitle = when (otaState.patchStage) {
+                                "检查本机版本" -> solTr("检查本机版本", "Checking version")
+                                "下载分块索引" -> solTr("下载分块索引", "Getting patch index")
+                                "计算变化" -> solTr("计算变化", "Comparing versions")
+                                "下载补丁", "下载变化部分" -> solTr("下载补丁", "Downloading patch")
+                                "合成安装包" -> solTr("合成安装包", "Rebuilding update")
+                                "校验更新" -> solTr("校验更新", "Verifying update")
+                                else -> solTr("正在下载更新", "Downloading update")
+                            }
                             val parallelSuffix = if (otaState.activeStreams > 1) " · ${otaState.activeStreams}×" else ""
                             Text(
                                 text = buildString {
@@ -400,7 +439,22 @@ internal fun SolOtaUpdateSheet(
                 }
             }
 
-            if (apkReady) {
+            if (installFeedback != null && !otaState.downloading) {
+                val notice = when {
+                    installFeedback.startsWith("请先开启") -> solTr(
+                        "请允许 codex go 安装应用，再返回这里确认。", "Allow installs from codex go, then return to confirm.")
+                    installFeedback.startsWith("请在系统安装器") -> solTr(
+                        "请在系统安装器中确认。若已取消，可再次点击安装。", "Confirm in the system installer. If you cancelled, tap Install again.")
+                    installFeedback.contains("安装权限设置") -> solTr(
+                        "无法打开安装权限。请在系统设置中允许 codex go 安装应用后重试。",
+                        "Allow installs from codex go in system settings and retry.")
+                    installFeedback.startsWith("未安装") -> solTr(
+                        "尚未安装。再次点击安装后，请允许 codex go 安装应用。", "Not installed. Tap Install again and allow installs from codex go.")
+                    else -> solTr("安装未完成。请检查系统安装权限和可用空间后重试。",
+                        "Installation did not finish. Check installation permissions and free space, then retry.")
+                }
+                Text(notice, color = palette.ink, style = SolType.Body, modifier = Modifier.testTag("solnext-update-install-message"))
+            } else if (apkReady) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = palette.greenSoft,
@@ -414,7 +468,10 @@ internal fun SolOtaUpdateSheet(
                     ) {
                         OrbitIcon(OrbitIconKind.CHECK, palette.green, 16.dp)
                         Text(
-                            text = solTr(
+                            text = if (mobile) solTr(
+                                "安装包和签名已验证。如系统提示，请确认安装。",
+                                "Package and signature verified. Confirm installation if Android asks.",
+                            ) else solTr(
                                 "安装包已通过 SHA-256 与官方证书一致性校验，点击下方按钮立即无损覆盖升级",
                                 "Package passed SHA-256 & official signature verification. Tap below to upgrade seamlessly.",
                             ),
@@ -431,7 +488,9 @@ internal fun SolOtaUpdateSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = otaState.statusText.orEmpty(),
+                        text = if (mobile) solTr("更新包下载或校验失败，请检查网络和可用空间后重试。",
+                            "Download or verification failed. Check your connection and storage, then retry.")
+                            else otaState.statusText.orEmpty(),
                         style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                         color = palette.red,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -460,7 +519,8 @@ internal fun SolOtaUpdateSheet(
                             color = palette.ink,
                         )
                         Text(
-                            text = solTr("SHA-256 签名保护", "SHA-256 Verified"),
+                            text = if (mobile) solTr("SHA-256 校验", "SHA-256 check")
+                                else solTr("SHA-256 签名保护", "SHA-256 Verified"),
                             style = SolType.Micro.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             color = palette.green,
                             modifier = Modifier
@@ -473,7 +533,22 @@ internal fun SolOtaUpdateSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 124.dp, max = 304.dp),
+                            .heightIn(min = 124.dp, max = 304.dp)
+                            .drawBehind {
+                                // Draw inside the 16 dp side padding, clear of the release notes.
+                                val thumb = otaScrollThumb(
+                                    size.height, 12.dp.toPx(), 24.dp.toPx(), notesScroll.value, notesScroll.maxValue,
+                                ) ?: return@drawBehind
+                                val width = 3.dp.toPx()
+                                val edge = 5.dp.toPx()
+                                val x = if (layoutDirection == LayoutDirection.Rtl) edge else size.width - edge - width
+                                drawRoundRect(
+                                    color = palette.ink3.copy(alpha = 0.55f),
+                                    topLeft = Offset(x, thumb.top),
+                                    size = Size(width, thumb.height),
+                                    cornerRadius = CornerRadius(width / 2),
+                                )
+                            },
                     ) {
                         Column(
                             modifier = Modifier
@@ -558,27 +633,6 @@ internal fun SolOtaUpdateSheet(
                             Spacer(Modifier.height(6.dp))
                         }
 
-                        // Subtle bottom scroll cue when more changelog text is below the fold
-                        if (notesScroll.maxValue > 0 && notesScroll.value < notesScroll.maxValue - 12) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Transparent, palette.surface.copy(alpha = 0.96f)),
-                                        ),
-                                    )
-                                    .padding(top = 16.dp, bottom = 6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = solTr("向下滑动查看完整更新日志 ↓", "Scroll down for full changelog ↓"),
-                                    style = SolType.Micro.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                                    color = palette.blue,
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -603,7 +657,8 @@ internal fun SolOtaUpdateSheet(
                     )
                 }
                 Surface(
-                    onClick = { if (!otaState.downloading) onStartOrInstall() },
+                    onClick = { if (!otaState.downloading && !installing) onStartOrInstall() },
+                    enabled = !installing && !otaState.downloading,
                     shape = SolShapes.Pill,
                     color = when {
                         apkReady -> palette.green
@@ -619,6 +674,10 @@ internal fun SolOtaUpdateSheet(
                         Text(
                             text = when {
                                 otaState.downloading -> solTr("高速下载中 ${otaState.progressPct}%", "Downloading ${otaState.progressPct}%")
+                                installing -> solTr("正在准备…", "Preparing…")
+                                mobile && apkReady -> solTr("安装更新", "Install update")
+                                mobile && hasError -> solTr("重新下载", "Retry download")
+                                mobile -> solTr("下载并安装", "Download & install")
                                 apkReady -> solTr("校验通过 · 立即安装", "Verified · Install Now")
                                 hasError -> solTr("切换节点重试更新", "Retry Update")
                                 else -> solTr("立即下载并更新", "Download & Update")
@@ -683,7 +742,12 @@ private fun OtaStageStepperRow(
                     }
                 }
                 Text(
-                    text = solTr(st.label, st.label),
+                    text = if (BuildConfig.SOL_CODEX_MOBILE) when (st) {
+                        OtaVisualStage.READY_TO_DOWNLOAD -> solTr("新版本", "Update")
+                        OtaVisualStage.DOWNLOADING -> solTr("下载", "Download")
+                        OtaVisualStage.VERIFYING -> solTr("校验", "Verify")
+                        OtaVisualStage.READY_TO_INSTALL -> solTr("安装", "Install")
+                    } else solTr(st.label, st.label),
                     style = SolType.Micro.copy(
                         fontSize = 11.sp,
                         fontWeight = if (active || completed) FontWeight.SemiBold else FontWeight.Normal,

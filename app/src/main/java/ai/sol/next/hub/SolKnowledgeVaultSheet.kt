@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Knowledge Vault & Prompt Pattern Studio)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Knowledge Vault & Prompt Pattern Studio)
  */
 
 package ai.sol.next.hub

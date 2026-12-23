@@ -20,7 +20,7 @@ fetch_cli() {
   local binary="$out/runtime/$abi/libsol_agent_rt.so"
   mkdir -p "$(dirname "$binary")"
   if [[ -s "$binary" ]] && verify_component "$sha" "$binary";then return;fi
-  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-$arch.tgz" -o "$tmp/$arch.tgz"
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-$arch.tgz" -o "$tmp/$arch.tgz"
   tar -xOzf "$tmp/$arch.tgz" "package/vendor/$triple/bin/codex" > "$tmp/$arch.bin"
   verify_component "$sha" "$tmp/$arch.bin"
   install -m 755 "$tmp/$arch.bin" "$binary"
@@ -34,8 +34,8 @@ fetch_ocr() {
   verify_component "$sha" "$tmp/$name.onnx"
   install -m 644 "$tmp/$name.onnx" "$dst"
 }
-fetch_cli arm64-v8a arm64 aarch64-unknown-linux-musl 8258eb0e4ebc1e36afd199f9f043b3b7c81fd3bbd164f497838d5a3c0566c8a5
-fetch_cli x86_64 x64 x86_64-unknown-linux-musl 3a06dba71debee8e224a2456767df20081b94478eae5341af05a8ba5f132885f
+fetch_cli arm64-v8a arm64 aarch64-unknown-linux-musl d18547f82cd1c96d6610efd397cf313a64da3803bc2ee037fe20002ff65d624e
+fetch_cli x86_64 x64 x86_64-unknown-linux-musl 046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b
 fetch_ocr det f42c0fbd294d95eac1a550e131b277dac97462c8025fa4b6c3cec1b7894bd3d5
 fetch_ocr rec e16e242de5937ad92609223f19bc2aff3727ee40b095f996907c24749bad251b
 printf 'Build from the repository root\n./gradlew :app:assembleDebug -PsolLab=true -PsolAgentRtDir="%s/runtime" -PsolOcrDir="%s/ocr"\n' "$out" "$out"

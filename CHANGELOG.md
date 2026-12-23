@@ -1,3 +1,23 @@
+## v0.3.8 (Build 1094) — 2026-12-23
+
+[Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1094)
+
+- **同步官方 Codex CLI `0.180.0`（原 `0.177.4`）**：原生带来 `codex agents` 多会话指挥中心、`codex queue` 运行中排队追加指令、`codex doctor` 环境诊断以及分页会话历史管理，全面对齐最新前后端协议。
+- **同步官方 Codex Desktop `26.1218`（原 `26.1103`）**：升级新版流式聊天渲染器与侧边栏工作台，完整落地 17 个设置分页（含钩子 Hooks、导入、设备存储、插件、电脑操控、浏览器、Worktrees / 环境 / Git、迷你界面与智能伙伴）与全局设置搜索。
+- **手机端设置界面深度适配**：全新顶部单行导航（返回应用 + 搜索 + 全部设置展开）与横向分类条，彻底修复窄屏下的抽屉遮挡、标题栏图标重叠、竖线与通知页异常，退出设置一步干净回到对话页。
+- **包体减重近 30 MiB，完整保留 1093 全部实时能力**：安装包由 589.8 MiB 缩减至 `560.2 MiB`，继续免 ChatGPT 官方登录畅享全模型实时语音、后台虚拟屏与语音一键转交 Codex 对话。
+- Release tag: `v0.3.8-build.1094` · `Sol-Next-v0.3.8-build.1094-arm64.apk` (`587,398,718` bytes, SHA-256 `8b8d8cc119dcec5f0bc904d4bcc177a0091e8bd79317753437ac03c1a85225cf`) · 增量补丁 `351.7 MiB`（Build 1093 → 1094）
+
+## v0.3.8 (Build 1093) — 2026-12-23
+
+[Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1093)
+
+- **实时看屏与实时语音全面跃升（免 ChatGPT 官方登录，全模型一致流畅）**：无需 ChatGPT 官方账号与订阅，内置免费体验额度与 DeepSeek / Claude / Gemini / Qwen / OpenAI API / 本地模型均可直享更高实时度的看屏操控与流畅语音体验（官方登录同样原生支持）；彻底解决偶发语音中断、声画/操作节奏错位及打开应用后右下角悬浮虚拟屏未能即时显示结果的问题。
+- **复杂场景更聪明、稳健安全**：全面提升真实应用里的开屏广告、遮罩弹窗、搜索交互、密集电商页与动态刷新列表的识别与决策成功率，减少无效重复操作，同时严守支付、密码与敏感系统授权确认护栏。
+- **实时语音 ↔ Codex 对话无缝联动**：支持语音直接说「交给 Codex …」或轻点语音悬浮条新增的「转对话」按钮，将实时屏幕信息与任务要求一键带入 Codex 主对话继续深度分析或编程。
+- **全模型继续提速、长时使用更凉爽（零妥协）**：进一步提升全系模型交互吞吐，显著降低长时间开启实时语音与后台虚拟屏的机身发热，同时 100% 保持满血精度、流畅预览与最高实时响应速度。
+- Release tag: `v0.3.8-build.1093` · `Sol-Next-v0.3.8-build.1093-arm64.apk` (`618,458,487` bytes, SHA-256 `8e386b0fcf402d748f135cef7c577fb38fdfd46b1f318c4ac248d336c46f7e19`) · 增量补丁 `37.3 MiB`（Build 1086 → 1093 节省 93.7% 流量）
+
 ## v0.3.8 (Build 1086) — 2026-12-22
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1086)
@@ -152,7 +172,7 @@ All accounts can opt in to the model service or keep their own provider. Trial c
 
 [Android 下载与校验 / Release](https://github.com/chongyangzhang92-hub/codex-go/releases/tag/v0.3.8-build.1064)
 
-- 新名字、新图标，仍由重阳独立发行。保留原包名和签名，无需卸载。Codex CLI 直接运行在手机上，配合虚拟屏在应用里执行任务。模型服务可能需要联网。
+- 新名字、新图标，仍由 codex go 独立发行。保留原包名和签名，无需卸载。Codex CLI 直接运行在手机上，配合虚拟屏在应用里执行任务。模型服务可能需要联网。
 
 - 从本版起优先使用补丁更新，只下载变化的部分。小改动可只需几 MB，跨版较大或补丁不可用时可能需要完整包。
 - 旧版首次在应用内升级仍会下载完整包。想省流量，可先暂停旧版自动下载，在 dl.solnext.app/fast/ 选择「下载更新助手」。正式版 1062 的 ARM64 补丁约 35.8 MiB。

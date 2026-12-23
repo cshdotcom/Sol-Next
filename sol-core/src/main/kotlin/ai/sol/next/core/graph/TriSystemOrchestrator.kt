@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -229,6 +229,10 @@ interface OsDriverPort {
         val r2 = tap(xNorm, yNorm)
         return "双击 ($xNorm,$yNorm)：$r1 / $r2"
     }
+
+    /** Executes a shell/Python/Bun/Git command inside Sol Next's embedded Termux workstation (when wired). */
+    suspend fun execTermuxCommand(command: String, cwd: String = "", timeoutSec: Int = 60): String =
+        "当前运行环境未启用内置 Termux 终端"
 
     suspend fun realtimePlay(params: RealtimePlayParams): String =
         "当前驱动不支持 System-1 实时视觉伺服引擎"
@@ -1429,8 +1433,7 @@ class TriSystemOrchestrator(
         // A deep link must show the requested results before we can report completion.
         var instantPrelaunchNote = ""
         var instantLiveScreen = ""
-        val instantPreSteps = mutableListOf<RsiSkillCompiler.SkillStep>()
-        val instant = SolInstantIntentLauncher.plan(taskGoal, initialPkg)
+        val instant = SolInstantIntentLauncher.directAction(taskGoal, initialPkg)
         if (localExecutionAllowed && fsdLocalReflexEnabled() && os.isConnected() && degradedSkillId == null) {
             when (instant) {
                 is SolInstantIntentLauncher.InstantPlan.DirectDeepLinkFinish -> {
@@ -1466,7 +1469,8 @@ class TriSystemOrchestrator(
                     emit(CognitiveEvent.ToolStarted("os_open_app", openArgs))
                     val res = executeToolSafely("os_open_app", openArgs, confirmedInRun = false, neural = neural) { ev -> emit(ev) }
                     emit(CognitiveEvent.ToolFinished("os_open_app", res.output))
-                    if (res.ok && run.acceptsForeground(os.currentForegroundPackage())) {
+                    val expected = SolInstantIntentLauncher.resolvePackageName(instant.app)
+                    if (res.ok && !expected.isNullOrBlank() && expected == os.currentForegroundPackage() && run.acceptsForeground(expected)) {
                         val elapsed = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                         val cleanOut = res.output.substringBefore("\n[屏幕]").trim()
                         val summary = "⚡ **瞬发秒启**（${elapsed} ms · 0 次大模型）：$cleanOut"
@@ -1476,39 +1480,7 @@ class TriSystemOrchestrator(
                         return@channelFlow
                     }
                 }
-                is SolInstantIntentLauncher.InstantPlan.PrelaunchForLlm -> {
-                    val hasSearchDl = instant.searchDeepLinkQuery.isNotBlank() &&
-                        SolDeepLinkCatalog.resolve(instant.app, instant.searchDeepLinkQuery) != null
-                    val (tName, tArgs) = if (hasSearchDl) {
-                        "os_deep_link" to buildJsonObject {
-                            put("target", instant.app)
-                            put("query", instant.searchDeepLinkQuery)
-                        }.toString()
-                    } else {
-                        "os_open_app" to buildJsonObject { put("query", instant.app) }.toString()
-                    }
-                    emit(CognitiveEvent.ProgressHint("⚡ ${instant.label}…"))
-                    emit(CognitiveEvent.ToolStarted(tName, tArgs))
-                    val res = executeToolSafely(tName, tArgs, confirmedInRun = false, neural = neural) { ev -> emit(ev) }
-                    emit(CognitiveEvent.ToolFinished(tName, res.output))
-                    if (res.ok) {
-                        val (_, preAct, preHash) = runCatching { os.readActivityAndHierarchyHash() }.getOrDefault(Triple("", "", ""))
-                        instantPreSteps += RsiSkillCompiler.SkillStep(
-                            tool = tName,
-                            argsJson = tArgs,
-                            expectedActivity = preAct,
-                            expectedHierarchyHash = preHash,
-                        )
-                        instantLiveScreen = res.postScreenSummary.ifBlank {
-                            runCatching { os.awaitSettledAndReadScreen(maxWaitMs = 220L) }.getOrDefault("")
-                        }
-                        instantPrelaunchNote = if (hasSearchDl) {
-                            "已尝试进入「${instant.app}」搜索「${instant.searchDeepLinkQuery}」。先核对搜索结果，再处理后续要求。"
-                        } else {
-                            "已先打开「${instant.app}」。根据当前界面完成剩余步骤。"
-                        }
-                    }
-                }
+                is SolInstantIntentLauncher.InstantPlan.PrelaunchForLlm,
                 null -> Unit
             }
         }
@@ -1546,7 +1518,7 @@ class TriSystemOrchestrator(
         }
         messages += SolMeshClient.ChatMessage("user", enrichedInitialUser, imageBase64Png = imageBase64Png, imageMime = imageMime)
 
-        val executedSteps = instantPreSteps.toMutableList()
+        val executedSteps = mutableListOf<RsiSkillCompiler.SkillStep>()
         val jccCtx = JccRunContext(executedSteps)
         val taskScratchpad = LinkedHashMap<String, String>()
         var lastLoopFingerprint = ""

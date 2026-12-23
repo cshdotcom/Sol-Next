@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.6.0 Built-In Hi-Res Media Engine)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.6.0 Built-In Hi-Res Media Engine)
  * Licensed under the Apache License, Version 2.0.
  */
 

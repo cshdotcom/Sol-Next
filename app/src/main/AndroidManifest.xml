@@ -38,13 +38,17 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Local Media Library 1-Tap Scan (Android 10-17) -->
+    <!-- Local Media Library & Full Storage System Management (Android 10-17) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- On-Demand AI Phone Calls (ONLY requested when user uses AI Call) -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
@@ -53,16 +57,21 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.CALL_COMPANION_APP" />
 
-    <!-- Minimal Essential OS Action, Overlay, OTA & Background Keep-Alive -->
+    <!-- Android Low-Level System Management Permissions (Settings, Usage, DND, Secure Settings, Overlay, OTA, Keep-Alive) -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -72,6 +81,10 @@
 
     <!-- Explicitly discover installed text-sharing and result-returning activities. -->
     <queries>
+        <package android:name="com.openai.chatgpt" />
+        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
+        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
+        <intent><action android:name="android.intent.action.ALL_APPS" /></intent>
         <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
         <intent><action android:name="android.intent.action.PROCESS_TEXT"/><data android:mimeType="text/plain"/></intent>
         <intent><action android:name="ai.sol.next.action.HANDOFF_TEXT"/><data android:mimeType="text/plain"/></intent>
@@ -90,6 +103,9 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.SolNext">
+
+        <receiver android:name=".os.IdleInstallReceiver" android:exported="false" />
+        <receiver android:name=".os.SolRuntimeReceiver" android:exported="false" />
 
         <!-- Main Sol Next Dawn Orbit Voice-First Interface -->
         <activity
@@ -214,6 +230,21 @@
                 android:value="Keeps user-enabled AI phone call standby active so incoming calls can be answered reliably" />
         </service>
 
+        <!-- System Device Administrator (Non-Destructive Force-Lock & Elevated Keep-Alive) -->
+        <receiver
+            android:name=".os.SolDeviceAdminReceiver"
+            android:description="@string/device_admin_desc"
+            android:exported="true"
+            android:label="@string/device_admin_label"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/sol_device_admin_policies" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Clean-Slate Android 16/17 Accessibility OS Driver -->
         <service
             android:name=".os.SolOsAccessibilityService"
@@ -251,6 +282,73 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <!-- Official ChatGPT/Codex PKCE Sign-In Keep-Alive & Experimental Official Skydive Real-Time Mode -->
+        <activity
+            android:name=".skydive.SolSkydiveLaunchActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ai.sol.next.signin" android:host="complete" />
+            </intent-filter>
+        </activity>
+
+        <!-- Virtual Phone Home Launcher rendered inside background Virtual Display for Universal & Official Skydive -->
+        <activity
+            android:name=".skydive.SolSkydiveHomeActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity="ai.sol.next.skydive.home"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <service
+            android:name=".skydive.SolSignInKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <service
+            android:name=".skydive.SolOfficialSkydiveService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone|shortService" />
+
+        <service
+            android:name=".skydive.SolUniversalSkydiveService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone|shortService" />
+
+        <!-- Joyride-Aligned Quick Settings Tile & Home Screen 1-Tap Skydive Widget -->
+        <service
+            android:name=".skydive.SolSkydiveQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_sol_skydive_cursor"
+            android:label="codex go 实时操控"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".skydive.SolSkydiveWidget"
+            android:exported="false"
+            android:label="codex go 实时操控">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sol_skydive_widget_info" />
+        </receiver>
+
         <!-- Official Android Quick Settings Tile -->
         <service
             android:name=".os.SolQuickTileService"
@@ -287,6 +385,15 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <receiver android:name=".personal.DotCheckInReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Boot / Upgrade / Timezone Receiver for Multi-Year Goal & Standby Recovery -->
         <receiver
@@ -350,6 +457,13 @@
         <provider
             android:name=".bg.SolHelperProvider"
             android:authorities="${applicationId}.helper"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
             android:exported="true"
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />

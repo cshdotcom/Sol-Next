@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -10,6 +10,8 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -20,17 +22,27 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class SolPairingCodeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val code = RemoteInput.getResultsFromIntent(intent)
-            ?.getCharSequence(SolWirelessAdb.KEY_NOTIFY_CODE)
-            ?.toString()
-            ?: return
-        val port = intent.getIntExtra(SolWirelessAdb.EXTRA_NOTIFY_PORT, -1).takeIf { it in 1..65535 }
+        val code = runCatching {
+            RemoteInput.getResultsFromIntent(intent)?.getCharSequence(SolWirelessAdb.KEY_NOTIFY_CODE)
+                ?.takeIf { it.length in 1..32 }?.toString()
+        }.getOrNull() ?: return
+        val generation = runCatching {
+            intent.getLongExtra(SolWirelessAdb.EXTRA_NOTIFY_GENERATION, -1L)
+        }.getOrNull()?.takeIf { it > 0L } ?: return
+        val port = runCatching { intent.getIntExtra(SolWirelessAdb.EXTRA_NOTIFY_PORT, -1) }
+            .getOrNull()?.takeIf { it in 1..65535 }
         val app = context.applicationContext as? SolNextApp ?: return
         val pending = goAsync()
-        val pairingJob = app.appScope.launch {
-            app.wirelessAdb.handleNotificationCode(code, port)
+        val pairingJob = app.appScope.launch(Dispatchers.IO) {
+            try {
+                app.wirelessAdb.handleNotificationCode(code, port, generation)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A malformed/expired reply must not crash the host or disclose its content.
+            }
         }
-        app.appScope.launch {
+        app.appScope.launch(Dispatchers.IO) {
             try {
                 // Respect Android's 10s BroadcastReceiver budget without cancelling the in-flight pairing/connect coroutine!
                 withTimeoutOrNull(8_500L) {

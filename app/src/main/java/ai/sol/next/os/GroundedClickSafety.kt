@@ -21,6 +21,17 @@ internal object GroundedClickSafety {
         RegexOption.IGNORE_CASE,
     )
 
+    // Match the whole key label, including optional accessibility role suffixes.
+    // A number or operator inside a navigation title does not make it a keypad key.
+    private val KEYPAD_LABEL = Regex(
+        """(?:(?:(?:数字键?|數字鍵?|digit|number|key)\s*)?(?:\p{Nd}|[0０]{2,3}|[〇零一二三四五六七八九]|zero|one|two|three|four|five|six|seven|eight|nine)""" +
+            """|[+＋−－×÷*/＊／=＝%％.．±^＾√()（）⌫⌦-]|[+＋][/／][−－-]""" +
+            """|[加减減乘除][号號法]?|乘以|除以|等[于於号號]|小数点|小數點|百分号|百分號|正负号?|正負號?""" +
+            """|plus|minus|subtract|multiply|times|divide|equals?|decimal(?: point)?|percent|plus or minus""" +
+            """|退格|退位|刪除|back\s*space|del)(?:\s*[,，]?\s*(?:键|鍵|按钮|按鈕|key|button))?""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun validPoint(x: Int?, y: Int?) = (x == null && y == null) ||
         (x != null && y != null && x in 0..999 && y in 0..999)
 
@@ -80,8 +91,8 @@ internal object GroundedClickSafety {
      * returned `true` yet produced 0% UI state change and 0% frame change (common on WebView,
      * Flutter, React Native, WeChat Mini-Programs, Taobao, Amap, Qunar custom buttons).
      *
-     * Strictly refuses toggles, long-presses, already-changed states, and any irreversible /
-     * transactional / send / delete / payment control so double-firing can NEVER occur.
+     * An accepted keypad click can update the input after the observation window.
+     * Let the caller verify it before sending any more input.
      */
     fun shouldEscalateSilentClick(
         label: String,
@@ -91,8 +102,7 @@ internal object GroundedClickSafety {
     ): Boolean {
         if (changed || isToggle || longPress) return false
         val clean = label.trim()
-        if (clean.isNotEmpty() && IRREVERSIBLE_OR_SENSITIVE_LABEL.containsMatchIn(clean)) return false
-        return true
+        return clean.isEmpty() || (!KEYPAD_LABEL.matches(clean) && !IRREVERSIBLE_OR_SENSITIVE_LABEL.containsMatchIn(clean))
     }
 
     /**

@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UnifiedInputTest {
+    @Test fun simultaneousAppLaunchesGoThroughTaskModeForBothTextAndVoice() {
+        for (input in listOf("同时打开设置、打开时钟","帮我同时打开设置和时钟",
+            "多屏并行，打开设置，同时打开时钟",
+            "Simultaneously launch Settings and open Clock")) {
+            assertEquals(input, UnifiedInput.Route.TASK, UnifiedInput.route(input))
+            assertEquals(input, UnifiedInput.Route.ADD, UnifiedInput.route(input, running = true))
+        }
+        assertEquals(UnifiedInput.Route.CHAT, UnifiedInput.route("请解释如何同时打开设置和时钟"))
+        assertEquals(UnifiedInput.Route.CHAT, UnifiedInput.route("不要同时打开设置和时钟"))
+    }
+
     @Test fun oneBoxDistinguishesQuestionsFromCommands() {
         listOf("怎么打开手机上的设置？","如何在虚拟屏里查询价格","只解释如何点击，不要操作","what is a virtual screen?","Как открыть приложение?").forEach {
             assertEquals(it,UnifiedInput.Route.CHAT,UnifiedInput.route(it))

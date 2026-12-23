@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Sol-Next Native 4x7 Hex-Grid Combat Simulator + Dream-RSI Off-Policy Fast Evaluator.
 

@@ -1,0 +1,10 @@
+--- a/webview/assets/app-initial-6350d04672d0.js
++++ b/webview/assets/app-initial-6350d04672d0.js
+@@ -144501,6 +144501,7 @@
+     n = rpe(e.appVersion),
+     r = e.buildFlavor !== `prod`;
+   (E1n({
++    enabled: !1,
+     beforeBreadcrumb: CLe,
+     beforeSend: pNe,
+     dsn: e.dsn,

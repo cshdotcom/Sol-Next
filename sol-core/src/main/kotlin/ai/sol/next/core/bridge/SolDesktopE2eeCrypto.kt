@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Desktop CLI E2EE Remote Bridge)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Desktop CLI E2EE Remote Bridge)
  */
 
 package ai.sol.next.core.bridge

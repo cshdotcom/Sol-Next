@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -88,7 +88,7 @@ object SolAnyModelMasterEngine {
         return String.format(Locale.US, "sol%06d", safe)
     }
 
-    /** True when [bare] is an OpenAI reasoning series model (`o1`/`o3`/`o4`/`gpt-5`). */
+    /** True for the recognized OpenAI reasoning series, including the mobile Astra catalog. */
     fun isOpenAiReasoningModel(bare: String): Boolean =
         bare == "o1" ||
             bare.startsWith("o1-") ||
@@ -96,7 +96,8 @@ object SolAnyModelMasterEngine {
             bare.startsWith("o3-") ||
             bare == "o4" ||
             bare.startsWith("o4-") ||
-            bare.startsWith("gpt-5")
+            bare.startsWith("gpt-5") ||
+            ai.sol.next.core.net.SolProviderGateway.isAstraReasoningModel(bare)
 
     /** True ONLY when host/port/protocol explicitly targets Ollama (`11434` or `ollama`), NEVER LM Studio (`1234`) or generic localhost proxies. */
     fun isOllamaEndpoint(baseUrl: String, protocol: String = ""): Boolean {
@@ -200,8 +201,13 @@ object SolAnyModelMasterEngine {
             bare.startsWith("minicpm-v") ||
             bare.startsWith("llava") ||
             bare.startsWith("deepseek-vl") ||
+            // DeepSeek Flash aliases share the same multimodal model family. Providers may expose
+            // the public alias, a versioned ID, or a provider-prefixed/dated variant.
+            bare.startsWith("deepseek-v4.1-flash") ||
+            bare.startsWith("deepseek-v41-flash") ||
+            bare.startsWith("deepseek-v4-1-flash") ||
             bare == "deepseek-flash" ||
-            bare.contains("deepseek-flash") ||
+            bare.startsWith("deepseek-flash-") ||
             bare.contains("ui-tars") ||
             bare.contains("uitars") ||
             bare.contains("-vl") ||
@@ -307,7 +313,7 @@ object SolAnyModelMasterEngine {
         val anthropicThinkingBudget: Int?,       // null = omit thinking block
         val anthropicMinMaxTokens: Int,
         val allowTemperature: Boolean,
-        val effectivePhase: String,              // "strategic" | "fast_continue" | "recovery"
+        val effectivePhase: String,              // "strategic" | "fast_continue" | "recovery" | "routed"
         val effectiveLevel: String = "low",      // "none" | "low" | "medium" | "high" | "max"
         val qwenEnableThinking: Boolean? = null,
         val ollamaThink: Boolean? = null,
@@ -439,13 +445,18 @@ object SolAnyModelMasterEngine {
         turnIndex: Int = 0,
         consecutiveFailures: Int = 0,
         isComplexSynthesis: Boolean = false,
+        effortAlreadyRouted: Boolean = false,
     ): WireThinkingPlan {
         val family = detectFamily(baseUrl, model, protocol)
         val raw = userThinkingIntensity.trim().lowercase(Locale.ROOT)
         val u = baseUrl.trim().lowercase(Locale.ROOT)
         val bare = normalizeBareModelId(model)
         val isOpenRouter = u.contains("openrouter.ai")
+        // The virtual-screen agent already adjusted this step for progress and failures.
+        // Keep adaptive chat routing for auto, and always apply model-specific limits below.
+        val routed = effortAlreadyRouted && raw.isNotEmpty() && raw != "auto"
         val phase = when {
+            routed -> "routed"
             consecutiveFailures >= 1 || isComplexSynthesis -> "recovery"
             turnIndex == 0 -> "strategic"
             else -> "fast_continue"
@@ -454,8 +465,8 @@ object SolAnyModelMasterEngine {
         // Normalize target intensity while honoring explicit user "none"/"off" and keeping continuation snappy!
         val effectiveLevel = when (raw) {
             "none", "off", "0", "disabled" -> "none"
-            "minimal" -> if (consecutiveFailures >= 2) "low" else "none"
-            "low", "fast" -> if (consecutiveFailures >= 2) "medium" else "low"
+            "minimal" -> if (!routed && consecutiveFailures >= 2) "low" else "none"
+            "low", "fast" -> if (!routed && consecutiveFailures >= 2) "medium" else "low"
             "medium", "med", "balanced" -> when (phase) {
                 "recovery" -> "high"
                 "fast_continue" -> "low"

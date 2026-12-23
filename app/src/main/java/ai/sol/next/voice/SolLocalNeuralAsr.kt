@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -106,7 +106,9 @@ class SolLocalNeuralAsr(context: Context) {
      * - Priority 1: On-Device SenseVoice-Small Pro (`withItn = true`) + Hotwords + Real-Time Emotion → 3D Pet Empathy Sync.
      * - Priority 2: Configured BYOK Cloud ASR provider + [SolAsrHotwordCorrector] boosting.
      */
-    fun transcribePcm16(pcm16: ShortArray): String {
+    fun transcribePcm16(pcm16: ShortArray): String = transcribePcm16(pcm16, allowCloudFallback = true)
+
+    fun transcribePcm16(pcm16: ShortArray, allowCloudFallback: Boolean): String {
         if (pcm16.isEmpty()) return ""
         val asrConfig = SolCloudAsrEngine.resolveActiveAsrConfig(appContext)
 
@@ -132,8 +134,11 @@ class SolLocalNeuralAsr(context: Context) {
             }
         }
 
-        // Priority 2: 6 Cloud BYOK SOTA ASR providers (with post-ASR hotword boosting across every tier)
+        if (!allowCloudFallback) return ""
+
+        // Priority 2: 6 Cloud BYOK SOTA ASR providers (strictly blocked in LOCAL_ONLY mode!)
         val app = appContext as? ai.sol.next.SolNextApp
+        if (app?.realtimeVoicePrefs?.state?.value?.engineMode == SolVoiceEngineMode.LOCAL_ONLY) return ""
         val llmBase = app?.settings?.customApiBaseUrl?.value.orEmpty()
         val llmKey = app?.settings?.customApiKey?.value.orEmpty()
         val llmModel = app?.settings?.customModelId?.value.orEmpty()

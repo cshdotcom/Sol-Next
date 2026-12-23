@@ -86,7 +86,7 @@ internal fun SolActionPointer(displayId: Int, modifier: Modifier = Modifier) {
             view.windowVisibility == View.VISIBLE && view.alpha > 0f
         SolPointerEvents.events.filter { it.displayId == displayId }.conflate().collectLatest { gesture ->
             tracks = emptyList()
-            if (!visible() || gesture.tracks.isEmpty()) return@collectLatest
+            if (!visible() || gesture.tracks.isEmpty() || ai.sol.next.bg.SkydiveVirtualHud.hasActiveAnimations(displayId)) return@collectLatest
             val active = gesture.tracks.take(5).map(::SolPointerStroke)
             val start = gesture.startMs
             try {
@@ -109,7 +109,7 @@ internal fun SolActionPointer(displayId: Int, modifier: Modifier = Modifier) {
             onScreen = coordinates.isAttached && !coordinates.boundsInWindow().isEmpty
         },
     ) {
-        if (!onScreen || tracks.isEmpty() || size.minDimension < 2f) return@Canvas
+        if (!onScreen || tracks.isEmpty() || size.minDimension < 2f || ai.sol.next.bg.SkydiveVirtualHud.hasActiveAnimations(displayId)) return@Canvas
         val t = elapsed
         val arrow = minOf(25.dp.toPx(), size.minDimension * .15f)
         // Paths go below every pointer so crossing fingers retain their identities.

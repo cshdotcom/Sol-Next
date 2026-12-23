@@ -65,6 +65,44 @@ class LocalDecisionTest {
         assertNull(LocalScreenAgent.parse("点击第一个"))
     }
 
+    @Test fun directSearchCannotExtractAnActionFromAQuestionNegationOrCondition() {
+        for (goal in listOf("打开淘宝不要搜索耳机", "在淘宝里别搜索耳机", "打开淘宝后搜索耳机吗。",
+            "打开淘宝搜索耳机？", "打开淘宝如果有搜索框就搜索耳机", "搜索耳机并截图",
+            "打开淘宝搜索耳机并点开详情", "打开淘宝搜索耳机并读取页面",
+            "open Maps then search for Coffee?", "open Maps then search for Coffee unless busy",
+            "open Maps then search for Coffee and read the page", "search for Coffee if available",
+            "open Maps and don't search for Coffee")) {
+            assertNull(goal, LocalScreenAgent.parse(goal))
+        }
+        for ((goal, expected) in listOf("打开日历后搜索开会" to "开会",
+            "open Maps and search for Coffee" to "Coffee", "launch Maps then SEARCH  FOR Central Park" to "Central Park",
+            "在淘宝上搜索耳机" to "耳机", "打开淘宝搜索怎么打开微信" to "怎么打开微信")) {
+            assertEquals(goal, expected, LocalScreenAgent.parse(goal)?.directQuery)
+        }
+        val multi = checkNotNull(LocalScreenAgent.parse("打开淘宝搜索耳机后读取页面"))
+        assertNull(multi.directQuery)
+        assertEquals(listOf(LocalScreenAgent.Verb.OPEN, LocalScreenAgent.Verb.SEARCH, LocalScreenAgent.Verb.READ),
+            multi.steps.map { it.verb })
+    }
+
+    @Test fun naturalLanguageCalendarReadRequestsStayOnTheLocalSafePath() {
+        assertEquals(
+            listOf(LocalScreenAgent.Step(LocalScreenAgent.Verb.OPEN,"日历"),
+                LocalScreenAgent.Step(LocalScreenAgent.Verb.FIND,"日程")),
+            LocalScreenAgent.parse("在日历里查找日程")?.steps,
+        )
+        assertEquals(
+            listOf(LocalScreenAgent.Step(LocalScreenAgent.Verb.OPEN,"日历"),
+                LocalScreenAgent.Step(LocalScreenAgent.Verb.FIND,"日程")),
+            LocalScreenAgent.parse("打开日历，查找日程")?.steps,
+        )
+        assertEquals(
+            listOf(LocalScreenAgent.Step(LocalScreenAgent.Verb.OPEN,"日历"),
+                LocalScreenAgent.Step(LocalScreenAgent.Verb.CHECK,"日程")),
+            LocalScreenAgent.parse("打开日历后确认显示日程")?.steps,
+        )
+    }
+
     private class Port(private val changes:Boolean=true,private val preset:UiSnapshot?=null,
                        private val slow:Boolean=false):OsDriverPort {
         var presses=0
@@ -112,6 +150,9 @@ class LocalDecisionTest {
     }
     private class SequencePort(val frames:List<UiSnapshot>,val source:Port=Port()): OsDriverPort by source {
         var reads=0
+        // Both paths must advance this sequence. Delegating the default method
+        // would read the source's independent page instead of these frames.
+        override suspend fun captureControlPage()=captureGroundedSnapshot(false,false)
         override suspend fun captureGroundedSnapshot(includeAnnotatedImage:Boolean,encodeImage:Boolean):UiSnapshot {
             return frames[(reads++).coerceAtMost(frames.lastIndex)]
         }

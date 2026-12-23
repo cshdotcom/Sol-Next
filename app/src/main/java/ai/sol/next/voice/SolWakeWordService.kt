@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Offline Wake-Word FGS)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Offline Wake-Word FGS)
  */
 
 package ai.sol.next.voice

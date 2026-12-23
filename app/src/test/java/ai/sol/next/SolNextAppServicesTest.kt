@@ -223,10 +223,15 @@ class SolNextAppServicesTest {
     }
 
     @Test
-    fun settingsStoreThemeModeDefaultsToLightAndPersistsNormalizedModes() {
+    fun settingsStoreUsesEditionThemeDefaultOnlyWhenUnset() {
         val prefs = InMemorySharedPreferences()
         val store = SolSettingsStore(prefs)
-        assertEquals("light", store.themeMode.value)
+        assertEquals(if (BuildConfig.SOL_CODEX_MOBILE) "system" else "light", store.themeMode.value)
+        assertFalse(prefs.contains("theme_mode"))
+
+        // Upgrading an existing install must preserve an explicit light theme.
+        prefs.edit().putString("theme_mode", "light").apply()
+        assertEquals("light", SolSettingsStore(prefs).themeMode.value)
 
         store.setThemeMode("dark")
         assertEquals("dark", store.themeMode.value)
@@ -236,9 +241,11 @@ class SolNextAppServicesTest {
 
         reloaded.setThemeMode("  LIGHT ")
         assertEquals("light", reloaded.themeMode.value)
+        assertEquals("light", SolSettingsStore(prefs).themeMode.value)
 
         reloaded.setThemeMode("unknown-theme")
         assertEquals("system", reloaded.themeMode.value)
+        assertEquals("system", SolSettingsStore(prefs).themeMode.value)
     }
 
     @Test
@@ -724,11 +731,14 @@ class SolNextAppServicesTest {
     }
 
     @Test
-    fun minimalPrivacyManifestExcludesSolImeDigitalAssistantAndDeviceAdmin() {
+    fun minimalPrivacyManifestExcludesSolImeDigitalAssistantAndDeclaresSafeSystemAdmin() {
         val manifest = File("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
         assertFalse("SolInputMethodService (SolIME) must be removed", manifest.contains("SolInputMethodService"))
         assertFalse("SolVoiceAssistantService (Default Assistant) must be removed", manifest.contains("SolVoiceAssistantService"))
-        assertFalse("SolDeviceAdminReceiver must be removed", manifest.contains("SolDeviceAdminReceiver"))
+        assertTrue("Safe non-destructive SolDeviceAdminReceiver must be declared", manifest.contains("SolDeviceAdminReceiver"))
+        assertTrue("System management MANAGE_EXTERNAL_STORAGE must be declared", manifest.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertTrue("System management WRITE_SETTINGS must be declared", manifest.contains("WRITE_SETTINGS"))
+        assertTrue("System management PACKAGE_USAGE_STATS must be declared", manifest.contains("PACKAGE_USAGE_STATS"))
         assertFalse("Camera permission must not be requested", manifest.contains("android.permission.CAMERA"))
         // On-demand GPS location (built-in OSM Map) & Bluetooth earbuds stay excluded from startup runtime permissions!
         assertTrue("Built-in OSM Map GPS permission declared for on-demand use", manifest.contains("ACCESS_FINE_LOCATION"))

@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScreenChoiceTest {
+    @Test fun creatingBlankScreensIsSeparateFromRunningAnyApplication() {
+        assertEquals(2, ScreenChoice.standbyCount("请打开两个虚拟屏"))
+        assertEquals(3, ScreenChoice.standbyCount("创建三块空白虚拟屏"))
+        assertEquals(4, ScreenChoice.standbyCount("Open four virtual screens for work"))
+        assertNull(ScreenChoice.standbyCount("打开两个虚拟屏，一个打开淘宝，一个打开京东"))
+        assertNull(ScreenChoice.standbyCount("怎么打开两个虚拟屏？"))
+        val offer = ScreenChoice.standbyOffer(3, true)
+        assertEquals(ScreenChoice.Mode.CANCEL, offer.choice("取消", true, false))
+        assertEquals(ScreenChoice.Mode.SINGLE, offer.choice("", false, true))
+        assertEquals(ScreenChoice.Mode.PARALLEL, offer.choice("打开 3 块", false, false))
+    }
+
     private val goals=listOf("打开淘宝查询价格","打开京东查询价格","打开拼多多查询价格")
 
     @Test fun explicitApprovalAndSingleScreenSelectionAreRunScopedChoices() {
@@ -70,6 +82,8 @@ class ScreenChoiceTest {
     }
 
     @Test fun oneApplicationDoesNotOfferConcurrentScreensEvenWithDifferentGoals() {
+        assertNull(ScreenChoice.offer("同时打开",listOf("打开时钟","Open Clock; read screen"),4))
+        assertNull(ScreenChoice.offer("同时打开",listOf("打开星砂图鉴读取页面","打开星砂图鉴，确认显示京东"),4))
         assertNull(ScreenChoice.offer("分别查看",listOf("打开淘宝查看订单","打开淘宝查看购物车"),available=4))
         assertNull(ScreenChoice.offer("分别查询",listOf("查询a","查询b"),available=4,
             lookup=SharedLookup(listOf("淘宝","淘宝"),"查询","价格")))

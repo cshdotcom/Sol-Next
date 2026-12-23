@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang Zhang) — Sol Next Project (Zero-ONNX Acoustic VAD + Bluetooth Wake Engine)
+ * Copyright (c) 2026 codex go (codex go) — Sol Next Project (Zero-ONNX Acoustic VAD + Bluetooth Wake Engine)
  * Licensed under the Apache License, Version 2.0.
  */
 

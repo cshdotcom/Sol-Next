@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -970,8 +970,8 @@ internal fun OrbitConversationTools(
     onOpenMultiVirtualScreen: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val chatTabLabel = dockText("对话", "Chat", "Чат")
-    val taskTabLabel = dockText("任务", "Task", "Задача")
+    val chatTabLabel = dockText("CLI", "CLI", "CLI")
+    val taskTabLabel = dockText("虚拟屏任务", "Virtual task", "Экран")
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         val width = maxWidth
         val density = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -1595,6 +1595,7 @@ internal fun OrbitBottomComposer(
     ) {
         if(!hasAttachment && draftText.startsWith("/") && draftText.length<30 && draftText.none{it.isWhitespace()}) {
             val options=listOf(
+                "/termux" to dockText("内置终端","Termux shell","Терминал"),
                 "/recall" to dockText("任务档案","Task archive","Архив задач"),
                 "/hub" to dockText("插件工作台","Plugin workspace","Плагины"),
                 "/handoff" to dockText("应用互联","App handoff","Передача"),
@@ -1608,6 +1609,8 @@ internal fun OrbitBottomComposer(
                 "/screens" to dockText("虚拟屏","Screens","Экраны"),
                 "/skills" to dockText("技能","Skills","Навыки"),
                 "/plugins" to dockText("插件","Plugins","Плагины"),
+                "/workspace" to dockText("工作区","Workspace","Рабочая область"),
+                "/mcp" to dockText("MCP 服务","MCP servers","Серверы MCP"),
                 "/projects" to dockText("项目","Projects","Проекты"),
                 "/results" to dockText("成果","Results","Результаты"),
                 "/status" to dockText("进度","Progress","Ход задачи"),

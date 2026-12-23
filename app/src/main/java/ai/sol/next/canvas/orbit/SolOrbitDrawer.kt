@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -112,6 +112,7 @@ fun SolOrbitNavDrawer(
     onSelectThread: (String) -> Unit,
     onRequestDeleteThread: (SolConversationStore.ConversationThread) -> Unit,
     onOpenProjects: (() -> Unit)? = null,
+    onOpenMobileCodex: (() -> Unit)? = null,
 ) {
     val palette = rememberOrbitPalette(isDark)
     val focusManager = LocalFocusManager.current
@@ -279,6 +280,12 @@ fun SolOrbitNavDrawer(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (!isSearching) {
+                    if (onOpenMobileCodex != null) {
+                        item(key = "nav_mobile_codex") {
+                            OrbitDrawerRow(palette, OrbitIconKind.VIRTUAL_PHONE, "${ai.sol.next.agentDisplayName} · " + solTr("虚拟屏任务", "Virtual screens"),
+                                selected = false, badge = null, onClick = onOpenMobileCodex)
+                        }
+                    }
                     if (onOpenProjects != null) {
                         item(key = "nav_projects") {
                             Row(

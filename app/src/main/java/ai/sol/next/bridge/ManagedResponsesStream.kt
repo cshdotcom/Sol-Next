@@ -1,0 +1,705 @@
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
+package ai.sol.next.bridge
+
+import ai.sol.next.core.json.SseJsonDeltaFastPath
+import ai.sol.next.auth.SolModelServiceProtocol as Service
+import java.io.IOException
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import okio.BufferedSource
+
+/**
+ * Chat SSE -> Responses SSE. Transport ownership stays with the caller.
+ * Text is flushed immediately. Calls become visible only after validating the entire batch
+ * and its terminal [DONE] marker. Managed requests also require authoritative usage.
+ */
+internal object ManagedResponsesStream {
+    private const val MAX_BYTES = 8L * 1024 * 1024
+    private const val MAX_EVENT = 2L * 1024 * 1024
+    private const val MAX_CALLS = 128
+    private const val FAILURE = "模型响应未完成，请先核对任务状态。"
+    private val identifier = Regex("[A-Za-z0-9_-]{1,128}")
+    private val byokCallIdPattern = Regex("[A-Za-z0-9_.:/+@-]{1,192}")
+
+    /** Distinguishes upstream SSE schema/format failures from real TCP disconnects while remaining an IOException. */
+    internal class StreamFormatException(message: String) : IOException(message)
+    private val header = (
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        ).toByteArray(Charsets.US_ASCII)
+
+    // OkHttp's callback and the cancelling CLI thread can outlive one another.
+    // Reserve the wire before the first byte, never while waiting for a valid
+    // frame. A cancellation revokes further writes without blocking on socket IO.
+    internal class Delivery(private val current: () -> Boolean = { true }) {
+        private enum class State { WAITING, STREAMING, CLOSED }
+        private val state = AtomicReference(State.WAITING)
+
+        fun begin() {
+            check(current() && state.compareAndSet(State.WAITING, State.STREAMING))
+        }
+
+        fun checkWriting() {
+            check(current() && state.get() == State.STREAMING)
+        }
+
+        // Returns true only to the winner of the still-uncommitted HTTP reply.
+        fun claimError(): Boolean = state.getAndSet(State.CLOSED) == State.WAITING
+    }
+
+    @Throws(IOException::class)
+    fun forward(source: BufferedSource, out: OutputStream, model: String) =
+        forward(source, out, model, null)
+
+    /** Supply the original Responses request to map flattened and hashed MCP tool names. */
+    @Throws(IOException::class)
+    fun forward(source: BufferedSource, out: OutputStream, model: String, request: JsonObject?,
+                delivery: Delivery = Delivery()) =
+        transfer(source, Turn(out, model, request, delivery, managed = true))
+
+    /** A user-supplied Chat endpoint may resolve an alias or omit streamed usage. */
+    @Throws(IOException::class)
+    internal fun forwardChat(
+        source: BufferedSource,
+        out: OutputStream,
+        model: String,
+        request: JsonObject,
+        delivery: Delivery,
+        replay: ToolReasoningCache.Route? = null,
+    ) = transfer(source, Turn(out, model, request, delivery, managed = false, replay = replay))
+
+    /** Provider-native adapters write validated events directly, skipping synthetic Chat SSE. */
+    internal fun forwardNative(
+        out: OutputStream,
+        model: String,
+        request: JsonObject,
+        delivery: Delivery,
+        replay: ToolReasoningCache.Route?,
+        consume: (NativeTurn) -> Unit,
+    ) {
+        val turn = Turn(out, model, request, delivery, managed = false, replay = replay)
+        val writer = NativeTurn(
+            textSink = turn::nativeText,
+            startTool = turn::nativeToolStart,
+            toolArgs = turn::nativeToolArguments,
+            drainText = turn::drainBufferedText,
+            finishSink = turn::nativeFinish,
+            callCount = turn::nativeCallCount,
+            isTerminal = { turn.terminal },
+        )
+        try {
+            consume(writer)
+            check(turn.terminal)
+        } catch (io: IOException) {
+            if (!turn.committed) {
+                throw if (io is StreamFormatException) StreamFormatException(FAILURE) else IOException(FAILURE)
+            }
+            turn.fail()
+        } catch (_: Exception) {
+            if (!turn.committed) throw StreamFormatException(FAILURE)
+            turn.fail()
+        }
+    }
+
+    internal class NativeTurn internal constructor(
+        private val textSink: (String) -> Unit,
+        private val startTool: (String, String) -> Int,
+        private val toolArgs: (Int, String) -> Unit,
+        private val drainText: () -> Unit,
+        private val finishSink: (Long?, Long?, Int?, Int?) -> Unit,
+        private val callCount: () -> Int,
+        private val isTerminal: () -> Boolean,
+    ) {
+        fun text(fragment: String) = textSink(fragment)
+        fun toolStart(id: String, name: String) = startTool(id, name)
+        fun toolArguments(index: Int, fragment: String) = toolArgs(index, fragment)
+        fun drainBufferedText() = drainText()
+        fun finish(input: Long?, output: Long?, cached: Int?, reasoning: Int?) =
+            finishSink(input, output, cached, reasoning)
+        val toolCount get() = callCount()
+        val terminal get() = isTerminal()
+    }
+
+    /** Check the first available delimiter only, avoiding a full buffer scan on CRLF streams. */
+    internal fun hasCompleteBufferedEvent(source: BufferedSource): Boolean {
+        val buffer = source.buffer
+        var start = 0L
+        while (start < buffer.size) {
+            val lf = buffer.indexOf(10.toByte(), start)
+            if (lf < 0 || lf + 1 >= buffer.size) return false
+            if (buffer[lf + 1] == 10.toByte() ||
+                (buffer[lf + 1] == 13.toByte() && lf + 2 < buffer.size && buffer[lf + 2] == 10.toByte())) return true
+            start = lf + 1
+        }
+        return false
+    }
+
+    private fun transfer(source: BufferedSource, stream: Turn) {
+        try {
+            stream.read(source)
+        } catch (io: IOException) {
+            // Preserve genuine transport IO failures separately from protocol/schema errors, without leaking raw causes.
+            if (!stream.committed) {
+                throw if (io is StreamFormatException) StreamFormatException(FAILURE) else IOException(FAILURE)
+            }
+            stream.fail()
+        } catch (_: Exception) {
+            // Never reflect JSON parser exceptions, input snippets or upstream error messages.
+            if (!stream.committed) throw StreamFormatException(FAILURE)
+            stream.fail()
+        }
+    }
+
+    private fun id(prefix: String) = prefix + UUID.randomUUID().toString().replace("-", "")
+
+    /** Escapes a JSON string without allocating a kotlinx.serialization AST. */
+    private fun escapeJsonString(value: String): String = buildString(value.length + 8) {
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                in '\u0000'..'\u001F' -> {
+                    append("\\u")
+                    append(ch.code.toString(16).padStart(4, '0'))
+                }
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun JsonObject.string(key: String): String? = when (val value = this[key]) {
+        null, JsonNull -> null
+        else -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: error("type")
+    }
+
+    private fun JsonObject.count(key: String): Int? {
+        val value = get(key) ?: return null
+        return (value as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it >= 0 }
+            ?: error("count")
+    }
+
+    private fun JsonObject.optionalObject(key: String): JsonObject? = when (val value = get(key)) {
+        null, JsonNull -> null
+        else -> value as? JsonObject ?: error("object")
+    }
+
+    private fun usage(raw: JsonObject, managed: Boolean): JsonObject {
+        val input = checkNotNull(raw.count("prompt_tokens"))
+        val output = checkNotNull(raw.count("completion_tokens"))
+        if (managed) check(input > 0 && output > 0)
+        check(input <= Int.MAX_VALUE - output)
+        raw.count("total_tokens")?.let { check(it == input + output) }
+        val hit = raw.optionalObject("prompt_tokens_details")?.count("cached_tokens")
+        val alternate = raw.count("prompt_cache_hit_tokens")
+        check(hit == null || alternate == null || hit == alternate)
+        val cached = hit ?: alternate
+        val reasoning = raw.optionalObject("completion_tokens_details")?.count("reasoning_tokens")
+        check(cached == null || cached <= input)
+        check(reasoning == null || reasoning <= output)
+        return buildJsonObject {
+            put("input_tokens", input)
+            put("output_tokens", output)
+            put("total_tokens", input + output)
+            if (cached != null) put("input_tokens_details", buildJsonObject { put("cached_tokens", cached) })
+            if (reasoning != null) put("output_tokens_details", buildJsonObject { put("reasoning_tokens", reasoning) })
+        }
+    }
+
+    private class Call(val callId: String) {
+        val name = StringBuilder()
+        val arguments = StringBuilder()
+        val itemId = id("fc_")
+    }
+
+    private val chatTextPaths = listOf(
+        "object", "model", "id", "error", "choices.0", "choices.1", "choices.0.index",
+        "choices.0.error", "choices.0.finish_reason", "choices.0.delta.role",
+        "choices.0.delta.content", "choices.0.delta.tool_calls", "choices.0.delta.error", "usage",
+        "choices.0.delta.reasoning_content", "choices.0.delta.reasoning",
+    )
+    private val chatTextPlan = SseJsonDeltaFastPath.compile(chatTextPaths)
+
+    private class Turn(
+        private val out: OutputStream,
+        private val model: String,
+        private val request: JsonObject?,
+        private val delivery: Delivery,
+        private val managed: Boolean,
+        private val replay: ToolReasoningCache.Route? = null,
+    ) {
+        var committed = false
+            private set
+        var terminal = false
+            private set
+        private val responseId = id("resp_")
+        private val messageId = id("msg_")
+        private val text = StringBuilder()
+        private val pendingText = StringBuilder()
+        private val calls = mutableListOf<Call>()
+        private var upstreamId: String? = null
+        private var upstreamModel: String? = null
+        private var finish: String? = null
+        private var tokens: JsonObject? = null
+        private var reasoning: StringBuilder? = null
+
+        private val fields = SseJsonDeltaFastPath.Cursor(chatTextPlan)
+        private val deltaPrefix = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"" +
+            messageId + "\",\"output_index\":0,\"content_index\":0,\"delta\":\""
+
+        private fun acceptChatTextFast(raw: String, from: Int): Boolean {
+            if (terminal || finish != null || tokens != null || calls.isNotEmpty() || !fields.scan(raw, from)) return false
+            val objectType = fields[0]
+            val providerModel = fields[1]
+            val providerId = fields[2]
+            if (!fields[3].absentOrNull || !fields[4].present || fields[5].present ||
+                !fields[7].absentOrNull || !fields[8].absentOrNull || !fields[10].stringOrNull ||
+                !fields[11].absentOrNull || !fields[12].absentOrNull || !fields[13].absentOrNull ||
+                !fields[14].stringOrNull || !fields[15].stringOrNull) return false
+            if (fields[6].present && (fields[6].isString || fields[6].scalar != "0")) return false
+            val role = fields[9]
+            if (!role.present && !fields[10].present && !fields[14].present && !fields[15].present) return false
+            if (!role.absentOrNull && role.string != "assistant" && (managed || role.string != "")) return false
+            if (!objectType.absentOrNull && objectType.string != "chat.completion.chunk" &&
+                (managed || (objectType.string != "" && objectType.string != "chat.completion"))) return false
+            if (!providerModel.stringOrNull || !providerId.stringOrNull) return false
+            val modelValue = providerModel.string
+            val idValue = providerId.string
+            if (managed) {
+                if (modelValue != null && (modelValue != Service.MODEL ||
+                        (upstreamModel != null && upstreamModel != modelValue))) return false
+                if (idValue != null && (idValue.length !in 1..160 ||
+                        (upstreamId != null && upstreamId != idValue))) return false
+            } else if (!idValue.isNullOrBlank() && idValue.length > 256) return false
+            if (!modelValue.isNullOrBlank()) upstreamModel = modelValue
+            if (!idValue.isNullOrBlank()) upstreamId = idValue
+            if (replay != null) {
+                (fields[14].string ?: fields[15].string)?.let { part ->
+                    reasoning = (reasoning ?: StringBuilder()).append(part)
+                }
+            }
+            val fragment = fields[10].string
+            // Match the AST branch: a private reasoning frame must not commit the HTTP response.
+            if (fragment.isNullOrEmpty() && role.string.isNullOrEmpty()) return true
+            begin()
+            if (!fragment.isNullOrEmpty()) writeText(fragment)
+            return true
+        }
+
+        fun nativeCallCount() = calls.size
+
+        fun drainBufferedText() = flushPendingText(true)
+
+        fun nativeText(fragment: String) {
+            if (fragment.isEmpty()) return
+            begin()
+            writeText(fragment)
+        }
+
+        fun nativeToolStart(callId: String, name: String): Int {
+            check(!terminal && calls.size < MAX_CALLS && identifier.matches(name))
+            check((if (managed) identifier else byokCallIdPattern).matches(callId))
+            check(calls.none { it.callId == callId })
+            begin()
+            calls.add(Call(callId).also { it.name.append(name) })
+            return calls.lastIndex
+        }
+
+        fun nativeToolArguments(index: Int, fragment: String) {
+            check(index in calls.indices)
+            calls[index].arguments.append(fragment)
+            check(calls[index].arguments.length <= MAX_EVENT)
+        }
+
+        fun nativeFinish(input: Long?, output: Long?, cached: Int?, reasoningTokens: Int?) {
+            check(!terminal && (text.isNotEmpty() || calls.isNotEmpty()))
+            if (input != null && output != null) {
+                check(input in 0..Int.MAX_VALUE.toLong() && output in 0..Int.MAX_VALUE.toLong())
+                check(input + output <= Int.MAX_VALUE)
+                check(cached == null || cached >= 0 && cached <= input)
+                check(reasoningTokens == null || reasoningTokens >= 0 && reasoningTokens <= output)
+                tokens = buildJsonObject {
+                    put("input_tokens", input.toInt())
+                    put("output_tokens", output.toInt())
+                    put("total_tokens", (input + output).toInt())
+                    if (cached != null) put("input_tokens_details", buildJsonObject { put("cached_tokens", cached) })
+                    if (reasoningTokens != null) put("output_tokens_details", buildJsonObject { put("reasoning_tokens", reasoningTokens) })
+                }
+            }
+            finish = if (calls.isEmpty()) "stop" else "tool_calls"
+            complete()
+        }
+
+        private fun emit(type: String, body: JsonObjectBuilder.() -> Unit) {
+            val payload = buildJsonObject {
+                put("type", type)
+                body()
+            }
+            val frame = "event: $type\ndata: $payload\n\n".toByteArray(Charsets.UTF_8)
+            delivery.checkWriting()
+            out.write(frame)
+        }
+
+        private fun flush() {
+            delivery.checkWriting()
+            out.flush()
+        }
+
+        private fun begin() {
+            if (committed) return
+            // Even a partially written header is irrevocable. Never let the outer proxy resend it.
+            delivery.begin()
+            committed = true
+            out.write(header)
+            emit("response.created") {
+                put("response", buildJsonObject {
+                    put("id", responseId)
+                    put("model", model)
+                    put("status", "in_progress")
+                })
+            }
+            flush()
+        }
+
+        fun fail() {
+            if (terminal) return
+            terminal = true
+            try {
+                emit("response.failed") {
+                    put("response", buildJsonObject {
+                        put("id", responseId)
+                        put("status", "failed")
+                        put("error", buildJsonObject {
+                            put("code", "stream_interrupted")
+                            put("message", FAILURE)
+                        })
+                    })
+                }
+                flush()
+            } catch (_: Exception) {
+                // A disconnected CLI cannot receive a second envelope. Never retry this turn.
+            }
+        }
+
+        fun read(source: BufferedSource) {
+            var remaining = MAX_BYTES
+            var first = true
+            var eventSize = 0L
+            val data = SseEventData()
+            while (remaining > 0) {
+                val size = source.indexOf(10.toByte(), 0L, minOf(remaining, MAX_EVENT + 1))
+                if (size < 0) {
+                    // Some non-compliant BYOK Chat relays close cleanly after finish_reason
+                    // without sending a trailing `data: [DONE]`. Never relax for managed routes or tool calls.
+                    if (!managed && calls.isEmpty() && finish != null && text.isNotEmpty() &&
+                        data.isEmpty() && source.exhausted()) {
+                        complete()
+                        return
+                    }
+                    error("eof")
+                }
+                eventSize += size + 1
+                check(eventSize <= MAX_EVENT)
+                remaining -= size + 1
+                val decoded = data.readLine(source, size)
+                val line = if (first) decoded.removePrefix("\uFEFF") else decoded
+                first = false
+                when {
+                    line.isEmpty() -> {
+                        eventSize = 0L
+                        if (data.isEmpty()) continue
+                        val from = data.offset
+                        val raw = data.take()
+                        if (!acceptChatTextFast(raw, from)) {
+                            val payload = raw.substring(from)
+                            if (payload.trim() == "[DONE]") {
+                                complete()
+                                return
+                            }
+                            accept(Json.parseToJsonElement(payload) as JsonObject)
+                        }
+                        // A fast upstream commonly places several complete events in the
+                        // Okio buffer. Keep their deltas in one frame and one flush while
+                        // retaining the first-token flush in writeText.
+                        if (!hasCompleteBufferedEvent(source)) flushPendingText(true)
+                    }
+                    line.startsWith("data:") -> data.append(line)
+                    line.startsWith("event:") -> {
+                        val ev = line.substring(6).trim()
+                        val allowed = if (managed) setOf("message", "chat.completion.chunk")
+                            else setOf("message", "chat.completion.chunk", "ping", "keepalive", "delta", "done", "")
+                        check(ev in allowed)
+                    }
+                    line.startsWith(':') || line.startsWith("id:") || line.startsWith("retry:") -> Unit
+                    else -> error("frame")
+                }
+            }
+            error("limit")
+        }
+
+        private fun accept(event: JsonObject) {
+            check(tokens == null && (event["error"] ?: JsonNull) == JsonNull)
+            event.string("object")?.let {
+                check(it == "chat.completion.chunk" || (!managed && (it.isEmpty() || it == "chat.completion")))
+            }
+            // Keep provider aliases local and reject a splice between different streams.
+            event.string("model")?.let { value ->
+                if (managed) {
+                    check(value == Service.MODEL)
+                    check(value.isNotBlank() && (upstreamModel == null || upstreamModel == value))
+                    upstreamModel = value
+                } else if (value.isNotBlank()) {
+                    upstreamModel = value
+                }
+            }
+            event.string("id")?.let { value ->
+                if (managed) {
+                    check(value.length in 1..160 && (upstreamId == null || upstreamId == value))
+                    upstreamId = value
+                } else if (value.isNotBlank()) {
+                    check(value.length <= 256)
+                    upstreamId = value
+                }
+            }
+            val choicesElem = event["choices"]
+            val choices = when {
+                choicesElem is JsonArray -> choicesElem
+                !managed && (choicesElem == null || choicesElem is JsonNull) -> JsonArray(emptyList())
+                else -> error("choices")
+            }
+            val counts = event.optionalObject("usage")?.takeUnless { !managed && it.isEmpty() }
+            if (choices.isEmpty()) {
+                // Azure / OneAPI / NewAPI / OpenRouter frequently emit leading empty-choices metadata frames.
+                if (!managed && finish == null && counts == null) return
+                check(finish != null)
+                // Some Chat endpoints still send the empty usage trailer even
+                // when token accounting was not requested or is unavailable.
+                if (!managed && counts == null) return
+                tokens = usage(checkNotNull(counts), managed)
+                return
+            }
+            if (finish != null) {
+                if (!managed && counts != null && choices.size == 1) {
+                    val trailChoice = choices.single() as? JsonObject
+                    val trailDelta = trailChoice?.optionalObject("delta")
+                    val emptyTrail = trailDelta == null || (
+                        trailDelta.string("content").isNullOrEmpty() &&
+                            (trailDelta["tool_calls"] == null || trailDelta["tool_calls"] is JsonNull)
+                        )
+                    if (emptyTrail) {
+                        tokens = usage(counts, managed)
+                        return
+                    }
+                }
+                error("after_finish")
+            }
+            val choice = if (managed || choices.size == 1) {
+                choices.single() as JsonObject
+            } else {
+                choices.mapNotNull { it as? JsonObject }.firstOrNull { (it.count("index") ?: 0) == 0 }
+                    ?: choices.first() as JsonObject
+            }
+            check((choice.count("index") ?: 0) == 0 && (choice["error"] ?: JsonNull) == JsonNull)
+            val delta = if (managed) choice["delta"] as JsonObject
+                else choice.optionalObject("delta") ?: JsonObject(emptyMap())
+            check((delta["error"] ?: JsonNull) == JsonNull)
+            val role = delta.string("role")?.takeIf { managed || it.isNotEmpty() }
+            check(role == null || role == "assistant")
+            val fragment = delta.string("content")
+            if (replay != null) {
+                (delta.string("reasoning_content") ?: delta.string("reasoning"))?.let { part ->
+                    reasoning = (reasoning ?: StringBuilder()).append(part)
+                }
+            }
+            val parts = when (val value = delta["tool_calls"]) {
+                null, JsonNull -> null
+                else -> value as JsonArray
+            }
+            if (parts != null) {
+                check(parts.size <= MAX_CALLS)
+                for (part in parts) appendCall(part as JsonObject)
+            }
+            finish = choice.string("finish_reason")?.takeIf { managed || it.isNotEmpty() }
+            val validFinish = when {
+                finish == null -> true
+                calls.isNotEmpty() -> finish == "tool_calls"
+                managed -> finish == "stop"
+                else -> finish in setOf("stop", "length", "content_filter", "end_turn", "stop_sequence")
+            }
+            check(validFinish)
+            // Several Chat gateways attach running estimates to each token. Only
+            // final usage is attributable to this turn.
+            if (counts != null && (managed || finish != null)) {
+                check(finish != null)
+                tokens = usage(counts, managed)
+            }
+            // Sanitized hidden reasoning may produce empty deltas. Wait for a useful
+            // first frame, never expose provider reasoning or unknown fields.
+            if (role == null && fragment.isNullOrEmpty() && parts.isNullOrEmpty() && finish == null) return
+            if (finish != null) check(text.isNotEmpty() || !fragment.isNullOrEmpty() || calls.isNotEmpty())
+            begin()
+            if (!fragment.isNullOrEmpty()) writeText(fragment)
+        }
+
+        private fun appendCall(part: JsonObject) {
+            flushPendingText(true)
+            val index = part.count("index") ?: if (!managed) {
+                val hasNewId = !part.string("id").isNullOrEmpty()
+                if (calls.isEmpty() || hasNewId) calls.size else (calls.size - 1).coerceAtLeast(0)
+            } else {
+                error("index")
+            }
+            check(index < MAX_CALLS && index <= calls.size)
+            part.string("type")?.takeIf { managed || it.isNotEmpty() }?.let { check(it == "function") }
+            val callId = part.string("id")?.takeIf { managed || it.isNotEmpty() }
+            if (index == calls.size) {
+                val idRegex = if (managed) identifier else byokCallIdPattern
+                check(callId != null && idRegex.matches(callId) && calls.none { it.callId == callId })
+                calls.add(Call(callId))
+            } else {
+                // Some Chat endpoints repeat the same id (or empty string on BYOK) on argument fragments.
+                check(callId == null || !managed && calls[index].callId == callId)
+            }
+            val call = calls[index]
+            val fn = if (managed) part["function"] as JsonObject else part.optionalObject("function") ?: return
+            fn.string("name")?.let { call.name.append(it) }
+            fn.string("arguments")?.let { call.arguments.append(it) }
+            check(call.name.length <= 64 && call.arguments.length <= MAX_EVENT)
+        }
+
+        fun flushPendingText(flush: Boolean) {
+            if (pendingText.isEmpty()) return
+            val fragment = pendingText.toString()
+            pendingText.setLength(0)
+            val frame = (deltaPrefix + escapeJsonString(fragment) + "\"}\n\n").toByteArray(Charsets.UTF_8)
+            delivery.checkWriting()
+            out.write(frame)
+            if (flush) flush()
+        }
+
+        private fun writeText(fragment: String) {
+            val first = text.isEmpty()
+            if (first) {
+                emit("response.output_item.added") {
+                    put("output_index", 0)
+                    put("item", buildJsonObject {
+                        put("type", "message")
+                        put("id", messageId)
+                        put("role", "assistant")
+                        put("status", "in_progress")
+                        put("content", JsonArray(emptyList()))
+                    })
+                }
+            }
+            text.append(fragment)
+            pendingText.append(fragment)
+            // The first token remains visible immediately. Subsequent tokens are
+            // drained/coalesced by read() from the already buffered source.
+            if (first || pendingText.length >= 1024) flushPendingText(true)
+        }
+
+        private fun finishText(): JsonObject {
+            val full = text.toString()
+            emit("response.output_text.done") {
+                put("item_id", messageId)
+                put("output_index", 0)
+                put("content_index", 0)
+                put("text", full)
+            }
+            return buildJsonObject {
+                put("type", "message")
+                put("id", messageId)
+                put("role", "assistant")
+                put("status", "completed")
+                put("content", JsonArray(listOf(buildJsonObject {
+                    put("type", "output_text")
+                    put("text", full)
+                })))
+            }
+        }
+
+        private fun complete() {
+            check(committed && !terminal && finish != null)
+            flushPendingText(true)
+            if (managed) checkNotNull(tokens)
+            val catalog = if (request != null && calls.isNotEmpty()) SolEmbeddedAgentRuntime.toolCatalog(request) else null
+            val tools = calls.map { call ->
+                val name = call.name.toString()
+                val rawArguments = call.arguments.toString()
+                val arguments = if (!managed && rawArguments.isBlank()) "{}" else rawArguments
+                check(identifier.matches(name) && Json.parseToJsonElement(arguments) is JsonObject)
+                val tool = catalog?.let { checkNotNull(SolEmbeddedAgentRuntime.resolveWireTool(it, name)) }
+                buildJsonObject {
+                    put("type", "function_call")
+                    put("id", call.itemId)
+                    put("call_id", call.callId)
+                    put("name", tool?.name ?: name)
+                    tool?.group?.let { put("namespace", it) }
+                    put("arguments", arguments)
+                    put("status", "completed")
+                }
+            }
+            // Never cache partial or rejected batches. A missing field must clear
+            // stale continuation data if the provider reuses a call identifier.
+            if (replay != null && tools.isNotEmpty()) {
+                delivery.checkWriting()
+                replay.remember(calls.map { it.callId }, reasoning?.let { JsonPrimitive(it.toString()) })
+            }
+            val items = mutableListOf<JsonObject>()
+            fun done(item: JsonObject) {
+                emit("response.output_item.done") {
+                    put("output_index", items.size)
+                    put("item", item)
+                }
+                items.add(item)
+            }
+            if (text.isNotEmpty()) done(finishText())
+            for (item in tools) {
+                val start = JsonObject(item + mapOf(
+                    "arguments" to JsonPrimitive(""),
+                    "status" to JsonPrimitive("in_progress"),
+                ))
+                emit("response.output_item.added") {
+                    put("output_index", items.size)
+                    put("item", start)
+                }
+                emit("response.function_call_arguments.delta") {
+                    put("item_id", item.getValue("id"))
+                    put("output_index", items.size)
+                    put("delta", item.getValue("arguments"))
+                }
+                emit("response.function_call_arguments.done") {
+                    put("item_id", item.getValue("id"))
+                    put("output_index", items.size)
+                    put("arguments", item.getValue("arguments"))
+                }
+                done(item)
+            }
+            emit("response.completed") {
+                put("response", buildJsonObject {
+                    put("id", responseId)
+                    put("model", model)
+                    put("status", "completed")
+                    put("output", JsonArray(items))
+                    tokens?.let { put("usage", it) }
+                })
+            }
+            terminal = true
+            flush()
+        }
+    }
+}

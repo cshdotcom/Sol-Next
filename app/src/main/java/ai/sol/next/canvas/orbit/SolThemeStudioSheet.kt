@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.6.0 Frontier Optics Theme Studio)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.6.0 Frontier Optics Theme Studio)
  */
 
 package ai.sol.next.canvas.orbit

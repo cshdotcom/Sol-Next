@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -12,6 +12,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Authoritative ROM & Edition Adapter for:
@@ -147,9 +150,23 @@ object SolRomAdapter {
         true
     }.getOrDefault(false)
 
-    private fun tryStartAny(context: Context, intents: List<Intent>): Boolean {
+    private fun isMultiWindow(context: Context): Boolean {
+        var cur = context
+        while (cur is android.content.ContextWrapper) {
+            if (cur is android.app.Activity) return cur.isInMultiWindowMode
+            cur = cur.baseContext ?: break
+        }
+        return false
+    }
+
+    private fun tryStartAny(context: Context, intents: List<Intent>, clearTask: Boolean = true): Boolean {
+        val flags = if (clearTask && !isMultiWindow(context)) {
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        } else {
+            Intent.FLAG_ACTIVITY_NEW_TASK
+        }
         for (intent in intents) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            intent.addFlags(flags)
             val ok = runCatching {
                 if (intent.resolveActivity(context.packageManager) != null) {
                     context.startActivity(intent)
@@ -314,52 +331,159 @@ object SolRomAdapter {
     }
 
     fun openDeveloperOptions(context: Context): Boolean {
+        val highlightedWireless = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+            putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+            putExtra(
+                ":settings:show_fragment_args",
+                android.os.Bundle().apply { putString(":settings:fragment_args_key", "toggle_adb_wireless") },
+            )
+        }
         return tryStartAny(
             context,
             listOf(
-                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
                 Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
+                highlightedWireless,
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
                 Intent(Settings.ACTION_SETTINGS),
             ),
         )
     }
 
+    /** Opens Developer Options directly (for Xiaomi "USB 调试（安全设置）" toggle). */
+    fun openDeveloperOptionsRoot(context: Context): Boolean {
+        return tryStartAny(
+            context,
+            listOf(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            ),
+        )
+    }
+
+    fun openAboutPhoneSettings(context: Context): Boolean {
+        return tryStartAny(
+            context,
+            listOf(
+                Intent(Settings.ACTION_DEVICE_INFO_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            ),
+        )
+    }
+
+    fun openWifiSettings(context: Context): Boolean {
+        return tryStartAny(
+            context,
+            listOf(
+                Intent(Settings.ACTION_WIFI_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            ),
+        )
+    }
+
+    fun isDeveloperOptionsEnabled(context: Context): Boolean = runCatching {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1
+    }.getOrDefault(false)
+
+    fun isWirelessDebuggingEnabled(context: Context): Boolean = runCatching {
+        Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
+    }.getOrDefault(false)
+
+    /** Returns a concise, brand-accurate 1-line guide to enable Developer Options & Wireless Debugging. */
+    fun developerOptionsTip(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty(),
+        language: String = "zh-CN",
+    ): String {
+        val m = "$manufacturer $brand".lowercase()
+        if (language != "zh-CN" && language != "zh-TW") {
+            return when {
+                "xiaomi" in m || "redmi" in m || "poco" in m ->
+                    "Xiaomi/HyperOS: About phone -> Detailed info & specs -> tap OS version 7 times, then Additional settings -> Developer options -> Wireless debugging."
+                "oppo" in m || "oneplus" in m || "realme" in m ->
+                    "OPPO/OnePlus: About device -> Version -> tap Version number 7 times, then System settings -> Developer options -> Wireless debugging."
+                "vivo" in m || "iqoo" in m ->
+                    "vivo/iQOO: About phone -> Software information -> tap Software version 7 times, then System management -> Developer options -> Wireless debugging."
+                "samsung" in m ->
+                    "Samsung: About phone -> Software information -> tap Build number 7 times, then Developer options -> Wireless debugging."
+                else ->
+                    "Settings -> About phone -> tap Build number 7 times, then Developer options -> Wireless debugging (tick Always allow on this network)."
+            }
+        }
+        return when {
+            "xiaomi" in m || "redmi" in m || "poco" in m ->
+                "小米/红米/澎湃：我的设备 → 全部参数与信息 → 连点 7 次「OS 版本」；返回「更多设置 → 开发者选项」打开「无线调试」（建议同时打开 USB 调试及安全设置）。"
+            "oppo" in m || "oneplus" in m || "realme" in m ->
+                "OPPO/一加/真我：关于本机 → 版本信息 → 连点 7 次「版本号」；返回「系统设置 → 开发者选项」打开「无线调试」。"
+            "vivo" in m || "iqoo" in m ->
+                "vivo/iQOO：关于手机 → 版本信息 → 连点 7 次「软件版本号」；返回「系统管理 → 开发者选项」打开「无线调试」。"
+            "huawei" in m || "honor" in m ->
+                "华为/荣耀：关于手机 → 连点 7 次「版本号」；返回「系统和更新 → 开发人员选项」打开「无线调试」或「USB 调试」。"
+            "samsung" in m ->
+                "三星：关于手机 → 软件信息 → 连点 7 次「版本号」；返回「开发者选项」打开「无线调试」。"
+            else ->
+                "设置 → 关于手机 → 连点 7 次「版本号」开启开发者选项，再进入「开发者选项」打开「无线调试」并勾选「始终允许」。"
+        }
+    }
+
     /**
-     * 1-Tap Documented `uid=2000` Shell Permission Fixer (when helper is online).
-     * Grants battery whitelist, restricted settings, overlay, notification listener and
-     * accessibility (preserving existing services!).
+     * 1-Tap Documented `uid=2000` Shell System-Management Permission Configurator (invoked ONLY
+     * on explicit user tap when background helper is online).
+     * Grants declared runtime permissions + `WRITE_SECURE_SETTINGS`, all special AppOps
+     * (`MANAGE_EXTERNAL_STORAGE`, `WRITE_SETTINGS`, `GET_USAGE_STATS`, `SYSTEM_ALERT_WINDOW`,
+     * `REQUEST_INSTALL_PACKAGES`, `ACCESS_RESTRICTED_SETTINGS`, `RUN_ANY_IN_BACKGROUND`,
+     * `SCHEDULE_EXACT_ALARM`), battery whitelist, DND policy, notification listener, and
+     * accessibility (preserving all user-enabled services!).
      */
     fun applyShellPermissionFixes(
         context: Context,
         shellRunner: (String) -> Pair<Int, String>?,
     ): String {
         val pkg = context.packageName
-        val a11yComp = "$pkg/ai.sol.next.os.SolOsAccessibilityService"
+        if (SolPermissionBootstrap.permissionsOnDemand(pkg)) return "请在权限设置中选择要使用的功能"
+        if (!SAFE_PKG_REGEX.matches(pkg)) return "无效的应用包名"
         val noticeComp = "$pkg/ai.sol.next.personal.SolNoticeListenerService"
 
         val fixed = mutableListOf<String>()
-        fun runOk(label: String, cmd: String) {
+        fun runOk(label: String, cmd: String): Boolean {
             val res = runCatching { shellRunner(cmd) }.getOrNull()
-            if (res != null && res.first == 0) fixed += label
+            val ok = res != null && res.first == 0
+            if (ok) fixed += label
+            return ok
         }
 
-        // 1. Android 13-16 Restricted Settings + Overlay + Background
+        // 1. Batch-grant all declared runtime permissions + WRITE_SECURE_SETTINGS in 1 shell pass
+        var runtimeGrantedCount = 0
+        for (perm in SolPermissionBootstrap.fullShellGrantableRuntimePermissions()) {
+            val res = runCatching { shellRunner("pm grant $pkg $perm") }.getOrNull()
+            if (res != null && res.first == 0) runtimeGrantedCount++
+        }
+        if (runtimeGrantedCount > 0) {
+            fixed += "运行与安全设置权限($runtimeGrantedCount 项)"
+        }
+
+        // 2. Android 10-17 System Management AppOps (Restricted Settings, All Files, Write Settings, Usage Stats, Overlay, Install, Background, Alarm)
         runOk("受限设置放行", "cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow")
+        runOk("所有文件管理", "cmd appops set $pkg MANAGE_EXTERNAL_STORAGE allow")
+        runOk("修改系统设置", "cmd appops set $pkg WRITE_SETTINGS allow")
+        runOk("使用情况访问", "cmd appops set $pkg GET_USAGE_STATS allow")
         runOk("悬浮窗授权", "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow")
+        runOk("允许安装应用", "cmd appops set $pkg REQUEST_INSTALL_PACKAGES allow")
         runOk("后台常驻放行", "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow")
+        runOk("精确闹钟调度", "cmd appops set $pkg SCHEDULE_EXACT_ALARM allow")
         runOk("电池白名单", "dumpsys deviceidle whitelist +$pkg")
 
-        // 2. Notification Listener
+        // 3. Notification Listener & DND Policy Access
         runOk("通知实时感知", "cmd notification allow_listener $noticeComp")
+        runOk("勿扰系统管理", "cmd notification allow_dnd $pkg")
 
-        // 3. Accessibility Service (non-destructive append preserving user's existing services!)
+        // 4. Accessibility Service (non-destructive append preserving user's existing services!)
         val a11yRestored = ensureAccessibilityEnabledViaShell(context, shellRunner)
         if (a11yRestored) fixed += "无障碍底层驱动"
 
         return if (fixed.isEmpty()) {
-            "Shell 权限修复未生效（请确认后台助手已在线）"
+            "Shell 权限一键配置未生效（请确认后台无线调试助手已在线）"
         } else {
-            "⚡ 已通过 uid=2000 一键修复 ${fixed.size} 项：${fixed.joinToString(" · ")}"
+            "⚡ 已一键配置 ${fixed.size} 项系统管理权限：${fixed.joinToString(" · ")}"
         }
     }
 
@@ -395,12 +519,248 @@ object SolRomAdapter {
         return (existing + target).distinct().joinToString(":")
     }
 
+    private val _minimalSetupRevision = MutableStateFlow(0L)
+    /** Increments whenever Codex Go's automatic shell permission setup finishes, letting UI banners refresh reactively. */
+    val minimalSetupRevision: StateFlow<Long> = _minimalSetupRevision.asStateFlow()
+
+    private val _lastAutoSetupSummary = MutableStateFlow("")
+    /** Human-readable summary of the latest automatic shell permission configuration run. */
+    val lastAutoSetupSummary: StateFlow<String> = _lastAutoSetupSummary.asStateFlow()
+
+    private val _lastAutoSetupSecurityBlocked = MutableStateFlow(false)
+    /** True when OEM security policy (e.g. Xiaomi/HyperOS "USB 调试（安全设置）" off) blocked uid=2000 pm grant / settings put. */
+    val lastAutoSetupSecurityBlocked: StateFlow<Boolean> = _lastAutoSetupSecurityBlocked.asStateFlow()
+
+    data class AutoShellSetupReport(
+        val summary: String,
+        val configuredItems: List<String>,
+        val securityBlocked: Boolean,
+    )
+
+    private val autoSetupLock = Any()
+    @Volatile
+    private var lastAutoSetupCompletedAtMs: Long = 0L
+    @Volatile
+    private var lastAutoSetupHadSuccess: Boolean = false
+
+    internal fun looksLikeOemShellSecurityBlock(output: String?): Boolean {
+        if (output.isNullOrBlank()) return false
+        val low = output.lowercase()
+        // Benign manifest / SDK capability mismatches must never be misclassified as an OEM security lock.
+        if ("has not requested" in low || "not a changeable" in low || "unknown permission" in low) {
+            return false
+        }
+        return "securityexception" in low ||
+            "grant_runtime_permissions" in low ||
+            "write_secure_settings" in low ||
+            "not allowed to" in low ||
+            "permission denial" in low
+    }
+
+    /**
+     * Full automatic `uid=2000` shell permission configurator for Codex Go (`SOL_CODEX_MOBILE`).
+     * Invoked automatically once the user-authorized Wireless Debugging helper connects (and via
+     * the 1-tap button in Settings/Onboarding). Configures ALL permissions declared in the merged
+     * Codex Go manifest (runtime grants, battery whitelist, AppOps, DND, notification listener,
+     * and non-destructive Accessibility merge preserving all user services) while NEVER touching
+     * stripped permissions (location, calendar, NFC, media library).
+     *
+     * Automatic triggers pass `force = false` so concurrent hooks (`SolBgHelperHub`, pool, UI)
+     * coalesce into one clean pass without churning Accessibility service bindings. Explicit
+     * user re-verify taps pass `force = true`.
+     */
+    fun applyCodexMobileAutoAllShellSetup(
+        context: Context,
+        force: Boolean = false,
+        shellRunner: (String) -> Pair<Int, String>?,
+    ): String = synchronized(autoSetupLock) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastAutoSetupHadSuccess && (now - lastAutoSetupCompletedAtMs) in 0L..10_000L) {
+            return@synchronized _lastAutoSetupSummary.value
+        }
+        val report = applyCodexMobileAutoAllShellSetupReportForPackage(
+            pkg = context.packageName,
+            sdkInt = Build.VERSION.SDK_INT,
+            shellRunner = shellRunner,
+        )
+        _lastAutoSetupSecurityBlocked.value = report.securityBlocked
+        _lastAutoSetupSummary.value = report.summary
+        lastAutoSetupCompletedAtMs = android.os.SystemClock.elapsedRealtime()
+        lastAutoSetupHadSuccess = report.configuredItems.isNotEmpty() && !report.securityBlocked
+        _minimalSetupRevision.value = _minimalSetupRevision.value + 1L
+        report.summary
+    }
+
+    internal fun applyCodexMobileAutoAllShellSetupForPackage(
+        pkg: String,
+        sdkInt: Int,
+        shellRunner: (String) -> Pair<Int, String>?,
+    ): String = applyCodexMobileAutoAllShellSetupReportForPackage(pkg, sdkInt, shellRunner).summary
+
+    internal fun applyCodexMobileAutoAllShellSetupReportForPackage(
+        pkg: String,
+        sdkInt: Int,
+        shellRunner: (String) -> Pair<Int, String>?,
+    ): AutoShellSetupReport {
+        if (!SAFE_PKG_REGEX.matches(pkg)) {
+            return AutoShellSetupReport("无效的应用包名", emptyList(), false)
+        }
+        val configured = mutableListOf<String>()
+        var securityBlocked = false
+        fun runChecked(cmd: String): Pair<Int, String>? {
+            val res = runCatching { shellRunner(cmd) }.getOrNull()
+            if (res != null && res.first != 0 && looksLikeOemShellSecurityBlock(res.second)) {
+                securityBlocked = true
+            }
+            return res
+        }
+        fun runOk(label: String, cmd: String): Boolean {
+            val res = runChecked(cmd)
+            val ok = res != null && res.first == 0
+            if (ok) configured += label
+            return ok
+        }
+
+        // 1. Runtime permissions declared in codexMobile merged manifest (zero stripped permissions!)
+        val runtimePerms = buildList {
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) add("android.permission.POST_NOTIFICATIONS")
+            if (SolAndroid17Compat.requiresLocalNetworkPermission(sdkInt)) {
+                add(SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK)
+            }
+            add("android.permission.RECORD_AUDIO")
+            if (sdkInt >= Build.VERSION_CODES.S) add("android.permission.BLUETOOTH_CONNECT")
+            add("android.permission.CALL_PHONE")
+            add("android.permission.READ_PHONE_STATE")
+            if (sdkInt >= Build.VERSION_CODES.O) add("android.permission.ANSWER_PHONE_CALLS")
+            add("android.permission.READ_CONTACTS")
+            if (sdkInt <= Build.VERSION_CODES.Q) add("android.permission.READ_EXTERNAL_STORAGE")
+            add("android.permission.WRITE_SECURE_SETTINGS")
+        }
+        var grantedRuntime = 0
+        for (perm in runtimePerms) {
+            val res = runChecked("pm grant $pkg $perm")
+            if (res != null && res.first == 0) grantedRuntime++
+        }
+        if (grantedRuntime > 0) configured += "运行权限(${grantedRuntime}项)"
+
+        // 2. Battery whitelist + background keepalive + anti-auto-revoke + special AppOps declared in codexMobile manifest
+        val wlOk = runOk("忽略电池优化", "dumpsys deviceidle whitelist +$pkg")
+        val bgOp = runChecked("cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow")
+        runChecked("cmd appops set $pkg RUN_IN_BACKGROUND allow")
+        runChecked("cmd appops set $pkg START_FOREGROUND allow")
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            runChecked("cmd appops set $pkg AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore")
+        }
+        if (!wlOk && bgOp != null && bgOp.first == 0) configured += "后台运行白名单"
+        runOk("受限设置放行", "cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow")
+        runOk("悬浮窗授权", "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow")
+        runOk("允许安装更新", "cmd appops set $pkg REQUEST_INSTALL_PACKAGES allow")
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            runOk("共享文件访问", "cmd appops set $pkg MANAGE_EXTERNAL_STORAGE allow")
+        }
+        runOk("系统设置调节", "cmd appops set $pkg WRITE_SETTINGS allow")
+        runOk("应用状态感知", "cmd appops set $pkg GET_USAGE_STATS allow")
+        if (sdkInt >= Build.VERSION_CODES.S) {
+            runOk("精确闹钟调度", "cmd appops set $pkg SCHEDULE_EXACT_ALARM allow")
+        }
+
+        // 3. Notification Listener & DND Policy
+        val noticeComp = "$pkg/ai.sol.next.personal.SolNoticeListenerService"
+        runOk("通知感知", "cmd notification allow_listener $noticeComp")
+        runOk("勿扰控制", "cmd notification allow_dnd $pkg")
+
+        // 4. Non-destructive Accessibility merge (preserves every existing user Accessibility service!)
+        val getRes = runChecked("settings get secure enabled_accessibility_services")
+        val combined = buildMergedAccessibilityServices(pkg, getRes)
+        if (combined != null) {
+            val putRes = runChecked(
+                "settings put secure enabled_accessibility_services '$combined' && settings put secure accessibility_enabled 1",
+            )
+            if (putRes != null && putRes.first == 0) configured += "无障碍服务"
+        }
+
+        val summary = when {
+            configured.isEmpty() && securityBlocked ->
+                "系统拦截了自动授权：请到「开发者选项」开启「USB 调试（安全设置）」后点重试"
+            configured.isEmpty() ->
+                "自动配置暂未生效，请确认无线调试助手在线"
+            securityBlocked ->
+                "已配齐 ${configured.size} 类权限（部分被系统安全设置拦截，建议在开发者选项打开「USB 调试（安全设置）」后复检）"
+            else ->
+                "⚡ 已全自动配齐 ${configured.size} 类权限：${configured.joinToString(" · ")}"
+        }
+        return AutoShellSetupReport(
+            summary = summary,
+            configuredItems = configured,
+            securityBlocked = securityBlocked,
+        )
+    }
+
+    /**
+     * Strictly scoped minimal setup helper (core permissions only: notifications, battery, local network, a11y).
+     */
+    fun applyCodexMobileMinimalShellSetup(
+        context: Context,
+        shellRunner: (String) -> Pair<Int, String>?,
+    ): String {
+        val result = applyCodexMobileMinimalShellSetupForPackage(
+            pkg = context.packageName,
+            sdkInt = Build.VERSION.SDK_INT,
+            shellRunner = shellRunner,
+        )
+        _lastAutoSetupSummary.value = result
+        _minimalSetupRevision.value = _minimalSetupRevision.value + 1L
+        return result
+    }
+
+    internal fun applyCodexMobileMinimalShellSetupForPackage(
+        pkg: String,
+        sdkInt: Int,
+        shellRunner: (String) -> Pair<Int, String>?,
+    ): String {
+        if (!SAFE_PKG_REGEX.matches(pkg)) return "无效的应用包名"
+        val configured = mutableListOf<String>()
+        fun runOk(label: String, cmd: String): Boolean {
+            val res = runCatching { shellRunner(cmd) }.getOrNull()
+            val ok = res != null && res.first == 0
+            if (ok) configured += label
+            return ok
+        }
+
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            runOk("发送通知", "pm grant $pkg android.permission.POST_NOTIFICATIONS")
+        }
+        if (SolAndroid17Compat.requiresLocalNetworkPermission(sdkInt)) {
+            runOk("本地网络", "pm grant $pkg ${SolAndroid17Compat.PERMISSION_ACCESS_LOCAL_NETWORK}")
+        }
+        val wlOk = runOk("忽略电池优化", "dumpsys deviceidle whitelist +$pkg")
+        val bgOpRes = runCatching { shellRunner("cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow") }.getOrNull()
+        if (!wlOk && bgOpRes != null && bgOpRes.first == 0) {
+            configured += "后台运行白名单"
+        }
+        runCatching { shellRunner("cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow") }
+        val getRes = runCatching { shellRunner("settings get secure enabled_accessibility_services") }.getOrNull()
+        val combined = buildMergedAccessibilityServices(pkg, getRes)
+        if (combined != null) {
+            val putRes = runCatching {
+                shellRunner("settings put secure enabled_accessibility_services '$combined' && settings put secure accessibility_enabled 1")
+            }.getOrNull()
+            if (putRes != null && putRes.first == 0) configured += "无障碍服务"
+        }
+        return if (configured.isEmpty()) {
+            "自动配置暂未生效，请确认无线调试助手在线"
+        } else {
+            "已自动配置：${configured.joinToString(" · ")}"
+        }
+    }
+
     /** Safely appends Sol Next's AccessibilityService to `enabled_accessibility_services` without wiping others. */
     fun ensureAccessibilityEnabledViaShell(
         context: Context,
         shellRunner: (String) -> Pair<Int, String>?,
     ): Boolean {
         val pkg = context.packageName
+        if (SolPermissionBootstrap.permissionsOnDemand(pkg)) return false
         val getRes = runCatching {
             shellRunner("settings get secure enabled_accessibility_services")
         }.getOrNull()

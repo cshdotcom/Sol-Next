@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 Built-In Bluetooth Headset Companion)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 Built-In Bluetooth Headset Companion)
  * Licensed under the Apache License, Version 2.0.
  */
 

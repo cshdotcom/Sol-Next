@@ -1,10 +1,12 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.kernel
 
+import ai.sol.next.BuildConfig
+import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -16,11 +18,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Process-wide crash guard & persistent breadcrumb recorder.
- *
- * Writes exact uncaught JVM/Kotlin crash stack traces (along with SoC/SDK/ABI and last active
- * NPU probe stage) to both internal `filesDir/last_crash.txt` and external
- * `/storage/emulated/0/Android/data/ai.sol.next/files/last-crash.txt` for instant diagnosis.
+ * The mobile build leaves uncaught exceptions to Android. It keeps only the previous
+ * exit category and startup decision in RAM. Legacy diagnostics are for other builds.
  */
 object SolCrashGuard {
     private const val TAG = "SolCrashGuard"
@@ -29,8 +28,24 @@ object SolCrashGuard {
     @Volatile
     private var installed = false
 
+    @Volatile
+    internal var lastMobileExit = MobileExitPolicy.Decision()
+        private set
+
+    @androidx.annotation.WorkerThread
+    internal fun inspectMobileExit(app: Application): MobileExitPolicy.Decision {
+        val decision = try {
+            MobileExitHistory.inspect(app)
+        } catch (_: RuntimeException) {
+            // An unavailable system service must not prevent a normal launch.
+            MobileExitPolicy.Decision()
+        }
+        lastMobileExit = decision
+        return decision
+    }
+
     fun install(context: Context) {
-        if (installed) return
+        if (BuildConfig.SOL_CODEX_MOBILE || installed) return
         installed = true
         val app = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -41,6 +56,10 @@ object SolCrashGuard {
     }
 
     fun recordNonFatal(context: Context, tag: String, throwable: Throwable) {
+        if (BuildConfig.SOL_CODEX_MOBILE) {
+            Log.w(TAG, "Non-fatal application error")
+            return
+        }
         runCatching {
             Log.w(TAG, "Non-fatal [$tag]: ${throwable.javaClass.simpleName}: ${throwable.message}", throwable)
         }
@@ -51,11 +70,16 @@ object SolCrashGuard {
     }
 
     fun readLastCrash(context: Context): String? = runCatching {
+        if (BuildConfig.SOL_CODEX_MOBILE) return@runCatching when (val cause = lastMobileExit.cause) {
+            MobileExitPolicy.Cause.JAVA_CRASH, MobileExitPolicy.Cause.NATIVE_CRASH -> cause.name
+            else -> null
+        }
         val f = File(context.applicationContext.filesDir, CRASH_FILE_NAME)
         if (f.isFile) f.readText(Charsets.UTF_8).take(4000) else null
     }.getOrNull()
 
     fun clearLastCrash(context: Context) {
+        lastMobileExit = MobileExitPolicy.Decision()
         runCatching { File(context.applicationContext.filesDir, CRASH_FILE_NAME).delete() }
         runCatching { context.applicationContext.getExternalFilesDir(null)?.let { File(it, CRASH_FILE_NAME).delete() } }
     }

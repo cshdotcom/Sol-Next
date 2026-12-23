@@ -65,6 +65,14 @@ class WorkGraph<T:Any>(val nodes: List<Node>) {
             revision.first { it!=seen }
         }
     }
+    /** A serial agent may observe a ready item before claiming a worker. Never
+     * overwrite an existing result, a running worker, or an unmet dependency. */
+    @Synchronized internal fun finishObserved(id:String,result:T):Boolean {
+        val node=nodes.firstOrNull { it.id==id } ?: return false
+        if (row(id).state!=State.READY || node.requires.any { row(it).state!=State.DONE }) return false
+        update(id,Row(State.DONE,result,observedAtMs=System.currentTimeMillis()))
+        return true
+    }
     @Synchronized fun finish(id:String,result:T) {
         check(row(id).state==State.RUNNING)
         update(id,Row(State.DONE,result,observedAtMs=System.currentTimeMillis()))

@@ -115,10 +115,32 @@ internal class TeamGroup(val memory: TeamMemory, val thread: String, val parent:
     var sharedAnswer: Deferred<String?>? = null
 }
 
-internal class TeamWorker(val group: TeamGroup, val id: String, goal: String, resume: TeamEntry? = null) {
+/** Only exists for one task. No session, reasoning, or account state is persisted in a receipt. */
+internal class SlotRequestContext(private val owner: String, selected: String?, fallback: String,
+                                  val scheduledPackage: String? = null,
+                                  val automatic: Boolean = scheduledPackage != null,
+                                  val allowParallel: Boolean = false,
+                                  val plan: ai.sol.next.bridge.CliScreenPlan? = null,
+                                  val cli: ai.sol.next.bridge.MobileScreenSteps? = null) {
+    val effort = normalize(selected) ?: normalize(fallback) ?: "low"
+
+    private fun normalize(raw: String?) = when (val clean = raw?.trim()?.lowercase()) {
+        "off", "disabled", "0" -> "none"
+        "none", "minimal", "low", "medium", "high", "max" -> clean
+        "xhigh" -> "max"
+        else -> null
+    }
+
+    fun matches(uid: String?, signedInAt: Long?) = !uid.isNullOrBlank() && signedInAt != null &&
+        owner == "$uid@$signedInAt"
+}
+
+internal class TeamWorker(val group: TeamGroup, val id: String, goal: String, resume: TeamEntry? = null,
+                          mobileDispatch: Boolean = false, val request: SlotRequestContext? = null) {
     val controlId = UUID.randomUUID().toString()
     val resumed = resume != null
     val bus = LiveSteerBus(goal)
+    val mobileGuidance = if (mobileDispatch && request?.scheduledPackage == null) MobileSlotGuidance(bus) else null
     private var consumed = 0
     @Volatile var record = TeamEntry(group.thread, group.id, resume?.worker ?: id,
         SolTeamJournal.clean(goal, 600).takeIf { goal.length <= 600 }.orEmpty(),
@@ -126,7 +148,7 @@ internal class TeamWorker(val group: TeamGroup, val id: String, goal: String, re
         progress = resume?.progress.orEmpty(), step = resume?.step ?: 0, independent = group.independent)
         private set
     init {
-        group.memory.register(record)
+        if (request?.scheduledPackage == null) group.memory.register(record)
         resume?.corrections?.forEach { bus.enqueue(it) }
     }
 
@@ -142,7 +164,9 @@ internal class TeamWorker(val group: TeamGroup, val id: String, goal: String, re
     }
 
     @Synchronized fun steer(text: String): Boolean {
-        if (record.state != "running" || bus.enqueue(text) == null) return false
+        if (record.state != "running") return false
+        val accepted = mobileGuidance?.offer(text) ?: (bus.enqueue(text) != null)
+        if (!accepted) return false
         val safe = SolTeamJournal.clean(text, 300)
         save(record.copy(independent = false, corrections =
             if (safe.isBlank()) record.corrections else (record.corrections + safe).takeLast(6)))

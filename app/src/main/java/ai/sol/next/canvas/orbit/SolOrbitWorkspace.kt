@@ -51,6 +51,15 @@ private data class Destination(val id:String,val icon:OrbitIconKind,val name:Str
         label("助理","Assistant","Помощник"),label("连接","Connections","Подключения"))
     val rows=listOf(
         listOf(
+            Destination("codex",OrbitIconKind.BRAIN,"${ai.sol.next.agentDisplayName} CLI",label("规划、继续和审阅任务","Plan, resume and review","План и проверка"),"cli codex"),
+                Destination("experience",OrbitIconKind.VIRTUAL_PHONE,label("手机预演","Rehearsal","Репетиция"),
+                    label("检查操作路径与本机经验","Review learned paths","История действий"),"shadow 预演 学习"),
+                Destination("team",OrbitIconKind.BRAIN,label("协作工作区","Team workspace","Совместная работа"),
+                    label("预演分工、查看证据和交付结果","Preview, review and deliver","План и результаты"),"swarm 协作 预演 team"),
+            *if (ai.sol.next.dsh.hasLocalHost) arrayOf(
+                Destination("dsh",OrbitIconKind.BRAIN,"DSH Go",
+                    label("本机工作台 · 处理资料与文件","On-device workspace","Локальная среда"),"harness 工作台")
+            ) else emptyArray(),
             Destination("projects",OrbitIconKind.LAYERS,label("项目与会话","Projects and chats","Проекты и диалоги"),label("搜索、置顶与分组","Search, pin and group","Поиск и группы")),
             Destination("desk",OrbitIconKind.CLOCK,solUi("任务中心"),active?.let {solUi(it.statusHint)} ?: label("核对进度，补做未完成项","Review progress and unfinished work","Прогресс и незавершённые задачи"),"steps progress 进展"),
             Destination("screens",OrbitIconKind.VIRTUAL_PHONE,label("虚拟屏","Virtual screens","Виртуальные экраны"),
@@ -63,7 +72,6 @@ private data class Destination(val id:String,val icon:OrbitIconKind,val name:Str
             Destination("library",OrbitIconKind.HISTORY,label("报告归档","Reports","Архив отчётов"),"","报告 历史记录 history")
         ),
         listOf(
-            Destination("codex",OrbitIconKind.BRAIN,solUi("任务规划"),label("对话、拆解任务和审阅计划","Chat, plan and review steps","Чат и планирование"),"cli 规划"),
             Destination("desktop",OrbitIconKind.TOOLS,label("终端与变更","Terminal and changes","Терминал и изменения"),
                 if(desktop.online)desktop.platform+" · "+desktop.cwd.takeLast(42) else label("连接电脑后查看工作区和 Git 差异","Connect to review your workspace and Git diff","Подключите компьютер для просмотра Git"),"git worktree diff 审核 项目"),
             Destination("github",OrbitIconKind.GRID_LIBRARY,"GitHub",label("仓库、议题和合并请求","Repositories, issues and PRs","Репозитории, задачи и PR"),"pull request 代码"),

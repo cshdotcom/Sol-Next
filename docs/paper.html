@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>codex go 研究论文加密阅览室（须联系原作者获取密码）— 重阳 (Chongyang)</title>
+  <title>codex go 研究论文加密阅览室（须联系原作者获取密码）— codex go</title>
 <link rel="icon" type="image/png" href="/media/codex-go.png">
 <link rel="apple-touch-icon" href="/media/codex-go.png">
-  <meta name="description" content="重阳（Chongyang）的 codex go 配套研究论文 AES-256-GCM 加密阅览室。论文全文采用加密归档保存，欢迎学术同行与读者联系原作者获取阅读密码并在本地浏览器安全解密。" />
+  <meta name="description" content="codex go的 codex go 配套研究论文 AES-256-GCM 加密阅览室。论文全文采用加密归档保存，欢迎学术同行与读者联系原作者获取阅读密码并在本地浏览器安全解密。" />
   <meta name="robots" content="index,follow" />
   <link rel="canonical" href="https://solnext.app/paper.html" />
   <style>
@@ -47,7 +47,7 @@
     <h1>codex go 配套研究论文加密阅览室</h1>
     <p class="sub">Encrypted Monograph Portal — Contact Original Author for Decryption Password</p>
     <div class="author sans">
-      <strong>重阳（Chongyang）</strong> · 独立研究者 · codex go 项目原作者 · 2026 年 11 月<br/>
+      <strong>codex go</strong> · 独立研究者 · codex go 项目原作者 · 2026 年 11 月<br/>
       论文完整著作权归原作者所有（All Rights Reserved）· 底层技术原理、技术方法与研发路线属归档研究内容
     </div>
 
@@ -57,7 +57,7 @@
         为保护归档研究内容与完整学术著作权，本研究论文的所有查看方式（包括本在线阅览室及<a href="https://github.com/chongyangzhang92-hub/codex-go/tree/main/paper">项目仓库中的加密归档</a>）均已采用 <strong>AES-256-GCM（PBKDF2-HMAC-SHA256 · 600,000 次迭代）</strong>高强度加密，页面与代码仓中不存在任何明文论文内容。请在联系原作者获取授权密码后于下方输入解密（全部解密仅在您的浏览器内存中完成）：
       </p>
       <div class="vault-form sans">
-        <input type="password" id="pw" placeholder="请输入原作者重阳（Chongyang）提供的授权解密密码..." autocomplete="off" />
+        <input type="password" id="pw" placeholder="请输入原作者codex go提供的授权解密密码..." autocomplete="off" />
         <button class="btn btn-primary" id="unlockBtn" type="button">解密阅读全文</button>
       </div>
       <div id="status" class="sans"></div>
@@ -85,11 +85,11 @@
 
     <section class="card">
       <h2 class="sans">研究定位与产品概要（不涉核心技术原理与方法）</h2>
-      <p>当前正式版为 <a href="https://dl.solnext.app/fast/">codex go v0.3.8（Build 1086，ARM64 下载）</a>，支持 Android 10–17。论文与早期录屏保留各自发布时的版本及实测记录。当前安装包的大小与校验值可在<a href="./#download">下载中心</a>核对。</p>
+      <p>当前正式版为 <a href="https://dl.solnext.app/fast/">codex go v0.3.8（Build 1094，ARM64 下载）</a>，支持 Android 10–17。论文与早期录屏保留各自发布时的版本及实测记录。当前安装包的大小与校验值可在<a href="./#download">下载中心</a>核对。</p>
     </section>
 
     <footer class="sans">
-      Copyright © 2026 <strong>重阳 (Chongyang)</strong> · Paper All Rights Reserved (AES-256-GCM Encrypted) · Code Apache License 2.0  + NOTICE ·
+      Copyright © 2026 <strong>codex go</strong> · Paper All Rights Reserved (AES-256-GCM Encrypted) · Code Apache License 2.0  + NOTICE ·
       <a href="./">学术主页</a> ·
       <a href="https://github.com/chongyangzhang92-hub/codex-go">codex go仓库</a>
     </footer>
@@ -142,7 +142,7 @@
         const pw = pwInput.value.trim();
         if (!pw) {
           statusEl.className = 'sans err';
-          statusEl.textContent = '请输入原作者重阳（Chongyang）提供的授权解密密码。';
+          statusEl.textContent = '请输入原作者codex go提供的授权解密密码。';
           return;
         }
         statusEl.className = 'sans';
@@ -173,7 +173,7 @@
           renderLang('zh');
         } catch (e) {
           statusEl.className = 'sans err';
-          statusEl.textContent = '✗ 解密失败：密码不正确。请联系原作者重阳（Chongyang）获取有效授权密码。';
+          statusEl.textContent = '✗ 解密失败：密码不正确。请联系原作者codex go获取有效授权密码。';
         } finally {
           btn.disabled = false;
         }

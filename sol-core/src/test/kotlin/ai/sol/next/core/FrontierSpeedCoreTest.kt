@@ -494,11 +494,15 @@ class FrontierSpeedCoreTest {
         val srv = MockWebServer()
         val seenRequests = CopyOnWriteArrayList<String>()
         val seenUserAgents = CopyOnWriteArrayList<String>()
+        val seenCredentialHeaders = CopyOnWriteArrayList<String>()
 
         srv.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 seenRequests += "${request.method} ${request.path}"
                 seenUserAgents += request.getHeader("User-Agent").orEmpty()
+                listOf("Authorization", "x-api-key", "x-goog-api-key").forEach { name ->
+                    request.getHeader(name)?.let { seenCredentialHeaders += "$name:$it" }
+                }
                 return when (request.path) {
                     "/deepseek/v1/models" -> MockResponse().setResponseCode(200)
                     "/router/v1/models" -> MockResponse().setResponseCode(405) // status ignored cleanly!
@@ -524,6 +528,7 @@ class FrontierSpeedCoreTest {
             assertTrue("Expected HEAD warm-up to deepseek /models", "HEAD /deepseek/v1/models" in seenRequests)
             assertFalse("Direct DeepSeek mode must skip unnecessary VPS router handshake", "HEAD /router/v1/models" in seenRequests)
             assertTrue("All warm-up calls must send SolNext/2.0.0 User-Agent", seenUserAgents.isNotEmpty() && seenUserAgents.all { it == "SolNext/2.0.0" })
+            assertTrue("Zero-billing warm-up must never attach provider credentials", seenCredentialHeaders.isEmpty())
 
             // When no direct DeepSeek key is configured, router fallback IS prewarmed cleanly
             val fallbackMesh = SolMeshClient(

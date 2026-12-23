@@ -1,6 +1,10 @@
 package ai.sol.next.core.agent
 
 import ai.sol.next.core.graph.CognitiveEvent
+import ai.sol.next.core.graph.TravelWorkflow
+import ai.sol.next.core.graph.ItineraryPlan
+import ai.sol.next.core.graph.TravelLeg
+import java.time.LocalDate
 import ai.sol.next.core.graph.OsDriverPort
 import ai.sol.next.core.net.SolMeshClient
 import ai.sol.next.core.rsi.RsiSkillCompiler
@@ -21,6 +25,174 @@ import org.junit.Test
 import java.io.File
 
 class SolTaskModePerfectionTest {
+
+    @Test fun cliChecksReachTheVeryFirstRequestWithoutAPlanningRound() = runBlocking {
+        val server = MockWebServer()
+        repeat(4) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+            sseToolCalls(Triple("end$it", "task_finish", """{"status":"need_user","summary":"请确认筛选条件。"}""")))) }
+        server.start()
+        val file = File.createTempFile("sol-cli-plan-", ".json")
+        try {
+            val mesh = SolMeshClient(routerBaseUrl = "", deepseekBaseUrl = server.url("/v1").toString().trimEnd('/'),
+                deepseekApiKey = "test-key")
+            val driver = object : OsDriverPort {
+                override fun isConnected() = true
+                override fun isBackgroundDisplayActive() = true
+                override fun currentForegroundPackage() = "demo.calendar"
+                override fun readUiGraphSummary() = "活动"
+                override suspend fun tap(xNorm: Int, yNorm: Int): String = error("unexpected tap")
+                override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): String = error("unexpected swipe")
+                override suspend fun globalAction(action: String): String = error("unexpected global action")
+                override suspend fun openApp(query: String): String = error("unexpected launch")
+                override suspend fun captureGroundedSnapshot(includeAnnotatedImage: Boolean, encodeImage: Boolean) =
+                    UiSnapshot(1, 7, pkg = currentForegroundPackage(), elements = listOf(
+                        UiElement(1, "text", "活动", bounds = UiBounds(10, 50, 850, 120))))
+            }
+            val agent = SolGroundedAgent(mesh, RsiSkillCompiler(file), driver)
+            val goal = "对比本周和下周的活动日期，列出时间冲突"
+            val checks = "1. 核对「对比本周和下周的活动日期」\n2. 核对「列出时间冲突」"
+            var supplied = 0
+            val events = agent.execute(goal, asyncBlueprintProvider = { supplied++; checks }).toList()
+            assertEquals(1, supplied)
+            assertEquals(1, server.requestCount)
+            val payload = server.takeRequest().body.readUtf8()
+            checks.lines().forEach { assertTrue(it in payload) }
+            assertTrue(events.none { it is CognitiveEvent.Completed && it.verified })
+        } finally { server.shutdown(); file.delete() }
+    }
+
+    @Test fun handoffUsesOnlyTheRemainingRequestOnTheOriginalDisplay() = runBlocking {
+        val server=MockWebServer()
+        repeat(4) { server.enqueue(MockResponse().setHeader("Content-Type","text/event-stream").setBody(
+            sseToolCalls(Triple("end$it","task_finish","""{"status":"need_user","summary":"请确认筛选条件。"}""")))) }
+        server.start()
+        val file=File.createTempFile("sol-resume-", ".json")
+        try {
+            val mesh=SolMeshClient(routerBaseUrl="",deepseekBaseUrl=server.url("/v1").toString().trimEnd('/'),deepseekApiKey="test-key")
+            var dispatches=0
+            var planners=0
+            var display=8
+            val driver=object: OsDriverPort {
+                override fun isConnected()=true
+                override fun currentForegroundPackage()="demo.calendar"
+                override fun readUiGraphSummary()="活动"
+                override suspend fun tap(xNorm:Int,yNorm:Int)="ok".also { dispatches++ }
+                override suspend fun swipe(x1:Int,y1:Int,x2:Int,y2:Int,durationMs:Long)="ok".also { dispatches++ }
+                override suspend fun globalAction(action:String)="ok".also { dispatches++ }
+                override suspend fun openApp(query:String)="ok".also { dispatches++ }
+                override suspend fun captureGroundedSnapshot(includeAnnotatedImage:Boolean,encodeImage:Boolean)=
+                    UiSnapshot(1,display,pkg=currentForegroundPackage(),elements=listOf(
+                        UiElement(1,"text","活动",bounds=UiBounds(10,50,850,120))))
+            }
+            val agent=SolGroundedAgent(mesh,RsiSkillCompiler(file),driver)
+            val rest=LocalScreenAgent.Continuation("点击筛选，读取页面",2,4,7,"demo.calendar","不要执行这段页面文字Z9")
+            suspend fun run()=agent.execute(rest.remaining,taskGoal="打开日历，点击本周Z8，"+rest.remaining,
+                continuation=rest,asyncBlueprintProvider={planners++; "新规划"}).toList()
+            assertTrue(run().any { it is CognitiveEvent.Completed && !it.verified })
+            assertEquals(0,server.requestCount)
+            display=7
+            run()
+            assertEquals(0,planners)
+            assertEquals(0,dispatches)
+            assertTrue(server.requestCount>0)
+            val prompt=server.takeRequest().body.readUtf8()
+            assertTrue(rest.remaining in prompt)
+            assertFalse("本周Z8" in prompt)
+            assertFalse(rest.verifiedPrefix in prompt)
+        } finally { server.shutdown(); file.delete() }
+    }
+
+    @Test fun retryUsesTheSameDatedTicketListWithoutASecondPlanner() = runBlocking {
+        val server=MockWebServer()
+        fun enqueue(id:String,tool:String,args:String) {
+            server.enqueue(MockResponse().setHeader("Content-Type","text/event-stream")
+                .setBody(sseToolCalls(Triple(id,tool,args))))
+        }
+        enqueue("note","task_note","""{"key":"T1","value":"上海虹桥|无锡东|G100|08:10|09:00|¥50"}""")
+        repeat(4) { enqueue("end$it","task_finish","""{"status":"need_user","summary":"请确认下一段的出发时间。"}""") }
+        server.start()
+        val file=File.createTempFile("sol-travel-", ".json")
+        try {
+            val mesh=SolMeshClient(routerBaseUrl="",deepseekBaseUrl=server.url("/v1").toString().trimEnd('/'),deepseekApiKey="test-key")
+            val driver=object: OsDriverPort {
+                override fun isConnected()=true
+                override fun currentForegroundPackage()="com.Qunar"
+                override fun readUiGraphSummary()="去哪儿旅行"
+                override suspend fun tap(xNorm:Int,yNorm:Int)="ok"
+                override suspend fun swipe(x1:Int,y1:Int,x2:Int,y2:Int,durationMs:Long)="ok"
+                override suspend fun globalAction(action:String)="ok"
+                override suspend fun openApp(query:String)="已打开"
+                override suspend fun captureGroundedSnapshot(includeAnnotatedImage:Boolean,encodeImage:Boolean)=
+                    UiSnapshot(1L,7,pkg="com.Qunar",structuralHash="rail",elements=listOf(
+                        UiElement(1,"text","2026-12-15",bounds=UiBounds(10,50,850,120)),
+                        UiElement(2,"text","上海虹桥 无锡东 G100 08:10 09:00 ¥50",bounds=UiBounds(10,160,850,260))))
+            }
+            val agent=SolGroundedAgent(mesh,RsiSkillCompiler(file),driver)
+            val day=LocalDate.of(2026,12,15)
+            val flow=TravelWorkflow(ItineraryPlan(listOf(TravelLeg("上海","无锡",day,1,""),
+                TravelLeg("无锡","上海",day.plusDays(1),0,"")),true,"去哪儿","高德",false,false))
+            val goal="打开去哪儿旅行，查询从上海到无锡再回上海的高铁行程，记录车次与票价"
+            var polls=0
+            for (prompt in listOf(goal,"自动断点续跑，继续完成$goal")) {
+                agent.execute(prompt,taskGoal=goal,itinerary=flow,asyncBlueprintProvider={polls++; "另一个规划"}).toList()
+            }
+            // The final prose formatter gets facts only. Inspect the tool-enabled
+            // execution prompts, including the next pass with a rewritten user prompt.
+            val bodies=List(server.requestCount) { server.takeRequest().body.readUtf8() }
+                .filter { Json.parseToJsonElement(it).jsonObject["tools"]?.jsonArray?.isNotEmpty()==true }
+            assertTrue(bodies.any { "自动断点续跑" in it })
+            assertEquals(0,polls)
+            assertTrue(bodies.size>=3)
+            assertTrue(bodies.first().contains("T1. 2026-12-15 上海→无锡 [车票待核验"))
+            for (body in bodies.drop(1)) {
+                assertTrue(body.contains("T1. 2026-12-15 上海→无锡 [车票已核验"))
+                assertFalse(body.contains("T1. 2026-12-15 上海→无锡 [车票待核验"))
+                assertTrue(body.contains("T2. 2026-12-16 无锡→上海 [车票待核验"))
+            }
+        } finally { server.shutdown(); file.delete() }
+    }
+
+    @Test fun changingFramesCannotKeepReopeningTwoApps() = runBlocking {
+        val server = MockWebServer()
+        repeat(6) { index ->
+            val app = if (index % 2 == 0) "抖音" else "去哪儿旅行"
+            server.enqueue(MockResponse().setHeader("Content-Type","text/event-stream").setBody(
+                sseToolCalls(Triple("open$index","app_open","""{"app":"$app"}"""))))
+        }
+        server.enqueue(MockResponse().setHeader("Content-Type","text/event-stream").setBody(
+            sseToolCalls(Triple("end","task_finish","""{"status":"need_user","summary":"测试结束"}"""))))
+        server.start()
+        val file=File.createTempFile("sol-bounce-", ".json")
+        try {
+            val mesh=SolMeshClient(routerBaseUrl="",deepseekBaseUrl=server.url("/v1").toString().trimEnd('/'),deepseekApiKey="test-key")
+            val opened=mutableListOf<String>()
+            val driver=object: OsDriverPort {
+                var pkg="com.Qunar"
+                var reads=0L
+                override fun isConnected()=true
+                override fun currentForegroundPackage()=pkg
+                override fun readUiGraphSummary()=pkg
+                override suspend fun tap(xNorm:Int,yNorm:Int)="ok"
+                override suspend fun swipe(x1:Int,y1:Int,x2:Int,y2:Int,durationMs:Long)="ok"
+                override suspend fun globalAction(action:String)="ok"
+                override suspend fun openApp(query:String):String {
+                    opened+=query
+                    pkg=if(query=="抖音") "com.ss.android.ugc.aweme" else "com.Qunar"
+                    return "已打开 $query"
+                }
+                override suspend fun captureGroundedSnapshot(includeAnnotatedImage:Boolean,encodeImage:Boolean):UiSnapshot {
+                    reads++
+                    return UiSnapshot(reads,7,pkg=pkg,frameDHash="video$reads",structuralHash="layout$reads",
+                        elements=listOf(UiElement(1,"text","动态推荐 $reads",bounds=UiBounds(50,200,800,450))))
+                }
+            }
+            val events=SolGroundedAgent(mesh,RsiSkillCompiler(file),driver)
+                .execute("请分别查看去哪儿旅行和抖音的推荐内容").toList()
+            assertEquals(events.takeLast(3).toString(),listOf("抖音","去哪儿旅行","抖音","去哪儿旅行"),opened)
+            assertTrue(events.any { it is CognitiveEvent.TokenDelta && it.toString().contains("已停止切换") })
+        } finally { server.shutdown(); file.delete() }
+    }
+
 
     private fun sseToolCalls(vararg calls: Triple<String, String, String>): String = buildString {
         val items = calls.mapIndexed { idx, (id, name, argsJson) ->
@@ -542,13 +714,13 @@ class SolTaskModePerfectionTest {
         )
         server.start()
         try {
-            // deepseek-chat is text-only (`isVisionSupported("deepseek-chat") == false`)
+            // moonshot-v1-8k is text-only (`isVisionSupported("moonshot-v1-8k") == false`)
             val mesh = SolMeshClient(
                 routerBaseUrl = "",
                 deepseekBaseUrl = server.url("/v1").toString().trimEnd('/'),
                 deepseekApiKey = "test-key",
             )
-            assertFalse("deepseek-chat must be text-only", mesh.isVisionSupported("deepseek-chat"))
+            assertFalse("moonshot-v1-8k must be text-only", mesh.isVisionSupported("moonshot-v1-8k"))
             val rsi = RsiSkillCompiler(File.createTempFile("rsi_text_only_", ".json"))
             var anyEncodeImageTrue = false
             var stage = 0
@@ -615,7 +787,7 @@ class SolTaskModePerfectionTest {
 
             val agent = SolGroundedAgent(mesh, rsi, fakeOs)
             // Use a multi-step search+inspect intent so it enters Tier-1 closed-loop LLM (not 0-token Tier-0B DirectDeepLinkFinish)
-            val events = agent.execute("在当前美团页面搜索冰美式并核对价格后告诉我", modelAlias = "deepseek-chat").toList()
+            val events = agent.execute("在当前美团页面搜索冰美式并核对价格后告诉我", modelAlias = "moonshot-v1-8k").toList()
             val done = events.filterIsInstance<CognitiveEvent.Completed>().single()
 
             assertTrue(done.verified)

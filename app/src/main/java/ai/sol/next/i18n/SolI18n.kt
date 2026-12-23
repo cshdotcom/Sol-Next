@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go (codex go Zhang) — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -478,7 +478,8 @@ fun ProvideSolI18n(
     }
 }
 
-private val ZH_CN_STRINGS = SolStrings(
+private val ZH_CN_STRINGS: SolStrings by lazy { loadZhCnStrings() }
+private fun loadZhCnStrings(): SolStrings = SolStrings(
     close = "关闭",
     cancel = "取消",
     save = "保存",
@@ -491,7 +492,7 @@ private val ZH_CN_STRINGS = SolStrings(
     copiedToast = "已复制到剪贴板",
     collapse = "收起",
     heroTagline = "你的  AI  行动伙伴",
-    authorBadge = "作者：重阳 (Chongyang)",
+    authorBadge = "codex go 开源项目",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · 微信/小红书 · 联系作者",
     contactCopiedToast = "已复制邮箱 chongyangzhang92@gmail.com（小红书 871348474）",
     inCallChip = "通话中",
@@ -648,7 +649,8 @@ private val ZH_CN_STRINGS = SolStrings(
     otaAcceleratedPrefix = "极速多线程加速",
 )
 
-private val ZH_TW_STRINGS = ZH_CN_STRINGS.copy(
+private val ZH_TW_STRINGS: SolStrings by lazy { loadZhTwStrings() }
+private fun loadZhTwStrings(): SolStrings = ZH_CN_STRINGS.copy(
     close = "關閉",
     cancel = "取消",
     save = "儲存",
@@ -661,7 +663,7 @@ private val ZH_TW_STRINGS = ZH_CN_STRINGS.copy(
     copiedToast = "已複製到剪貼簿",
     collapse = "收合",
     heroTagline = "你的  AI  行動夥伴",
-    authorBadge = "作者：重陽 (Chongyang)",
+    authorBadge = "codex go 開源專案",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · 微信/小紅書 · 聯絡作者",
     contactCopiedToast = "已複製郵箱 chongyangzhang92@gmail.com（小紅書 871348474）",
     inCallChip = "通話中",
@@ -807,7 +809,8 @@ private val ZH_TW_STRINGS = ZH_CN_STRINGS.copy(
     otaAcceleratedPrefix = "極速多執行緒加速",
 )
 
-private val EN_STRINGS = SolStrings(
+private val EN_STRINGS: SolStrings by lazy { loadEnStrings() }
+private fun loadEnStrings(): SolStrings = SolStrings(
     close = "Close",
     cancel = "Cancel",
     save = "Save",
@@ -820,7 +823,7 @@ private val EN_STRINGS = SolStrings(
     copiedToast = "Copied to clipboard",
     collapse = "Hide",
     heroTagline = "Your AI Action Partner",
-    authorBadge = "Creator: Chongyang · Sol Next",
+    authorBadge = "Creator: codex go · Sol Next",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · Tap to Contact",
     contactCopiedToast = "Copied email: chongyangzhang92@gmail.com",
     inCallChip = "In Call",
@@ -977,11 +980,12 @@ private val EN_STRINGS = SolStrings(
     otaAcceleratedPrefix = "Multi-Stream Boost",
 )
 
-private val JA_STRINGS = EN_STRINGS.copy(
+private val JA_STRINGS: SolStrings by lazy { loadJaStrings() }
+private fun loadJaStrings(): SolStrings = EN_STRINGS.copy(
     close = "閉じる", cancel = "キャンセル", save = "保存", confirm = "確認", delete = "削除", keep = "残す",
     copy = "コピー", speak = "読み上げ", stop = "停止", copiedToast = "クリップボードにコピーしました", collapse = "閉じる",
     heroTagline = "あなたの AI アクションパートナー",
-    authorBadge = "作者：Chongyang (重陽)",
+    authorBadge = "codex go",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · お問い合わせ",
     inCallChip = "通話中", virtualScreenActiveChip = "仮想画面稼働中",
     taskRunningPill = "タスク実行中 · 進捗を見る ›", taskReadyPill = "タスク完了 · レポートを見る ›",
@@ -1019,11 +1023,12 @@ private val JA_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "マルチストリーム高速化",
 )
 
-private val KO_STRINGS = EN_STRINGS.copy(
+private val KO_STRINGS: SolStrings by lazy { loadKoStrings() }
+private fun loadKoStrings(): SolStrings = EN_STRINGS.copy(
     close = "닫기", cancel = "취소", save = "저장", confirm = "확인", delete = "삭제", keep = "유지",
     copy = "복사", speak = "읽기", stop = "중지", copiedToast = "클립보드에 복사되었습니다", collapse = "접기",
     heroTagline = "당신의 AI 액션 파트너",
-    authorBadge = "제작: Chongyang (重阳)",
+    authorBadge = "codex go",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · 문의하기",
     inCallChip = "통화 중", virtualScreenActiveChip = "가상 화면 실행 중",
     taskRunningPill = "작업 실행 중 · 진행 보기 ›", taskReadyPill = "작업 보고서 준비됨 · 보기 ›",
@@ -1061,11 +1066,12 @@ private val KO_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "멀티 스트림 가속",
 )
 
-private val ES_STRINGS = EN_STRINGS.copy(
+private val ES_STRINGS: SolStrings by lazy { loadEsStrings() }
+private fun loadEsStrings(): SolStrings = EN_STRINGS.copy(
     close = "Cerrar", cancel = "Cancelar", save = "Guardar", confirm = "Confirmar", delete = "Eliminar", keep = "Conservar",
     copy = "Copiar", speak = "Leer", stop = "Detener", copiedToast = "Copiado al portapapeles", collapse = "Ocultar",
     heroTagline = "Tu Socio de Acción con IA",
-    authorBadge = "Autor: Chongyang · Sol Next",
+    authorBadge = "Autor: codex go · Sol Next",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · Contactar",
     inCallChip = "En llamada", virtualScreenActiveChip = "Pantalla virtual",
     taskRunningPill = "Tarea en curso · Ver progreso ›", taskReadyPill = "Informe listo · Ver ›",
@@ -1103,7 +1109,8 @@ private val ES_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Aceleración multiflujo",
 )
 
-private val FR_STRINGS = EN_STRINGS.copy(
+private val FR_STRINGS: SolStrings by lazy { loadFrStrings() }
+private fun loadFrStrings(): SolStrings = EN_STRINGS.copy(
     close = "Fermer", cancel = "Annuler", save = "Enregistrer", confirm = "Confirmer", delete = "Supprimer", keep = "Garder",
     copy = "Copier", speak = "Lire", stop = "Arrêter", copiedToast = "Copié dans le presse-papiers", collapse = "Réduire",
     heroTagline = "Votre Partenaire d'Action IA",
@@ -1143,7 +1150,8 @@ private val FR_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Accélération multi-flux",
 )
 
-private val DE_STRINGS = EN_STRINGS.copy(
+private val DE_STRINGS: SolStrings by lazy { loadDeStrings() }
+private fun loadDeStrings(): SolStrings = EN_STRINGS.copy(
     close = "Schließen", cancel = "Abbrechen", save = "Speichern", confirm = "Bestätigen", delete = "Löschen", keep = "Behalten",
     copy = "Kopieren", speak = "Vorlesen", stop = "Stopp", copiedToast = "In die Zwischenablage kopiert", collapse = "Ausblenden",
     heroTagline = "Dein KI-Aktionspartner",
@@ -1183,7 +1191,8 @@ private val DE_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Multi-Stream-Boost",
 )
 
-private val PT_STRINGS = EN_STRINGS.copy(
+private val PT_STRINGS: SolStrings by lazy { loadPtStrings() }
+private fun loadPtStrings(): SolStrings = EN_STRINGS.copy(
     close = "Fechar", cancel = "Cancelar", save = "Salvar", confirm = "Confirmar", delete = "Excluir", keep = "Manter",
     copy = "Copiar", speak = "Ouvir", stop = "Parar", copiedToast = "Copiado para a área de transferência", collapse = "Ocultar",
     heroTagline = "Seu Parceiro de Ação com IA",
@@ -1221,7 +1230,8 @@ private val PT_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Aceleração multifluxo",
 )
 
-private val RU_STRINGS = EN_STRINGS.copy(
+private val RU_STRINGS: SolStrings by lazy { loadRuStrings() }
+private fun loadRuStrings(): SolStrings = EN_STRINGS.copy(
     close = "Закрыть", cancel = "Отмена", save = "Сохранить", confirm = "Подтвердить", delete = "Удалить", keep = "Оставить",
     copy = "Копировать", speak = "Озвучить", stop = "Стоп", copiedToast = "Скопировано", collapse = "Скрыть",
     heroTagline = "Ваш ИИ-партнёр действий",
@@ -1259,11 +1269,12 @@ private val RU_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Многопоточное ускорение",
 )
 
-private val AR_STRINGS = EN_STRINGS.copy(
+private val AR_STRINGS: SolStrings by lazy { loadArStrings() }
+private fun loadArStrings(): SolStrings = EN_STRINGS.copy(
     close = "إغلاق", cancel = "إلغاء", save = "حفظ", confirm = "تأكيد", delete = "حذف", keep = "إبقاء",
     copy = "نسخ", speak = "قراءة", stop = "إيقاف", copiedToast = "تم النسخ إلى الحافظة", collapse = "إخفاء",
     heroTagline = "شريكك الذكي لتنفيذ المهام",
-    authorBadge = "المؤلف: Chongyang · Sol Next",
+    authorBadge = "المؤلف: codex go · Sol Next",
     contactBadge = "chongyangzhang92@gmail.com · GitHub · تواصل",
     inCallChip = "في مكالمة", virtualScreenActiveChip = "الشاشة الافتراضية",
     taskRunningPill = "المهمة قيد التنفيذ · عرض التقدم ‹", taskReadyPill = "التقرير جاهز · عرض ‹",
@@ -1301,7 +1312,8 @@ private val AR_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "تسريع متعدد المسارات",
 )
 
-private val HI_STRINGS = EN_STRINGS.copy(
+private val HI_STRINGS: SolStrings by lazy { loadHiStrings() }
+private fun loadHiStrings(): SolStrings = EN_STRINGS.copy(
     close = "बंद करें",
     cancel = "रद्द करें",
     save = "सहेजें",
@@ -1404,7 +1416,8 @@ private val HI_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "मल्टी-स्ट्रीम तेज़ डाउनलोड",
 )
 
-private val ID_STRINGS = EN_STRINGS.copy(
+private val ID_STRINGS: SolStrings by lazy { loadIdStrings() }
+private fun loadIdStrings(): SolStrings = EN_STRINGS.copy(
     close = "Tutup", cancel = "Batal", save = "Simpan", confirm = "Konfirmasi", delete = "Hapus", keep = "Pertahankan",
     copy = "Salin", speak = "Bacakan", stop = "Berhenti", copiedToast = "Disalin ke papan klip", collapse = "Ciutkan",
     heroTagline = "Mitra Aksi AI Anda",
@@ -1442,7 +1455,8 @@ private val ID_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Akselerasi Multi-Alur",
 )
 
-private val VI_STRINGS = EN_STRINGS.copy(
+private val VI_STRINGS: SolStrings by lazy { loadViStrings() }
+private fun loadViStrings(): SolStrings = EN_STRINGS.copy(
     close = "Đóng",
     cancel = "Hủy",
     save = "Lưu",
@@ -1545,7 +1559,8 @@ private val VI_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Tăng tốc đa luồng",
 )
 
-private val TH_STRINGS = EN_STRINGS.copy(
+private val TH_STRINGS: SolStrings by lazy { loadThStrings() }
+private fun loadThStrings(): SolStrings = EN_STRINGS.copy(
     close = "ปิด",
     cancel = "ยกเลิก",
     save = "บันทึก",
@@ -1648,7 +1663,8 @@ private val TH_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "เร่งความเร็วหลายช่องทาง",
 )
 
-private val TR_STRINGS = EN_STRINGS.copy(
+private val TR_STRINGS: SolStrings by lazy { loadTrStrings() }
+private fun loadTrStrings(): SolStrings = EN_STRINGS.copy(
     close = "Kapat",
     cancel = "İptal",
     save = "Kaydet",
@@ -1751,7 +1767,8 @@ private val TR_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Çoklu Akış Hızlandırma",
 )
 
-private val IT_STRINGS = EN_STRINGS.copy(
+private val IT_STRINGS: SolStrings by lazy { loadItStrings() }
+private fun loadItStrings(): SolStrings = EN_STRINGS.copy(
     close = "Chiudi",
     cancel = "Annulla",
     save = "Salva",
@@ -1854,7 +1871,8 @@ private val IT_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Accelerazione multi-flusso",
 )
 
-private val NL_STRINGS = EN_STRINGS.copy(
+private val NL_STRINGS: SolStrings by lazy { loadNlStrings() }
+private fun loadNlStrings(): SolStrings = EN_STRINGS.copy(
     close = "Sluiten",
     cancel = "Annuleren",
     save = "Opslaan",
@@ -1957,7 +1975,8 @@ private val NL_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Multi-stream versnelling",
 )
 
-private val PL_STRINGS = EN_STRINGS.copy(
+private val PL_STRINGS: SolStrings by lazy { loadPlStrings() }
+private fun loadPlStrings(): SolStrings = EN_STRINGS.copy(
     close = "Zamknij",
     cancel = "Anuluj",
     save = "Zapisz",
@@ -2060,7 +2079,8 @@ private val PL_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Wielostrumieniowe przyspieszenie",
 )
 
-private val MS_STRINGS = EN_STRINGS.copy(
+private val MS_STRINGS: SolStrings by lazy { loadMsStrings() }
+private fun loadMsStrings(): SolStrings = EN_STRINGS.copy(
     close = "Tutup",
     cancel = "Batal",
     save = "Simpan",
@@ -2163,7 +2183,8 @@ private val MS_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Pecutan Berbilang Strim",
 )
 
-private val UK_STRINGS = EN_STRINGS.copy(
+private val UK_STRINGS: SolStrings by lazy { loadUkStrings() }
+private fun loadUkStrings(): SolStrings = EN_STRINGS.copy(
     close = "Закрити",
     cancel = "Скасувати",
     save = "Зберегти",
@@ -2266,7 +2287,8 @@ private val UK_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Багатопотокове прискорення",
 )
 
-private val SV_STRINGS = EN_STRINGS.copy(
+private val SV_STRINGS: SolStrings by lazy { loadSvStrings() }
+private fun loadSvStrings(): SolStrings = EN_STRINGS.copy(
     close = "Stäng",
     cancel = "Avbryt",
     save = "Spara",
@@ -2369,7 +2391,8 @@ private val SV_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Flerströmsacceleration",
 )
 
-private val NB_STRINGS = EN_STRINGS.copy(
+private val NB_STRINGS: SolStrings by lazy { loadNbStrings() }
+private fun loadNbStrings(): SolStrings = EN_STRINGS.copy(
     close = "Lukk",
     cancel = "Avbryt",
     save = "Lagre",
@@ -2472,7 +2495,8 @@ private val NB_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Flerstrømsakselerasjon",
 )
 
-private val DA_STRINGS = EN_STRINGS.copy(
+private val DA_STRINGS: SolStrings by lazy { loadDaStrings() }
+private fun loadDaStrings(): SolStrings = EN_STRINGS.copy(
     close = "Luk",
     cancel = "Annuller",
     save = "Gem",
@@ -2575,7 +2599,8 @@ private val DA_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Flerstrømsacceleration",
 )
 
-private val FI_STRINGS = EN_STRINGS.copy(
+private val FI_STRINGS: SolStrings by lazy { loadFiStrings() }
+private fun loadFiStrings(): SolStrings = EN_STRINGS.copy(
     close = "Sulje",
     cancel = "Peruuta",
     save = "Tallenna",
@@ -2678,7 +2703,8 @@ private val FI_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Monivirtakiihdytys",
 )
 
-private val CS_STRINGS = EN_STRINGS.copy(
+private val CS_STRINGS: SolStrings by lazy { loadCsStrings() }
+private fun loadCsStrings(): SolStrings = EN_STRINGS.copy(
     close = "Zavřít",
     cancel = "Zrušit",
     save = "Uložit",
@@ -2781,7 +2807,8 @@ private val CS_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Víceproudé zrychlení",
 )
 
-private val HU_STRINGS = EN_STRINGS.copy(
+private val HU_STRINGS: SolStrings by lazy { loadHuStrings() }
+private fun loadHuStrings(): SolStrings = EN_STRINGS.copy(
     close = "Bezárás",
     cancel = "Mégse",
     save = "Mentés",
@@ -2884,7 +2911,8 @@ private val HU_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Többszálú gyorsítás",
 )
 
-private val RO_STRINGS = EN_STRINGS.copy(
+private val RO_STRINGS: SolStrings by lazy { loadRoStrings() }
+private fun loadRoStrings(): SolStrings = EN_STRINGS.copy(
     close = "Închide",
     cancel = "Anulează",
     save = "Salvează",
@@ -2987,7 +3015,8 @@ private val RO_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Accelerare multi-flux",
 )
 
-private val EL_STRINGS = EN_STRINGS.copy(
+private val EL_STRINGS: SolStrings by lazy { loadElStrings() }
+private fun loadElStrings(): SolStrings = EN_STRINGS.copy(
     close = "Κλείσιμο",
     cancel = "Ακύρωση",
     save = "Αποθήκευση",
@@ -3090,7 +3119,8 @@ private val EL_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Επιτάχυνση πολλαπλών ροών",
 )
 
-private val HE_STRINGS = EN_STRINGS.copy(
+private val HE_STRINGS: SolStrings by lazy { loadHeStrings() }
+private fun loadHeStrings(): SolStrings = EN_STRINGS.copy(
     close = "סגור",
     cancel = "ביטול",
     save = "שמור",
@@ -3194,7 +3224,8 @@ private val HE_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "האצה רב-ערוצית",
 )
 
-private val FA_STRINGS = EN_STRINGS.copy(
+private val FA_STRINGS: SolStrings by lazy { loadFaStrings() }
+private fun loadFaStrings(): SolStrings = EN_STRINGS.copy(
     close = "بستن",
     cancel = "لغو",
     save = "ذخیره",
@@ -3298,7 +3329,8 @@ private val FA_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "شتاب‌دهی چندمسیره",
 )
 
-private val UR_STRINGS = EN_STRINGS.copy(
+private val UR_STRINGS: SolStrings by lazy { loadUrStrings() }
+private fun loadUrStrings(): SolStrings = EN_STRINGS.copy(
     close = "بند کریں",
     cancel = "منسوخ",
     save = "محفوظ کریں",
@@ -3402,7 +3434,8 @@ private val UR_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "ملٹی اسٹریم تیز رفتاری",
 )
 
-private val BN_STRINGS = EN_STRINGS.copy(
+private val BN_STRINGS: SolStrings by lazy { loadBnStrings() }
+private fun loadBnStrings(): SolStrings = EN_STRINGS.copy(
     close = "বন্ধ করুন",
     cancel = "বাতিল",
     save = "সংরক্ষণ",
@@ -3505,7 +3538,8 @@ private val BN_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "মাল্টি-স্ট্রিম গতি",
 )
 
-private val TA_STRINGS = EN_STRINGS.copy(
+private val TA_STRINGS: SolStrings by lazy { loadTaStrings() }
+private fun loadTaStrings(): SolStrings = EN_STRINGS.copy(
     close = "மூடு",
     cancel = "ரத்துசெய்",
     save = "சேமி",
@@ -3608,7 +3642,8 @@ private val TA_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "பல-ஓடை வேகம்",
 )
 
-private val TL_STRINGS = EN_STRINGS.copy(
+private val TL_STRINGS: SolStrings by lazy { loadTlStrings() }
+private fun loadTlStrings(): SolStrings = EN_STRINGS.copy(
     close = "Isara",
     cancel = "Kanselahin",
     save = "I-save",
@@ -3711,7 +3746,8 @@ private val TL_STRINGS = EN_STRINGS.copy(
     otaAcceleratedPrefix = "Multi-Stream na Bilis",
 )
 
-private val SW_STRINGS = EN_STRINGS.copy(
+private val SW_STRINGS: SolStrings by lazy { loadSwStrings() }
+private fun loadSwStrings(): SolStrings = EN_STRINGS.copy(
     close = "Funga",
     cancel = "Ghairi",
     save = "Hifadhi",

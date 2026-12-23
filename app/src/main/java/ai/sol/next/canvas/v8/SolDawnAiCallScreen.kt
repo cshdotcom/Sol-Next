@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -128,9 +128,10 @@ fun SolDawnAiCallScreen(
     onOpenAdvancedCallSheet: () -> Unit,
     modifier: Modifier = Modifier,
     onRequestCallPermissions: () -> Unit = {},
-    onStartWirelessPairing: () -> Unit = { app.wirelessAdb.startAutoPairingAndOpenSettings(app) },
+    onStartWirelessPairing: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val startPairing = onStartWirelessPairing ?: { app.wirelessAdb.startAutoPairingAndOpenSettings(context) }
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val reduceMotion = SolTheme.reduceMotion
@@ -374,7 +375,7 @@ fun SolDawnAiCallScreen(
                                 scope.launch { dialFeedback = app.calls.quickConnectShellAndPrepare() }
                                 Unit
                             }
-                        !callState.helperConnected -> "开启无线调试" to { onStartWirelessPairing() }
+                        !callState.helperConnected -> "开启无线调试" to startPairing
                         else ->
                             (if (callState.setupBusy) "就绪中…" else "一键全链路就绪") to {
                                 scope.launch { dialFeedback = app.calls.runFullSetupCheck() }
@@ -1107,7 +1108,7 @@ fun SolDawnAiCallScreen(
                                         scope.launch { dialFeedback = app.calls.quickConnectShellAndPrepare() }
                                     } else {
                                         dialDialogOpen = false
-                                        onStartWirelessPairing()
+                                        startPairing()
                                     }
                                 },
                                 pressedScale = 0.94f,
@@ -1501,7 +1502,7 @@ fun SolDawnCallHistorySheet(
     onDismiss: () -> Unit,
     onOpenPermissions: () -> Unit,
     onRequestCallPermissions: () -> Unit = onOpenPermissions,
-    onStartWirelessPairing: () -> Unit = { app.wirelessAdb.startAutoPairingAndOpenSettings(app) },
+    onStartWirelessPairing: (() -> Unit)? = null,
 ) {
     val history by app.calls.history.state.collectAsState()
     val wirelessState by app.wirelessAdb.state.collectAsState()
@@ -1520,6 +1521,7 @@ fun SolDawnCallHistorySheet(
     var customProtocol by remember(effectiveCallState.config.voiceProtocol) { mutableStateOf(effectiveCallState.config.voiceProtocol) }
     var customApiKey by remember { mutableStateOf("") }
     val context = LocalContext.current
+    val startPairing = onStartWirelessPairing ?: { app.wirelessAdb.startAutoPairingAndOpenSettings(context) }
     val cfg = effectiveCallState.config
     val pauseRemainingMin = remember(cfg.autoAnswerPausedUntilMs, visible) {
         (SolCallPolicy.autoAnswerPauseRemainingMs(cfg, System.currentTimeMillis()) / 60_000L).toInt()
@@ -1749,7 +1751,7 @@ fun SolDawnCallHistorySheet(
                                             onRequestCallPermissions()
                                         } else if (!effectiveCallState.helperConnected && !wirelessState.paired) {
                                             onDismiss()
-                                            onStartWirelessPairing()
+                                            startPairing()
                                         } else {
                                             scope.launch { diagMessage = app.calls.runFullSetupCheck() }
                                         }

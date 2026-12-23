@@ -1,0 +1,410 @@
+/* Only the client chrome is relabelled. Keep native buttons and their menus. */
+#root > .startup-loader {
+  display: none !important;
+}
+/* Retain the renderer's own hit area, spacing and motion on the home icon. */
+[class~="group/home-composer-layout"] [data-testid="home-icon"][aria-hidden="true"]:has(> svg) {
+  position: relative;
+  opacity: 1 !important;
+}
+[class~="group/home-composer-layout"] [data-testid="home-icon"][aria-hidden="true"] > svg {
+  visibility: hidden;
+}
+[class~="group/home-composer-layout"] [data-testid="home-icon"][aria-hidden="true"]:has(> svg)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("/assets/codex-app-ga-logo.dfddfb85d7.png") center / contain no-repeat;
+  pointer-events: none;
+}
+/* The work-mode heading has no icon. Keep the same width in both layouts. */
+[class~="group/home-composer-layout"] [data-solnext-home-guide] {
+  margin: 0;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: 8px;
+  text-align: center;
+  font-size: clamp(14px, 4vw, 16px);
+  line-height: 1.65;
+  font-weight: 400;
+  white-space: normal;
+  word-break: normal;
+  text-wrap: balance;
+  overflow-wrap: break-word;
+}
+[data-solnext-home-guide] > span {
+  display: block;
+}
+[data-solnext-home-guide] > span + span {
+  color: var(--color-text-secondary, inherit);
+  text-wrap: balance;
+}
+@media (max-height: 460px) and (max-width: 1023px) {
+  [class~="group/home-composer-layout"] [data-solnext-home-guide] {
+    font-size: 14px;
+    line-height: 1.4;
+  }
+}
+/* Inline, dismissible service shortcut. The regular model settings stay available. */
+[data-phone-client] [data-phone-model-offer] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  border-radius: 14px;
+  color: var(--phone-blue);
+  background: var(--phone-tint);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+[data-phone-client] [data-phone-model-offer="home"] {
+  width: fit-content;
+  max-width: min(100%, calc(100vw - 40px));
+  align-self: center;
+  margin-inline: auto;
+  border-radius: 22px;
+}
+[data-phone-shortcuts] > [data-phone-model-offer="sidebar"] {
+  margin-bottom: 4px;
+}
+[data-phone-model-offer] > button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-height: 42px;
+  min-width: 0;
+  gap: 6px;
+  padding: 6px 2px 6px 12px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+[data-phone-model-offer] > button > svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+[data-phone-model-offer] > button:last-child {
+  flex: 0 0 42px;
+  padding: 0;
+  justify-content: center;
+}
+[data-phone-model-offer] > button:active { background: var(--phone-soft); }
+[data-phone-model-offer] > button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+[data-codex-drawer-open] [data-phone-model-offer="home"],
+[data-codex-right-open] [data-phone-model-offer="home"] { visibility: hidden; }
+@media (max-height: 460px) {
+  [data-phone-client] [data-phone-model-offer="home"] { display: none; }
+}
+@media (max-width: 340px) {
+  [data-phone-client] [data-phone-model-offer] > button:first-child > svg { display: none; }
+}
+/* Quiet, empty-home-only community + GitHub Star pills tucked cleanly below the home composer. */
+[data-phone-client] [data-phone-home-community] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px auto 0;
+  max-width: min(100%, calc(100vw - 32px));
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+[data-phone-home-community] > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--phone-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--phone-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+}
+[data-phone-home-community] > button > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0.85;
+}
+[data-phone-home-community] > button:active {
+  background: var(--phone-soft);
+  color: var(--phone-fg);
+}
+[data-phone-home-community] > button:focus-visible {
+  outline: 2px solid var(--phone-blue);
+  outline-offset: 1px;
+}
+[data-codex-ime] [data-phone-home-community],
+[data-codex-drawer-open] [data-phone-home-community],
+[data-codex-right-open] [data-phone-home-community] {
+  display: none;
+}
+@media (max-height: 500px) {
+  [data-phone-client] [data-phone-home-community] { display: none; }
+}
+
+#app-shell-sidebar [data-solnext-title] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  user-select: none;
+}
+[data-codex-composer][data-codex-hint] > p[data-placeholder].placeholder::before {
+  content: var(--codex-mobile-hint, attr(data-placeholder)) !important;
+}
+
+@media (max-width: 768px) {
+  /* Stack the existing settings navigation above the document. Keep every
+     group, the search field and the renderer's own return control. */
+  [data-app-shell-workspace]:has(> [data-codex-settings-rail]) {
+    flex-direction: column !important;
+  }
+  [data-app-shell-workspace]:has(> [data-codex-settings-rail]) main {
+    min-height: 0 !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    flex: 1 1 auto !important;
+    padding-top: 0 !important;
+    margin-top: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: var(--color-surface, Canvas) !important;
+  }
+  [data-app-shell-frame]:has([data-codex-settings-rail]) [data-app-shell-surface-backing],
+  html[data-codex-drawer-open] [data-app-shell-surface-backing] {
+    display: none !important;
+  }
+  aside[data-codex-settings-rail] {
+    position: relative !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: auto !important;
+    flex: 0 0 calc(env(safe-area-inset-top, 0px) + 98px) !important;
+    padding-top: env(safe-area-inset-top, 0px) !important;
+    box-sizing: border-box !important;
+    border-bottom: 1px solid var(--color-border, #80808030);
+    overflow: hidden !important;
+    z-index: auto !important;
+    transform: none !important;
+  }
+  [data-codex-settings-rail] > div:first-child,
+  [data-codex-settings-rail] > div:first-child > div,
+  [data-codex-settings-rail] #app-shell-sidebar {
+    min-width: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100% !important;
+  }
+  [data-codex-settings-rail] > [class~="group/panel-resizer"] {
+    display: none !important;
+  }
+  [data-codex-settings-rail] :is([data-sidebar-primary-navigation], nav > div > div:first-child) {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 8px !important;
+    padding-block: 4px !important;
+    margin: 0 !important;
+  }
+  [data-codex-settings-rail] :is([data-sidebar-primary-navigation], nav > div > div:first-child) > button {
+    width: max-content;
+    flex: none;
+    min-width: 96px;
+    min-height: 38px;
+    margin: 0 !important;
+  }
+  [data-codex-settings-rail] :is([data-sidebar-primary-navigation], nav > div > div:first-child) > div {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  [data-codex-settings-rail] :is([data-settings-nav-scroll-container], nav > div > .overflow-y-auto) {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 6px !important;
+    padding-block: 2px 6px !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    touch-action: pan-x pinch-zoom;
+  }
+  [data-codex-settings-rail] :is(
+    [class~="group/nav-section"],
+    [class~="group/nav-list"],
+    [data-sidebar-nav-list],
+    [data-settings-nav-scroll-container] > div,
+    [data-settings-nav-scroll-container] > div > div:has([data-settings-panel-slug], button)
+  ) {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
+    gap: 4px !important;
+  }
+  [data-codex-settings-rail] :is(
+    [class~="group/nav-section-title"],
+    [data-settings-nav-scroll-container] > div > div:has(h2)
+  ) {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  [data-codex-settings-rail] :is([data-settings-panel-slug], [data-settings-nav-scroll-container] button) {
+    min-height: 36px;
+    width: max-content;
+    flex: none;
+    white-space: nowrap;
+  }
+  /* Defensive mobile layout if settings ever opens in modal dialog mode. */
+  .settings-dialog {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: var(--codex-visible-height, 100dvh) !important;
+    max-height: var(--codex-visible-height, 100dvh) !important;
+    border-radius: 0 !important;
+  }
+  .settings-dialog:has([data-codex-settings-rail]) {
+    flex-direction: column !important;
+  }
+  .settings-dialog-sidebar[data-codex-settings-rail] {
+    width: 100% !important;
+    min-width: 0 !important;
+    flex: 0 0 98px !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid var(--color-border, #80808030);
+    overflow: hidden !important;
+  }
+  [class~="group/settings"] {
+    min-width: 0 !important;
+  }
+  [class~="group/settings"] [class~="@container/settings-row"] {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  [class~="group/settings"] [class~="@container/settings-row"] > .flex-1 {
+    flex: 1 1 172px;
+  }
+  [class~="group/settings"] [class~="@container/settings-row"] > .shrink-0 {
+    min-width: 0;
+    margin-inline-start: auto;
+  }
+}
+
+[data-settings-all] { display: none }
+@media (max-width: 768px) {
+  [data-codex-settings-rail] :is([data-sidebar-primary-navigation], nav > div > div:first-child) > button[data-settings-all] {
+    display: grid;
+    place-items: center;
+    min-width: 38px;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    flex: none;
+    touch-action: manipulation;
+  }
+  [data-settings-all][aria-expanded="true"] svg { transform: rotate(180deg) }
+  [data-codex-settings-rail] :is([data-sidebar-primary-navigation], nav > div > div:first-child) > button[role="link"] {
+    min-width: 0;
+    max-width: 44%;
+    margin: 0 !important;
+  }
+  /* Keep the renderer's results and native group headings. Horizontal
+     scrolling is only for the quick category strip, never for search. */
+  :is(aside, .settings-dialog-sidebar)[data-codex-settings-rail]:is([data-settings-expanded],:has(#settings-search:not(:placeholder-shown))) {
+    flex-basis: min(440px,calc(var(--codex-visible-height, 100dvh) * .62)) !important;
+  }
+  [data-codex-settings-rail]:is([data-settings-expanded],:has(#settings-search:not(:placeholder-shown)))
+    :is([data-settings-nav-scroll-container], nav > div > .overflow-y-auto) {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    padding-block: 6px 12px !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    touch-action: pan-y pinch-zoom;
+    overscroll-behavior: contain;
+    gap: 10px !important;
+  }
+  [data-codex-settings-rail]:is([data-settings-expanded],:has(#settings-search:not(:placeholder-shown)))
+    :is(
+      [class~="group/nav-list"],
+      [class~="group/nav-section"],
+      [data-sidebar-nav-list],
+      [data-settings-nav-scroll-container] > div,
+      [data-settings-nav-scroll-container] > div > div:has([data-settings-panel-slug], button)
+    ) {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 2px !important;
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+  [data-codex-settings-rail][data-settings-expanded] :is(
+    [class~="group/nav-section-title"],
+    [data-settings-nav-scroll-container] > div > div:has(h2)
+  ) {
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    clip-path: none !important;
+    overflow: visible !important;
+    padding-inline: var(--padding-row-cell-x, var(--padding-row-x, 8px)) 6px !important;
+  }
+  [data-codex-settings-rail]:is([data-settings-expanded],:has(#settings-search:not(:placeholder-shown)))
+    :is([data-settings-nav-scroll-container], .overflow-y-auto) button {
+    min-height: 44px;
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+  }
+  [data-codex-settings-rail] button,
+  [class~="group/settings"] :is(button, a, input, [role=switch]) { touch-action: manipulation }
+  [class~="group/settings"] [class~="@container/settings-row"] > * { max-width:100%; overflow-wrap:anywhere; }
+  [class~="group/settings"] [class~="@container/settings-row"] button { max-width:100%; }
+  [class~="group/settings"] button[role=switch] { position:relative; }
+  [class~="group/settings"] button[role=switch]::before { content:""; position:absolute; inset:-9px -6px; }
+  [class~="group/settings"] [class~="@container/settings-row"] button[aria-haspopup] { min-height:36px; }
+  [class~="group/settings"] .overflow-y-auto { overscroll-behavior:contain; }
+  [data-app-shell-workspace]:has([data-codex-settings-rail]) main > header[data-app-shell-titlebar],
+  [data-app-shell-frame]:has([data-codex-settings-rail]) header[data-app-shell-titlebar] {
+    display: none !important;
+  }
+}

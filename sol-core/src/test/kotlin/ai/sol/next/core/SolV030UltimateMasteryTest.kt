@@ -159,7 +159,7 @@ class SolV030UltimateMasteryTest {
 
             val goal = "帮我打开设置里的蓝牙页面确认蓝牙开关"
             val agent = SolGroundedAgent(mesh, rsi, fakeOs)
-            val events = agent.execute(goal, modelAlias = "deepseek-chat").toList()
+            val events = agent.execute(goal, modelAlias = "moonshot-v1-8k").toList()
             val done = events.filterIsInstance<CognitiveEvent.Completed>().single()
             assertTrue("Task should finish verified", done.verified)
             assertEquals("Exactly 3 LLM rounds expected", 3, server.requestCount)
@@ -173,10 +173,10 @@ class SolV030UltimateMasteryTest {
                 val msgs = bodies[turnIdx]["messages"]!!.jsonArray
                 assertEquals("KV-cache system prompt must remain identical on Turn ${turnIdx + 1}", sys0, msgs[0].jsonObject["content"]!!.jsonPrimitive.content)
                 assertEquals("Turn ${turnIdx + 1} must preserve Turn 1 user goal verbatim (no amnesia!)", user0, msgs[1].jsonObject["content"]!!.jsonPrimitive.content)
-                assertFalse("Pure-text deepseek-chat must not attach image_url on native UI", bodies[turnIdx].toString().contains("image_url"))
+                assertFalse("Pure-text moonshot-v1-8k must not attach image_url on native UI", bodies[turnIdx].toString().contains("image_url"))
             }
-            assertTrue("Pure-text deepseek-chat must skip JPEG image capture on native UI", imageRequestedFlags.all { !it })
-            assertTrue("Pure-text deepseek-chat must skip base64 image encoding on native UI", encodeRequestedFlags.all { !it })
+            assertTrue("Pure-text moonshot-v1-8k must skip JPEG image capture on native UI", imageRequestedFlags.all { !it })
+            assertTrue("Pure-text moonshot-v1-8k must skip base64 image encoding on native UI", encodeRequestedFlags.all { !it })
         } finally {
             server.shutdown()
         }

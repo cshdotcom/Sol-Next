@@ -3,9 +3,11 @@ package ai.sol.next.core.agent
 import ai.sol.next.core.graph.OsDriverPort
 import ai.sol.next.core.graph.MultiTouchTrack
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class FeedBrowseTest {
     private val pkg="com.ss.android.ugc.aweme"
     private fun frame(caption:String="第一段内容",epoch:Long=1,display:Int=7)=UiSnapshot(epoch,display,pkg=pkg,
@@ -14,9 +16,10 @@ class FeedBrowseTest {
             UiElement(2,"text",caption,resourceId="video_desc",bounds=UiBounds(20,690,780,800)),
             UiElement(3,"text",epoch.toString(),resourceId="like_count",bounds=UiBounds(900,450,990,500))))
     private inner class Port(val frames:List<UiSnapshot>):OsDriverPort {
+        var foreground=pkg
         var reads=0;var scrolls=0;var visualReads=0
         override fun isConnected()=true
-        override fun currentForegroundPackage()=pkg
+        override fun currentForegroundPackage()=foreground
         override fun readUiGraphSummary()=""
         override suspend fun tap(xNorm:Int,yNorm:Int)=""
         override suspend fun swipe(x1:Int,y1:Int,x2:Int,y2:Int,durationMs:Long)=""
@@ -49,6 +52,80 @@ class FeedBrowseTest {
         for(input in listOf("刷抖音10分钟","刷抖音并点赞","刷抖音关注作者","刷抖音搜索旅行",
             "刷抖音评论不错","刷抖音只看旅游","刷抖音然后打赏","刷抖音直到看到猫"))
             assertNull(input,FeedBrowse.parse(input))
+    }
+
+    @Test fun timedRequestsMatchOnlyCompleteViewingCommands() {
+        for(text in listOf("打开抖音刷三个视频，每个视频刷三秒钟","打开抖音，刷 3 个视频，每个 3 秒",
+                "你帮我在抖音里看三条视频，每一条都看三秒。","抖音刷3个视频每条停留3秒钟"))
+            assertEquals(text,FeedBrowse.Request("抖音",3,secondsPerItem=3),FeedBrowse.parse(text))
+        assertEquals(12,FeedBrowse.parse("打开快手看两条短视频，每个视频播放十二秒")?.secondsPerItem)
+        for(text in listOf("打开抖音刷三个视频每条3秒然后点赞","刷抖音三条每条0秒","刷抖音三条每条-3秒",
+                "刷抖音三条每条3.5秒","不要打开抖音刷三个视频，每个视频刷三秒钟","抖音下一条每条3秒",
+                "刷抖音三条每条3分钟","打开抖音刷三条快手，每条3秒"))
+            assertNull(text,FeedBrowse.parse(text))
+    }
+
+    @Test fun timedFeedCountsFirstAndLastAndDoesNotSwipePastTheLastCard()=runTest {
+        val cards=listOf(frame(),frame("第二段不同内容",2),frame("第三段视频内容",3))
+        val p=Port(listOf(cards[0],cards[0])+cards.drop(1).flatMap { listOf(it,it,it) })
+        val starts=mutableListOf<Pair<Long,Int>>()
+        val request=FeedBrowse.parse("打开抖音刷三个视频，每个视频刷三秒钟")!!
+        val result=FeedBrowse.run(request,p,pkg,7,{true},{starts+=testScheduler.currentTime to p.scrolls})
+        assertTrue(result.reply,result.verified)
+        assertEquals(3,result.completed)
+        assertEquals(2,p.scrolls)
+        assertEquals(listOf(0,1,2),starts.map { it.second })
+        assertTrue((starts.map { it.first }+testScheduler.currentTime).zipWithNext().all { (a,b)->b-a>=3000 })
+        assertEquals(8,p.reads)
+        assertEquals(0,p.visualReads)
+    }
+
+    @Test fun timedFeedAbortsOnStaleCardOrChangedDisplayWithoutSwiping()=runTest {
+        val request=FeedBrowse.parse("打开抖音刷1个视频，每个视频看3秒钟")!!
+        for(end in listOf(frame("第二段视频内容",2),frame(display=9),frame().copy(imeVisible=true),frame())) {
+            val p=Port(listOf(frame(),end))
+            val result=FeedBrowse.run(request,p,pkg,7,{true},{})
+            assertEquals(end==frame(),result.verified)
+            assertEquals(0,p.scrolls)
+        }
+    }
+
+    @Test fun missingAuthorRequiresStableCaptionAndThreeDistinctSideControls()=runTest {
+        fun card(title:String,author:Boolean=false,controls:Int=3):UiSnapshot {
+            val base=frame(title)
+            val rail=listOf("评论","分享","收藏").take(controls).mapIndexed { i,label ->
+                UiElement(10+i,"text",label,bounds=UiBounds(800,200+90*i,990,250+90*i))
+            }
+            return base.copy(elements=base.elements.filter { author || !it.label.startsWith("@") }+rail)
+        }
+        val one=card("这是第一个视频的介绍",true)
+        val two=card("这是第二个视频的介绍")
+        val command=FeedBrowse.Request("抖音",2,secondsPerItem=3)
+        val ok=FeedBrowse.run(command,Port(listOf(one,one,one,two,two,two)),pkg,7,{true},{})
+        assertTrue(ok.reply,ok.verified)
+        for(end in listOf(card("这是第三个视频的介绍"),card("这是第二个视频的介绍",controls=2),
+                two.copy(elements=two.elements.map { it.copy(resourceId="subtitle_caption") }))) {
+            val p=Port(listOf(one,one,one,two,two,end))
+            val result=FeedBrowse.run(command,p,pkg,7,{true},{})
+            assertFalse(result.verified)
+            assertEquals(1,result.completed)
+            assertEquals(1,p.scrolls)
+        }
+    }
+
+    @Test fun changingAppOrCancellingDuringDwellStopsFurtherActions()=runTest {
+        val req=FeedBrowse.parse("打开抖音刷三个视频，每个视频刷三秒钟")!!
+        val p=Port(listOf(frame()))
+        val job=launch { FeedBrowse.run(req,p,pkg,7,{true},{}) }
+        testScheduler.runCurrent()
+        assertEquals(1,p.reads)
+        job.cancel()
+        job.join()
+        assertEquals(0,p.scrolls)
+        val result=FeedBrowse.run(req,p,pkg,7,{true},{p.foreground="com.Qunar"})
+        assertFalse(result.verified)
+        assertEquals(0,p.scrolls)
+        assertEquals(0,result.completed)
     }
 
     @Test fun realCaptionChangeCompletesWithoutVisualFallbackOrExtraActions()=runTest {

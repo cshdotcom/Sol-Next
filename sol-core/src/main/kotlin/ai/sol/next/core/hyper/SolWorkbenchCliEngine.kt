@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -98,6 +98,7 @@ class SolWorkbenchCliEngine(
         val generatedMedia: List<GeneratedMediaAttachment> = emptyList(),
         val usedStrongestAutoFallback: Boolean = false,
         val builderModelLabel: String = "",
+        val resultReceived: Boolean = true,
     )
 
     data class SandboxEnvironment(
@@ -197,13 +198,16 @@ class SolWorkbenchCliEngine(
 
         val liveTaskContext = runCatching { liveTaskStateProvider?.invoke().orEmpty() }.getOrDefault("")
         val hasLiveBackgroundTask = liveTaskContext.isNotBlank()
-        // 3-Tier Speed & Full CLI Capability Routing for Chat Mode:
-        //  Tier 0: Pure tiny greetings ("你好"/"hi"/"谢谢") -> zero-overhead 1-turn streaming
-        //  Tier 1: All substantive Chat turns -> full native CLI runtime (shell, fs/patch, grep, web, MCP)
-        //          bound to the user's active chat model & effort, with automatic 9-tool workbench fallback!
-        //  Tier 2: Deep software building / coding / app creation -> dedicated Software Builder Model OR strongest model at MAX reasoning!
-        val useToolLoop = allowTools && !isTrivialSmallTalk(userText)
-        val useDeepBuilderModel = useToolLoop && isSoftwareBuildIntent(userText)
+        // Full CLI Mode Routing:
+        //  Every non-voice turn (`allowTools == true`) enters full native Codex CLI mode (embedded Termux
+        //  Linux workstation, file/patch/grep, web search/fetch, Virtual Screen kernel handoff & Android
+        //  System Management tools) bound to the user's active model, falling back cleanly to 9-tool workbench!
+        //  Deep software building automatically upgrades to the dedicated Software Builder / strongest model.
+        // Keep confirmations and follow-ups tool-capable. Only a standalone greeting skips process startup.
+        val greeting = !hasLiveBackgroundTask && history.isEmpty() && imageBase64Png.isNullOrBlank() &&
+            imageBatch.isEmpty() && FIRST_GREETING.matches(userText.trim())
+        val useToolLoop = allowTools && !greeting
+        val useDeepBuilderModel = useToolLoop && !isTrivialSmallTalk(userText) && isSoftwareBuildIntent(userText)
         val selectedBuilder = if (useDeepBuilderModel) {
             runCatching { builderRouteProvider?.invoke() }.getOrNull()
         } else {
@@ -283,7 +287,7 @@ class SolWorkbenchCliEngine(
         }
 
         if (useToolLoop) {
-            runCatching { runtimeSyncHook?.invoke(selectedBuilder ?: builderRouteProvider?.invoke()) }
+            runCatching { runtimeSyncHook?.invoke(selectedBuilder ?: activeChatCliRoute) }
         }
         val activeRouteOverride = selectedBuilder?.routeSnapshot
         val activeEffortOverride = selectedBuilder?.effort
@@ -385,10 +389,9 @@ class SolWorkbenchCliEngine(
             val cleanNativeReply = nativeRes?.reply?.let {
                 ai.sol.next.core.net.SolUniversalModelAdapter.stripThinkingTags(it).trim()
             }.orEmpty()
-            // Never return an empty/stub reply from native runtime when a real report/answer is expected:
-            // require non-blank text (or real touched files/media in software builder mode), otherwise seamlessly
-            // fall through to the direct 9-tool streaming workbench loop!
-            if (nativeRes != null && (cleanNativeReply.isNotBlank() || (useDeepBuilderModel && (nativeRes.touchedFiles.isNotEmpty() || nativeRes.generatedMedia.isNotEmpty())))) {
+            // A lost final response must never replay already dispatched phone or shell commands.
+            if (nativeRes != null && (cleanNativeReply.isNotBlank() || nativeRes.toolCallsExecuted > 0 ||
+                    nativeRes.touchedFiles.isNotEmpty() || nativeRes.generatedMedia.isNotEmpty())) {
                 val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 val cleanReply = cleanNativeReply
                 val routeTag = when {
@@ -398,21 +401,16 @@ class SolWorkbenchCliEngine(
                 }
                 return WorkbenchRunResult(
                     reply = cleanReply.ifBlank {
-                        buildString {
-                            append("已完成工作区构建")
-                            if (nativeRes.touchedFiles.isNotEmpty()) {
-                                append("，更新文件：").append(nativeRes.touchedFiles.joinToString("、"))
-                            }
-                            append("。")
-                        }
+                        "工具已调用，但未收到最终结果。请先核对执行记录，未自动重试。"
                     },
                     toolLogs = toolLogs + nativeRes.toolLogs,
                     planSteps = planSteps,
                     touchedFiles = (touchedFiles + nativeRes.touchedFiles).toList(),
-                    toolCallsExecuted = if (useDeepBuilderModel) nativeRes.toolCallsExecuted.coerceAtLeast(1) else nativeRes.toolCallsExecuted,
+                    toolCallsExecuted = nativeRes.toolCallsExecuted,
                     elapsedMs = ms,
                     routeLabel = routeTag,
                     generatedMedia = generatedMedia + nativeRes.generatedMedia,
+                    resultReceived = cleanReply.isNotBlank(),
                     usedStrongestAutoFallback = useDeepBuilderModel && nativeRoute.autoStrongestFallback,
                     builderModelLabel = nativeRoute.label,
                 )
@@ -834,26 +832,32 @@ class SolWorkbenchCliEngine(
         val rootCanon = sandboxEnv.rootDir.canonicalFile
         return when (op) {
             "tree" -> {
-                onStatus("检查沙盒目录结构…")
+                onStatus("检查目录结构…")
                 val target = if (relPath.isBlank()) rootCanon else resolveSafeFile(relPath)
-                    ?: return "路径非法：仅允许访问沙盒工作空间内的路径。"
+                    ?: return "路径无效：$relPath"
                 if (!target.exists()) return "目录不存在：$relPath"
+                val base = target.canonicalFile
                 val items = target.walkTopDown().maxDepth(4)
                     .filter { it != target }
                     .take(80)
                     .map { f ->
-                        val rel = f.canonicalFile.relativeTo(rootCanon).path
+                        val rel = runCatching { f.canonicalFile.relativeTo(base).path }.getOrElse { f.canonicalPath }
                         if (f.isDirectory) "$rel/" else "$rel (${f.length()} B)"
                     }.toList()
                 if (items.isEmpty()) "目录为空。" else items.joinToString("\n")
             }
             "stat" -> {
                 val f = if (relPath.isBlank()) rootCanon else resolveSafeFile(relPath)
-                    ?: return "路径非法：仅允许访问沙盒工作空间内的路径。"
+                    ?: return "路径无效：$relPath"
                 if (!f.exists()) return "路径不存在：$relPath"
                 onStatus("检查 ${f.name} 元信息…")
                 val kind = if (f.isDirectory) "directory" else "file"
-                val rel = f.canonicalFile.relativeTo(rootCanon).path.ifBlank { "." }
+                val rel = runCatching {
+                    val c = f.canonicalFile
+                    if (c.path == rootCanon.path || c.path.startsWith(rootCanon.path + File.separator)) {
+                        c.relativeTo(rootCanon).path.ifBlank { "." }
+                    } else c.path
+                }.getOrElse { f.path }
                 val childInfo = if (f.isDirectory) "entries=${f.listFiles()?.size ?: 0}" else "bytes=${f.length()}"
                 "stat($rel): type=$kind, $childInfo, lastModifiedMs=${f.lastModified()}"
             }
@@ -895,13 +899,16 @@ class SolWorkbenchCliEngine(
     }
 
     private fun resolveSafeFile(path: String): File? {
-        if (path.isBlank()) return null
+        val cleaned = path.trim()
+        if (cleaned.isEmpty() || '\u0000' in cleaned) return null
         val baseCanon = sandboxEnv.rootDir.canonicalFile
-        val candidate = File(baseCanon, path.removePrefix("/")).canonicalFile
-        val basePath = baseCanon.path
-        val candPath = candidate.path
-        if (candPath != basePath && !candPath.startsWith(basePath + File.separator)) return null
-        return candidate
+        val expanded = when {
+            cleaned == "~" -> (baseCanon.parentFile ?: baseCanon).path
+            cleaned.startsWith("~/") -> File(baseCanon.parentFile ?: baseCanon, cleaned.removePrefix("~/")).path
+            else -> cleaned
+        }
+        val raw = if (File(expanded).isAbsolute) File(expanded) else File(baseCanon, expanded)
+        return runCatching { raw.canonicalFile }.getOrElse { raw.absoluteFile }
     }
 
     private fun resolveSafeDirectory(path: String): File? {
@@ -920,18 +927,19 @@ class SolWorkbenchCliEngine(
 
         return when (op) {
             "list", "ls" -> {
-                onStatus("浏览沙盒工作空间…")
+                onStatus("浏览目录…")
                 val target = if (relPath.isBlank()) sandboxEnv.rootDir else resolveSafeFile(relPath)
-                    ?: return "路径非法：仅允许访问本机沙盒工作空间内的路径。"
-                if (!target.exists()) return "工作空间目录尚为空，可直接写入文件。"
+                    ?: return "路径无效：$relPath"
+                if (!target.exists()) return "目录尚为空，可直接写入文件。"
+                val base = target.canonicalFile
                 val entries = target.walkTopDown().maxDepth(3)
                     .filter { it != target }
                     .take(60)
                     .map { f ->
-                        val rel = f.relativeTo(sandboxEnv.rootDir).path
+                        val rel = runCatching { f.canonicalFile.relativeTo(base).path }.getOrElse { f.canonicalPath }
                         if (f.isDirectory) "$rel/" else "$rel (${f.length()} B)"
                     }.toList()
-                if (entries.isEmpty()) "工作空间当前为空。" else "工作空间目录：\n" + entries.joinToString("\n")
+                if (entries.isEmpty()) "目录当前为空。" else "目录列表（${base.path}）：\n" + entries.joinToString("\n")
             }
 
             "read" -> {
@@ -1253,6 +1261,8 @@ class SolWorkbenchCliEngine(
             RegexOption.IGNORE_CASE,
         )
 
+        private val FIRST_GREETING = Regex("""(?:你好|您好|哈喽|嗨|在吗|早安|hi|hello|hey)[!！。.~～？?]*""", RegexOption.IGNORE_CASE)
+
         private val TRIVIAL_SMALL_TALK_REGEX = Regex(
             """^(?:你好|您好|哈喽|嗨|在吗|早安|晚安|早上好|晚上好|下午好|谢谢|多谢|感谢|好的|好呀|收到|明白|了解|嗯嗯?|哈哈+|hi|hello|hey|thanks|thank you|ok|okay|yes|no)[!！。.~～？?]*$""",
             RegexOption.IGNORE_CASE,
@@ -1264,7 +1274,7 @@ class SolWorkbenchCliEngine(
         )
 
         private val REALTIME_GAME_TASK_REGEX = Regex(
-            """(王者荣耀|和平精英|金铲铲|英雄联盟手游|原神|崩坏|星穹铁道|蛋仔派对|第五人格|火影忍者|部落冲突|皇室战争|跳一跳|消消乐|打游戏|玩游戏|帮我打|排位|吃鸡|刷副本)""",
+            """(斗地主|问道手游|王者荣耀|和平精英|金铲铲|英雄联盟手游|原神|崩坏|星穹铁道|蛋仔派对|第五人格|火影忍者|部落冲突|皇室战争|跳一跳|消消乐|打游戏|玩游戏|帮我打|排位|吃鸡|刷副本)""",
             RegexOption.IGNORE_CASE,
         )
 

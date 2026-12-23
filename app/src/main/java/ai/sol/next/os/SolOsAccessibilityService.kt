@@ -1,11 +1,15 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
+import ai.sol.next.bg.CliSingleInput
+import ai.sol.next.bg.SolShellUiTree
+import ai.sol.next.core.agent.UiElement
 import ai.sol.next.core.graph.OsDriverPort
 import ai.sol.next.core.graph.ScreenSnapshot
 import ai.sol.next.kernel.SolNativeKernel
@@ -32,6 +36,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -67,13 +72,58 @@ class SolOsAccessibilityService : AccessibilityService() {
     private val indexedNodesByDisplay = ConcurrentHashMap<Int, Map<Int, SolNativeKernel.PrunedUiNode>>()
     private val groundedHandlesByDisplay = ConcurrentHashMap<Int, Map<Int, LiveElementHandle>>()
     private val groundedSnapshotSeq = AtomicLong(0L)
-    private val lastPairingScanUptimeMs = AtomicLong(0L)
-    private val pairingScanInFlight = AtomicBoolean(false)
+    private val pairingEvents = AccessibilityPairingEvents()
     private val imeRefreshInFlight = AtomicBoolean(false)
     private val lastDefaultDisplayTypingUptimeMs = AtomicLong(0L)
     private val lastAnyDisplay0TypingUptimeMs = AtomicLong(0L)
     @Volatile private var installedImePackages: Set<String> = emptySet()
     private val lastImeRefreshUptimeMs = AtomicLong(0L)
+    @Volatile private var activeImeBinding: SolA11yImeInjector.Binding? = null
+    private var transientEndPill: android.view.View? = null
+
+    fun currentImeBinding(): SolA11yImeInjector.Binding? = activeImeBinding
+
+    internal fun dismissTransientEndPill() {
+        val pill = transientEndPill ?: return
+        transientEndPill = null
+        if (pill.parent != null) {
+            runCatching { getSystemService(android.view.WindowManager::class.java)?.removeViewImmediate(pill) }
+        }
+    }
+
+    internal fun keepTransientEndPill(pill: android.view.View, durationMs: Long) {
+        dismissTransientEndPill()
+        transientEndPill = pill
+        pill.postDelayed({ if (transientEndPill === pill) dismissTransientEndPill() }, durationMs)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    override fun onCreateInputMethod(): android.accessibilityservice.InputMethod =
+        object : android.accessibilityservice.InputMethod(this) {
+            override fun onStartInput(attribute: android.view.inputmethod.EditorInfo, restarting: Boolean) {
+                super.onStartInput(attribute, restarting)
+                val pkg = attribute.packageName?.takeIf { it.isNotBlank() }
+                if (pkg == null || isSoftKeyboardPackage(pkg) || SolA11yImeInjector.isSensitiveInputType(attribute.inputType)) {
+                    activeImeBinding = null
+                    return
+                }
+                val focused = runCatching { windows.firstOrNull { it.isFocused } }.getOrNull()
+                activeImeBinding = if (focused != null && focused.isActive) {
+                    SolA11yImeInjector.Binding(focused.id, pkg)
+                } else {
+                    null
+                }
+                ai.sol.next.skydive.SolOfficialSkydiveService.active?.observe()
+                ai.sol.next.skydive.SolUniversalSkydiveService.active?.observe()
+            }
+
+            override fun onFinishInput() {
+                super.onFinishInput()
+                activeImeBinding = null
+                ai.sol.next.skydive.SolOfficialSkydiveService.active?.observe()
+                ai.sol.next.skydive.SolUniversalSkydiveService.active?.observe()
+            }
+        }
 
     data class LiveElementHandle(
         val element: ai.sol.next.core.agent.UiElement,
@@ -107,20 +157,42 @@ class SolOsAccessibilityService : AccessibilityService() {
         capsuleOverlay = null
         runCatching { touchGuardOverlay?.detach() }
         touchGuardOverlay = null
-        instance = this
-        _connected.value = true
+        // Discard bindings and indexed handles from a previous connection, including
+        // a rebind to this same Service object. Do not recycle a node still read by a worker.
+        indexedNodesByDisplay.clear()
+        groundedHandlesByDisplay.clear()
+        cachedHashByDisplay.clear()
+        pairingEvents.clear()
+        resetWindowTracking()
+        binding.bind(this)
         refreshInstalledImePackages(force = true)
         // Capsule & TouchGuard are optional (TYPE_ACCESSIBILITY_OVERLAY); never let overlay failures crash the service.
-        capsuleOverlay = runCatching { SolCapsuleOverlay(this).also { it.attach() } }.getOrNull()
+        if (!BuildConfig.SOL_CODEX_MOBILE) {
+            capsuleOverlay = runCatching { SolCapsuleOverlay(this).also { it.attach() } }.getOrNull()
+        }
+        // The task stop control and input guard are independent of the assistant orb.
         touchGuardOverlay = runCatching { SolTouchGuardOverlay(this).also { it.attach() } }.getOrNull()
-        runCatching { (application as? SolNextApp)?.personalPerception?.refreshLivePerception() }
+        // The startup refresh can already hold the history lock. Never wait for it on the UI thread.
+        if (!BuildConfig.SOL_CODEX_MOBILE) {
+            runCatching { (application as? SolNextApp)?.personalPerception?.refreshLivePerceptionAsync() }
+        }
     }
 
-    private val systemSettingsPackage: String by lazy {
-        runCatching {
-            val resolved = packageManager.resolveActivity(Intent(Settings.ACTION_SETTINGS), PackageManager.MATCH_DEFAULT_ONLY)
-            resolved?.activityInfo?.packageName?.takeIf { it.isNotBlank() } ?: "com.android.settings"
-        }.getOrDefault("com.android.settings")
+    // Resolve only trusted system packages, and only on IO during a user-started session.
+    private val pairingSettingsPackages by lazy {
+        val resolved = runCatching {
+            packageManager.resolveActivity(Intent(Settings.ACTION_SETTINGS),
+                PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)
+                ?.activityInfo?.packageName
+        }.getOrNull()
+        listOfNotNull(resolved, "com.android.settings", "com.oplus.wirelesssettings",
+            "com.coloros.wirelesssettings", "com.android.development", "com.miui.securitycenter")
+            .filterTo(mutableSetOf()) {
+                runCatching {
+                    val flags = packageManager.getApplicationInfo(it, 0).flags
+                    flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0
+                }.getOrDefault(false)
+            }
     }
 
     /**
@@ -181,7 +253,8 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (event == null || instance !== this) return
+        val reported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) event.displayId else -1
         val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() }
         val evType = event.eventType
 
@@ -190,6 +263,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         // cross-process Accessibility Binder IPC into a live IME UI thread while holding InputConnection
         // causes immediate deadlocks / freezes on Doubao IME and rich AI keyboards!
         if (pkg != null && isSoftKeyboardPackage(pkg)) {
+            if (reported > Display.DEFAULT_DISPLAY) return
             val nowTypingMs = SystemClock.uptimeMillis()
             lastAnyDisplay0TypingUptimeMs.set(nowTypingMs)
             lastDefaultDisplayTypingUptimeMs.set(nowTypingMs)
@@ -200,7 +274,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             evType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
         if (isTextTypingEvent) {
             // Never let typing inside a VirtualDisplay slot poison Display-0 typing-pause timestamps!
-            if (!isPackageActiveOnlyOnVirtualDisplayFast(pkg)) {
+            if (onPhoneDisplay(reported) { isPackageActiveOnlyOnVirtualDisplayFast(pkg) }) {
                 val nowTypingMs = SystemClock.uptimeMillis()
                 lastAnyDisplay0TypingUptimeMs.set(nowTypingMs)
                 if (pkg != packageName) {
@@ -219,9 +293,31 @@ class SolOsAccessibilityService : AccessibilityService() {
         if ((evType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
                 evType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
                 evType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) &&
-            !isPackageActiveOnlyOnVirtualDisplayFast(pkg)
+            onPhoneDisplay(reported) { isPackageActiveOnlyOnVirtualDisplayFast(pkg) }
         ) {
             lastDisplay0UserInteractionUptimeMs.set(SystemClock.uptimeMillis())
+        }
+        val officialSkydive = ai.sol.next.skydive.SolOfficialSkydiveService.active
+        if (officialSkydive != null) {
+            if (evType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
+                officialSkydive.interruptInput()
+            } else if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                evType == AccessibilityEvent.TYPE_VIEW_FOCUSED
+            ) {
+                officialSkydive.observe()
+            }
+        }
+        val universalSkydive = ai.sol.next.skydive.SolUniversalSkydiveService.active
+        if (universalSkydive != null) {
+            if (evType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
+                universalSkydive.interruptInput()
+            } else if (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                evType == AccessibilityEvent.TYPE_VIEW_FOCUSED
+            ) {
+                universalSkydive.observe()
+            }
         }
 
         // Resolve eventDispId BEFORE updating foreground tracking so VirtualDisplay window events NEVER
@@ -229,7 +325,8 @@ class SolOsAccessibilityService : AccessibilityService() {
         val hasActiveAgent = app?.session?.liveTurn?.value?.active == true ||
             app?.session?.virtualDisplayActive?.value == true ||
             app?.hasActiveShellVirtualScreenPoolDisplays() == true
-        val eventDispId = if (hasActiveAgent && evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val eventDispId = if (reported >= 0) reported
+        else if (hasActiveAgent && evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val src = runCatching { event.source }.getOrNull()
             try {
                 val win = runCatching { src?.window }.getOrNull()
@@ -260,8 +357,14 @@ class SolOsAccessibilityService : AccessibilityService() {
                 }
                 if (eventDispId == Display.DEFAULT_DISPLAY) {
                     _foregroundPkg.value = pkg
+                    if (prevPkg != pkg && pkg != packageName &&
+                        ai.sol.next.bg.SolMultiVirtualScreenPool.hasRecentlyHostedPackage(pkg)
+                    ) {
+                        scheduleDisplay0TaskBoundsHeal()
+                    }
                 }
-            } else if (_foregroundPkg.value.isBlank() && !isPackageActiveOnlyOnVirtualDisplayFast(pkg)) {
+            } else if (_foregroundPkg.value.isBlank() &&
+                onPhoneDisplay(reported) { isPackageActiveOnlyOnVirtualDisplayFast(pkg) }) {
                 foregroundPkgByDisplay[Display.DEFAULT_DISPLAY] = pkg
                 _foregroundPkg.value = pkg
             }
@@ -296,7 +399,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                 ),
             )
             // Built-in GKD High-Speed Ad-Skip Engine (off-Main-Thread, zero IME interference!)
-            if (gkdPkg != null && !hasActiveAgent && eventDispId == Display.DEFAULT_DISPLAY) {
+            if (!BuildConfig.SOL_CODEX_MOBILE && gkdPkg != null && !hasActiveAgent && eventDispId == Display.DEFAULT_DISPLAY) {
                 app?.gkdAdSkip?.onWindowEvent(
                     svc = this,
                     pkg = gkdPkg,
@@ -307,46 +410,16 @@ class SolOsAccessibilityService : AccessibilityService() {
                 )
             }
         }
-        if (app != null && pkg != null && !app.bgHelper.connected.value &&
-            (app.wirelessAdb.state.value.autoWatching || !app.wirelessAdb.state.value.paired) &&
-            isSettingsOrWirelessPackage(pkg)
+        if (app != null && eventDispId == Display.DEFAULT_DISPLAY && app.watchingWirelessPairing() &&
+            (evType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                evType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                evType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
         ) {
-            // Scan System Settings (including OEM wireless-settings sub-packages) when wireless ADB
-            // pairing is armed or device is unpaired, throttled >= 350ms off the Main thread!
-            val nowUptime = SystemClock.uptimeMillis()
-            val prevUptime = lastPairingScanUptimeMs.get()
-            if (nowUptime - prevUptime >= 350L &&
-                lastPairingScanUptimeMs.compareAndSet(prevUptime, nowUptime) &&
-                pairingScanInFlight.compareAndSet(false, true)
-            ) {
-                app.appScope.launch(Dispatchers.Default) {
-                    try {
-                        val winRoots = collectDefaultDisplaySettingsRoots(pkg)
-                        val aggregated = ArrayList<String>()
-                        var handled = false
-                        for (wRoot in winRoots) {
-                            val texts = collectWindowTexts(wRoot, maxNodes = 260)
-                            if (texts.isNotEmpty()) {
-                                aggregated.addAll(texts)
-                                if (!handled && app.wirelessAdb.onSettingsWindowTexts(texts)) {
-                                    handled = true
-                                }
-                            }
-                        }
-                        if (!handled && winRoots.size > 1 && aggregated.isNotEmpty()) {
-                            app.wirelessAdb.onSettingsWindowTexts(aggregated)
-                        }
-                    } catch (_: Throwable) {
-                        // Best-effort pairing auto-reader
-                    } finally {
-                        pairingScanInFlight.set(false)
-                    }
-                }
-            }
+            queuePairingRead(app)
         }
         // Yield 100% Accessibility Binder & SQLite bandwidth to active agent execution and live IME typing!
         val recentlyTyped = (SystemClock.uptimeMillis() - lastAnyDisplay0TypingUptimeMs.get()) < 1_500L
-        if (app?.session?.liveTurn?.value?.active != true && !recentlyTyped) {
+        if (!BuildConfig.SOL_CODEX_MOBILE && app?.session?.liveTurn?.value?.active != true && !recentlyTyped) {
             runCatching {
                 app?.personalPerception?.onAccessibilityEvent(event) {
                     rootOnDisplay(Display.DEFAULT_DISPLAY) ?: rootInActiveWindow
@@ -375,23 +448,16 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
         val cacheKey = "$pkg/$cls"
         activityClassVerifyCache[cacheKey]?.let { return it }
-        val resolved = runCatching {
-            val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
-            packageManager.getActivityInfo(android.content.ComponentName(pkg, fullCls), 0)
-            true
-        }.getOrDefault(false)
-        val isReal = if (resolved) {
-            true
-        } else {
-            val low = cls.lowercase()
+        // Pure zero-IPC heuristic on Main thread: avoids synchronous PackageManager Binder stalls
+        // during rapid window transitions on Android 15/16 while still filtering dialogs/popups/views.
+        val low = cls.lowercase()
+        val isReal = cls.contains('.') &&
             !low.endsWith("dialog") &&
-                !low.endsWith("popup") &&
-                !low.endsWith("toast") &&
-                !low.endsWith("layout") &&
-                !low.endsWith("view") &&
-                !low.contains("dialog\$") &&
-                cls.contains('.')
-        }
+            !low.endsWith("popup") &&
+            !low.endsWith("toast") &&
+            !low.endsWith("layout") &&
+            !low.endsWith("view") &&
+            !low.contains("dialog\$")
         if (activityClassVerifyCache.size < 512) {
             activityClassVerifyCache[cacheKey] = isReal
         }
@@ -431,7 +497,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
         }
         if (out.isEmpty()) {
-            val r = rootOnDisplay(displayId) ?: rootInActiveWindow
+            val r = rootOnDisplay(displayId) ?: if (displayId == Display.DEFAULT_DISPLAY) rootInActiveWindow else null
             if (r != null) {
                 val rPkg = r.packageName?.toString().orEmpty()
                 if (rPkg == targetPkg) out += r else safeRecycleNode(r)
@@ -440,69 +506,72 @@ class SolOsAccessibilityService : AccessibilityService() {
         return out
     }
 
-    private fun isSettingsOrWirelessPackage(pkg: String): Boolean {
-        if (pkg == systemSettingsPackage || pkg == "com.android.settings") return true
-        val low = pkg.lowercase()
-        return low == "com.miui.securitycenter" ||
-            low == "com.oplus.wirelesssettings" ||
-            low == "com.coloros.wirelesssettings" ||
-            low == "com.android.development" ||
-            ("settings" in low && !low.startsWith(packageName.lowercase()))
+    private fun queuePairingRead(app: SolNextApp) {
+        val session = binding.ticket(this) ?: return
+        val ticket = app.wirelessAdb.activePairingTicket() ?: return
+        pairingEvents.submit(app.appScope) {
+            fun current() = binding.current(session) && app.wirelessAdb.activePairingTicket() == ticket
+            if (!current()) return@submit
+            // A notification can be the last event even while Settings still has focus.
+            // Use it only to wake the reader. Trust the live phone window, never the event.
+            val (window, root) = focusedSettingsRoot() ?: return@submit
+            val texts = collectWindowTexts(root, window, 260, ::current)
+            if (texts.isEmpty() || !current()) return@submit
+            // A dialog can lose focus while we are traversing the tree over Binder.
+            val (latest, latestRoot) = focusedSettingsRoot() ?: return@submit
+            safeRecycleNode(latestRoot)
+            if (window == latest && current()) app.wirelessAdb.onSettingsWindowTexts(ticket, texts)
+        }
     }
 
-    private fun collectDefaultDisplaySettingsRoots(settingsPkg: String): List<AccessibilityNodeInfo> {
-        val out = mutableListOf<AccessibilityNodeInfo>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val byDisplay = runCatching { windowsOnAllDisplays.get(Display.DEFAULT_DISPLAY) }.getOrNull().orEmpty()
+    private fun focusedSettingsRoot(): Pair<PairingWindow, AccessibilityNodeInfo>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val all = windowsOnAllDisplays
+        try {
+            val focused = all.get(Display.DEFAULT_DISPLAY).orEmpty().singleOrNull { it.isFocused } ?: return null
+            if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
+            val root = focused.root ?: return null
+            var accepted = false
             try {
-                // Sort topmost focused/active modal dialogs FIRST so "Pair with pairing code" dialog
-                // is parsed cleanly before the background Wireless Debugging page (which has another port)!
-                val sorted = byDisplay.sortedWith(
-                    compareByDescending<AccessibilityWindowInfo> { it.isFocused }
-                        .thenByDescending { it.isActive }
-                        .thenByDescending { it.layer },
-                )
-                for (w in sorted) {
-                    val r = runCatching { w.root }.getOrNull() ?: continue
-                    val rPkg = r.packageName?.toString().orEmpty()
-                    if (rPkg == settingsPkg || isSettingsOrWirelessPackage(rPkg)) {
-                        out += r
-                    } else {
-                        safeRecycleNode(r)
-                    }
-                }
+                val window = PairingWindow.trusted(
+                    focused.displayId, focused.isFocused, focused.id, root.windowId,
+                    root.packageName?.toString(), pairingSettingsPackages,
+                ) ?: return null
+                accepted = true
+                return window to root
             } finally {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                    byDisplay.forEach(::safeRecycleWindow)
-                }
+                if (!accepted) safeRecycleNode(root)
+            }
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                for (i in 0 until all.size()) all.valueAt(i).orEmpty().forEach(::safeRecycleWindow)
             }
         }
-        if (out.isEmpty()) {
-            val r = rootInActiveWindow
-            if (r != null) {
-                val rPkg = r.packageName?.toString().orEmpty()
-                if (rPkg == settingsPkg || isSettingsOrWirelessPackage(rPkg)) out += r else safeRecycleNode(r)
-            }
-        }
-        return out
     }
 
-    private fun collectWindowTexts(root: AccessibilityNodeInfo, maxNodes: Int): List<String> {
+    private fun collectWindowTexts(
+        root: AccessibilityNodeInfo, window: PairingWindow, maxNodes: Int, current: () -> Boolean,
+    ): List<String> {
         val out = mutableListOf<String>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var seen = 0
         try {
-            while (queue.isNotEmpty() && seen++ < maxNodes) {
+            while (queue.isNotEmpty() && seen < maxNodes) {
+                if (!current()) return emptyList()
                 val n = queue.removeFirst()
+                seen++
                 try {
-                    if (!n.isPassword) {
+                    if (n.windowId != window.id || n.packageName?.toString() != window.pkg || n.isPassword) continue
+                    if (window.accepts(n.windowId, n.packageName, n.isVisibleToUser, n.isPassword) && !n.isEditable) {
                         val txt = n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                         if (txt != null) out.add(txt)
                         val desc = n.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != txt }
                         if (desc != null) out.add(desc)
                     }
-                    for (i in 0 until n.childCount) {
+                    val remaining = maxNodes - seen - queue.size
+                    for (i in 0 until minOf(remaining, n.childCount)) {
+                        if (!current()) return emptyList()
                         n.getChild(i)?.let(queue::addLast)
                     }
                 } finally {
@@ -545,29 +614,54 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun resetWindowTracking() {
+        foregroundPkgByDisplay.clear()
+        foregroundActivityByDisplay.clear()
+        foregroundWindowClassByDisplay.clear()
+        imeStateByDisplay.clear()
+        _foregroundActivity.value = ""
+        _foregroundPkg.value = ""
+        _imeVisible.value = false
+        _imeTopNorm.value = 1000
+    }
+
     private fun teardownOverlaysAndCaches() {
+        pairingEvents.clear()
+        activeImeBinding = null
+        dismissTransientEndPill()
+        runCatching { ai.sol.next.skydive.SolOfficialSkydiveService.active?.end("无障碍服务已断开") }
+        runCatching { ai.sol.next.skydive.SolUniversalSkydiveService.active?.end("无障碍服务已断开") }
+        if (binding.unbind(this)) resetWindowTracking()
         runCatching { capsuleOverlay?.detach() }
         capsuleOverlay = null
         runCatching { touchGuardOverlay?.detach() }
         touchGuardOverlay = null
         indexedNodesByDisplay.clear()
         cachedHashByDisplay.clear()
-        val oldMaps = ArrayList<Map<Int, LiveElementHandle>>()
-        val keys = groundedHandlesByDisplay.keys().toList()
-        for (k in keys) {
-            groundedHandlesByDisplay.remove(k)?.let(oldMaps::add)
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && oldMaps.isNotEmpty()) {
-            val toRecycle = ArrayList<AccessibilityNodeInfo>()
-            for (m in oldMaps) {
-                for (h in m.values) {
-                    h.node?.let(toRecycle::add)
-                }
+        // A worker may still be finishing a read on Android 10–12. Dropping our
+        // references is safe. Recycling a shared handle here can invalidate that read.
+        groundedHandlesByDisplay.clear()
+    }
+
+    private val lastDisplay0HealMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Real-time ColorOS / OEM Display-0 task bounds healer: triggered strictly when a package that
+     * was hosted on a VirtualDisplay returns to Display 0 foreground (e.g. user tapped WeChat in
+     * Recents 10 minutes after leaving Codex Go). O(1) zero-IPC for all other apps.
+     */
+    private fun scheduleDisplay0TaskBoundsHeal() {
+        val solApp = application as? ai.sol.next.SolNextApp ?: return
+        if (!solApp.bgHelper.connected.value) return
+        val now = SystemClock.uptimeMillis()
+        val prev = lastDisplay0HealMs.get()
+        if (now - prev < 350L || !lastDisplay0HealMs.compareAndSet(prev, now)) return
+        solApp.appScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(90L)
+            runCatching {
+                solApp.bgHelper.runShellCommand(ai.sol.next.bg.SolBgShellService.INTERNAL_HEAL_DISPLAY0_TASKS_CMD)
             }
-            recycleNodesExcluding(toRecycle)
         }
-        if (instance === this) instance = null
-        _connected.value = false
     }
 
     override fun onInterrupt() {}
@@ -765,6 +859,7 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     fun allAppRootsOnDisplay(displayId: Int): List<AccessibilityNodeInfo> {
+        if (instance !== this || displayId < 0) return emptyList()
         val out = mutableListOf<AccessibilityNodeInfo>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val byDisplay = runCatching { windowsOnAllDisplays.get(displayId) }.getOrNull()
@@ -1046,13 +1141,25 @@ class SolOsAccessibilityService : AccessibilityService() {
         mode: String = "main_display",
         explicitWidth: Int? = null,
         explicitHeight: Int? = null,
+        pinnedPackage: String? = null,
+        expanded: Boolean = false,
     ): ai.sol.next.core.agent.UiSnapshot? {
+        if (pinnedPackage != null && (displayId <= Display.DEFAULT_DISPLAY || pinnedPackage.isBlank())) return null
         val allRoots = allAppRootsOnDisplay(displayId)
         val roots = allRoots.take(3)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && allRoots.size > 3) {
             for (i in 3 until allRoots.size) safeRecycleNode(allRoots[i])
         }
         if (roots.isEmpty()) return null
+        // A foreign popup or a previous app beneath this one cannot contribute
+        // labels or handles to the pinned CLI. Never retag those nodes as the top app.
+        if (pinnedPackage != null && roots.any { it.packageName?.toString() != pinnedPackage }) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) roots.forEach(::safeRecycleNode)
+            // A hard boundary must not be mistaken for a missing tree and retried
+            // through shell or OCR. No labels, screenshots or foreign metadata.
+            return ai.sol.next.core.agent.UiSnapshot(0L, displayId = displayId, mode = mode)
+        }
+        val fullIndex = pinnedPackage != null && expanded
         val (dw, dh) = if (explicitWidth != null && explicitHeight != null && explicitWidth > 0 && explicitHeight > 0) {
             explicitWidth to explicitHeight
         } else {
@@ -1084,6 +1191,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             val focused: Boolean,
             val enabled: Boolean,
             val priority: Int,
+            val parentMarker: Int,
         )
 
         val candidates = ArrayList<RawCand>(110)
@@ -1091,15 +1199,18 @@ class SolOsAccessibilityService : AccessibilityService() {
         val visitedNodes = ArrayList<AccessibilityNodeInfo>(256)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         val rootSet = HashSet<AccessibilityNodeInfo>(roots.size * 2).apply { addAll(roots) }
-        roots.forEach(queue::addLast)
+        val parents = if (pinnedPackage != null) ArrayDeque<Int>() else null
+        roots.forEach { root -> queue.addLast(root); parents?.addLast(0) }
         var visited = 0
         var focusedNode: AccessibilityNodeInfo? = null
         val rect = Rect()
 
         while (queue.isNotEmpty() && visited < 1_200) {
             val node = queue.removeFirst()
+            val parent = parents?.removeFirst() ?: 0
             visitedNodes += node
             visited++
+            if (pinnedPackage != null && node.packageName?.toString() != pinnedPackage) continue
             val isRoot = node in rootSet
             node.getBoundsInScreen(rect)
             // Prune completely off-screen subtrees (e.g. WeChat LauncherUI's 3 off-screen CustomViewPager tabs!)
@@ -1107,10 +1218,22 @@ class SolOsAccessibilityService : AccessibilityService() {
             val offScreenContainer = !isRoot && !rect.isEmpty &&
                 (rect.right <= 0 || rect.left >= dw || rect.bottom <= 0 || rect.top >= dh)
             if (offScreenContainer) continue
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let(queue::addLast)
+            val children = node.childCount
+            val visible = node.isVisibleToUser
+            val marker = if (parents == null || !visible || isRoot || children !in 1..5 ||
+                node.isPassword || node.isClickable || node.isLongClickable || node.isEditable ||
+                node.isCheckable || node.isScrollable) 0
+            else if (children == 1 && parent > 0) ai.sol.next.bg.CliTreeElements.throughWrapper(
+                parent, children, rect.height(), dh, !rect.isEmpty && node.isEnabled &&
+                    !node.isSelected && !node.isFocused && node.text.isNullOrBlank() &&
+                    node.contentDescription.isNullOrBlank() &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || node.hintText.isNullOrBlank()),
+            )
+            else ai.sol.next.bg.CliTreeElements.marker(visited, children, rect.height(), dh)
+            for (i in 0 until children) {
+                node.getChild(i)?.let { child -> queue.addLast(child); parents?.addLast(marker) }
             }
-            if (!node.isVisibleToUser) continue
+            if (!visible) continue
             val isPwd = node.isPassword
             if (rect.isEmpty || rect.width() < 6 || rect.height() < 6) continue
             if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= dw || rect.top >= dh) continue
@@ -1204,8 +1327,8 @@ class SolOsAccessibilityService : AccessibilityService() {
             candidates += RawCand(
                 node = node,
                 role = role,
-                label = label.take(56),
-                hint = hint.take(36),
+                label = label.take(if (fullIndex || pinnedPackage != null && !editable) 512 else 56),
+                hint = hint.take(if (fullIndex) 512 else 36),
                 value = value.take(64),
                 resId = resId,
                 cls = cls,
@@ -1221,6 +1344,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                 focused = focused,
                 enabled = enabled,
                 priority = priority,
+                parentMarker = if (children == 0 && !isPwd) ai.sol.next.bg.CliTreeElements.leafMarker(parent) else 0,
             )
         }
 
@@ -1271,7 +1395,7 @@ class SolOsAccessibilityService : AccessibilityService() {
 
         // Keep up to 80 highest-signal elements (breaking priority ties by smaller area so surgical buttons,
         // search bars, and bottom action controls never get evicted by giant outer feed cards), then sort top-to-bottom!
-        val kept = if (pruned.size > 80) {
+        val kept = if (!fullIndex && pruned.size > 80) {
             val interactiveTop = pruned
                 .sortedWith(compareByDescending<RawCand> { it.priority }.thenBy { it.bounds.area })
                 .take(80)
@@ -1336,7 +1460,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
         }
 
-        val liveFocused = readFocusedInputReadback(displayId)
+        val liveFocused = readFocusedInputReadback(displayId, expectedPackage = pinnedPackage)
         val focusedSnap = if (liveFocused.available) {
             val fHint = focusedElementId?.let { id -> uiElements.firstOrNull { it.id == id }?.hint }.orEmpty()
             ai.sol.next.core.agent.FocusedInputSnapshot(
@@ -1357,7 +1481,8 @@ class SolOsAccessibilityService : AccessibilityService() {
             activity = act,
             widthPx = dw,
             heightPx = dh,
-            elements = uiElements,
+            elements = if (parents == null) uiElements else ai.sol.next.bg.CliTreeElements.complete(
+                uiElements, kept.map { it.parentMarker }),
             focusedInput = focusedSnap,
             scrollableIds = scrollIds,
             captureMs = (SystemClock.uptimeMillis() - nowMs).coerceAtLeast(1L),
@@ -1713,6 +1838,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         longPress: Boolean = false,
         preferEditable: Boolean = false,
         expected: LiveElementHandle? = null,
+        claimOnce: (() -> Boolean)? = null,
     ): GroundedHandleClickAttempt? {
         val resolved = resolveLiveGroundedHandle(displayId, id) ?: return null
         val node = resolved.node
@@ -1801,9 +1927,17 @@ class SolOsAccessibilityService : AccessibilityService() {
                 var hops = 0
                 try {
                     while (cur != null && hops < maxHops) {
-                        val performed = runCatching {
-                            isActionClickCapable(cur, longPress) && cur.performAction(action)
-                        }.getOrDefault(false)
+                        val candidate = cur
+                        val capable = runCatching { isActionClickCapable(candidate, longPress) }.getOrDefault(false)
+                        if (capable && claimOnce != null && !claimOnce()) {
+                            return GroundedHandleClickAttempt(false, "stale_handle_blocked", label, null, null, stale = true)
+                        }
+                        val performed = capable && runCatching { candidate.performAction(action) }.getOrDefault(false)
+                        if (capable && claimOnce != null && !performed) {
+                            // Binder failure may have happened after dispatch. Do not try
+                            // another ancestor, the API 33 fallback, or a physical tap.
+                            return GroundedHandleClickAttempt(false, "cli_click_uncertain", label, null, null)
+                        }
                         if (performed) {
                             return GroundedHandleClickAttempt(
                                 dispatched = true,
@@ -1824,7 +1958,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                 } finally {
                     if (cur != null && cur !== node) safeRecycleNode(cur)
                 }
-                if (displayId != Display.DEFAULT_DISPLAY &&
+                if (claimOnce == null && displayId != Display.DEFAULT_DISPLAY &&
                     Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU &&
                     !longPress &&
                     handle.element.clickable &&
@@ -1855,6 +1989,66 @@ class SolOsAccessibilityService : AccessibilityService() {
         } finally {
             if (resolved.ownedByCaller) safeRecycleNode(node)
         }
+    }
+
+    /** A CLI step is tied to its already inspected window and node. Never search
+     * the rest of the hierarchy for a replacement editor or scroll container. */
+    private inline fun withCliNode(
+        display: Int, pkg: String, target: UiElement, use: (AccessibilityNodeInfo) -> CliSingleInput,
+    ): CliSingleInput {
+        val handle = peekGroundedHandle(display, target.id) ?: return CliSingleInput.BLOCKED
+        if (display <= 0 || pkg.isBlank() || handle.pkg != pkg || handle.element != target ||
+            !target.enabled || target.fromOcr || handle.node == null || handle.windowId < 0) return CliSingleInput.BLOCKED
+        val resolved = resolveLiveGroundedHandle(display, target.id) ?: return CliSingleInput.BLOCKED
+        try {
+            val node = resolved.node ?: return CliSingleInput.BLOCKED
+            if (resolved.handle !== handle || node != handle.node || resolved.liveRect.isEmpty ||
+                node.windowId != handle.windowId || node.packageName?.toString() != pkg ||
+                !node.isEnabled || !node.isVisibleToUser || node.isPassword ||
+                peekGroundedHandle(display, target.id) !== handle) return CliSingleInput.BLOCKED
+            return use(node)
+        } finally {
+            if (resolved.ownedByCaller) safeRecycleNode(resolved.node)
+        }
+    }
+
+    internal fun attemptCliType(
+        display: Int, pkg: String, field: UiElement, previous: String, text: String,
+        claim: () -> Boolean, profileWrite: ((String) -> Boolean)?,
+    ): CliSingleInput = withCliNode(display, pkg, field) { node ->
+        val key = SolShellUiTree.focusedEditorKey(display, node, previous) ?: return@withCliNode CliSingleInput.BLOCKED
+        if (profileWrite != null) return@withCliNode CliSingleInput.send(claim) { profileWrite(key) }
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        CliSingleInput.send(claim) { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) }
+    }
+
+    internal fun attemptCliBack(
+        display: Int, pkg: String, target: UiElement, claim: () -> Boolean,
+    ): CliSingleInput = withCliNode(display, pkg, target) { node ->
+        val bounds = Rect().also(node::getBoundsInScreen)
+        val name = target.label.trim()
+        if (!node.isClickable || node.isEditable || node.isCheckable ||
+            listOf(node.text, node.contentDescription).none { it?.toString()?.trim() == name } ||
+            touchObstruction(display, bounds.centerX(), bounds.centerY(), pkg, node.windowId) != null)
+            return@withCliNode CliSingleInput.BLOCKED
+        CliSingleInput.send(claim) { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+    }
+
+    internal fun attemptCliScroll(
+        display: Int, pkg: String, target: UiElement, direction: String, claim: () -> Boolean,
+    ): CliSingleInput = withCliNode(display, pkg, target) { node ->
+        if (!node.isScrollable) return@withCliNode CliSingleInput.BLOCKED
+        val action = when (direction) {
+            "down" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+            "up" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP
+            "right" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT
+            "left" -> AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT
+            else -> return@withCliNode CliSingleInput.BLOCKED
+        }
+        // A generic FORWARD action has no reliable axis. A bounded directional
+        // drag is safe only while no native scroll has been attempted.
+        if (node.actionList.none { it.id == action.id }) return@withCliNode CliSingleInput.UNSUPPORTED
+        CliSingleInput.send(claim) { node.performAction(action.id) }
     }
 
     /**
@@ -2479,6 +2673,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         val verified: Boolean,
         val readback: String = "",
         val label: String = "",
+        val dispatched: Boolean = false,
     )
 
     private fun isGenuineDirectEditable(node: AccessibilityNodeInfo?): Boolean {
@@ -2608,12 +2803,6 @@ class SolOsAccessibilityService : AccessibilityService() {
 
             val existing = readNodeEffectiveText(editor)
             val expectedText = composeTargetTextForSetText(editor, existing, text, clearFirst)
-            if (clearFirst && existing.isNotEmpty()) {
-                val emptyArgs = Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-                }
-                editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
-            }
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expectedText)
             }
@@ -2649,6 +2838,7 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
             return DirectSetTextOutcome(
                 targetFoundEditable = true,
+                dispatched = true,
                 verified = matchesExpected(actual),
                 readback = actual,
                 label = resolvedLabel,
@@ -2683,37 +2873,37 @@ class SolOsAccessibilityService : AccessibilityService() {
         return existing + incoming
     }
 
-    /** Attempts native `ACTION_SET_TEXT` on an editable node residing on [displayId] (focus-free first on virtual displays so Display 0's IME never collapses!). */
+    /** Attempts Android 13+ native Accessibility IME injection on Display 0 first, then falls back to `ACTION_SET_TEXT` (focus-free first on virtual displays so Display 0's IME never collapses!). */
     fun performTypeTextOnDisplay(
         displayId: Int,
         text: String,
         clearFirst: Boolean = false,
         preferredHandleId: Int? = null,
     ): Boolean {
+        if (displayId == Display.DEFAULT_DISPLAY &&
+            preferredHandleId == null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            val committed = runCatching {
+                SolA11yImeInjector.commitTextDirect(
+                    service = this,
+                    binding = activeImeBinding,
+                    text = text,
+                    clearFirst = clearFirst,
+                    submitAfter = false,
+                )
+            }.getOrDefault(false)
+            if (committed) return true
+        }
         val (editor, owned) = resolveEditableTarget(displayId, preferredHandleId) ?: return false
         try {
             val existing = readNodeEffectiveText(editor)
-            val hasExistingContent = existing.isNotEmpty()
             val targetText = composeTargetTextForSetText(editor, existing, text, clearFirst)
-            val emptyArgs = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-            }
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetText)
             }
-            if (displayId != Display.DEFAULT_DISPLAY) {
-                if (clearFirst && hasExistingContent) {
-                    editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
-                }
-                if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                    return true
-                }
-            }
             if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
                 editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            }
-            if (clearFirst && hasExistingContent) {
-                editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
             }
             if (editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
                 return true
@@ -2723,9 +2913,6 @@ class SolOsAccessibilityService : AccessibilityService() {
                 isDefaultDisplayImeVisible()
             if (displayId != Display.DEFAULT_DISPLAY && !editor.isFocused && !blockFocusSteal) {
                 editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                if (clearFirst && hasExistingContent) {
-                    editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
-                }
                 return editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             }
             return false
@@ -2739,6 +2926,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         displayId: Int,
         preferredHandleId: Int? = null,
         allowUniqueEditableFallback: Boolean = false,
+        expectedPackage: String? = null,
     ): ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback {
         var editor: AccessibilityNodeInfo? = null
         var owned = false
@@ -2765,6 +2953,8 @@ class SolOsAccessibilityService : AccessibilityService() {
             }
             val target = editor ?: return ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(available = false)
             runCatching { target.refresh() }
+            if (expectedPackage != null && target.packageName?.toString() != expectedPackage)
+                return ai.sol.next.core.graph.SolActionContractVerifier.FocusedNodeReadback(available = false)
             val txt = target.text?.toString().orEmpty()
             val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) target.hintText?.toString().orEmpty() else ""
             val effectiveText = if (hint.isNotEmpty() && txt == hint && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText) {
@@ -3108,10 +3298,6 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     private val clipboardLock = Any()
-    @Volatile
-    private var savedUserClip: android.content.ClipData? = null
-    @Volatile
-    private var hasSavedUserClip: Boolean = false
     private val clipboardPasteSeq = AtomicLong(0L)
 
     /** Tier-3 of 50ms type escalation: ClipboardManager + native `ACTION_PASTE` (clobber-proof backup/restore & zero Display-0 IME focus theft). */
@@ -3128,21 +3314,30 @@ class SolOsAccessibilityService : AccessibilityService() {
         return try {
             runCatching {
                 val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
-                val pasteToken: Long
+                val pasteToken = clipboardPasteSeq.incrementAndGet()
+                val token = "$SOL_CLIP_LABEL-$pasteToken"
                 synchronized(clipboardLock) {
-                    // Only snapshot the user's clipboard when an earlier sol_input paste isn't still in flight!
-                    if (!hasSavedUserClip && cm.primaryClipDescription?.label?.toString() != SOL_CLIP_LABEL) {
-                        savedUserClip = runCatching { cm.primaryClip }.getOrNull()
-                        hasSavedUserClip = true
-                    }
-                    pasteToken = clipboardPasteSeq.incrementAndGet()
-                    val clip = android.content.ClipData.newPlainText(SOL_CLIP_LABEL, text)
+                    // Null can mean Android denied the read. Do not replace an unknown clip.
+                    val original = cm.primaryClip?.takeIf { it.itemCount > 0 } ?: return false
+                    if (original.description.label?.toString()?.startsWith("$SOL_CLIP_LABEL-") == true) return false
+                    val clip = android.content.ClipData.newPlainText(token, text)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         clip.description.extras = android.os.PersistableBundle().apply {
                             putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
                         }
                     }
                     cm.setPrimaryClip(clip)
+                    // Schedule restoration before touching the editor. It can disappear or throw.
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        synchronized(clipboardLock) {
+                            runCatching {
+                                val current = cm.primaryClip
+                                if (current?.description?.label?.toString() == token && current.itemCount == 1 &&
+                                    current.getItemAt(0).text?.toString() == text) cm.setPrimaryClip(original)
+                            }
+                        }
+                    }, 380L)
+                    if (cm.primaryClip?.description?.label?.toString() != token) return false
                 }
                 // On background VirtualDisplay (displayId > 0), paste WITHOUT stealing Display 0 IME focus first!
                 if (displayId == Display.DEFAULT_DISPLAY && !editor.isFocused) {
@@ -3152,20 +3347,12 @@ class SolOsAccessibilityService : AccessibilityService() {
                     val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
                     val curLen = if (showingHint) 0 else (editor.text?.length ?: 0)
                     if (curLen > 0) {
-                        val emptyArgs = Bundle().apply {
-                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                        // Select, do not erase. A rejected paste should not lose the old content.
+                        val selection = Bundle().apply {
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, curLen)
                         }
-                        val cleared = editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, emptyArgs)
-                        runCatching { editor.refresh() }
-                        val remShowingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && editor.isShowingHintText
-                        val remLen = if (remShowingHint) 0 else (editor.text?.length ?: 0)
-                        if (!cleared || remLen > 0) {
-                            val selArgs = Bundle().apply {
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, remLen.coerceAtLeast(curLen))
-                            }
-                            editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
-                        }
+                        if (!editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)) return false
                     }
                 }
                 var pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -3176,28 +3363,6 @@ class SolOsAccessibilityService : AccessibilityService() {
                     editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                     pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 }
-                // Restore the user's exact original clipboard (or clear if originally empty) once paste settles!
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-                    {
-                        synchronized(clipboardLock) {
-                            if (clipboardPasteSeq.get() == pasteToken && hasSavedUserClip) {
-                                runCatching {
-                                    if (cm.primaryClipDescription?.label?.toString() == SOL_CLIP_LABEL) {
-                                        val orig = savedUserClip
-                                        if (orig != null && orig.itemCount > 0) {
-                                            cm.setPrimaryClip(orig)
-                                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                                            cm.clearPrimaryClip()
-                                        }
-                                    }
-                                }
-                                savedUserClip = null
-                                hasSavedUserClip = false
-                            }
-                        }
-                    },
-                    380L,
-                )
                 pasted
             }.getOrDefault(false)
         } finally {
@@ -3601,7 +3766,8 @@ class SolOsAccessibilityService : AccessibilityService() {
     private suspend fun performTouchPlan(
         plan:AccessibilityTouchPlan.Plan,displayId:Int,size:Pair<Int,Int>,
     ):Boolean {
-        if (instance !== this || displayId < 0 || !canDispatchGestureOnDisplay(displayId) ||
+        val session = binding.ticket(this) ?: return false
+        if (displayId < 0 || !canDispatchGestureOnDisplay(displayId) ||
             size != displaySizeFor(displayId) || !complexTouchLock.tryLock()) return false
         try {
             val (w, h) = size
@@ -3634,8 +3800,8 @@ class SolOsAccessibilityService : AccessibilityService() {
             val guard = if (main) touchGuardOverlay else null
             val execute: suspend () -> Boolean = {
                 withContext(Dispatchers.Main.immediate) {
-                    runTimedGesture(calibratedPlan,displayId) {
-                        instance === this@SolOsAccessibilityService && display?.isValid != false &&
+                    runTimedGesture(calibratedPlan,displayId,session) {
+                        binding.current(session) && display?.isValid != false &&
                             rotation == display?.rotation && size == displaySizeFor(displayId) &&
                             foregroundPackageForDisplay(displayId) == targetPackage &&
                             foregroundActivityForDisplay(displayId) == targetActivity
@@ -3656,7 +3822,8 @@ class SolOsAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun runTimedGesture(
-        plan: AccessibilityTouchPlan.Plan, displayId: Int, stillCurrent: () -> Boolean,
+        plan: AccessibilityTouchPlan.Plan, displayId: Int,
+        session: AccessibilityBinding.Session<SolOsAccessibilityService>, stillCurrent: () -> Boolean,
     ): Boolean {
         data class Held(val stroke: GestureDescription.StrokeDescription, val end: AccessibilityTouchPlan.Pixel)
         var held = emptyMap<Int,Held>()
@@ -3698,7 +3865,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         } finally {
             // If interrupted between dispatches, end only our own unfinished stroke IDs in place.
             // No new finger, tap, or retry is generated during cleanup.
-            if (held.isNotEmpty() && instance === this) withContext(NonCancellable) {
+            if (held.isNotEmpty() && binding.current(session)) withContext(NonCancellable) {
                 runCatching {
                     val release = newGestureBuilder(displayId) ?: return@runCatching
                     for (finger in held.values) {
@@ -3715,9 +3882,14 @@ class SolOsAccessibilityService : AccessibilityService() {
         desc:GestureDescription, onAccepted:()->Unit={}, onInterrupted:()->Unit={},
     ):Boolean = suspendCancellableCoroutine { continuation ->
         if (!continuation.isActive) return@suspendCancellableCoroutine
-        val accepted = dispatchGesture(desc,object: GestureResultCallback() {
+        val session = binding.ticket(this)
+        if (session == null) {
+            continuation.resume(false)
+            return@suspendCancellableCoroutine
+        }
+        val callback = object: GestureResultCallback() {
             override fun onCompleted(gestureDescription:GestureDescription?) {
-                if (continuation.isActive)continuation.resume(true)
+                if (continuation.isActive) continuation.resume(binding.current(session))
             }
             override fun onCancelled(gestureDescription:GestureDescription?) {
                 onInterrupted()
@@ -3725,7 +3897,10 @@ class SolOsAccessibilityService : AccessibilityService() {
                     continuation.resume(false)
                 }
             }
-        },null)
+        }
+        val accepted = try { dispatchGesture(desc, callback, null) }
+        catch (_: SecurityException) { false }
+        catch (_: IllegalStateException) { false }
         if (accepted) onAccepted() else if (continuation.isActive)continuation.resume(false)
     }
 
@@ -3808,6 +3983,12 @@ class SolOsAccessibilityService : AccessibilityService() {
         }
         val pt = fallbackNorm ?: return "未找到可点击坐标：「$q」"
         return performTapNorm(pt.first, pt.second, displayId) + fallbackHint.orEmpty()
+    }
+
+    /** Triggers a native IME editor action (`search`, `send`, `go`, `done`, `next`, `enter`) on Android 13+. */
+    fun performImeAction(actionName: String = "enter"): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return runCatching { SolA11yImeInjector.performImeActionDirect(this, actionName) }.getOrDefault(false)
     }
 
     fun performTypeText(
@@ -3991,33 +4172,46 @@ class SolOsAccessibilityService : AccessibilityService() {
 
     private suspend fun takeRawBitmapInternal(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val session = binding.ticket(this) ?: return null
         // Android 11-16 enforces a 1000ms OS cooldown on AccessibilityService.takeScreenshot()
         // (ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT = 3). Wait out only the remaining cooldown if hit
         // so post-action visual grounding NEVER returns null and blinds the agent!
         for (attempt in 0..1) {
+            if (!binding.current(session)) return null
             var errorCodeObserved = 0
             val bmp = withTimeoutOrNull(3_000L) {
                 suspendCancellableCoroutine<Bitmap?> { cont ->
                     runCatching {
                         takeScreenshot(
                             Display.DEFAULT_DISPLAY,
-                            mainExecutor,
+                            SolAdpfEngine.perceptionDispatcher.asExecutor(),
                             object : TakeScreenshotCallback {
                                 override fun onSuccess(screenshot: ScreenshotResult) {
-                                    lastScreenshotAtMs = SystemClock.uptimeMillis()
                                     val hw = screenshot.hardwareBuffer
-                                    val cs = screenshot.colorSpace
                                     val decoded = try {
-                                        val wrapped = Bitmap.wrapHardwareBuffer(hw, cs)
-                                        val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
-                                        wrapped?.recycle()
-                                        soft?.let { normalizeScreenshotOrientation(it) }
+                                        if (!cont.isActive || !binding.current(session)) {
+                                            if (cont.isActive) cont.resume(null)
+                                            return
+                                        }
+                                        lastScreenshotAtMs = SystemClock.uptimeMillis()
+                                        val wrapped = Bitmap.wrapHardwareBuffer(hw, screenshot.colorSpace)
+                                        val soft = try { wrapped?.copy(Bitmap.Config.ARGB_8888, false) }
+                                            finally { wrapped?.recycle() }
+                                        soft?.let {
+                                            try { normalizeScreenshotOrientation(it) }
+                                            catch (t: Throwable) { it.recycle(); throw t }
+                                        }
                                     } catch (_: Throwable) {
                                         null
                                     } finally {
                                         runCatching { hw.close() }
                                     }
-                                    if (cont.isActive) cont.resume(decoded)
+                                    if (binding.current(session) && cont.isActive) {
+                                        cont.resume(decoded) { _, bitmap, _ -> bitmap?.recycle() }
+                                    } else {
+                                        decoded?.recycle()
+                                        if (cont.isActive) cont.resume(null)
+                                    }
                                 }
 
                                 override fun onFailure(errorCode: Int) {
@@ -4031,7 +4225,11 @@ class SolOsAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            if (bmp != null) return bmp
+            if (bmp != null) {
+                if (binding.current(session)) return bmp
+                bmp.recycle()
+                return null
+            }
             if (attempt == 0 && errorCodeObserved == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                 val elapsed = SystemClock.uptimeMillis() - lastScreenshotAtMs
                 val waitMs = (1_040L - elapsed).coerceIn(180L, 1_040L)
@@ -4082,7 +4280,8 @@ class SolOsAccessibilityService : AccessibilityService() {
         targetDisplayId: Int = Display.DEFAULT_DISPLAY,
         beforeSend: (() -> Boolean)? = null,
     ): Boolean {
-        if (desc == null || instance !== this || !canDispatchGestureOnDisplay(targetDisplayId)) return false
+        val session = binding.ticket(this) ?: return false
+        if (desc == null || !canDispatchGestureOnDisplay(targetDisplayId)) return false
         // A second dispatch would cancel the active continued drag. Share its ownership for
         // taps, long presses, swipes and pinches, and never replay a rejected gesture.
         if (!complexTouchLock.tryLock()) return false
@@ -4100,7 +4299,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                     }
                     withTimeoutOrNull(duration + 1_200L) {
                         AccessibilityTouchPlan.awaitPhase(duration,SystemClock::uptimeMillis,
-                            stillCurrent={instance === this@SolOsAccessibilityService},
+                            stillCurrent={binding.current(session)},
                             send={accepted->awaitNativeGesture(desc,onAccepted=accepted)},
                             wait={kotlinx.coroutines.delay(it)})
                     } == true
@@ -4193,6 +4392,7 @@ class SolOsAccessibilityService : AccessibilityService() {
                 registeredVirtualDisplaySizes.remove(displayId)
                 foregroundPkgByDisplay.remove(displayId)
                 foregroundActivityByDisplay.remove(displayId)
+                foregroundWindowClassByDisplay.remove(displayId)
             }
             passwordRectsByDisplay.remove(displayId)
             imeStateByDisplay.remove(displayId)
@@ -4220,12 +4420,10 @@ class SolOsAccessibilityService : AccessibilityService() {
             val elapsedUs: Long = 0L,
         )
 
-        @Volatile
-        var instance: SolOsAccessibilityService? = null
-            private set
-
-        private val _connected = MutableStateFlow(false)
-        val connected: StateFlow<Boolean> = _connected.asStateFlow()
+        private val binding = AccessibilityBinding<SolOsAccessibilityService>()
+        val instance: SolOsAccessibilityService? get() = binding.service
+        val connected: StateFlow<Boolean> = binding.connected
+        internal suspend fun awaitConnected(timeoutMs: Long) = binding.await(timeoutMs)
 
         private val _foregroundPkg = MutableStateFlow("")
         val foregroundPkg: StateFlow<String> = _foregroundPkg.asStateFlow()
@@ -4373,6 +4571,7 @@ class SolOsAccessibilityService : AccessibilityService() {
         ): Pair<String, String>? {
             val raw = query.trim()
             val q = raw.lowercase()
+            if (ai.sol.next.bg.VirtualWechat.wantsClone(raw) || ai.sol.next.bg.VirtualWechat.ambiguous(raw)) return null
             if (q.isEmpty()) return null
             val pm = app.packageManager
             pm.getLaunchIntentForPackage(raw)?.let {

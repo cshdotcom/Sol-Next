@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.core.hyper
 
 import ai.sol.next.core.net.SolMeshClient
+import ai.sol.next.core.net.SolProviderGateway
 import java.util.Locale
 
 /**
@@ -70,7 +71,7 @@ object SolBuilderModelSelector {
             raw.contains("gpt-5-pro") -> 1045
 
             // Tier S: Top-class flagship reasoning & software engineering models
-            raw.contains("deepseek-v4-pro") -> 1020
+            raw.contains("deepseek-flash") || raw.contains("deepseek-v4.1-flash") -> 920
             raw.contains("ark-code-latest") -> 1015
             raw.contains("gpt-5") && !raw.contains("mini") && !raw.contains("nano") -> 1010
             raw.contains("claude-sonnet-4-6") || raw.contains("claude-sonnet-4.6") -> 1005
@@ -98,7 +99,6 @@ object SolBuilderModelSelector {
             Regex("""\bo1\b""").containsMatchIn(raw) -> 870
             raw.contains("claude-3-5-sonnet") || raw.contains("claude-3.5-sonnet") -> 865
             raw.contains("gpt-4.1") && !raw.contains("mini") && !raw.contains("nano") -> 860
-            raw.contains("deepseek-v3.2") || raw.contains("deepseek-v3.1") || raw.contains("deepseek-v3") -> 855
             raw.contains("qwen-max") || raw.contains("qwen3-coder") -> 850
             raw.contains("kimi-k2") -> 845
             raw.contains("glm-4.5") || raw.contains("glm-4.6") -> 840
@@ -135,12 +135,14 @@ object SolBuilderModelSelector {
         val usable = candidates.filter { c ->
             c.baseUrl.isNotBlank() &&
                 c.modelId.isNotBlank() &&
+                SolProviderGateway.isAllowedDeepSeekModel(c.modelId, c.baseUrl) &&
                 (c.apiKey.isNotBlank() || c.allowKeylessLocal)
         }
         if (usable.isEmpty()) return null
 
         val prefId = configuredBuilderProfileId.trim()
         if (prefId.isNotEmpty() && !prefId.equals("auto", ignoreCase = true)) {
+            if (candidates.any { it.profileId == prefId && !SolProviderGateway.isAllowedDeepSeekModel(it.modelId, it.baseUrl) }) return null
             val explicit = usable.firstOrNull { it.profileId == prefId }
             if (explicit != null) {
                 val eff = configuredBuilderEffort.trim().lowercase(Locale.ROOT).ifBlank { "max" }

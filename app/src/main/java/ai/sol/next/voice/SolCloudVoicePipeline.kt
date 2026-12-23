@@ -1,10 +1,12 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.voice
 
+import ai.sol.next.core.json.SseTextDeltaDecoder
+import ai.sol.next.core.net.SolSharedHttp
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -16,11 +18,15 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
+import okio.BufferedSource
 import java.io.IOException
 import java.net.URI
 import java.util.Base64
@@ -121,8 +127,10 @@ class SolEnergyVad(
     private val calibrationFrames: Int = 8,
     /** After this much post-speech duration, a brief dip below speech peak triggers a soft commit. */
     private val softMaxUtteranceMs: Int = 12_000,
+    initialNoiseFloor: Float? = null,
 ) {
-    var noiseFloor: Float = 0.006f
+    private val calibrated = initialNoiseFloor?.takeIf { it.isFinite() && it > 0f }
+    var noiseFloor: Float = calibrated?.coerceIn(0.0005f, 0.08f) ?: 0.006f
         private set
     var speechDetected: Boolean = false
         private set
@@ -144,7 +152,7 @@ class SolEnergyVad(
 
     fun accept(rms: Float): Boolean {
         val idx = frames++
-        if (idx < calibrationFrames) {
+        if (calibrated == null && idx < calibrationFrames) {
             // Min (not mean) over the first ~160 ms: robust even if the user starts talking immediately.
             calibrationMin = minOf(calibrationMin, rms)
             if (idx == calibrationFrames - 1) noiseFloor = calibrationMin.coerceIn(0.0005f, 0.03f)
@@ -210,6 +218,29 @@ class SolEnergyVad(
 
     /** Elapsed milliseconds of audio fed so far. */
     val elapsedMs: Int get() = frames * frameMs
+}
+
+/** Audio-thread owned. Only a confirmed interruption transfers this buffer to the next capture. */
+internal class LiveVoicePreRoll {
+    private val frames = Array(12) { ShortArray(320) }
+    private var next = 0
+    private var count = 0
+
+    fun push(frame: ShortArray) {
+        require(frame.size == 320)
+        frame.copyInto(frames[next])
+        next = (next + 1) % frames.size
+        count = minOf(count + 1, frames.size)
+    }
+
+    fun read(out: ShortArray): Boolean {
+        if (count == 0) return false
+        frames[(next + frames.size - count) % frames.size].copyInto(out)
+        count--
+        return true
+    }
+
+    fun clear() { count = 0 }
 }
 
 /** Ordered tiers of the universal 4-tier voice cascade. */
@@ -381,6 +412,103 @@ sealed interface SolAsrResult {
     enum class Kind { AUTH, RATE_LIMITED, NETWORK, UNSUPPORTED, EMPTY }
 }
 
+/** One retry per transcription, without multiplying attempts across fallback models. */
+internal inline fun retryVoiceAsr(request: () -> SolAsrResult): SolAsrResult {
+    repeat(2) { attempt ->
+        val result = try {
+            request()
+        } catch (error: IOException) {
+            SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, error.javaClass.simpleName)
+        }
+        if (attempt == 1 || result !is SolAsrResult.Failure || result.kind != SolAsrResult.Kind.NETWORK ||
+            Thread.currentThread().isInterrupted) return result
+    }
+    error("No ASR response")
+}
+
+/** Only the voice turn may retry a private upload. In particular a 503 with Retry-After: 0
+ * must not silently replay the same audio within a single OkHttp call. */
+internal fun Request.singleVoiceUpload(): Request {
+    val source = body ?: return this
+    if (source.isOneShot()) return this
+    return newBuilder().method(method, object : RequestBody() {
+        override fun isOneShot() = true
+        override fun contentType() = source.contentType()
+        override fun contentLength() = source.contentLength()
+        override fun writeTo(sink: okio.BufferedSink) = source.writeTo(sink)
+    }).build()
+}
+
+internal fun executeAsrRequest(
+    http: OkHttpClient,
+    req: Request,
+    via: String,
+    streaming: ((Sequence<String>) -> String?)? = null,
+    parse: (String) -> String?,
+): SolAsrResult = retryVoiceAsr {
+    http.newCall(req.singleVoiceUpload()).execute().use { response ->
+        val code = response.code
+        when {
+            code == 401 || code == 403 -> SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "http_$code")
+            code == 429 -> SolAsrResult.Failure(SolAsrResult.Kind.RATE_LIMITED, "http_429")
+            code == 408 || (code in 500..599 && code != 501) -> SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "http_$code")
+            !response.isSuccessful -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "http_$code")
+            else -> {
+                val body = response.body
+                val sse = streaming != null && response.header("Content-Type").orEmpty().startsWith("text/event-stream", true)
+                var truncated = sse
+                val text = if (sse && body != null) {
+                    val source = body.source()
+                    var streamedChars = 0L
+                    var exceededLimit = false
+                    val boundedLines = generateSequence {
+                        val line = source.readUtf8Line() ?: return@generateSequence null
+                        streamedChars += line.length + 1L
+                        if (streamedChars > MAX_ASR_RESPONSE_BYTES) {
+                            exceededLimit = true
+                            null
+                        } else line
+                    }
+                    val decoded = streaming(boundedLines)
+                    if (exceededLimit) null else decoded
+                } else {
+                    val rawBytes = body?.let { readResponseBodyAtMost(it.source(), MAX_ASR_RESPONSE_BYTES) }
+                    if (body != null && rawBytes == null) {
+                        return@use SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "response_too_large")
+                    }
+                    val raw = rawBytes?.toString(Charsets.UTF_8).orEmpty().trim()
+                    truncated = raw.isEmpty() || (raw.startsWith('{') && !raw.endsWith('}')) ||
+                        (streaming != null && (raw.startsWith("data:") || raw.contains("\ndata:")))
+                    if (raw.isEmpty()) null else parse(raw)
+                }?.trim()
+                when {
+                    text == null && truncated -> SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "incomplete_response")
+                    text == null -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "unparseable")
+                    text.isEmpty() -> SolAsrResult.Failure(SolAsrResult.Kind.EMPTY, "empty")
+                    else -> SolAsrResult.Text(SolCloudAsrClient.cleanTranscript(text), via)
+                }
+            }
+        }
+    }
+}
+
+/** Reads a network response incrementally and rejects it before an unbounded allocation can occur. */
+internal fun readResponseBodyAtMost(source: BufferedSource, maxBytes: Int): ByteArray? {
+    require(maxBytes >= 0)
+    val sink = Buffer()
+    while (true) {
+        val remainingPlusOne = maxBytes.toLong() + 1L - sink.size
+        if (remainingPlusOne <= 0L) return null
+        val read = source.read(sink, minOf(8_192L, remainingPlusOne))
+        if (read == -1L) break
+        if (sink.size > maxBytes) return null
+    }
+    return sink.readByteArray()
+}
+
+internal const val MAX_ASR_RESPONSE_BYTES = 1_048_576
+internal const val MAX_TTS_RESPONSE_BYTES = 8 * 1_048_576
+
 /**
  * BYOK cloud speech-to-text (and optional TTS) over any OpenAI-compatible endpoint.
  * Strategy: `/audio/transcriptions` (Whisper / gpt-4o-mini-transcribe / SenseVoice / Groq) ->
@@ -408,7 +536,7 @@ class SolCloudAsrClient(
             when (val r = transcribeViaAudioApi(wav, base, key, model)) {
                 is SolAsrResult.Text -> return r
                 is SolAsrResult.Failure -> {
-                    if (r.kind == SolAsrResult.Kind.AUTH || r.kind == SolAsrResult.Kind.RATE_LIMITED || r.kind == SolAsrResult.Kind.EMPTY) return r
+                    if (r.kind != SolAsrResult.Kind.UNSUPPORTED) return r
                     lastFailure = r
                     // Endpoint missing entirely -> no point in trying other transcription models.
                     if (r.detail == "http_404" || r.detail == "http_405") break
@@ -484,16 +612,17 @@ class SolCloudAsrClient(
         val req = runCatching {
             Request.Builder().url(url)
                 .header("Authorization", "Bearer $safeKey")
+                .apply { if (streaming) header("Accept-Encoding", "identity") }
                 .post(payload.toRequestBody(JSON_TYPE))
                 .build()
         }.getOrElse { err ->
             return SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "invalid_request:${err.javaClass.simpleName}")
         }
-        return execute(req, "chat/input_audio:$model") { raw -> parseChatText(raw) }
+        return executeAsrRequest(client, req, "chat/input_audio:$model", streaming = ::parseChatStream, parse = ::parseChatText)
     }
 
     /** Optional cloud TTS for phones without any system TTS engine. Returns raw PCM16 24 kHz mono, or null. */
-    fun synthesizePcm24k(text: String, baseUrl: String, apiKey: String): ByteArray? {
+    fun synthesizePcm24k(text: String, baseUrl: String, apiKey: String, onCall: ((okhttp3.Call) -> Unit)? = null): ByteArray? {
         val base = normalizeBaseUrl(baseUrl)
         val url = "$base/audio/speech".toHttpUrlOrNull() ?: return null
         val safeKey = sanitizeHeaderToken(apiKey)
@@ -507,7 +636,7 @@ class SolCloudAsrClient(
         val payload = buildJsonObject {
             put("model", model)
             put("voice", voice)
-            put("input", text.take(400))
+            put("input", text)
             put("response_format", "pcm")
             if (host.contains("siliconflow")) put("sample_rate", 24_000)
         }.toString()
@@ -516,34 +645,15 @@ class SolCloudAsrClient(
                 .header("Authorization", "Bearer $safeKey")
                 .post(payload.toRequestBody(JSON_TYPE))
                 .build()
-            client.newCall(req).execute().use { resp ->
+            client.newCall(req).also { onCall?.invoke(it) }.execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 resp.body?.bytes()?.takeIf { it.size >= 2 }?.let { if (it.size % 2 == 0) it else it.copyOf(it.size - 1) }
             }
         }.getOrNull()
     }
 
-    private inline fun execute(req: Request, via: String, parse: (String) -> String?): SolAsrResult = try {
-        client.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            when {
-                resp.code == 401 || resp.code == 403 -> SolAsrResult.Failure(SolAsrResult.Kind.AUTH, "http_${resp.code}")
-                resp.code == 429 -> SolAsrResult.Failure(SolAsrResult.Kind.RATE_LIMITED, "http_429")
-                resp.code in 500..599 && resp.code != 501 -> SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, "http_${resp.code}")
-                !resp.isSuccessful -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "http_${resp.code}")
-                else -> {
-                    val text = parse(raw)?.trim()
-                    when {
-                        text == null -> SolAsrResult.Failure(SolAsrResult.Kind.UNSUPPORTED, "unparseable")
-                        text.isEmpty() -> SolAsrResult.Failure(SolAsrResult.Kind.EMPTY, "empty")
-                        else -> SolAsrResult.Text(cleanTranscript(text), via)
-                    }
-                }
-            }
-        }
-    } catch (e: IOException) {
-        SolAsrResult.Failure(SolAsrResult.Kind.NETWORK, e.javaClass.simpleName)
-    }
+    private fun execute(req: Request, via: String, parse: (String) -> String?): SolAsrResult =
+        executeAsrRequest(client, req, via, parse = parse)
 
     internal fun parseTranscriptionText(raw: String): String? {
         val trimmed = raw.trim()
@@ -554,18 +664,32 @@ class SolCloudAsrClient(
             ?: ((obj["data"] as? JsonObject)?.get("text") as? JsonPrimitive)?.content
     }
 
+    private fun parseChatStream(lines: Sequence<String>): String? {
+        val sb = StringBuilder()
+        val decoder = SseTextDeltaDecoder(SseTextDeltaDecoder.Protocol.CHAT)
+        for (line in lines) {
+            val start = line.indexOfFirst { !it.isWhitespace() }
+            if (start < 0 || !line.startsWith("data:", start)) continue
+            var offset = start + 5
+            while (offset < line.length && line[offset].isWhitespace()) offset++
+            if (offset == line.length) continue
+            if (line.startsWith("[DONE]", offset) && line.substring(offset).trimEnd() == "[DONE]") return sb.toString()
+            if (decoder.decode(line, offset)) {
+                decoder.text?.let(sb::append)
+                continue
+            }
+            val obj = runCatching { json.parseToJsonElement(line.substring(offset)) as? JsonObject }.getOrNull() ?: return null
+            if (obj["error"] is JsonObject) return null
+            val delta = ((obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("delta") as? JsonObject
+            (delta?.get("content") as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(sb::append)
+        }
+        return null // A truncated stream is never a command, even if some complete clauses arrived.
+    }
+
     internal fun parseChatText(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.startsWith("data:") || trimmed.contains("\ndata:")) {
-            val sb = StringBuilder()
-            trimmed.lineSequence().map { it.trim() }.filter { it.startsWith("data:") }.forEach { line ->
-                val data = line.removePrefix("data:").trim()
-                if (data == "[DONE]") return@forEach
-                val obj = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return@forEach
-                val delta = ((obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("delta") as? JsonObject
-                (delta?.get("content") as? JsonPrimitive)?.content?.let(sb::append)
-            }
-            return sb.toString()
+            return parseChatStream(trimmed.lineSequence())
         }
         val obj = runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return null
         val msg = ((obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("message") as? JsonObject ?: return null
@@ -585,7 +709,15 @@ class SolCloudAsrClient(
 
         /** Single shared base OkHttpClient for all voice HTTP & WebSocket clients (shared ConnectionPool & Dispatcher). */
         internal val sharedVoiceHttp: OkHttpClient by lazy {
+            val dispatcher = okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            }
             OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .socketFactory(SolSharedHttp.lowLatencySocketFactory)
+                .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+                .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)

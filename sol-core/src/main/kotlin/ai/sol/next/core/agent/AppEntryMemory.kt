@@ -19,9 +19,10 @@ class AppEntryMemory(private val changed:()->Unit={}) {
         for(e in state.entries.takeLast(512))if(listOf(e.app,e.version,e.layout,e.operation,e.target).all {it.matches(Regex("[a-f0-9]{64}"))} &&
             e.successes in 1..64 && e.verifiedAtMs>0)entries[key(e)]=e
     }
-    fun context(packageName:String,version:String):Context? = if(packageName.isBlank() || version.isBlank())null
-        else Context(this,packageName,digest(version))
-    class Context internal constructor(private val memory:AppEntryMemory,private val pkg:String,private val version:String) {
+    fun context(packageName:String,version:String,experience:ScreenExperience?=null):Context? =
+        if(packageName.isBlank() || version.isBlank()) null else Context(this,packageName,digest(version),experience)
+    class Context internal constructor(private val memory:AppEntryMemory,private val pkg:String,private val version:String,
+                                       val experience:ScreenExperience?) {
         private val appKey=digest(pkg)
         private var previousFrame:UiSnapshot?=null
         private var previousLayout=""

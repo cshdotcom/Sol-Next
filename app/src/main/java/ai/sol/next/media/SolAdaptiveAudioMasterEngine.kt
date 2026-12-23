@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v0.3.1 Adaptive Audio Mastering & Speaker Acoustic Engine)
+ * Copyright (c) 2026 codex go — Sol Next Project (v0.3.1 Adaptive Audio Mastering & Speaker Acoustic Engine)
  * Licensed under the Apache License, Version 2.0.
  */
 

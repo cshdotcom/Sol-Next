@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -614,7 +614,7 @@ class SolJevBrowserEngine(private val app: SolNextApp) {
             if (active != null && app.ccSwitch.isProfileConfigured(active)) {
                 val apiKey = active.apiKey.trim()
                 val baseUrl = active.baseUrl.trim()
-                val model = active.chatModel.trim().ifBlank { "deepseek-chat" }
+                val model = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(active.chatModel.trim().ifBlank { "deepseek-flash" }, active.baseUrl)
                 val normBase = SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).ifBlank { baseUrl.trimEnd('/') }
                 val endpoint = if (normBase.endsWith("/chat/completions")) normBase else "$normBase/chat/completions"
                 val parsedEndpoint = runCatching { endpoint.toHttpUrlOrNull() }.getOrNull()

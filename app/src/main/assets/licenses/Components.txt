@@ -1,10 +1,25 @@
-Sol Next 0.3.6 · Copyright 2026 重阳 (Chongyang)
-Licensed under Apache-2.0. Source https://github.com/chongyangzhang92-hub/codex-go
-OpenAI Codex CLI 0.177.4 · Apache-2.0 · https://github.com/openai/codex/tree/rust-v0.177.4
-OpenAI plugin catalog metadata · https://github.com/openai/plugins/tree/31d70cc1dabdeb08f4e12e9b2209de4d262e7f96
-Plugin code, external accounts and services are distributed separately under their own terms.
+Codex Go 0.3.8 · Copyright 2026 codex go contributors
+Android open-source base · Apache-2.0 · https://github.com/chongyangzhang92-hub/codex-go
+Components retain their own licenses. The desktop resources and third party plugins are separately licensed.
+OpenAI Codex CLI 0.180.0 · Apache-2.0 · https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3
+codex-web Android adaptations · MIT · https://github.com/0xcaff/codex-web/tree/704590431654ed216cb06d73d6a6771d0c5a9ae7
+CC Switch presets and mobile adaptations · MIT · https://github.com/farion1231/cc-switch/tree/82082b4c32a037206b04cfa071ebbde67ec785dd
+Plugin catalog and local integrations · https://github.com/openai/plugins/tree/d420d13051bffe4543ed39e30fa46b87148e47dd
+Optional integrations require separate accounts and permissions. See each plugin for terms and notices.
+Android command line runtime and source projects
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.21-stable/main
+https://github.com/termux/termux-packages
+https://github.com/robxu9/bash-static/releases/tag/5.2.015-1.2.3-2
+https://github.com/BurntSushi/ripgrep/tree/16.0.0
+https://github.com/sharkdp/fd/tree/v10.5.2
+https://github.com/stunnel/static-curl/releases/tag/8.24.0
+https://github.com/astral-sh/python-build-standalone/releases/tag/20261211
+https://github.com/oven-sh/bun/tree/bun-v1.4.5
 TinyCLIP · Microsoft · MIT · https://huggingface.co/wkcn/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M/tree/a2a8c6eaa2549ad66eb7c31b85022bf58273a26c
 Modified by Sol Next for Android. Only the quantized vision encoder and 132 precomputed text embeddings are bundled.
 RapidOCR · Apache-2.0 · https://github.com/RapidAI/RapidOCR/tree/v3.10.0
 ONNX Runtime 1.32.0 · Microsoft · MIT · https://github.com/microsoft/onnxruntime
 ML Kit · Google · https://developers.google.com/ml-kit/terms
+
+Freefall 0.2.0 / command parser, frame gate and Android UI adaptation · MIT · Copyright (c) 2026 Freefall contributors
+https://github.com/walidboulanouar/freefall/tree/30085234f8fe4fee8a42e2bc31a25843f294ed7a

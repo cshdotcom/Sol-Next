@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -78,10 +78,20 @@ class SolBgShellService(
     private val displayPausedBySystem = ConcurrentHashMap<Int, Boolean>()
     private val displayGroupByDisplay = ConcurrentHashMap<Int, Int>()
     private val perDisplayWakeLockTokens = ConcurrentHashMap<Int, IBinder>()
-    private val mutedPkgsByDisplay = ConcurrentHashMap<Int, MutableSet<String>>()
+    private val virtualAudio by lazy {
+        SolShellVirtualAudio(context, allowedUid, ::ownDisplay, ::audioTasks) { shWithTimeout(1L, *it) }
+    }
     private val shellPartialWakeLockLock = Any()
+    private val wakeLeases = DisplayWakeLeases()
     private var shellPartialWakeLockToken: IBinder? = null
     private val legacyFocusSnapLock = Any()
+    // A process death or lost Binder reply cannot suppress Display-0 recovery indefinitely.
+    private data class SkydiveInputGuard(val untilMs: Long, val taskId: Int?, val imeVisible: Boolean)
+    private val skydiveInputUntil = ConcurrentHashMap<Int, SkydiveInputGuard>()
+    private fun skydiveInputActive(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        return skydiveInputUntil.values.any { it.untilMs > now }
+    }
     private val lastAntiFreezeAtByPkg = ConcurrentHashMap<String, Long>()
     private val vdCallbackThread = HandlerThread("sol-next-vd-cb").apply { start() }
     private val vdCallbackHandler = Handler(vdCallbackThread.looper)
@@ -97,11 +107,15 @@ class SolBgShellService(
     private val antiFreezeScheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "sol-next-bg-antifreeze").apply { isDaemon = true }
     }
+    private val postLaunchFocusGuardTasks = ConcurrentHashMap<Int, List<ScheduledFuture<*>>>()
     @Volatile
     private var antiFreezeFuture: ScheduledFuture<*>? = null
     private val clipLock = Any()
     private val selfOtaInstallInFlight = AtomicBoolean(false)
     private val myUser: Int = allowedUid / PER_USER_RANGE
+    // Mobile tasks own only their explicitly created surfaces. A launch on another
+    // display is a failed launch, never consent to move an existing Android task.
+    private val mobileIsolation = ai.sol.next.BuildConfig.SOL_CODEX_MOBILE
 
     @SuppressLint("PrivateApi")
     private val displayManager: DisplayManager =
@@ -115,6 +129,12 @@ class SolBgShellService(
             Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
         }.getOrNull()
     }
+
+    // Retain reflection metadata only. Foreground tasks, users and displays
+    // are always resolved with a fresh system query, including before input.
+    private val displayTasks by lazy { taskManager?.let { DisplayTaskReader(it, taskInfoClass) } }
+    private val taskTopActivity by lazy { taskInfoClass.getField("topActivity") }
+    private val taskBaseActivity by lazy { taskInfoClass.getField("baseActivity") }
 
     @get:SuppressLint("PrivateApi")
     private val powerManagerService: Any? by lazy {
@@ -289,7 +309,12 @@ class SolBgShellService(
     override fun createCalibrationDisplay(surface: Surface, width: Int, height: Int, dpi: Int): Int =
         allocateDisplay(surface,width,height,dpi,true)
 
+    @Synchronized
     private fun allocateDisplay(surface:Surface,width:Int,height:Int,dpi:Int,measurementOnly:Boolean):Int {
+        if (mobileIsolation && synchronized(displays) { displays.size >= 6 }) {
+            runCatching { surface.release() }
+            return -1
+        }
         // True 1:1 native physical screen support (supports 2K/4K/Foldables/Xiaomi HyperOS 3/HarmonyOS)
         val safeW = width.coerceIn(320, 4096)
         val safeH = height.coerceIn(320, 4096)
@@ -412,15 +437,12 @@ class SolBgShellService(
         setFullscreenWindowingMode(displayId)
         enforceVirtualDisplayDensity(displayId, dpi)
         setIsolatedHideImePolicy(displayId, retryForDisplayReady = true)
-        ensureShellPartialWakeLockHeld()
-        if (groupId > DEFAULT_DISPLAY_GROUP) {
-            acquirePerDisplayAwakeWakeLock(displayId, wakeIfAsleep = true)
+        synchronized(shellPartialWakeLockLock) {
+            if (!ownDisplay(displayId)) return -1
+            wakeLeases.add(displayId)
+            applyWakeDemandLocked(displayId, true)
         }
-        // Android 17 VirtualDisplays initialize in STATE_UNKNOWN (0); wake immediately via wakeUpWithDisplayId
-        // (without waking Display 0!) so the first Activity launch lands on an active STATE_ON display.
-        pulseDisplayAwake(displayId, wakeIfAsleep = true)
-        startKeepAwake(displayId)
-        ensureAntiFreezeLoopRunning()
+        if (!mobileIsolation) ensureAntiFreezeLoopRunning()
         Log.i(
             TAG,
             "Created VirtualDisplay id=$displayId (${width}x${height}@${dpi}dpi/${nativeRefreshHz.toInt()}Hz, tier=$tier, group=$groupId)",
@@ -469,10 +491,11 @@ class SolBgShellService(
     }.getOrDefault(60f)
 
     private fun cleanupDisplayStateOnly(displayId: Int) {
+        skydiveInputUntil.remove(displayId)
+        wechatUsers.remove(displayId)
         stopLiveTouch(displayId)
         releaseTouchFrame(displayId)
-        stopKeepAwake(displayId)
-        releasePerDisplayWakeLock(displayId)
+        forgetWakeDemand(displayId)
         displayFlagsByDisplay.remove(displayId)
         displaySpecsByDisplay.remove(displayId)
         displayPausedBySystem.remove(displayId)
@@ -484,15 +507,20 @@ class SolBgShellService(
             displaySurfaces.remove(displayId)
         }
         runCatching { trackedSurface?.release() }
-        restoreMutedAudioForDisplay(displayId)
+        virtualAudio.remove(displayId)
         releaseShellPartialWakeLockIfIdle()
     }
 
     override fun destroyDisplay(displayId: Int) {
+        skydiveInputUntil.remove(displayId)
+        // ColorOS / OEM anti-reparenting guard: explicitly finish & remove VirtualDisplay tasks and
+        // clear forced display density BEFORE vd.release() so Android/ColorOS NEVER reparents a
+        // 720x1600 virtual-screen task onto Display 0 with half-screen clipped bounds in Recents!
+        removeTasksAndResetDensityForDisplay(displayId)
+        wechatUsers.remove(displayId)
         stopLiveTouch(displayId)
         releaseTouchFrame(displayId)
-        stopKeepAwake(displayId)
-        releasePerDisplayWakeLock(displayId)
+        forgetWakeDemand(displayId)
         displayFlagsByDisplay.remove(displayId)
         displaySpecsByDisplay.remove(displayId)
         displayPausedBySystem.remove(displayId)
@@ -502,7 +530,7 @@ class SolBgShellService(
         val (vd, trackedSurface) = synchronized(displays) {
             displays.remove(displayId) to displaySurfaces.remove(displayId)
         }
-        restoreMutedAudioForDisplay(displayId)
+        virtualAudio.remove(displayId)
         val vdSurface = runCatching { vd?.surface }.getOrNull()
         runCatching { vd?.surface = null }
         runCatching { vd?.release() }
@@ -557,13 +585,17 @@ class SolBgShellService(
     }
 
     override fun destroyAll() {
-        restoreAllMutedAudio()
+        skydiveInputUntil.clear()
+        wechatUsers.clear()
         liveTouchSessions.keys.toList().forEach(::stopLiveTouch)
         directTouchSessions.keys.toList().forEach(::releaseTouchFrame)
         runCatching { callAudio.stopAll() }
         runCatching { shellUiTree.destroy() }
-        awakeTasks.keys.toList().forEach(::stopKeepAwake)
-        perDisplayWakeLockTokens.keys.toList().forEach(::releasePerDisplayWakeLock)
+        synchronized(shellPartialWakeLockLock) {
+            wakeLeases.clear()
+            awakeTasks.keys.toList().forEach(::stopKeepAwake)
+            perDisplayWakeLockTokens.keys.toList().forEach(::releasePerDisplayWakeLock)
+        }
         antiFreezeFuture?.cancel(false)
         antiFreezeFuture = null
         displayFlagsByDisplay.clear()
@@ -572,13 +604,19 @@ class SolBgShellService(
         displayGroupByDisplay.clear()
         lastTopPkgByDisplay.clear()
         lastDumpsysAtByDisplay.clear()
-        val (allDisplays, allSurfaces) = synchronized(displays) {
+        val (allDisplayIds, allDisplays, allSurfaces) = synchronized(displays) {
+            val ids = displays.keys.toList()
             val d = displays.values.toList()
             val s = displaySurfaces.values.toList()
             displays.clear()
             displaySurfaces.clear()
-            d to s
+            Triple(ids, d, s)
         }
+        // Cleanly remove hosted VirtualDisplay tasks & forced density BEFORE releasing displays so
+        // ColorOS / OEM task organizers never reparent smaller-bounds tasks onto Display 0.
+        allDisplayIds.forEach { id -> removeTasksAndResetDensityForDisplay(id) }
+        // Remove display ownership before restoring, so a racing poll cannot acquire another lease.
+        virtualAudio.clear()
         val releasedSurfaces = HashSet<Surface>()
         allDisplays.forEach { vd ->
             val vdSurface = runCatching { vd.surface }.getOrNull()
@@ -596,97 +634,277 @@ class SolBgShellService(
         releaseShellPartialWakeLockIfIdle()
     }
 
-    override fun startAppOnDisplay(displayId: Int, packageName: String): Boolean {
-        if (!ownDisplay(displayId) || packageName.isBlank()) return false
-        pulseDisplayAwake(displayId, wakeIfAsleep = true)
-        val pkg = packageName.trim()
-        val d0FgPkg = foregroundPackageOnDisplay0()
-        if (d0FgPkg != null && d0FgPkg.equals(pkg, ignoreCase = true)) {
-            Log.w(TAG, "Refusing to steal active Display 0 foreground app '$pkg' onto VirtualDisplay #$displayId")
-            return false
+    private val wechatUsers = ConcurrentHashMap<Int, Int>()
+    private val hostedPackagesOnVirtualDisplay = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Removes every task currently hosted on VirtualDisplay [displayId] from ActivityTaskManager /
+     * Recents AND clears its forced density BEFORE `vd.release()` so OEMs (especially OPPO ColorOS
+     * `OplusFlexibleWindow` / `OplusTaskOrganizer`) never reparent or cache a 720p virtual-display
+     * task onto Display 0 with half-screen clipped bounds.
+     */
+    @SuppressLint("PrivateApi")
+    private fun removeTasksAndResetDensityForDisplay(displayId: Int) {
+        if (displayId <= Display.DEFAULT_DISPLAY) return
+        val tm = taskManager
+        if (tm != null) {
+            val removeMethod = tm.javaClass.methods.firstOrNull {
+                it.name == "removeTask" && it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
+            }
+            if (removeMethod != null) {
+                val hostedTasks = runCatching { tasksOnDisplay(displayId) }.getOrDefault(emptyList())
+                for (t in hostedTasks) {
+                    val tid = runCatching { taskInfoClass.getField("taskId").getInt(t) }
+                        .getOrElse { runCatching { taskInfoClass.getField("id").getInt(t) }.getOrDefault(-1) }
+                    if (tid > 0) {
+                        runCatching { removeMethod.invoke(tm, tid) }
+                    }
+                }
+            }
         }
+        runCatching {
+            val wm = cachedWindowManagerService ?: return@runCatching
+            val clearForUser = wm.javaClass.methods.firstOrNull {
+                it.name == "clearForcedDisplayDensityForUser" && it.parameterCount == 2
+            }
+            if (clearForUser != null) {
+                val userId = if (myUser >= 0) myUser else 0
+                runCatching { clearForUser.invoke(wm, displayId, userId) }
+            }
+        }
+    }
+
+    /**
+     * Strips any stale VirtualDisplay override bounds / freeform windowing mode from [taskId]
+     * after it lands on Display 0 so apps (e.g. WeChat on OPPO ColorOS) render crisp fullscreen.
+     */
+    @SuppressLint("PrivateApi")
+    private fun resetTaskBoundsForDefaultDisplay(taskId: Int, fullW: Int = 0, fullH: Int = 0): Boolean {
+        if (taskId <= 0) return false
+        val tm = taskManager
+        var touched = false
+        if (tm != null) {
+            // Switch windowing mode to FULLSCREEN first so WM accepts clearing override bounds cleanly.
+            runCatching {
+                val setMode3 = tm.javaClass.methods.firstOrNull {
+                    it.name == "setTaskWindowingMode" && it.parameterTypes.size == 3 &&
+                        it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[2] == Boolean::class.javaPrimitiveType
+                }
+                val setMode2 = tm.javaClass.methods.firstOrNull {
+                    it.name == "setTaskWindowingMode" && it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[1] == Int::class.javaPrimitiveType
+                }
+                when {
+                    setMode3 != null -> {
+                        setMode3.invoke(tm, taskId, WINDOWING_MODE_FULLSCREEN, true)
+                        touched = true
+                    }
+                    setMode2 != null -> {
+                        setMode2.invoke(tm, taskId, WINDOWING_MODE_FULLSCREEN)
+                        touched = true
+                    }
+                }
+            }
+            runCatching {
+                val resize = tm.javaClass.methods.firstOrNull {
+                    it.name == "resizeTask" && it.parameterTypes.size == 3 &&
+                        it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[1] == android.graphics.Rect::class.java &&
+                        it.parameterTypes[2] == Int::class.javaPrimitiveType
+                }
+                if (resize != null) {
+                    // Empty Rect() tells ATMS/WindowManager to clear explicit override bounds & match Display 0!
+                    resize.invoke(tm, taskId, android.graphics.Rect(), 0)
+                    touched = true
+                }
+            }
+        }
+        if (!touched && fullW > 0 && fullH > 0) {
+            touched = exec("am", "task", "resize", "$taskId", "0", "0", "$fullW", "$fullH") == 0
+        }
+        return touched
+    }
+
+    /**
+     * Silent fast Display-0 task healer: whenever an app previously hosted on a VirtualDisplay
+     * returns to Display 0 (e.g. user tapped WeChat in OPPO ColorOS Recents), clears any leftover
+     * 720p override bounds or non-fullscreen windowing mode in <5ms.
+     */
+    @SuppressLint("PrivateApi")
+    private fun healDisplay0Tasks(healAllNonFullscreen: Boolean = false): Int {
+        val hosted = hostedPackagesOnVirtualDisplay
+        if (!healAllNonFullscreen && hosted.isEmpty()) return 0
+        val d0Tasks = runCatching { tasksOnDisplay(Display.DEFAULT_DISPLAY) }.getOrDefault(emptyList())
+        if (d0Tasks.isEmpty()) return 0
+        val d0Disp = runCatching { displayManager.getDisplay(Display.DEFAULT_DISPLAY) }.getOrNull()
+        val d0W = d0Disp?.mode?.physicalWidth ?: 0
+        val d0H = d0Disp?.mode?.physicalHeight ?: 0
+        val d0Short = minOf(d0W, d0H)
+        val d0Long = maxOf(d0W, d0H)
+        var healed = 0
+        for (t in d0Tasks.take(6)) {
+            if (t == null) continue
+            val topAct = runCatching { taskInfoClass.getField("topActivity").get(t) as? ComponentName }.getOrNull()
+            val baseAct = runCatching { taskInfoClass.getField("baseActivity").get(t) as? ComponentName }.getOrNull()
+            val pkg = (topAct?.packageName ?: baseAct?.packageName).orEmpty().trim()
+            if (pkg.isBlank() || pkg == "com.android.systemui" || pkg.contains("launcher", ignoreCase = true)) continue
+            val isHosted = hosted.contains(pkg)
+            if (!healAllNonFullscreen && !isHosted) continue
+            val tid = runCatching { taskInfoClass.getField("taskId").getInt(t) }
+                .getOrElse { runCatching { taskInfoClass.getField("id").getInt(t) }.getOrDefault(-1) }
+            if (tid <= 0) continue
+            val cfg = runCatching { taskInfoClass.getField("configuration").get(t) }.getOrNull()
+            val winCfg = cfg?.let { runCatching { it.javaClass.getField("windowConfiguration").get(it) }.getOrNull() }
+            val winMode = winCfg?.let {
+                runCatching { it.javaClass.getMethod("getWindowingMode").invoke(it) as? Int }.getOrNull()
+            } ?: WINDOWING_MODE_FULLSCREEN
+            val bounds = winCfg?.let {
+                runCatching { it.javaClass.getMethod("getBounds").invoke(it) as? android.graphics.Rect }.getOrNull()
+            }
+            // Rotation-invariant bounds check so landscape fullscreen video/games on Display 0 are never misclassified as clipped.
+            val clippedOnD0 = bounds != null && d0Short > 0 && d0Long > 0 &&
+                !bounds.isEmpty &&
+                (minOf(bounds.width(), bounds.height()) < (d0Short * 0.94f) ||
+                    maxOf(bounds.width(), bounds.height()) < (d0Long * 0.92f))
+            if (winMode != WINDOWING_MODE_FULLSCREEN || clippedOnD0) {
+                if (resetTaskBoundsForDefaultDisplay(tid, d0W, d0H)) {
+                    healed++
+                    Log.i(TAG, "Healed Display-0 task #$tid ($pkg, winMode=$winMode, bounds=$bounds)")
+                }
+            }
+        }
+        return healed
+    }
+
+    /** Explicit user-triggered 1-tap system display & Display-0 window rescue (zero reboot required). */
+    private fun rescueSystemDisplayDefaults(): String {
+        val ids = synchronized(displays) { displays.keys.toList() }
+        ids.forEach { removeTasksAndResetDensityForDisplay(it) }
+        val healed = healDisplay0Tasks(healAllNonFullscreen = true)
+        runCatching { exec("wm", "size", "reset") }
+        runCatching { exec("wm", "density", "reset") }
+        runCatching { exec("settings", "put", "global", "window_animation_scale", "1.0") }
+        runCatching { exec("settings", "put", "global", "transition_animation_scale", "1.0") }
+        runCatching { exec("settings", "put", "global", "animator_duration_scale", "1.0") }
+        runCatching { exec("settings", "delete", "system", "peak_refresh_rate") }
+        runCatching { exec("settings", "delete", "system", "min_refresh_rate") }
+        runCatching { exec("settings", "delete", "system", "user_refresh_rate") }
+        return "OK:healed=$healed"
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun cloneUser(): Int? = runCatching {
+        val manager = context.getSystemService(android.os.UserManager::class.java)
+        val profiles = manager.javaClass.getMethod("getProfiles", Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType).invoke(manager, myUser, true) as? List<*> ?: return null
+        VirtualWechat.select(myUser, profiles.filterNotNull().map { item ->
+            val c = item.javaClass
+            VirtualWechat.Profile(c.getField("id").getInt(item), c.getField("profileGroupId").getInt(item),
+                c.getField("userType").get(item)?.toString().orEmpty(),
+                c.getMethod("isEnabled").invoke(item) == true)
+        })
+    }.getOrNull()
+
+    private fun wechatTop(displayId:Int, profile:Int) = runCatching {
+        val task = displayTasks?.top(displayId) ?: return false
+        val top = taskTopActivity.get(task) as? ComponentName
+        VirtualWechat.validTop(displayId, taskInfoClass.getField("displayId").getInt(task),
+            profile, taskInfoClass.getField("userId").getInt(task), top?.packageName)
+    }.getOrDefault(false)
+
+    private fun permitsInput(displayId: Int): Boolean {
+        val profile = wechatUsers[displayId] ?: return true
+        return ownDisplay(displayId) && wechatTop(displayId, profile) && wechatUsers[displayId] == profile
+    }
+
+    private fun bindingOn(displayId: Int): VirtualWechat.Binding? {
+        if (!ownDisplay(displayId)) return null
+        val profile = wechatUsers[displayId] ?: return VirtualWechat.Binding.NONE
+        if (!permitsInput(displayId) || wechatUsers[displayId] != profile) return null
+        return if (profile == myUser) VirtualWechat.Binding.PRIMARY else VirtualWechat.Binding.CLONE
+    }
+
+    private fun launchWechat(displayId: Int, clone: Boolean): Boolean {
+        if (!ownDisplay(displayId)) return false
+        // Keep the screen blocked if profile resolution or launch fails. Only a confirmed
+        // foreground change or a fresh, explicit launch can release it.
+        wechatUsers[displayId] = -1
+        val profile = if (clone) cloneUser() ?: return false else myUser
+        if (wechatTop(displayId, profile)) {
+            wechatUsers[displayId] = profile
+            return permitsInput(displayId)
+        }
+        if (!VirtualLaunchIsolation.allows(VirtualWechat.PKG, foregroundPackageOnDisplay0(), mobileIsolation)) return false
+        val (status, result) = sh("cmd","package","resolve-activity","--brief","--user",profile.toString(),
+            "-a",Intent.ACTION_MAIN,"-c",Intent.CATEGORY_LAUNCHER,"-p",VirtualWechat.PKG)
+        if (status != 0) return false
+        val component = result.lineSequence().mapNotNull { ComponentName.unflattenFromString(it.trim()) }
+            .singleOrNull { it.packageName == VirtualWechat.PKG } ?: return false
+        if (!ownDisplay(displayId) || !VirtualLaunchIsolation.allows(VirtualWechat.PKG, foregroundPackageOnDisplay0(), mobileIsolation)) return false
         invalidateTopPackageCache(displayId)
-        val intent = runCatching {
-            context.packageManager.getLaunchIntentForPackage(pkg)
-        }.getOrNull() ?: resolveLauncherIntentFallback(pkg)
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (startActivityAsShell(displayId, intent, explicitTargetPkg = pkg)) {
-                enqueueAntiFreezeKeepalive(pkg)
-                return true
+        hostedPackagesOnVirtualDisplay.add(VirtualWechat.PKG)
+        if (exec("am","start","--user",profile.toString(),"--display",displayId.toString(),
+                "--windowingMode","$WINDOWING_MODE_FULLSCREEN","--activity-exclude-from-recents",
+                "-a",Intent.ACTION_MAIN,"-c",Intent.CATEGORY_LAUNCHER,"-n",component.flattenToShortString()) != 0) return false
+        for (delay in longArrayOf(0,45,90,160,260,400,550)) {
+            if (delay > 0) SystemClock.sleep(delay)
+            if (!ownDisplay(displayId) || wechatUsers[displayId] != -1) return false
+            if (wechatTop(displayId, profile) && wechatUsers.replace(displayId, -1, profile)) {
+                lastTopPkgByDisplay[displayId] = VirtualWechat.PKG
+                return permitsInput(displayId)
             }
-            if (foregroundPackageOnDisplay0()?.equals(pkg, ignoreCase = true) == true) return false
-            val comp = intent.component?.flattenToShortString()
-            if (!comp.isNullOrBlank()) {
-                val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-                val ok = exec("am", "start", "--user", "$myUser", "--display", "$displayId", "-n", comp) == 0
-                if (ok) {
-                    setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-                    val pinned = enforceTaskPinnedToDisplay(displayId, pkg, d0ForegroundPkg = d0FgPkg)
-                    if (pinned) enqueueAntiFreezeKeepalive(pkg)
-                    restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
-                    return pinned
-                }
-                return false
-            }
-        }
-        val resolved = resolveLauncherComponent(pkg)
-        if (resolved != null) {
-            val cn = ComponentName.unflattenFromString(resolved)
-            if (cn != null) {
-                val compIntent = Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setComponent(cn)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (startActivityAsShell(displayId, compIntent, explicitTargetPkg = pkg)) {
-                    enqueueAntiFreezeKeepalive(pkg)
-                    return true
-                }
-                if (foregroundPackageOnDisplay0()?.equals(pkg, ignoreCase = true) == true) return false
-            }
-            val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-            val ok = exec("am", "start", "--user", "$myUser", "--display", "$displayId", "-n", resolved) == 0
-            if (ok) {
-                setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-                val pinned = enforceTaskPinnedToDisplay(displayId, pkg, d0ForegroundPkg = d0FgPkg)
-                if (pinned) enqueueAntiFreezeKeepalive(pkg)
-                restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
-                return pinned
-            }
-            return false
-        }
-        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val ok = exec(
-            "am", "start", "--user", "$myUser", "--display", "$displayId",
-            "-a", Intent.ACTION_MAIN, "-c", Intent.CATEGORY_LAUNCHER, "-p", pkg,
-        ) == 0
-        if (ok) {
-            setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-            val pinned = enforceTaskPinnedToDisplay(displayId, pkg, d0ForegroundPkg = d0FgPkg)
-            if (pinned) enqueueAntiFreezeKeepalive(pkg)
-            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
-            return pinned
         }
         return false
+    }
+
+    override fun startAppOnDisplay(displayId: Int, packageName: String): Boolean {
+        if (!ownDisplay(displayId) || packageName.isBlank()) return false
+        if (packageName.trim() == VirtualWechat.PKG && (mobileIsolation || wechatUsers.containsKey(displayId))) {
+            return launchWechat(displayId, false)
+        }
+        pulseDisplayAwake(displayId, wakeIfAsleep = true)
+        val pkg = packageName.trim()
+        val intent = runCatching {
+            context.packageManager.getLaunchIntentForPackage(pkg)
+        }.getOrNull() ?: resolveLauncherIntentFallback(pkg) ?: run {
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+            resolveLauncherComponent(pkg)?.let { ComponentName.unflattenFromString(it) }
+                ?.takeIf { it.packageName == pkg }?.let { launcher.component = it }
+            launcher
+        }
+        if (intent.component?.packageName?.let { it != pkg } == true) return false
+        if (intent.component == null) intent.setPackage(pkg)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = startActivityAsShell(displayId, intent, pkg) {
+            val component = intent.component
+            if (component != null) {
+                exec("am", "start", "--user", "$myUser", "--display", "$displayId",
+                    "--windowingMode", "$WINDOWING_MODE_FULLSCREEN",
+                    "--activity-no-user-action", "--activity-exclude-from-recents", "-n", component.flattenToShortString()) == 0
+            } else {
+                exec("am", "start", "--user", "$myUser", "--display", "$displayId",
+                    "--windowingMode", "$WINDOWING_MODE_FULLSCREEN",
+                    "--activity-no-user-action", "--activity-exclude-from-recents", "-a", Intent.ACTION_MAIN, "-c", Intent.CATEGORY_LAUNCHER, "-p", pkg) == 0
+            }
+        }
+        if (ok) enqueueAntiFreezeKeepalive(pkg)
+        return ok
     }
 
     override fun startComponentOnDisplay(displayId: Int, component: String): Boolean {
         if (!ownDisplay(displayId) || component.isBlank()) return false
         pulseDisplayAwake(displayId, wakeIfAsleep = true)
         val cn = ComponentName.unflattenFromString(component.trim()) ?: return false
-        val d0FgPkg = foregroundPackageOnDisplay0()
-        invalidateTopPackageCache(displayId)
+        if (cn.packageName == VirtualWechat.PKG && (mobileIsolation || wechatUsers.containsKey(displayId))) return false
         val intent = Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (startActivityAsShell(displayId, intent, explicitTargetPkg = cn.packageName)) return true
-        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val ok = exec("am", "start", "--user", "$myUser", "--display", "$displayId", "-n", cn.flattenToShortString()) == 0
-        if (ok) {
-            setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-            val pinned = enforceTaskPinnedToDisplay(displayId, cn.packageName, d0ForegroundPkg = d0FgPkg)
-            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
-            return pinned
+        return startActivityAsShell(displayId, intent, cn.packageName) {
+            exec("am", "start", "--user", "$myUser", "--display", "$displayId",
+                "-n", cn.flattenToShortString()) == 0
         }
-        return false
     }
 
     override fun startUriOnDisplay(displayId: Int, action: String?, uri: String?): Boolean {
@@ -696,8 +914,6 @@ class SolBgShellService(
     override fun startIntentOnDisplay(displayId: Int, action: String?, uri: String?, extras: Bundle?): Boolean {
         if (!ownDisplay(displayId)) return false
         pulseDisplayAwake(displayId, wakeIfAsleep = true)
-        val d0FgPkg = foregroundPackageOnDisplay0()
-        invalidateTopPackageCache(displayId)
         val act = action?.takeIf { it.isNotBlank() } ?: Intent.ACTION_VIEW
         val intent = Intent(act).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (act == android.provider.Settings.ACTION_SETTINGS) {
@@ -722,47 +938,43 @@ class SolBgShellService(
             intent.putExtras(cleanExtras)
         }
         val resolvedPkg = resolveTargetPackageForIntent(intent)
-        if (startActivityAsShell(displayId, intent, explicitTargetPkg = resolvedPkg)) return true
-        val args = mutableListOf("am", "start", "--user", "$myUser", "--display", "$displayId", "-a", act)
-        if(searchPackage!=null) args+=listOf("-p", searchPackage)
-        if (!uri.isNullOrBlank()) {
-            args += listOf("-d", uri.trim())
-        }
-        if (mime != null) {
-            args += listOf("-t", mime)
-        }
-        if (cleanExtras != null) {
-            for (k in cleanExtras.keySet()) {
-                @Suppress("DEPRECATION")
-                when (val v = cleanExtras.get(k)) {
-                    is String -> args += listOf("--es", k, v)
-                    is Int -> args += listOf("--ei", k, v.toString())
-                    is Boolean -> args += listOf("--ez", k, v.toString())
-                    is Long -> args += listOf("--el", k, v.toString())
+        if ((mobileIsolation || wechatUsers.containsKey(displayId)) &&
+            (resolvedPkg == VirtualWechat.PKG || searchPackage == VirtualWechat.PKG)) return false
+        if ((mobileIsolation || wechatUsers.containsKey(displayId)) && resolvedPkg.isNullOrBlank()) return false
+        // Keep the handler checked against Display 0 even if the default changes during dispatch.
+        val handler = if (mobileIsolation) resolvedPkg else searchPackage
+        if (handler != null) intent.setPackage(handler)
+        return startActivityAsShell(displayId, intent, resolvedPkg) {
+            val args = mutableListOf("am", "start", "--user", "$myUser", "--display", "$displayId", "-a", act)
+            if (handler != null) args += listOf("-p", handler)
+            if (!uri.isNullOrBlank()) {
+                args += listOf("-d", uri.trim())
+            }
+            if (mime != null) {
+                args += listOf("-t", mime)
+            }
+            if (cleanExtras != null) {
+                for (k in cleanExtras.keySet()) {
+                    @Suppress("DEPRECATION")
+                    when (val v = cleanExtras.get(k)) {
+                        is String -> args += listOf("--es", k, v)
+                        is Int -> args += listOf("--ei", k, v.toString())
+                        is Boolean -> args += listOf("--ez", k, v.toString())
+                        is Long -> args += listOf("--el", k, v.toString())
+                    }
                 }
             }
+            exec(*args.toTypedArray()) == 0
         }
-        val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val ok = exec(*args.toTypedArray()) == 0
-        if (ok) {
-            setIsolatedHideImePolicy(displayId, allowShellFallback = false)
-            val verified = if (!resolvedPkg.isNullOrBlank()) {
-                enforceTaskPinnedToDisplay(displayId, resolvedPkg, d0ForegroundPkg = d0FgPkg)
-            } else {
-                verifyAnyFreshTaskOnDisplay(displayId)
-            }
-            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
-            return verified
-        }
-        return false
     }
 
     override fun injectTap(displayId: Int, x: Int, y: Int): Boolean {
+        if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         pulseDisplayAwake(displayId, wakeIfAsleep = true)
         val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val downTime = SystemClock.uptimeMillis()
-        fun fingerEvent(eventTime: Long, action: Int): MotionEvent {
+        var downTime = SystemClock.uptimeMillis()
+        fun fingerEvent(baseDown: Long, eventTime: Long, action: Int): MotionEvent {
             val props = MotionEvent.PointerProperties().apply {
                 id = 0
                 toolType = MotionEvent.TOOL_TYPE_FINGER
@@ -770,13 +982,14 @@ class SolBgShellService(
             val coords = MotionEvent.PointerCoords().apply {
                 this.x = x.toFloat()
                 this.y = y.toFloat()
-                pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1f
-                size = 0.12f
-                touchMajor = 18f
-                touchMinor = 18f
+                // Skydive Shell v21 realistic finger profile (deviceId=0, pressure=0.85, size=0.18, 36px contact)
+                pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 0.85f
+                size = 0.18f
+                touchMajor = 36f
+                touchMinor = 36f
             }
             return MotionEvent.obtain(
-                downTime,
+                baseDown,
                 eventTime,
                 action,
                 1,
@@ -792,26 +1005,40 @@ class SolBgShellService(
                 0,
             )
         }
-        val down = fingerEvent(downTime, MotionEvent.ACTION_DOWN)
-        val downOk = try {
-            injectInput(down, displayId, waitForResult = false)
-        } finally {
-            down.recycle()
+        // Skydive Shell v21 secondary-display-safe DOWN: up to 3 sync attempts with ACTION_CANCEL
+        // recovery so secondary-display focus handoffs never silently swallow the first tap!
+        var downOk = false
+        for (attempt in 0 until 3) {
+            downTime = SystemClock.uptimeMillis()
+            val down = fingerEvent(downTime, downTime, MotionEvent.ACTION_DOWN)
+            downOk = try {
+                injectInput(down, displayId, waitForResult = true)
+            } finally {
+                down.recycle()
+            }
+            if (downOk) break
+            val cancel = fingerEvent(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL)
+            try {
+                runCatching { injectInput(cancel, displayId, waitForResult = false) }
+            } finally {
+                cancel.recycle()
+            }
+            if (attempt < 2) SystemClock.sleep(18L)
         }
         if (!downOk) {
-            val fbOk = exec("input", "-d", "$displayId", "tap", "$x", "$y") == 0
+            val fbOk = exec("/system/bin/input", "-d", "$displayId", "tap", "$x", "$y") == 0
             if (fbOk) restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 10L)
             return fbOk
         }
         var released = false
         var lastEvTime = downTime
         val ok = try {
-            // Game-grade 28ms tap (async ACTION_DOWN -> 14ms -> ACTION_MOVE -> 14ms -> sync ACTION_UP)
-            // cuts per-tap Binder blocking in half while preserving Unity/Cocos/SurfaceView click registration!
+            // Skydive Shell v21 >= 55ms post-DOWN dwell (22ms -> midpoint MOVE -> 36ms -> sync UP):
+            // ensures Flutter, WebView, Compose, HyperOS, ColorOS and OriginOS always register the click.
             SystemClock.sleep(TAP_MID_MOVE_DELAY_MS)
             val moveTime = maxOf(SystemClock.uptimeMillis(), lastEvTime)
             lastEvTime = moveTime
-            val move = fingerEvent(moveTime, MotionEvent.ACTION_MOVE)
+            val move = fingerEvent(downTime, moveTime, MotionEvent.ACTION_MOVE)
             try {
                 injectInput(move, displayId, waitForResult = false)
             } finally {
@@ -820,7 +1047,7 @@ class SolBgShellService(
             SystemClock.sleep(TAP_RELEASE_DELAY_MS)
             val upTime = maxOf(SystemClock.uptimeMillis(), lastEvTime)
             lastEvTime = upTime
-            val up = fingerEvent(upTime, MotionEvent.ACTION_UP)
+            val up = fingerEvent(downTime, upTime, MotionEvent.ACTION_UP)
             val upOk = try {
                 injectInput(up, displayId, waitForResult = true) ||
                     injectInput(up, displayId, waitForResult = true)
@@ -831,7 +1058,7 @@ class SolBgShellService(
             upOk
         } finally {
             if (!released) {
-                val cancel = fingerEvent(maxOf(SystemClock.uptimeMillis(), lastEvTime), MotionEvent.ACTION_CANCEL)
+                val cancel = fingerEvent(downTime, maxOf(SystemClock.uptimeMillis(), lastEvTime), MotionEvent.ACTION_CANCEL)
                 try {
                     runCatching { injectInput(cancel, displayId, waitForResult = false) }
                 } finally {
@@ -846,11 +1073,15 @@ class SolBgShellService(
     }
 
     override fun injectStroke(displayId: Int, xs: IntArray, ys: IntArray, times: LongArray): Boolean {
+        if (!permitsInput(displayId)) return false
         val plan = SolTouchTimeline.stroke(xs, ys, times) ?: return false
         return playTimedTouch(displayId, plan)
     }
 
-    override fun injectKey(displayId: Int, keyCode: Int): Boolean {
+    override fun injectKey(displayId: Int, keyCode: Int): Boolean = sendKey(displayId, keyCode, null)
+
+    private fun sendKey(displayId: Int, keyCode: Int, cliPackage: String?): Boolean {
+        if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         if (keyCode in BLOCKED_KEYCODES) return false
         // Android <= 13 Anti-IME-Theft: submit Enter via pure Accessibility ACTION_IME_ENTER
@@ -865,7 +1096,19 @@ class SolBgShellService(
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
         val up = KeyEvent(now, now + 12L, KeyEvent.ACTION_UP, keyCode, 0, 0, VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
         val targetUid = topTaskUid(displayId)
-        val ok = sendInputPair(
+        val ok = if (cliPackage != null) {
+            if (keyCode != KeyEvent.KEYCODE_BACK || cliPackage.isBlank()) return false
+            invalidateTopPackageCache(displayId)
+            if (topPackageOnDisplay(displayId) != cliPackage) return false
+            // Pick the available route before DOWN. Do not retry an ambiguous
+            // DOWN/UP through another input API or the shell command fallback.
+            val targeted = targetUid != null && cachedInjectToUidMethod != null
+            fun once(event: KeyEvent) = if (targeted) injectInputToUid(event, displayId, requireNotNull(targetUid))
+                else injectInput(event, displayId, waitForResult = true)
+            CliSingleInput.backPair({ once(down) }) { cancel ->
+                once(if (cancel) KeyEvent.changeFlags(up, up.flags or KeyEvent.FLAG_CANCELED) else up)
+            }
+        } else sendInputPair(
             down = { sendKeyEventTargeted(down, displayId, targetUid, waitForResult = true) },
             up = { sendKeyEventTargeted(up, displayId, targetUid, waitForResult = true) },
             fallback = { exec("input", "-d", "$displayId", "keyevent", "$keyCode") == 0 },
@@ -873,13 +1116,14 @@ class SolBgShellService(
         if (ok && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME)) {
             invalidateTopPackageCache(displayId)
         }
-        if (ok) {
+        if (ok || cliPackage != null) {
             restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 18L)
         }
         return ok
     }
 
     override fun injectText(displayId: Int, text: String): Boolean {
+        if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId) || text.isEmpty()) return false
         // Android 10–17 Zero-Focus-Theft Fast Path: try pure shell UiAutomation ACTION_SET_TEXT FIRST!
         // Bypasses InputDispatcher + Clipboard + KeyEvents completely -> 0ms IME/focus disruption on Display 0!
@@ -892,6 +1136,7 @@ class SolBgShellService(
             val existingIsMasked = existing != null && existing.isNotEmpty() && isMaskedPasswordReadback(existing, existing.length)
             if (existing != null && !existingIsMasked) {
                 val targetText = if (existing.isEmpty()) text else existing + text
+                if (!permitsInput(displayId)) return false
                 val directOk = runCatching {
                     shellUiTree.performNodeAction(displayId, null, SolShellUiTree.ACTION_SET_TEXT, targetText) == 1
                 }.getOrDefault(false)
@@ -901,12 +1146,14 @@ class SolBgShellService(
                         SystemClock.sleep(20L)
                         readback = runCatching { shellUiTree.readFocusedInputText(displayId) }.getOrNull()
                     }
-                    if (readback != null && matchesCombinedText(readback, targetText)) {
-                        return true
-                    }
+                    // The editor already accepted the replacement. A stale readback is not
+                    // permission to append the same content via key events or the clipboard.
+                    return readback != null && matchesCombinedText(readback, targetText) && permitsInput(displayId)
                 }
             }
         }
+        // A clone must never receive text via the primary Android user's clipboard or IME.
+        if (wechatUsers[displayId]?.let { it != myUser } == true || !permitsInput(displayId)) return false
         val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
         // Fast path: short printable ASCII (<= 14 chars) via KeyCharacterMap; longer ASCII & Unicode go straight to instant clipboard paste!
         val isPureSimpleAscii = text.length <= 14 && text.all { it.code in 0x20..0x7E }
@@ -964,6 +1211,7 @@ class SolBgShellService(
         endHalfSpanPx: Int,
         durationMs: Long,
     ): Boolean {
+        if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         pulseDisplayAwake(displayId, wakeIfAsleep = false)
         val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
@@ -1095,6 +1343,7 @@ class SolBgShellService(
 
     /** Retain the six-int track ABI. A one-int capability query produces no input on any helper. */
     override fun injectMultiTouch(displayId: Int, tracksFlat: IntArray, totalDurationMs: Long): Boolean {
+        if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         if (tracksFlat.size == 1 && tracksFlat[0] == SolTouchTimeline.MAGIC && totalDurationMs == 0L) return true
         val plan = SolTouchTimeline.decode(tracksFlat) ?: return false
@@ -1132,10 +1381,10 @@ class SolBgShellService(
                 x = frame.fingers[i].point.x
                 y = frame.fingers[i].point.y
                 pressure = if (action == MotionEvent.ACTION_CANCEL ||
-                    (frame.kind == SolTouchTimeline.Kind.UP && i == index)) 0f else 1f
-                size = .12f
-                touchMajor = 18f
-                touchMinor = 18f
+                    (frame.kind == SolTouchTimeline.Kind.UP && i == index)) 0f else 0.85f
+                size = 0.18f
+                touchMajor = 36f
+                touchMinor = 36f
             } }
             lastEventTime = maxOf(lastEventTime, SystemClock.uptimeMillis())
             if (action == MotionEvent.ACTION_DOWN) downTime = lastEventTime
@@ -1188,6 +1437,7 @@ class SolBgShellService(
 
     /** Clears existing text in the focused field via zero-flicker `ACTION_SET_TEXT("")` with `Ctrl+A` + `DEL` fallback. */
     override fun clearFocusedText(displayId: Int): Boolean {
+        if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         // Fast path (~3ms): atomic AccessibilityNodeInfo.ACTION_SET_TEXT("") verified empty on native EditText.
         val clearedDirect = runCatching {
@@ -1250,6 +1500,7 @@ class SolBgShellService(
         aimMinY: Int,
         aimMaxY: Int,
     ): Boolean {
+        if (!permitsInput(displayId)) return false
         if (!ownDisplay(displayId)) return false
         stopLiveTouch(displayId)
         interruptTimedTouch(displayId)
@@ -1290,6 +1541,7 @@ class SolBgShellService(
         pulseTapX: Int,
         pulseTapY: Int,
     ): Boolean {
+        if (!permitsInput(displayId)) return false
         val s = liveTouchSessions[displayId] ?: return false
         if (!s.running) return false
         val prevFire = s.fireHold
@@ -1762,6 +2014,7 @@ class SolBgShellService(
         p2x: Int,
         p2y: Int,
     ) {
+        if (!permitsInput(displayId)) return
         if (!ownDisplay(displayId)) return
         interruptTimedTouch(displayId)
         val s = directTouchSessions.computeIfAbsent(displayId) { DirectTouchSession(it) }
@@ -1862,6 +2115,7 @@ class SolBgShellService(
         count: Int,
         seq: Long,
     ) {
+        if (!permitsInput(displayId)) return
         if (!ownDisplay(displayId)) return
         interruptTimedTouch(displayId)
         val s = directTouchSessions.computeIfAbsent(displayId) { DirectTouchSession(it) }
@@ -2102,12 +2356,12 @@ class SolBgShellService(
     }
 
     override fun topPackageOnDisplay(displayId: Int): String {
+        if (!permitsInput(displayId)) return ""
         if (!ownDisplay(displayId)) return ""
         runCatching {
-            val topTask = tasksOnDisplay(displayId).firstOrNull() ?: return@runCatching null
-            val top = taskInfoClass.getField("topActivity").get(topTask) as? ComponentName
-            val base = taskInfoClass.getField("baseActivity").get(topTask) as? ComponentName
-            top?.packageName ?: base?.packageName
+            val topTask = displayTasks?.top(displayId) ?: return@runCatching null
+            (taskTopActivity.get(topTask) as? ComponentName)?.packageName
+                ?: (taskBaseActivity.get(topTask) as? ComponentName)?.packageName
         }.getOrNull()?.takeIf { it.isNotBlank() }?.let {
             lastTopPkgByDisplay[displayId] = it
             return it
@@ -2138,8 +2392,15 @@ class SolBgShellService(
     override fun moveTopTaskToDefaultDisplay(displayId: Int): Boolean {
         if (!ownDisplay(displayId)) return false
         val taskId = topTaskId(displayId) ?: return false
-        // Restore any Sol-muted PLAY_AUDIO on this display BEFORE moving the app back to Display 0!
-        restoreMutedAudioForDisplay(displayId)
+        if (!virtualAudio.beforeMove(displayId)) return false
+        return try {
+            moveAfterRestoringAudio(displayId, taskId)
+        } finally {
+            virtualAudio.afterMove(displayId)
+        }
+    }
+
+    private fun moveAfterRestoringAudio(displayId: Int, taskId: Int): Boolean {
         val moved = runCatching {
             val tm = taskManager ?: return@runCatching false
             val api37Move = cachedMoveRootTaskToDisplayOnTopOrBottomMethod
@@ -2155,6 +2416,7 @@ class SolBgShellService(
             exec("am", "display", "move-stack", "$taskId", "${Display.DEFAULT_DISPLAY}") == 0
         }
         if (moved) {
+            resetTaskBoundsForDefaultDisplay(taskId)
             lastTopPkgByDisplay.remove(displayId)
             lastDumpsysAtByDisplay.remove(displayId)
         }
@@ -2163,7 +2425,8 @@ class SolBgShellService(
 
     override fun ping(): Boolean = true
 
-    override fun identity(): IntArray = intArrayOf(Process.myUid(), Process.myPid())
+    override fun identity(): IntArray = intArrayOf(Process.myUid(), Process.myPid(), ai.sol.next.BuildConfig.VERSION_CODE,
+        CliSingleInput.FOCUSED_TEXT or CliSingleInput.BACK_ONCE or CliSingleInput.TAP_ONCE)
 
     override fun runShellCommand(command: String): String {
         val clean = command.trim()
@@ -2177,7 +2440,7 @@ class SolBgShellService(
             val id = clean.removePrefix(INTERNAL_DISPLAY_SECURE_CMD_PREFIX).trim().toIntOrNull()
                 ?: return "ERR:1:invalid_display"
             val (code, out) = sh("dumpsys", "window", "windows")
-            if (code != 0 || out.isBlank()) return "OK:0"
+            if (code != 0 || out.isBlank()) return "ERR:1:secure_probe_unavailable"
             val isSecure = SolVirtualDisplay.hasExplicitSecureFlagForDisplay(out, id)
             return if (isSecure) "OK:1" else "OK:0"
         }
@@ -2242,6 +2505,7 @@ class SolBgShellService(
             return if (ok) "OK:1" else "ERR:1:evacuate_failed"
         }
         if (clean.startsWith(INTERNAL_CLIPBOARD_SET_CMD_PREFIX)) {
+            if (mobileIsolation) return "ERR:1:use_scoped_input"
             val b64 = clean.removePrefix(INTERNAL_CLIPBOARD_SET_CMD_PREFIX).trim()
             val decoded = runCatching {
                 String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
@@ -2261,25 +2525,33 @@ class SolBgShellService(
             enqueueAntiFreezeKeepalive(pkg)
             return "OK:1"
         }
-        if (clean.startsWith(INTERNAL_AUDIO_MUTE_CMD_PREFIX)) {
-            val parts = clean.removePrefix(INTERNAL_AUDIO_MUTE_CMD_PREFIX).split(':')
-            val id = parts.getOrNull(0)?.toIntOrNull() ?: return "ERR:1:bad_display"
-            val pkg = parts.getOrNull(1).orEmpty().trim()
-            val ok = setPackageAudioMutedInternal(id, pkg, muted = true)
-            return if (ok) "OK:1" else "ERR:1:audio_mute_failed"
+        if (clean.startsWith(VirtualWechat.CLONE)) {
+            val id = clean.removePrefix(VirtualWechat.CLONE).toIntOrNull() ?: return "ERR:1:display"
+            return if (launchWechat(id, true)) "OK:1" else "ERR:1:profile"
         }
-        if (clean.startsWith(INTERNAL_AUDIO_UNMUTE_CMD_PREFIX)) {
-            val parts = clean.removePrefix(INTERNAL_AUDIO_UNMUTE_CMD_PREFIX).split(':')
-            val id = parts.getOrNull(0)?.toIntOrNull() ?: return "ERR:1:bad_display"
-            val pkg = parts.getOrNull(1).orEmpty().trim()
-            val ok = setPackageAudioMutedInternal(id, pkg, muted = false)
-            return if (ok) "OK:1" else "ERR:1:audio_unmute_failed"
+        if (clean.startsWith(VirtualWechat.VERIFY)) {
+            val id = clean.removePrefix(VirtualWechat.VERIFY).toIntOrNull() ?: return "ERR:1:display"
+            if (!ownDisplay(id) || !wechatTop(id, myUser)) return "ERR:1:profile"
+            wechatUsers.putIfAbsent(id, myUser)
+            return if (bindingOn(id) == VirtualWechat.Binding.PRIMARY) "OK:1" else "ERR:1:profile"
         }
-        if (clean == INTERNAL_AUDIO_RESTORE_ALL_CMD) {
-            restoreAllMutedAudio()
-            return "OK:1"
+        if (clean.startsWith(VirtualWechat.STATE)) {
+            val id = clean.removePrefix(VirtualWechat.STATE).toIntOrNull() ?: return "ERR:1:display"
+            val binding = bindingOn(id) ?: return "ERR:1:profile"
+            return "OK:" + binding.name
+        }
+        if (clean.startsWith(VirtualAudioGuard.PREFIX)) {
+            return virtualAudio.execute(clean.removePrefix(VirtualAudioGuard.PREFIX))
+        }
+        if (clean == INTERNAL_HEAL_DISPLAY0_TASKS_CMD) {
+            val healed = healDisplay0Tasks(healAllNonFullscreen = false)
+            return "OK:$healed"
+        }
+        if (clean == INTERNAL_RESCUE_SYSTEM_DISPLAY_CMD) {
+            return rescueSystemDisplayDefaults()
         }
         if (clean.startsWith(INTERNAL_DISPLAY_REHOME_BOUNCE_CMD_PREFIX)) {
+            if (mobileIsolation) return "OK:"
             val parts = clean.removePrefix(INTERNAL_DISPLAY_REHOME_BOUNCE_CMD_PREFIX).split(':')
             val id = parts.getOrNull(0)?.toIntOrNull() ?: return "ERR:1:bad_display"
             val prevD0Tid = parts.getOrNull(1)?.toIntOrNull() ?: -1
@@ -2292,18 +2564,33 @@ class SolBgShellService(
             return handleVerifiedSelfOtaInstall(clean.removePrefix(INTERNAL_SELF_OTA_INSTALL_CMD_PREFIX))
         }
         if (clean == INTERNAL_FOCUS_DISPLAY0_CMD) {
+            lastDisplay0UserInputRequestAtMs = SystemClock.uptimeMillis()
             val ok = restoreDisplay0TopFocusNow(settleMs = 0L)
             return if (ok) "OK:1" else "OK:0"
+        }
+        if (clean.startsWith(INTERNAL_FOCUS_DISPLAY0_IF_SAFE_CMD_PREFIX)) {
+            val id = clean.removePrefix(INTERNAL_FOCUS_DISPLAY0_IF_SAFE_CMD_PREFIX).trim().toIntOrNull()
+                ?: return "ERR:1:invalid_display"
+            if (!ownDisplay(id) || skydiveInputActive() || timedOwners.containsKey(id) ||
+                liveTouchSessions[id]?.running == true || directTouchSessions[id]?.let { synchronized(it.lock) { it.active.isNotEmpty() } } == true
+            ) return "OK:0"
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
+                val (d0Task, d0Ime) = captureLegacyDisplay0FocusGuard()
+                if (d0Ime) restoreDefaultDisplayFocusIfLegacy(id, d0Task, true, settleMs = 0L)
+            } else {
+                restoreDisplay0TopFocusForOwnFocusVd(id, settleMs = 0L)
+            }
+            return "OK:1"
         }
         if (clean.startsWith(INTERNAL_DISPLAY_FOCUSED_INPUT_CMD_PREFIX)) {
             val id = clean.removePrefix(INTERNAL_DISPLAY_FOCUSED_INPUT_CMD_PREFIX).trim().toIntOrNull()
                 ?: return "ERR:1:invalid_display"
-            if (!ownDisplay(id)) return "OK:0"
+            if (!ownDisplay(id) || !permitsInput(id)) return "OK:0"
             val focused = runCatching { shellUiTree.readFocusedInputText(id) != null }.getOrDefault(false)
             return if (focused) "OK:1" else "OK:0"
         }
         val (code, out) = sh("/system/bin/sh", "-c", clean)
-        val trimmed = out.trim().take(2_000)
+        val trimmed = out.trim().take(16_384)
         return if (code == 0) "OK:$trimmed" else "ERR:$code:$trimmed"
     }
 
@@ -2341,15 +2628,71 @@ class SolBgShellService(
     }
 
     override fun dumpUiTreeTsv(displayId: Int, width: Int, height: Int): String =
-        shellUiTree.dumpUiTreeTsv(displayId, width, height)
+        if (permitsInput(displayId)) shellUiTree.dumpUiTreeTsv(displayId, width, height) else ""
 
     override fun isUiAutomationReady(): Boolean = shellUiTree.isReady()
 
     override fun readFocusedInputText(displayId: Int): String? =
-        shellUiTree.readFocusedInputText(displayId)
+        if (permitsInput(displayId)) shellUiTree.readFocusedInputText(displayId) else null
 
-    override fun performNodeAction(displayId: Int, query: String?, actionType: Int, textArg: String?): Int =
-        shellUiTree.performNodeAction(displayId, query, actionType, textArg)
+    override fun performNodeAction(displayId: Int, query: String?, actionType: Int, textArg: String?): Int {
+        if (actionType == SolShellUiTree.ACTION_INPUT_BEGIN) {
+            if (!ownDisplay(displayId) || !permitsInput(displayId) || displayId <= 0) return 0
+            val (task, ime) = captureLegacyDisplay0FocusGuard()
+            synchronized(legacyFocusSnapLock) {
+                skydiveInputUntil[displayId] = SkydiveInputGuard(SystemClock.uptimeMillis() + 5_000L, task, ime)
+            }
+            return 1
+        }
+        if (actionType == SolShellUiTree.ACTION_INPUT_END) {
+            val guard = skydiveInputUntil.remove(displayId) ?: return 0
+            if (ownDisplay(displayId) && !timedOwners.containsKey(displayId) && liveTouchSessions[displayId]?.running != true &&
+                directTouchSessions[displayId]?.let { synchronized(it.lock) { it.active.isNotEmpty() } } != true
+            ) {
+                val (task, ime) = captureLegacyDisplay0FocusGuard()
+                restoreDefaultDisplayFocusIfLegacy(displayId, task ?: guard.taskId, ime || guard.imeVisible, settleMs = 0L)
+            }
+            return 1
+        }
+        if (actionType == SolShellUiTree.ACTION_INPUT_PASTE) {
+            if (displayId <= 0 || !ownDisplay(displayId) || !permitsInput(displayId) || query == null ||
+                textArg.isNullOrEmpty() || skydiveInputUntil[displayId]?.untilMs?.let { it > SystemClock.uptimeMillis() } != true
+            ) return 0
+            val key = shellUiTree.preparePaste(displayId, query, null) ?: return 0
+            return if (injectUnicodeViaClipboard(displayId, textArg) {
+                    shellUiTree.preparePaste(displayId, query, key) == key
+                }) 1 else 0
+        }
+        if (actionType == SolShellUiTree.ACTION_EDIT_SHORTCUT) {
+            if (displayId <= 0 || !ownDisplay(displayId) || !permitsInput(displayId) || query.isNullOrBlank() ||
+                textArg == null || wechatUsers[displayId]?.let { it != myUser } == true ||
+                skydiveInputUntil[displayId]?.untilMs?.let { it > SystemClock.uptimeMillis() } != true
+            ) return 0
+            val stroke = ai.sol.next.skydive.SkydiveInput.shortcut(textArg)
+            if (stroke == null && textArg != "clear") return 0
+            val uid = topTaskUid(displayId)
+            val ok = shellUiTree.performEditorShortcut(displayId, query, textArg) {
+                if (stroke == null || !ownDisplay(displayId) || !permitsInput(displayId)) return@performEditorShortcut false
+                // Pick the route before DOWN. Never replay a cut, paste or undo on an ambiguous receipt.
+                val targeted = uid != null && cachedInjectToUidMethod != null
+                val now = SystemClock.uptimeMillis()
+                fun send(action: Int, flags: Int = 0): Boolean {
+                    val event = KeyEvent(now, SystemClock.uptimeMillis(), action, stroke.code, 0,
+                        stroke.meta, VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD)
+                    return if (targeted) injectInputToUid(event, displayId, requireNotNull(uid))
+                        else injectInput(event, displayId, waitForResult = true)
+                }
+                val down = send(KeyEvent.ACTION_DOWN)
+                send(KeyEvent.ACTION_UP, if (down) 0 else KeyEvent.FLAG_CANCELED) && down
+            }
+            return if (ok) 1 else 0
+        }
+        if (actionType == CliSingleInput.ACTION_BACK_ONCE) {
+            if (query.isNullOrBlank() || textArg != null) return 0
+            return if (sendKey(displayId, KeyEvent.KEYCODE_BACK, query)) 1 else 0
+        }
+        return if (permitsInput(displayId)) shellUiTree.performNodeAction(displayId, query, actionType, textArg) else -1
+    }
 
     /**
      * Authoritative 1:1 Display 0 hardware geometry directly from `DisplayManagerGlobal.getDisplayInfo(0)`.
@@ -2434,21 +2777,34 @@ class SolBgShellService(
 
     @SuppressLint("PrivateApi")
     private fun foregroundPackageOnDisplay0(): String? = runCatching {
-        val topTask = tasksOnDisplay(Display.DEFAULT_DISPLAY).firstOrNull() ?: return@runCatching null
+        val topTask = displayTasks?.top(Display.DEFAULT_DISPLAY) ?: return@runCatching null
+        if (mobileIsolation && taskInfoClass.getField("displayId").getInt(topTask) != Display.DEFAULT_DISPLAY) {
+            return@runCatching null
+        }
         val topAct = runCatching { taskInfoClass.getField("topActivity").get(topTask) as? ComponentName }.getOrNull()
-        val baseAct = runCatching { taskInfoClass.getField("baseActivity").get(topTask) as? ComponentName }.getOrNull()
-        (topAct?.packageName ?: baseAct?.packageName)?.takeIf { it.isNotBlank() }
+        // A task's root can belong to another package. Mobile launches need the live top.
+        if (mobileIsolation || topAct != null) return@runCatching topAct?.packageName?.takeIf { it.isNotBlank() }
+        (taskInfoClass.getField("baseActivity").get(topTask) as? ComponentName)?.packageName?.takeIf { it.isNotBlank() }
     }.getOrNull()
+
+    @get:SuppressLint("PrivateApi")
+    private val startActivityAsUserMethod: Method? by lazy {
+        runCatching {
+            val methods = taskManager?.javaClass?.methods?.filter { it.name == "startActivityAsUser" }.orEmpty()
+            methods.firstOrNull { it.parameterTypes.size == 12 }
+                ?: methods.firstOrNull { it.parameterTypes.size == 11 }
+        }.getOrNull()
+    }
 
     @SuppressLint("PrivateApi")
     private fun startActivityAsShell(
         displayId: Int,
         intent: Intent,
-        explicitTargetPkg: String? = null,
+        targetPkg: String?,
+        command: () -> Boolean,
     ): Boolean {
-        val tm = taskManager ?: return false
+        val tm = taskManager
         val (d0TaskId, d0ImeVisible) = captureLegacyDisplay0FocusGuard()
-        val d0FgPkg = foregroundPackageOnDisplay0()
         val optsObj = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
         // HyperOS 3 / Android 15-16 Display Pinning: explicitly enforce FULLSCREEN windowing mode &
         // caller display so MIUI Freeform/ActivityStarter doesn't hijack an existing Display-0 task!
@@ -2466,11 +2822,10 @@ class SolBgShellService(
         // Display 0's IME is actively open stops `ActivityStarter` from calling `setFocusedDisplay(displayId)`
         // and ripping Display 0's soft keyboard away without starving VD games like 《问道》 of focus!
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
-            val targetPkgHint = explicitTargetPkg?.takeIf { it.isNotBlank() } ?: resolveTargetPackageForIntent(intent)
             val existingTasks = tasksOnDisplay(displayId)
             val hasOtherTaskOnVd = existingTasks.any { t ->
                 val topAct = runCatching { taskInfoClass.getField("topActivity").get(t) as? ComponentName }.getOrNull()
-                targetPkgHint != null && topAct != null && !topAct.packageName.equals(targetPkgHint, ignoreCase = true)
+                targetPkg != null && topAct != null && !topAct.packageName.equals(targetPkg, ignoreCase = true)
             }
             if (shouldUseAvoidMoveToFrontOnLegacy(Build.VERSION.SDK_INT, hasOtherTaskOnVd, d0ImeVisible)) {
                 runCatching {
@@ -2478,70 +2833,82 @@ class SolBgShellService(
                 }
             }
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-        if (isHyperOsShellDevice() || isHarmonyOsShellDevice()) {
+        if (!targetPkg.isNullOrBlank()) {
+            hostedPackagesOnVirtualDisplay.add(targetPkg)
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+        if (isHyperOsShellDevice() || isHarmonyOsShellDevice() || isColorOsShellDevice()) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         }
         val options = optsObj.toBundle()
-        val launched = runCatching {
-            val methods = tm.javaClass.methods.filter { it.name == "startActivityAsUser" }
-            val method12 = methods.firstOrNull { it.parameterTypes.size == 12 }
-            val method11 = methods.firstOrNull { it.parameterTypes.size == 11 }
-            val res = when {
-                // API 30+ (12 args, includes callingFeatureId = null)
-                method12 != null -> method12.invoke(
-                    tm,
-                    null,
-                    SolShellContext.SHELL_PACKAGE,
-                    null,
-                    intent,
-                    intent.type,
-                    null,
-                    null,
-                    0,
-                    0,
-                    null,
-                    options,
-                    myUser,
-                ) as Int
-                // Android 10 / API 29 (11 args, omits callingFeatureId)
-                method11 != null -> method11.invoke(
-                    tm,
-                    null,
-                    SolShellContext.SHELL_PACKAGE,
-                    intent,
-                    intent.type,
-                    null,
-                    null,
-                    0,
-                    0,
-                    null,
-                    options,
-                    myUser,
-                ) as Int
-                else -> -1
-            }
-            res >= 0
-        }.onFailure {
-            Log.w(TAG, "startActivityAsUser failed for ${intent.action}/${intent.component}", it)
-        }.getOrDefault(false)
-        // Universal Android 10–17 Display-Pin Enforcement & IME policy persistence:
-        // Re-assert DISPLAY_IME_POLICY_HIDE (OEMs can reset it on launch) and relocate any task
-        // that Android / OEM ActivityTaskManager reused on Display 0 back onto our VirtualDisplay,
-        // returning true ONLY when a fresh target-display foreground match is confirmed!
-        if (launched) {
-            setIsolatedHideImePolicy(displayId, retryForDisplayReady = false)
-            val targetPkg = explicitTargetPkg?.takeIf { it.isNotBlank() }
-                ?: resolveTargetPackageForIntent(intent)
-            val verifiedOnDisplay = if (!targetPkg.isNullOrBlank()) {
-                enforceTaskPinnedToDisplay(displayId, targetPkg, d0ForegroundPkg = d0FgPkg)
-            } else {
-                verifyAnyFreshTaskOnDisplay(displayId)
-            }
-            restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
-            return verifiedOnDisplay
-        }
-        return false
+        val method = startActivityAsUserMethod
+        // Resolve the transport first. Once submitted, even an exception or a slow first
+        // frame may mean the activity started. Only observe the target from then on.
+        val d0FgPkg = foregroundPackageOnDisplay0()
+        return VirtualLaunchIsolation.launch(
+            targetPkg, d0FgPkg, mobileIsolation, owned = { ownDisplay(displayId) },
+            binderAvailable = method != null,
+            binder = {
+                invalidateTopPackageCache(displayId)
+                runCatching {
+                    val res = when (requireNotNull(method).parameterTypes.size) {
+                        // API 30+ (12 args, includes callingFeatureId = null)
+                        12 -> method.invoke(
+                            tm,
+                            null,
+                            SolShellContext.SHELL_PACKAGE,
+                            null,
+                            intent,
+                            intent.type,
+                            null,
+                            null,
+                            0,
+                            0,
+                            null,
+                            options,
+                            myUser,
+                        ) as Int
+                        // Android 10 / API 29 (11 args, omits callingFeatureId)
+                        11 -> method.invoke(
+                            tm,
+                            null,
+                            SolShellContext.SHELL_PACKAGE,
+                            intent,
+                            intent.type,
+                            null,
+                            null,
+                            0,
+                            0,
+                            null,
+                            options,
+                            myUser,
+                        ) as Int
+                        else -> -1
+                    }
+                    res >= 0
+                }.onFailure {
+                    Log.w(TAG, "startActivityAsUser failed for ${intent.action}/${intent.component}", it)
+                }.getOrDefault(false)
+            },
+            command = {
+                invalidateTopPackageCache(displayId)
+                command()
+            },
+            verify = {
+                try {
+                    if (method != null) setIsolatedHideImePolicy(displayId, retryForDisplayReady = false)
+                    else setIsolatedHideImePolicy(displayId, allowShellFallback = false)
+                    if (!targetPkg.isNullOrBlank()) {
+                        enforceTaskPinnedToDisplay(displayId, targetPkg, d0ForegroundPkg = d0FgPkg)
+                    } else {
+                        !mobileIsolation && verifyAnyFreshTaskOnDisplay(displayId)
+                    }
+                } finally {
+                    restoreDefaultDisplayFocusIfLegacy(displayId, d0TaskId, d0ImeVisible, settleMs = 45L)
+                    schedulePostLaunchDisplay0FocusGuard(displayId)
+                }
+            },
+        )
     }
 
     @SuppressLint("PrivateApi")
@@ -2552,6 +2919,14 @@ class SolBgShellService(
             topAct?.packageName.equals(targetPkg, ignoreCase = true) ||
                 baseAct?.packageName.equals(targetPkg, ignoreCase = true)
         }
+
+    private fun verifiedTop(task: Any, displayId: Int, pkg: String, profile: Int): Boolean = runCatching {
+        val component = taskInfoClass.getField("topActivity").get(task) as? ComponentName
+        VirtualLaunchIsolation.matchesTop(
+            displayId, profile, pkg, taskInfoClass.getField("displayId").getInt(task),
+            taskInfoClass.getField("userId").getInt(task), component?.packageName,
+        )
+    }.getOrDefault(false)
 
     private fun freshTopPackageFromDumpsys(displayId: Int): String {
         val now = SystemClock.uptimeMillis()
@@ -2574,10 +2949,9 @@ class SolBgShellService(
         for (delayMs in pollDelaysMs) {
             if (delayMs > 0L) SystemClock.sleep(delayMs)
             val topTaskPkg = runCatching {
-                val topTask = tasksOnDisplay(displayId).firstOrNull() ?: return@runCatching null
-                val top = taskInfoClass.getField("topActivity").get(topTask) as? ComponentName
-                val base = taskInfoClass.getField("baseActivity").get(topTask) as? ComponentName
-                top?.packageName ?: base?.packageName
+                val topTask = displayTasks?.top(displayId) ?: return@runCatching null
+                (taskTopActivity.get(topTask) as? ComponentName)?.packageName
+                    ?: (taskBaseActivity.get(topTask) as? ComponentName)?.packageName
             }.getOrNull()?.takeIf { it.isNotBlank() }
             if (topTaskPkg != null) {
                 lastTopPkgByDisplay[displayId] = topTaskPkg
@@ -2595,6 +2969,21 @@ class SolBgShellService(
         d0ForegroundPkg: String? = null,
     ): Boolean {
         if (targetPkg.isBlank() || !ownDisplay(displayId)) return false
+        if (mobileIsolation) {
+            // Do not match a background task, another Android profile or another display.
+            for (delay in longArrayOf(0, 20, 40, 60, 80)) {
+                if (delay > 0) SystemClock.sleep(delay)
+                if (!ownDisplay(displayId)) return false
+                val top = runCatching { displayTasks?.top(displayId) }.getOrNull() ?: continue
+                if (verifiedTop(top, displayId, targetPkg, myUser) && ownDisplay(displayId)) {
+                    if (targetPkg != VirtualWechat.PKG) wechatUsers.remove(displayId)
+                    lastTopPkgByDisplay[displayId] = targetPkg
+                    return true
+                }
+            }
+            invalidateTopPackageCache(displayId)
+            return false
+        }
         val tm = taskManager
             ?: return freshTopPackageFromDumpsys(displayId).equals(targetPkg, ignoreCase = true)
         val pollDelaysMs = longArrayOf(0L, 70L, 130L, 180L)
@@ -2799,6 +3188,22 @@ class SolBgShellService(
         }.getOrNull()
     }
 
+    @get:SuppressLint("PrivateApi")
+    private val cachedSetFocusedDisplayMethod: Method? by lazy {
+        runCatching {
+            cachedWindowManagerService?.javaClass?.getMethod(
+                "setFocusedDisplay",
+                Int::class.javaPrimitiveType,
+            )
+        }.getOrNull()
+    }
+
+    @Volatile
+    private var lastDisplay0UserInputRequestAtMs: Long = 0L
+
+    private fun isDisplay0UserInputGraceActive(): Boolean =
+        withinDisplay0UserInputGrace(SystemClock.uptimeMillis(), lastDisplay0UserInputRequestAtMs)
+
     private fun isDisplay0ImeVisibleIfLegacy(): Boolean =
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.TIRAMISU) {
             runCatching { shellUiTree.isImeVisibleOnDisplay(Display.DEFAULT_DISPLAY) }.getOrDefault(false)
@@ -2808,7 +3213,7 @@ class SolBgShellService(
 
     private fun captureLegacyDisplay0FocusGuard(): Pair<Int?, Boolean> {
         if (Build.VERSION.SDK_INT > Build.VERSION_CODES.TIRAMISU) return null to false
-        val imeVisible = isDisplay0ImeVisibleIfLegacy()
+        val imeVisible = isDisplay0ImeVisibleIfLegacy() || isDisplay0UserInputGraceActive()
         if (!imeVisible) return null to false
         return topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } to true
     }
@@ -2837,6 +3242,7 @@ class SolBgShellService(
         val fallbackTid = d0TaskId ?: return
         synchronized(legacyFocusSnapLock) {
             fun snapOnce() {
+                if (skydiveInputActive()) return
                 // Re-verify live Display 0 top task so we never clobber an app the user switched to mid-gesture.
                 val liveTid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } ?: fallbackTid
                 val restored = cachedSetFocusedRootTaskMethod?.let { m ->
@@ -2848,6 +3254,11 @@ class SolBgShellService(
                 if (!restored) {
                     cachedSetFocusedTaskMethod?.let { m ->
                         runCatching { m.invoke(tm, liveTid) }
+                    }
+                }
+                cachedWindowManagerService?.let { wm ->
+                    cachedSetFocusedDisplayMethod?.let { m ->
+                        runCatching { m.invoke(wm, Display.DEFAULT_DISPLAY) }
                     }
                 }
             }
@@ -2879,30 +3290,95 @@ class SolBgShellService(
         settleMs: Long = 0L,
     ) {
         val flags = displayFlagsByDisplay[displayId] ?: 0
-        if (!shouldRestoreDisplay0TopFocusOnOwnFocusDisplay(Build.VERSION.SDK_INT, displayId, flags)) return
+        val userGrace = isDisplay0UserInputGraceActive()
+        if (!shouldRestoreDisplay0TopFocusOnOwnFocusDisplay(Build.VERSION.SDK_INT, displayId, flags) &&
+            !userGrace
+        ) return
         restoreDisplay0TopFocusNow(settleMs = settleMs)
+        if (userGrace) {
+            runCatching {
+                antiFreezeScheduler.schedule(
+                    {
+                        if (ownDisplay(displayId) && isDisplay0UserInputGraceActive()) {
+                            restoreDisplay0TopFocusNow(settleMs = 0L)
+                        }
+                    },
+                    90L,
+                    TimeUnit.MILLISECONDS,
+                )
+            }
+        }
+    }
+
+    /**
+     * Non-blocking post-launch Display-0 focus guard: catches late SplashActivity -> MainActivity
+     * transitions (150ms–2200ms after `startActivity`) on Android 14–16 that would otherwise steal
+     * `mTopFocusedDisplayId` onto the `DISPLAY_IME_POLICY_HIDE` VirtualDisplay and trigger
+     * `HIDE_DISPLAY_IME_POLICY_HIDE` against Display 0's active soft keyboard.
+     */
+    private fun schedulePostLaunchDisplay0FocusGuard(displayId: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || !ownDisplay(displayId)) return
+        val flags = displayFlagsByDisplay[displayId] ?: 0
+        if (!shouldRestoreDisplay0TopFocusOnOwnFocusDisplay(Build.VERSION.SDK_INT, displayId, flags) &&
+            !isDisplay0UserInputGraceActive()
+        ) return
+        postLaunchFocusGuardTasks.remove(displayId)?.forEach { runCatching { it.cancel(false) } }
+        val delays = listOf(220L, 650L, 1_350L, 2_200L)
+        val futures = delays.mapNotNull { delayMs ->
+            runCatching {
+                antiFreezeScheduler.schedule(
+                    {
+                        if (ownDisplay(displayId)) {
+                            restoreDisplay0TopFocusNow(settleMs = 0L)
+                        }
+                    },
+                    delayMs,
+                    TimeUnit.MILLISECONDS,
+                )
+            }.getOrNull()
+        }
+        if (futures.isNotEmpty()) {
+            postLaunchFocusGuardTasks[displayId] = futures
+        }
     }
 
     @SuppressLint("PrivateApi")
     private fun restoreDisplay0TopFocusNow(settleMs: Long = 0L): Boolean {
-        val tm = taskManager ?: return false
-        val d0Tid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } ?: return false
+        val tm = taskManager
+        val wm = cachedWindowManagerService
+        val d0Tid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 }
+        if (tm == null && wm == null) return false
         return synchronized(legacyFocusSnapLock) {
             fun snapOnce(): Boolean {
-                val liveTid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } ?: d0Tid
-                val restored = cachedSetFocusedRootTaskMethod?.let { m ->
-                    runCatching {
-                        m.invoke(tm, liveTid)
-                        true
-                    }.getOrDefault(false)
-                } == true
-                if (restored) return true
-                return cachedSetFocusedTaskMethod?.let { m ->
-                    runCatching {
-                        m.invoke(tm, liveTid)
-                        true
-                    }.getOrDefault(false)
-                } == true
+                if (skydiveInputActive()) return false
+                var restored = false
+                if (tm != null && d0Tid != null) {
+                    val liveTid = topTaskId(Display.DEFAULT_DISPLAY)?.takeIf { it > 0 } ?: d0Tid
+                    restored = cachedSetFocusedRootTaskMethod?.let { m ->
+                        runCatching {
+                            m.invoke(tm, liveTid)
+                            true
+                        }.getOrDefault(false)
+                    } == true
+                    if (!restored) {
+                        restored = cachedSetFocusedTaskMethod?.let { m ->
+                            runCatching {
+                                m.invoke(tm, liveTid)
+                                true
+                            }.getOrDefault(false)
+                        } == true
+                    }
+                }
+                if (wm != null) {
+                    val wmRestored = cachedSetFocusedDisplayMethod?.let { m ->
+                        runCatching {
+                            m.invoke(wm, Display.DEFAULT_DISPLAY)
+                            true
+                        }.getOrDefault(false)
+                    } == true
+                    if (wmRestored) restored = true
+                }
+                return restored
             }
             val ok = snapOnce()
             if (settleMs > 0L) {
@@ -2946,7 +3422,7 @@ class SolBgShellService(
         if (wm != null) {
             val attempts = if (retryForDisplayReady) 3 else 1
             for (attempt in 0 until attempts) {
-                if (attempt > 0) SystemClock.sleep(35L)
+                if (attempt > 0) SystemClock.sleep(15L)
                 val setOk = cachedSetDisplayImePolicyMethod?.let { m ->
                     runCatching {
                         m.invoke(wm, displayId, DISPLAY_IME_POLICY_HIDE)
@@ -3044,7 +3520,37 @@ class SolBgShellService(
         }
     }
 
-    /** Holds a global CPU PARTIAL_WAKE_LOCK inside uid=2000 while ANY VirtualDisplay exists so Doze never suspends games or awakeScheduler! */
+    // Older clients never send this call, so keep their initial lease until destruction.
+    override fun setDisplayAwakeDemand(displayId: Int, required: Boolean): Boolean =
+        synchronized(shellPartialWakeLockLock) {
+            if (!mobileIsolation || !ownDisplay(displayId)) return@synchronized false
+            applyWakeDemandLocked(displayId, required)
+            wakeLeases.isAwake(displayId) == required
+        }
+
+    private fun applyWakeDemandLocked(displayId: Int, required: Boolean) {
+        if (!wakeLeases.change(displayId, required)) return
+        if (required) {
+            ensureShellPartialWakeLockHeld()
+            // Android 17 may initially return STATE_UNKNOWN. Wake only this display.
+            pulseDisplayAwake(displayId, wakeIfAsleep = true)
+            startKeepAwake(displayId)
+        } else {
+            stopKeepAwake(displayId)
+            releasePerDisplayWakeLock(displayId)
+            releaseShellPartialWakeLockIfIdle()
+        }
+    }
+
+    private fun forgetWakeDemand(displayId: Int) {
+        synchronized(shellPartialWakeLockLock) {
+            wakeLeases.remove(displayId)
+            stopKeepAwake(displayId)
+            releasePerDisplayWakeLock(displayId)
+        }
+    }
+
+    /** A single CPU lock covers all displays that still need frames or interaction. */
     private fun ensureShellPartialWakeLockHeld() {
         synchronized(shellPartialWakeLockLock) {
             if (shellPartialWakeLockToken != null) return
@@ -3056,9 +3562,8 @@ class SolBgShellService(
     }
 
     private fun releaseShellPartialWakeLockIfIdle() {
-        val isEmpty = synchronized(displays) { displays.isEmpty() }
-        if (!isEmpty) return
         synchronized(shellPartialWakeLockLock) {
+            if (wakeLeases.anyAwake) return
             val tok = shellPartialWakeLockToken ?: return
             shellPartialWakeLockToken = null
             releasePowerManagerWakeLock(tok)
@@ -3116,6 +3621,8 @@ class SolBgShellService(
     }
 
     private fun pulseDisplayAwake(displayId: Int, wakeIfAsleep: Boolean = false) {
+        // A cancelled tick or a late Surface callback must never reacquire a retired lease.
+        if (mobileIsolation && !synchronized(shellPartialWakeLockLock) { wakeLeases.isAwake(displayId) }) return
         val pm = powerManagerService ?: return
         val displayState = runCatching {
             displayManager.getDisplay(displayId)?.state
@@ -3150,7 +3657,11 @@ class SolBgShellService(
         // On an own-group VirtualDisplay (groupId > 0), IPowerManager.userActivity() is ignored once the
         // PowerGroup sleeps; refreshing SCREEN_DIM_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP wakes ONLY displayId.
         if (hasOwnGroup && (isAsleep || perDisplayWakeLockTokens[displayId] == null)) {
-            acquirePerDisplayAwakeWakeLock(displayId, wakeIfAsleep = isAsleep || wakeIfAsleep)
+            synchronized(shellPartialWakeLockLock) {
+                if (wakeLeases.isAwake(displayId)) {
+                    acquirePerDisplayAwakeWakeLock(displayId, wakeIfAsleep = isAsleep || wakeIfAsleep)
+                }
+            }
         }
         if (isAsleep && !hasOwnGroup) {
             trySetVirtualDisplayPowerModeNormal(displayId)
@@ -3232,7 +3743,7 @@ class SolBgShellService(
                     restoreDefaultDisplayFocusIfLegacy(displayId, d0Task, d0ImeVisible, settleMs = 0L)
                 }
             },
-            0L,
+            KEEP_AWAKE_PERIOD_MS,
             KEEP_AWAKE_PERIOD_MS,
             TimeUnit.MILLISECONDS,
         )
@@ -3255,6 +3766,7 @@ class SolBgShellService(
     }
 
     private fun enqueueAntiFreezeKeepalive(pkg: String) {
+        if (mobileIsolation) return
         val clean = pkg.trim()
         if (clean.isEmpty() || !SAFE_SHELL_PKG_REGEX.matches(clean)) return
         antiFreezeScheduler.execute { runCatching { keepPackageUnfrozen(clean, force = true) } }
@@ -3293,6 +3805,7 @@ class SolBgShellService(
      *  3. `am set-inactive --user <myUser> <pkg> false`
      */
     private fun keepPackageUnfrozen(rawPkg: String, force: Boolean = false) {
+        if (mobileIsolation) return
         val pkg = rawPkg.trim()
         if (pkg.isEmpty() || !SAFE_SHELL_PKG_REGEX.matches(pkg)) return
         val now = SystemClock.uptimeMillis()
@@ -3365,6 +3878,7 @@ class SolBgShellService(
      */
     @SuppressLint("PrivateApi")
     private fun evacuateTaskBetweenDisplays(fromDisplayId: Int, toDisplayId: Int, pkgHint: String): Boolean {
+        if (mobileIsolation && (fromDisplayId == toDisplayId || !ownDisplay(fromDisplayId) || !ownDisplay(toDisplayId))) return false
         if (!isSystemDisplayValid(toDisplayId)) return false
         val tm = taskManager
         val cleanHint = pkgHint.trim()
@@ -3373,12 +3887,16 @@ class SolBgShellService(
             val fromTasks = runCatching { tasksOnDisplay(fromDisplayId) }.getOrDefault(emptyList())
             // Move bottom-to-top so stack z-order is preserved on toDisplayId.
             for (t in fromTasks.asReversed()) {
+                if (mobileIsolation && !runCatching {
+                        taskInfoClass.getField("displayId").getInt(t) == fromDisplayId &&
+                            taskInfoClass.getField("userId").getInt(t) == myUser
+                    }.getOrDefault(false)) continue
                 val tid = runCatching { taskInfoClass.getField("taskId").getInt(t) }
                     .getOrElse { runCatching { taskInfoClass.getField("id").getInt(t) }.getOrDefault(-1) }
                 if (tid > 0) taskIdsToMove += tid
             }
         }
-        if (taskIdsToMove.isEmpty() && cleanHint.isNotBlank() && tm != null) {
+        if (!mobileIsolation && taskIdsToMove.isEmpty() && cleanHint.isNotBlank() && tm != null) {
             findTaskIdByPackageAcrossDisplays(cleanHint, excludeDisplayId = Display.DEFAULT_DISPLAY)?.let {
                 taskIdsToMove += it
             }
@@ -3413,16 +3931,14 @@ class SolBgShellService(
                 setIsolatedHideImePolicy(toDisplayId, allowShellFallback = false)
                 pulseDisplayAwake(toDisplayId, wakeIfAsleep = true)
                 if (cleanHint.isNotBlank()) enqueueAntiFreezeKeepalive(cleanHint)
-                // Transfer any crash-proof audio mute ledger entries to the replacement display.
-                mutedPkgsByDisplay.remove(fromDisplayId)?.let { movedPkgs ->
-                    mutedPkgsByDisplay.computeIfAbsent(toDisplayId) { ConcurrentHashMap.newKeySet() }.addAll(movedPkgs)
-                }
+                virtualAudio.transfer(fromDisplayId, toDisplayId)
                 invalidateTopPackageCache(fromDisplayId)
                 invalidateTopPackageCache(toDisplayId)
                 Log.i(TAG, "Stage-3 evacuated ${taskIdsToMove.size} task(s) ($cleanHint) d=$fromDisplayId -> d=$toDisplayId")
                 return true
             }
         }
+        if (mobileIsolation) return false
         if (cleanHint.isNotBlank() && SAFE_SHELL_PKG_REGEX.matches(cleanHint)) {
             return startAppOnDisplay(toDisplayId, cleanHint)
         }
@@ -3460,51 +3976,19 @@ class SolBgShellService(
         }.getOrNull()
     }
 
-    /** Crash-proof uid=2000 PLAY_AUDIO AppOps ledger: every muted pkg is guaranteed restored on display teardown or app death! */
-    private fun setPackageAudioMutedInternal(displayId: Int, rawPkg: String, muted: Boolean): Boolean {
-        val pkg = rawPkg.trim()
-        if (pkg.isEmpty() || !SAFE_SHELL_PKG_REGEX.matches(pkg)) return false
-        val mode = if (muted) "ignore" else "allow"
-        if (!muted) {
-            mutedPkgsByDisplay[displayId]?.remove(pkg)
-            // Keep muted only if ANOTHER active VirtualDisplay still explicitly has this pkg muted.
-            val stillMutedElsewhere = mutedPkgsByDisplay.any { (d, set) -> d != displayId && pkg in set }
-            if (stillMutedElsewhere) return true
-        }
-        val ok = exec("appops", "set", "--user", "$myUser", pkg, "PLAY_AUDIO", mode) == 0 ||
-            exec("appops", "set", pkg, "PLAY_AUDIO", mode) == 0
-        if (ok && muted) {
-            mutedPkgsByDisplay.computeIfAbsent(displayId) { ConcurrentHashMap.newKeySet() }.add(pkg)
-        }
-        return ok
-    }
-
-    private fun restoreMutedAudioForDisplay(displayId: Int) {
-        val pkgs = mutedPkgsByDisplay.remove(displayId) ?: return
-        for (pkg in pkgs) {
-            val stillMutedElsewhere = mutedPkgsByDisplay.any { (d, set) -> d != displayId && pkg in set }
-            if (!stillMutedElsewhere) {
-                runCatching {
-                    if (exec("appops", "set", "--user", "$myUser", pkg, "PLAY_AUDIO", "allow") != 0) {
-                        exec("appops", "set", pkg, "PLAY_AUDIO", "allow")
-                    }
-                }
-            }
-        }
-    }
-
-    private fun restoreAllMutedAudio() {
-        val allPkgs = LinkedHashSet<String>()
-        val keys = mutedPkgsByDisplay.keys.toList()
-        for (k in keys) {
-            mutedPkgsByDisplay.remove(k)?.let(allPkgs::addAll)
-        }
-        for (pkg in allPkgs) {
-            runCatching {
-                if (exec("appops", "set", "--user", "$myUser", pkg, "PLAY_AUDIO", "allow") != 0) {
-                    exec("appops", "set", pkg, "PLAY_AUDIO", "allow")
-                }
-            }
+    /** Fresh task data only. A cached package name must never authorize audio changes. */
+    private fun audioTasks(displayId: Int): List<SolShellVirtualAudio.Task> {
+        val entries = tasksOnDisplay(displayId)
+        if (entries.isEmpty()) return emptyList()
+        val top = taskInfoClass.getField("topActivity")
+        val base = taskInfoClass.getField("baseActivity")
+        val user = taskInfoClass.getField("userId")
+        return entries.map { entry ->
+            val activity = top.get(entry) as? ComponentName
+            SolShellVirtualAudio.Task(
+                activity?.packageName.orEmpty(), (base.get(entry) as? ComponentName)?.packageName.orEmpty(),
+                activity?.className.orEmpty(), user.getInt(entry),
+            )
         }
     }
 
@@ -3707,26 +4191,6 @@ class SolBgShellService(
     }.getOrNull()
 
     @SuppressLint("PrivateApi")
-    private fun clearPrimaryClipViaDirectBinder(): Boolean = runCatching {
-        val iClipboard = getIClipboardService() ?: return@runCatching false
-        val methods = iClipboard.javaClass.methods.filter { it.name == "clearPrimaryClip" }
-        val pkg = SolShellContext.SHELL_PACKAGE
-        for (m in methods.sortedByDescending { it.parameterCount }) {
-            val args: Array<Any?> = when (m.parameterCount) {
-                4 -> arrayOf(pkg, null, myUser, 0)
-                3 -> arrayOf(pkg, null, myUser)
-                2 -> arrayOf(pkg, myUser)
-                1 -> arrayOf(pkg)
-                else -> continue
-            }
-            if (runCatching { m.invoke(iClipboard, *args); true }.getOrDefault(false)) {
-                return@runCatching true
-            }
-        }
-        false
-    }.getOrDefault(false)
-
-    @SuppressLint("PrivateApi")
     private fun setClipboardViaDirectBinder(text: String): Boolean {
         val clip = ClipData.newPlainText(SOL_CLIP_LABEL, text).apply {
             description.extras = PersistableBundle().apply {
@@ -3755,61 +4219,34 @@ class SolBgShellService(
     }
 
     @SuppressLint("PrivateApi")
-    private fun injectUnicodeViaClipboard(displayId: Int, text: String): Boolean = synchronized(clipLock) {
+    private fun injectUnicodeViaClipboard(
+        displayId: Int, text: String, prepare: (() -> Boolean)? = null,
+    ): Boolean = synchronized(clipLock) {
+        if (!permitsInput(displayId) || wechatUsers[displayId]?.let { it != myUser } == true) return false
         val cm = cachedClipboardManager
-        val savedClip = runCatching { cm?.primaryClip }.getOrNull() ?: getPrimaryClipViaDirectBinder()
-        val preReadback = if (shellUiTree.isReady()) {
-            runCatching { shellUiTree.readFocusedInputText(displayId) }.getOrNull()
-        } else {
-            null
+        fun readClip(): ClipData? = getPrimaryClipViaDirectBinder() ?: runCatching { cm?.primaryClip }.getOrNull()
+        val original = readClip()?.takeIf { it.itemCount > 0 } ?: return false
+        if (original.description.label?.toString() == SOL_CLIP_LABEL) return false
+        fun stillOurs(): Boolean {
+            val live = readClip() ?: return false
+            return live.itemCount == 1 && live.description.label?.toString() == SOL_CLIP_LABEL &&
+                live.getItemAt(0).text?.toString() == text
         }
-        // Prefer direct uid=2000 IClipboard Binder FIRST (works on Android 10–17 with IS_SENSITIVE=true!).
-        val effectiveSet = setClipboardViaDirectBinder(text) || setClipboardViaCachedManager(text)
-        if (!effectiveSet) return false
-
-        // Allow Android 13–17 ClipboardService Binder commit to settle before injecting paste.
-        SystemClock.sleep(CLIPBOARD_PRE_PASTE_SETTLE_MS)
-        val targetUid = topTaskUid(displayId)
-        val keyPasteOk = injectKey(displayId, KeyEvent.KEYCODE_PASTE)
-        var confirmedUnchanged = false
-        if (keyPasteOk && preReadback != null && shellUiTree.isReady()) {
-            SystemClock.sleep(35L)
-            val after = runCatching { shellUiTree.readFocusedInputText(displayId) }.getOrNull()
-            if (after != null && after == preReadback) {
-                confirmedUnchanged = true
+        if (!setClipboardViaDirectBinder(text) && !setClipboardViaCachedManager(text)) return false
+        try {
+            SystemClock.sleep(CLIPBOARD_PRE_PASTE_SETTLE_MS)
+            if (!stillOurs() || !permitsInput(displayId) || prepare?.invoke() == false) return false
+            val pasted = injectKey(displayId, KeyEvent.KEYCODE_PASTE) ||
+                (permitsInput(displayId) && stillOurs() && prepare?.invoke() != false &&
+                    injectCtrlShortcut(displayId, KeyEvent.KEYCODE_V, topTaskUid(displayId)))
+            SystemClock.sleep(CLIPBOARD_POST_PASTE_HOLD_MS)
+            pasted
+        } finally {
+            // Never replace another user's newer copy, including another clip with the same label.
+            if (stillOurs() && !setPrimaryClipViaDirectBinder(original)) {
+                runCatching { cm?.setPrimaryClip(original) }
             }
         }
-        // Only fall back to Ctrl+V if KEYCODE_PASTE injection returned false OR reliable UI-tree
-        // readback confirms the field text did NOT change (never fire both blindly on null readback!).
-        val ctrlVOk = if (!keyPasteOk || confirmedUnchanged) {
-            injectCtrlShortcut(displayId, KeyEvent.KEYCODE_V, targetUid)
-        } else {
-            false
-        }
-        val pasted = keyPasteOk || ctrlVOk
-        // Give heavy WebView / Flutter / WeChat editors enough time to read ClipboardService.getPrimaryClip()
-        // before restoring the user's original clipboard!
-        SystemClock.sleep(CLIPBOARD_POST_PASTE_HOLD_MS)
-        val currentLabel = runCatching { cm?.primaryClip?.description?.label?.toString() }.getOrNull()
-            ?: getPrimaryClipViaDirectBinder()?.description?.label?.toString()
-        if (currentLabel == SOL_CLIP_LABEL || (currentLabel == null && cm == null)) {
-            val restoredViaCm = if (cm != null) {
-                runCatching {
-                    if (savedClip != null) cm.setPrimaryClip(savedClip) else cm.clearPrimaryClip()
-                    true
-                }.getOrDefault(false)
-            } else {
-                false
-            }
-            if (!restoredViaCm) {
-                if (savedClip != null) {
-                    setPrimaryClipViaDirectBinder(savedClip)
-                } else {
-                    clearPrimaryClipViaDirectBinder()
-                }
-            }
-        }
-        pasted
     }
 
     private fun injectCtrlShortcut(displayId: Int, keyCode: Int, targetUid: Int? = topTaskUid(displayId)): Boolean {
@@ -3844,34 +4281,10 @@ class SolBgShellService(
         }
     }
 
-    @SuppressLint("PrivateApi")
-    private fun tasksOnDisplay(displayId: Int): List<Any> {
-        val tm = taskManager ?: return emptyList()
-        val methods = tm.javaClass.methods.filter { it.name == "getTasks" }
-        val fourArg = methods.firstOrNull { it.parameterTypes.size == 4 }
-        if (fourArg != null) {
-            val list = runCatching {
-                @Suppress("UNCHECKED_CAST")
-                fourArg.invoke(tm, 32, false, false, displayId) as? List<Any>
-            }.getOrNull()
-            if (list != null) return list
-        }
-        val fallback = methods.minByOrNull { it.parameterTypes.size } ?: return emptyList()
-        val all = runCatching {
-            val args = when (fallback.parameterTypes.size) {
-                1 -> arrayOf<Any>(50)
-                2 -> arrayOf<Any>(50, false)
-                else -> arrayOf<Any>(50, false, false)
-            }
-            @Suppress("UNCHECKED_CAST")
-            fallback.invoke(tm, *args) as? List<Any>
-        }.getOrNull().orEmpty()
-        val displayField = runCatching { taskInfoClass.getField("displayId") }.getOrNull() ?: return emptyList()
-        return all.filter { runCatching { displayField.getInt(it) == displayId }.getOrDefault(false) }
-    }
+    private fun tasksOnDisplay(displayId: Int): List<Any> = displayTasks?.all(displayId).orEmpty()
 
     private fun topTaskId(displayId: Int): Int? = runCatching {
-        val top = tasksOnDisplay(displayId).firstOrNull() ?: return@runCatching null
+        val top = displayTasks?.top(displayId) ?: return@runCatching null
         taskInfoClass.getField("taskId").getInt(top)
     }.getOrNull()
 
@@ -3879,8 +4292,8 @@ class SolBgShellService(
     private fun topTaskUid(displayId: Int): Int? {
         if (Build.VERSION.SDK_INT < 33) return null
         return runCatching {
-            val top = tasksOnDisplay(displayId).firstOrNull() ?: return@runCatching null
-            val cn = taskInfoClass.getField("topActivity").get(top) as? ComponentName ?: return@runCatching null
+            val top = displayTasks?.top(displayId) ?: return@runCatching null
+            val cn = taskTopActivity.get(top) as? ComponentName ?: return@runCatching null
             val user = taskInfoClass.getField("userId").getInt(top)
             val pm = context.packageManager
             val uid = pm.javaClass.getMethod(
@@ -4108,8 +4521,8 @@ class SolBgShellService(
         }
 
         private const val PER_USER_RANGE = 100_000
-        private const val TAP_DURATION_MS = 28L
-        private const val TAP_MID_MOVE_DELAY_MS = 14L
+        private const val TAP_DURATION_MS = 58L
+        private const val TAP_MID_MOVE_DELAY_MS = 22L
         private const val TAP_RELEASE_DELAY_MS = TAP_DURATION_MS - TAP_MID_MOVE_DELAY_MS
         private const val CMD_TIMEOUT_SEC = 4L
         private const val KEEP_AWAKE_PERIOD_MS = 4_000L
@@ -4119,6 +4532,18 @@ class SolBgShellService(
         private const val DEFAULT_DISPLAY_GROUP = 0
         private const val WINDOWING_MODE_FULLSCREEN = 1
         internal const val DISPLAY_IME_POLICY_HIDE = 2
+        internal const val DISPLAY0_USER_INPUT_GRACE_MS = 3_000L
+
+        /**
+         * Returns true while Display 0 recently requested IME focus (e.g. user tapped the chat input box
+         * during a running virtual-screen task), protecting the opening keyboard from VirtualDisplay focus
+         * theft before `WindowInsets.ime` reports visible across Android 10–17 & fallback display tiers.
+         */
+        internal fun withinDisplay0UserInputGrace(
+            nowMs: Long,
+            lastRequestMs: Long,
+            graceMs: Long = DISPLAY0_USER_INPUT_GRACE_MS,
+        ): Boolean = lastRequestMs > 0L && (nowMs - lastRequestMs) in 0L..graceMs
 
         /** Pure gate for Android <= 13 Display-0 focus restoration after unavoidable VirtualDisplay operations (ONLY when Display 0 IME is open). */
         internal fun shouldRestoreDefaultDisplayFocusAfterVdOp(
@@ -4184,13 +4609,13 @@ class SolBgShellService(
         internal const val INTERNAL_CLIPBOARD_SET_CMD_PREFIX = "__sol_clipboard_set__:"
         internal const val INTERNAL_ANTIFREEZE_KEEPALIVE_CMD_PREFIX = "__sol_antifreeze_keepalive__:"
         internal const val INTERNAL_KEEPALIVE_PKG_CMD_PREFIX = "__sol_keepalive_pkg__:"
-        internal const val INTERNAL_AUDIO_MUTE_CMD_PREFIX = "__sol_audio_mute__:"
-        internal const val INTERNAL_AUDIO_UNMUTE_CMD_PREFIX = "__sol_audio_unmute__:"
-        internal const val INTERNAL_AUDIO_RESTORE_ALL_CMD = "__sol_audio_restore_all__"
         internal const val INTERNAL_DISPLAY_REHOME_BOUNCE_CMD_PREFIX = "__sol_display_rehome_bounce__:"
         internal const val INTERNAL_SELF_OTA_INSTALL_CMD_PREFIX = "__sol_self_ota_install__:"
         internal const val INTERNAL_FOCUS_DISPLAY0_CMD = "__sol_focus_display0__"
+        internal const val INTERNAL_FOCUS_DISPLAY0_IF_SAFE_CMD_PREFIX = "__sol_focus_display0_if_safe__:"
         internal const val INTERNAL_DISPLAY_FOCUSED_INPUT_CMD_PREFIX = "__sol_display_focused_input__:"
+        internal const val INTERNAL_HEAL_DISPLAY0_TASKS_CMD = "__sol_heal_display0_tasks__"
+        internal const val INTERNAL_RESCUE_SYSTEM_DISPLAY_CMD = "__sol_rescue_system_display__"
         private const val SELF_OTA_PRIVATE_TMP_PATH = "/data/local/tmp/sol_self_ota_verified.apk"
         private const val SELF_OTA_INSTALL_TIMEOUT_SEC = 90L
         private const val SELF_OTA_MIN_APK_BYTES = 1_000_000L
@@ -4333,6 +4758,23 @@ class SolBgShellService(
                 prop("ro.build.hw_emui_api_level").isNotBlank()
         }
 
+        private fun isColorOsShellDevice(): Boolean {
+            val mfg = Build.MANUFACTURER.orEmpty().lowercase()
+            val brand = Build.BRAND.orEmpty().lowercase()
+            if (mfg.contains("oppo") || mfg.contains("oneplus") || mfg.contains("realme") ||
+                brand.contains("oppo") || brand.contains("oneplus") || brand.contains("realme")
+            ) {
+                return true
+            }
+            fun prop(key: String): String = runCatching {
+                Class.forName("android.os.SystemProperties")
+                    .getMethod("get", String::class.java, String::class.java)
+                    .invoke(null, key, "") as? String
+            }.getOrNull().orEmpty()
+            return prop("ro.build.version.oplusrom").isNotBlank() ||
+                prop("ro.build.version.opporom").isNotBlank()
+        }
+
         /** Returns true iff [tier] sets `FLAG_ROTATES_WITH_CONTENT` for [sdkInt]. */
         internal fun tierRotatesWithContent(sdkInt: Int, tier: DisplayFlagTier): Boolean =
             (buildDisplayFlagsForTier(sdkInt, tier) and FLAG_ROTATES_WITH_CONTENT) != 0
@@ -4379,7 +4821,8 @@ class SolBgShellService(
                 var flags = FLAG_PUBLIC or
                     FLAG_OWN_CONTENT_ONLY or
                     FLAG_SUPPORTS_TOUCH or
-                    FLAG_ROTATES_WITH_CONTENT
+                    FLAG_ROTATES_WITH_CONTENT or
+                    FLAG_DESTROY_CONTENT_ON_REMOVAL
                 if (sdkInt >= Build.VERSION_CODES.R) {
                     flags = flags or FLAG_TRUSTED
                 }

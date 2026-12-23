@@ -1256,11 +1256,13 @@ class SolNextCoreTest {
             // Optimization #1: Mock HTTP/3 QUIC transport path + warmEndpoint telemetry
             val quicWarmed = AtomicInteger(0)
             val quicStreamCalls = AtomicInteger(0)
+            var quicWarmHeaders: Map<String, String> = emptyMap()
             val fakeQuic = object : ai.sol.next.core.net.SolQuicTransportPort {
                 override val isAvailable: Boolean = true
                 override val engineLabel: String = "Test Chromium HTTP/3 QUIC"
                 override suspend fun warmEndpoint(url: String, headers: Map<String, String>): Pair<String, Long> {
                     quicWarmed.incrementAndGet()
+                    quicWarmHeaders = headers
                     return "h3" to 12L
                 }
                 override suspend fun streamPostLines(
@@ -1286,6 +1288,9 @@ class SolNextCoreTest {
             )
             quicMesh.warmConnections()
             assertEquals("Expected QUIC warmEndpoint invoked", 1, quicWarmed.get())
+            assertFalse("QUIC warm-up must not carry provider credentials", quicWarmHeaders.keys.any {
+                it.equals("Authorization", ignoreCase = true) || it.equals("x-api-key", ignoreCase = true) || it.equals("x-goog-api-key", ignoreCase = true)
+            })
             assertEquals("h3", quicMesh.transportTelemetry.value.lastProtocol)
             val qResp = quicMesh.streamChat(messages = listOf(SolMeshClient.ChatMessage("user", "hi")))
             assertEquals("QUIC 0-RTT 直连响应", qResp.text)

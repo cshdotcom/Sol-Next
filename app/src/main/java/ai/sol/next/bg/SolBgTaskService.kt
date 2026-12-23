@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -81,7 +81,16 @@ class SolBgTaskService : Service() {
             val promoted = promoteForegroundSafely("正在停止后台任务", "清理保活会话…")
             synchronized(tokenLock) { foregroundStarted = promoted }
             val solApp = application as? ai.sol.next.SolNextApp
+            val stopping = synchronized(tokenLock) { activeTokens.toSet() }
+            solApp?.stopDotReply()
+            solApp?.stopCodexMobileService()
             runCatching { solApp?.session?.stopCurrent() }
+            runCatching {
+                solApp?.parallelTasks?.let { manager ->
+                    manager.tasks.value.filter { it.status == ai.sol.next.hub.ParallelTaskStatus.RUNNING }
+                        .forEach { manager.stopTask(it.id) }
+                }
+            }
             runCatching {
                 val pool = solApp?.vscreenPool
                 if (pool != null) {
@@ -92,11 +101,11 @@ class SolBgTaskService : Service() {
                 }
             }
             synchronized(tokenLock) {
-                activeTokens.clear()
-                tokenStates.clear()
+                activeTokens.removeAll(stopping)
+                tokenStates.keys.removeAll(stopping)
             }
-            finishIfIdle()
-            return START_NOT_STICKY
+            if (finishIfIdle()) return START_NOT_STICKY
+            return START_STICKY
         }
 
         val token = intent?.getStringExtra(EXTRA_TOKEN)
@@ -281,6 +290,9 @@ class SolBgTaskService : Service() {
         postNotificationNow(payload.title, payload.status, step, payload.currentStep, payload.totalSteps)
     }
 
+    @Volatile private var lastPostedNotifKey: String = ""
+    @Volatile private var lastPostedNotifAtMs: Long = 0L
+
     private fun postNotificationNow(
         title: String,
         status: String,
@@ -288,6 +300,11 @@ class SolBgTaskService : Service() {
         currentStep: Int?,
         totalSteps: Int?,
     ) {
+        val key = "$title|$status|$currentStep|$totalSteps"
+        val nowMs = SystemClock.uptimeMillis()
+        if (key == lastPostedNotifKey && (nowMs - lastPostedNotifAtMs) < 1_500L) return
+        lastPostedNotifKey = key
+        lastPostedNotifAtMs = nowMs
         runCatching {
             val nm = getSystemService(NotificationManager::class.java) ?: return@runCatching
             if (!nm.areNotificationsEnabled()) return@runCatching
@@ -475,7 +492,7 @@ class SolBgTaskService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(pi)
             .addAction(
-                Notification.Action.Builder(null, "停止任务", stopPi).build(),
+                Notification.Action.Builder(null, "停止全部任务", stopPi).build(),
             )
 
         // Android 16 & Android 17 (API 36+) native Live Updates ProgressStyle & promoted ongoing chip
@@ -737,6 +754,17 @@ class SolBgTaskService : Service() {
             if (activeCount > 1) "${title.take(36)}（+${activeCount - 1} 项并行）" else title
 
         fun activeTokenCount(): Int = synchronized(tokenLock) { activeTokens.size }
+
+        /** An Android background start can be refused between submission and the first CLI event.
+         * Reuse an existing token only. Never recreate a finished task or resubmit its request. */
+        internal fun restoreOnResume(context: Context) {
+            val (key, state) = synchronized(tokenLock) {
+                if (activeInstance != null) return
+                val key = activeTokens.lastOrNull() ?: return
+                key to (tokenStates[key] ?: return)
+            }
+            update(context, key, state.title, state.status, state.currentStep, state.totalSteps)
+        }
 
         /** Starts (or joins) foreground keep-alive for [token]. Call synchronously when a task starts. */
         fun start(

@@ -1,5 +1,6 @@
 package ai.sol.next.voice
 
+import ai.sol.next.calls.VolcRealtimeException
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -561,11 +562,38 @@ class SolLiveVoiceEngineTest {
         val client = SolCloudAsrClient(http)
         val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"打开\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"抖音\"}}]}\n\ndata: [DONE]\n"
         assertEquals("打开抖音", client.parseChatText(sse))
+        assertNull(client.parseChatText("data: {\"choices\":[{\"delta\":{\"content\":\"打开\"}}]}\n"))
         assertEquals("你好", client.parseChatText("""{"choices":[{"message":{"content":[{"type":"text","text":"你好"}]}}]}"""))
         assertEquals("纯文本", client.parseTranscriptionText("纯文本"))
         assertEquals("嵌套", client.parseTranscriptionText("""{"data":{"text":"嵌套"}}"""))
         assertEquals("打开设置", SolCloudAsrClient.cleanTranscript("<|zh|><|NEUTRAL|><|Speech|>打开设置"))
         assertEquals("关闭蓝牙", SolCloudAsrClient.cleanTranscript("转写结果：关闭蓝牙"))
+    }
+
+    @Test
+    fun cloudAsrRetriesTransientServerFailureOnce() {
+        server.enqueue(MockResponse().setResponseCode(502))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"打开设置"}"""))
+        val client = SolCloudAsrClient(http)
+
+        val result = client.transcribeViaAudioApi(
+            wav = encodePcm16ToWav(ByteArray(640)),
+            base = baseUrl(),
+            key = "test-key",
+            model = "whisper-test",
+        )
+
+        assertEquals(SolAsrResult.Text("打开设置", "audio/transcriptions:whisper-test"), result)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun realtimeHandshakeRetryIsLimitedToOneNetworkOrTimeoutAttempt() {
+        assertTrue(SolLiveVoiceEngine.shouldRetryRealtimeConnect(VolcRealtimeException.Kind.NETWORK, 0))
+        assertTrue(SolLiveVoiceEngine.shouldRetryRealtimeConnect(VolcRealtimeException.Kind.TIMEOUT, 0))
+        assertFalse(SolLiveVoiceEngine.shouldRetryRealtimeConnect(VolcRealtimeException.Kind.NETWORK, 1))
+        assertFalse(SolLiveVoiceEngine.shouldRetryRealtimeConnect(VolcRealtimeException.Kind.AUTH, 0))
+        assertFalse(SolLiveVoiceEngine.shouldRetryRealtimeConnect(VolcRealtimeException.Kind.PROTOCOL, 0))
     }
 
     // ------------------------------------------------------------------ Normalization & routing

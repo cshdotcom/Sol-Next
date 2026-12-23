@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -10,6 +10,9 @@ import ai.sol.next.core.graph.SolInstantIntentLauncher
 import ai.sol.next.core.graph.SolSystemReadIntent
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
+import android.app.NotificationManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.bluetooth.BluetoothManager
 import android.content.ClipboardManager
 import android.content.Context
@@ -326,8 +329,39 @@ class SolSystemApiBridge(
             "airplane_off" -> runShellToggle("cmd connectivity airplane-mode disable", "已通过系统底层接口关闭飞行模式")
             "dark_mode_on" -> runShellToggle("cmd uimode night yes", "已通过系统底层接口切换为深色模式")
             "dark_mode_off" -> runShellToggle("cmd uimode night no", "已通过系统底层接口切换为浅色模式")
-            "dnd_on" -> runShellToggle("cmd notification set_dnd on", "已通过系统底层接口开启免打扰模式")
-            "dnd_off" -> runShellToggle("cmd notification set_dnd off", "已通过系统底层接口关闭免打扰模式")
+            "dnd_on" -> {
+                val nm = app.getSystemService(NotificationManager::class.java)
+                if (nm != null && nm.isNotificationPolicyAccessGranted) {
+                    runCatching {
+                        nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                        "已通过系统管理权限原生开启免打扰模式"
+                    }.getOrElse { runShellToggle("cmd notification set_dnd on", "已通过系统底层接口开启免打扰模式") }
+                } else {
+                    runShellToggle("cmd notification set_dnd on", "已通过系统底层接口开启免打扰模式")
+                }
+            }
+            "dnd_off" -> {
+                val nm = app.getSystemService(NotificationManager::class.java)
+                if (nm != null && nm.isNotificationPolicyAccessGranted) {
+                    runCatching {
+                        nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                        "已通过系统管理权限原生关闭免打扰模式"
+                    }.getOrElse { runShellToggle("cmd notification set_dnd off", "已通过系统底层接口关闭免打扰模式") }
+                } else {
+                    runShellToggle("cmd notification set_dnd off", "已通过系统底层接口关闭免打扰模式")
+                }
+            }
+            "screen_timeout_set" -> {
+                val secs = (value ?: 60).coerceIn(15, 1800)
+                val msVal = secs * 1000
+                val label = if (secs >= 60 && secs % 60 == 0) "${secs / 60} 分钟" else "${secs} 秒"
+                writeSystemSettingOrShell(
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    msVal,
+                    "settings put system screen_off_timeout $msVal",
+                    "已通过系统管理权限将自动息屏时间设为 $label",
+                )
+            }
             "power_saver_on" -> runShellToggle("settings put global low_power 1", "已通过系统底层接口开启省电模式")
             "power_saver_off" -> runShellToggle("settings put global low_power 0", "已通过系统底层接口关闭省电模式")
             "auto_rotate_on" -> writeSystemSettingOrShell(Settings.System.ACCELEROMETER_ROTATION, 1, "settings put system accelerometer_rotation 1", "已通过系统底层接口开启屏幕自动旋转")
@@ -366,6 +400,8 @@ class SolSystemApiBridge(
             }
             "lock_screen" -> {
                 when {
+                    SolDeviceAdminReceiver.tryLockScreenNow(app) ->
+                        "已通过系统设备管理器原生硬件接口立即锁屏"
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                         SolOsAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true ->
                         "已通过系统无障碍全局锁屏接口立即锁屏"
@@ -887,6 +923,12 @@ class SolSystemApiBridge(
     }
 
     private fun parseDirectSystemOperation(raw: String): Triple<String, Int?, String>? {
+        val timeoutMatch = Regex("^(?:请|帮我)?(?:把|将)?(?:自动)?(?:息屏|休眠|锁屏)时间(?:调到|设为|设置为|调整到|调至)\\s*(\\d{1,3})\\s*(分钟|分|秒)[。！!]?$").find(raw)
+        if (timeoutMatch != null) {
+            val n = timeoutMatch.groupValues[1].toIntOrNull() ?: return null
+            val secs = if (timeoutMatch.groupValues[2].startsWith("分")) n * 60 else n
+            if (secs in 15..1800) return Triple("screen_timeout_set", secs, "自动息屏设为 ${timeoutMatch.groupValues[1]}${timeoutMatch.groupValues[2]}")
+        }
         val brightMatch = Regex("^(?:请|帮我)?(?:把|将)?(?:屏幕)?亮度(?:调到|设为|设置为|调整到|调至)\\s*(\\d{1,3})%?[。！!]?$").find(raw)
         if (brightMatch != null) {
             val pct = brightMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 100) ?: return null
@@ -942,6 +984,7 @@ class SolSystemApiBridge(
         "bluetooth" -> readBluetooth()
         "device" -> readDevice()
         "apps" -> readInstalledAppsSummary()
+        "usage" -> readRecentAppUsage()
         "admin" -> readAdminCapabilities()
         "weekday" -> {
             val now = java.time.LocalDate.now()
@@ -950,10 +993,71 @@ class SolSystemApiBridge(
         else -> "- $domain: 未支持"
     }
 
+    /** Queries the real latest foreground package using `PACKAGE_USAGE_STATS` (fallback when Accessibility is idle). */
+    fun queryLatestForegroundPackageViaUsageStats(windowMs: Long = 120_000L): String {
+        if (!SolPermissionBootstrap.hasUsageStatsPermission(app)) return ""
+        return runCatching {
+            val usm = app.getSystemService(UsageStatsManager::class.java) ?: return ""
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents((now - windowMs).coerceAtLeast(0L), now) ?: return ""
+            val ev = UsageEvents.Event()
+            var latestPkg = ""
+            var latestTs = 0L
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                @Suppress("DEPRECATION")
+                val isFg = ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+                if (isFg && !ev.packageName.isNullOrBlank() && ev.timeStamp >= latestTs) {
+                    latestPkg = ev.packageName
+                    latestTs = ev.timeStamp
+                }
+            }
+            latestPkg
+        }.getOrDefault("")
+    }
+
+    private fun readRecentAppUsage(): String {
+        if (!SolPermissionBootstrap.hasUsageStatsPermission(app)) {
+            return "- **应用使用情况**：尚未授权使用情况访问权限（可在权限设置中一键开启）"
+        }
+        return runCatching {
+            val usm = app.getSystemService(UsageStatsManager::class.java) ?: return "- **应用使用情况**：系统服务不可用"
+            val now = System.currentTimeMillis()
+            val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 24L * 3600L * 1000L, now)
+                .orEmpty()
+                .filter { it.totalTimeInForeground >= 60_000L }
+                .sortedByDescending { it.totalTimeInForeground }
+                .take(6)
+            val fgNow = queryLatestForegroundPackageViaUsageStats()
+            val pm = app.packageManager
+            fun labelOf(pkg: String): String = runCatching {
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            }.getOrDefault(pkg)
+            val topText = stats.joinToString(" · ") { st ->
+                val mins = (st.totalTimeInForeground / 60_000L).coerceAtLeast(1L)
+                "${labelOf(st.packageName)}(${mins}分钟)"
+            }.ifBlank { "暂无明显使用记录" }
+            val fgPart = if (fgNow.isNotBlank()) "当前/最近活跃：${labelOf(fgNow)}($fgNow) | " else ""
+            "- **应用使用情况**：${fgPart}近 24 小时常用：$topText"
+        }.getOrElse { "- **应用使用情况**：读取异常" }
+    }
+
     private fun readAdminCapabilities(): String {
-        val writeSettings = if (Settings.System.canWrite(app)) "已授权 ✓" else "未授权"
-        val shellOk = if (shellRunner("id") != null) "uid=2000 底层特权在线 ✓" else "未连接（开启无线调试即可激活）"
-        return "- **系统特权状态**：修改系统设置 $writeSettings · 系统 Shell 助手 $shellOk"
+        val sys = SolPermissionBootstrap.systemManagementAudit(app)
+        val grantedLabels = sys.items.filter { it.granted }.map { it.title }
+        val missingLabels = sys.items.filter { !it.granted }.map { it.title }
+        val secureTag = if (sys.hasWriteSecureSettings) "WRITE_SECURE_SETTINGS ✓" else "WRITE_SECURE_SETTINGS 未授权"
+        val shellTag = if (shellRunner("id") != null) "uid=2000 后台虚拟屏通道在线 ✓" else "uid=2000 未连接"
+        return buildString {
+            append("- **安卓系统管理权限（${sys.grantedCount}/${sys.totalCount}）**：")
+            if (grantedLabels.isNotEmpty()) append("已就绪：").append(grantedLabels.joinToString("、"))
+            if (missingLabels.isNotEmpty()) {
+                if (grantedLabels.isNotEmpty()) append(" | ")
+                append("待开启：").append(missingLabels.joinToString("、"))
+            }
+            append(" | ").append(secureTag).append(" · ").append(shellTag)
+        }
     }
 
     private fun readBattery(): String = runCatching {
@@ -1146,7 +1250,8 @@ class SolSystemApiBridge(
         "bluetooth", "蓝牙" -> "bluetooth"
         "device", "about", "设备", "型号" -> "device"
         "apps", "应用" -> "apps"
-        "admin", "管理员" -> "admin"
+        "usage", "使用情况", "使用时长", "活跃应用" -> "usage"
+        "admin", "管理员", "系统管理", "权限" -> "admin"
         else -> null
     }
 

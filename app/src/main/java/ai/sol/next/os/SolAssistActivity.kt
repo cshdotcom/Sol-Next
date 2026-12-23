@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v9.5.0 System Assist Trampoline Activity)
+ * Copyright (c) 2026 codex go — Sol Next Project (v9.5.0 System Assist Trampoline Activity)
  */
 
 package ai.sol.next.os

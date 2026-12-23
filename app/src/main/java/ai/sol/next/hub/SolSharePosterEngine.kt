@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -618,7 +618,7 @@ object SolSharePosterEngine {
             subY += 36f
         }
 
-        val urlText = "chongyangzhang92-hub.github.io/Sol-Next"
+        val urlText = "solnext.app"
         val urlPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_ACCENT
             textSize = 21f

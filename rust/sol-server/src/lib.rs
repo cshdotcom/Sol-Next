@@ -12,17 +12,19 @@
 pub mod auth;
 pub mod community;
 pub mod db;
+mod model_proxy;
+mod model_service;
 pub mod ota;
 pub mod rate_limit;
 pub mod relay;
 
+use axum::Json;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
-use axum::Json;
 use db::{DbError, DbPool};
 use rate_limit::RateLimiter;
 use relay::RelayNotifierMap;
@@ -217,6 +219,7 @@ impl ServerConfig {
 #[derive(Clone)]
 pub struct AppState {
     pub db: DbPool,
+    models: Option<Arc<model_service::Service>>,
     pub config: Arc<ServerConfig>,
     pub rate_limiter: Arc<RateLimiter>,
     pub http_client: reqwest::Client,
@@ -228,6 +231,25 @@ pub struct AppState {
 impl AppState {
     pub fn from_config(config: ServerConfig) -> Result<Self, DbError> {
         let db = db::init_pool(&config.db_path)?;
+        let models = model_service::Service::from_env().map(Arc::new);
+        if models.is_some() {
+            model_service::init(&*db.get()?)?;
+        }
+        Ok(Self::with_pool(config, db, models))
+    }
+
+    /// Fail closed before opening the login database if the bridge is not configured.
+    pub fn bridge_from_config(config: ServerConfig) -> Result<Self, DbError> {
+        let models = model_service::Service::from_env().ok_or(DbError::BridgeConfigRequired)?;
+        let db = db::init_bridge_pool(&config.db_path)?;
+        Ok(Self::with_pool(config, db, Some(Arc::new(models))))
+    }
+
+    fn with_pool(
+        config: ServerConfig,
+        db: DbPool,
+        models: Option<Arc<model_service::Service>>,
+    ) -> Self {
         let http_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(12))
@@ -236,7 +258,8 @@ impl AppState {
             .expect("reqwest client build");
         let boot_id = format!("boot_{}", &Uuid::new_v4().simple().to_string()[..12]);
 
-        Ok(Self {
+        Self {
+            models,
             db,
             config: Arc::new(config),
             rate_limiter: Arc::new(RateLimiter::default_production()),
@@ -244,7 +267,7 @@ impl AppState {
             boot_id: Arc::new(boot_id),
             relay_notifiers: Arc::new(RelayNotifierMap::new()),
             password_hash_sem: Arc::new(Semaphore::new(PASSWORD_HASH_CONCURRENCY)),
-        })
+        }
     }
 }
 
@@ -388,9 +411,7 @@ fn classify_country_metric_event(method: &Method, path: &str) -> Option<&'static
         (&Method::POST, "/v1/auth/register") => Some("auth_register"),
         (&Method::GET, "/v1/plugins/catalog") => Some("plaza_view"),
         (&Method::GET, "/v1/social/feed") => Some("social_view"),
-        (&Method::GET, p)
-            if p.starts_with("/v1/social/posts/") && p.ends_with("/replies") =>
-        {
+        (&Method::GET, p) if p.starts_with("/v1/social/posts/") && p.ends_with("/replies") => {
             Some("social_view")
         }
         (&Method::POST, "/v1/bridge/bind") => Some("bridge_bind"),
@@ -457,6 +478,72 @@ fn build_cors_layer(origins: &[String]) -> CorsLayer {
     cors
 }
 
+/// Independent loopback service. Never mount auth, OTA, admin, social, relay,
+/// or the country metrics writer against a shared login database.
+pub fn build_bridge_router(state: AppState) -> Router {
+    let cors = build_cors_layer(&state.config.cors_allowed_origins);
+    Router::new()
+        .route("/v1/health", get(health_handler))
+        .nest("/v1/models-service", model_service::routes())
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .route_layer(cors)
+        .layer(middleware::from_fn(security_and_safe_log_middleware))
+        .with_state(state)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn bridge_router_isolated_from_auth_ota_and_operator_routes() {
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    // Exercise the outer route guard without reading any real configuration.
+    let db = DbPool::builder()
+        .max_size(1)
+        .build(r2d2_sqlite::SqliteConnectionManager::memory())
+        .unwrap();
+    let state = AppState::with_pool(
+        ServerConfig::for_test(":memory:".into(), ".".into()),
+        db,
+        None,
+    );
+    let app = build_bridge_router(state);
+    for (method, uri, expected) in [
+        ("GET", "/v1/health", StatusCode::OK),
+        ("GET", "/v1/models-service/status", StatusCode::UNAUTHORIZED),
+        ("GET", "/", StatusCode::NOT_FOUND),
+        ("GET", "/health", StatusCode::NOT_FOUND),
+        ("GET", "/v1/world/status", StatusCode::NOT_FOUND),
+        ("GET", "/v1/auth/me", StatusCode::NOT_FOUND),
+        ("OPTIONS", "/v1/auth/me", StatusCode::NOT_FOUND),
+        ("POST", "/v1/auth/register", StatusCode::NOT_FOUND),
+        ("POST", "/v1/auth/logout", StatusCode::NOT_FOUND),
+        ("GET", "/v1/admin/global-stats", StatusCode::NOT_FOUND),
+        ("GET", "/v1/social/feed", StatusCode::NOT_FOUND),
+        ("GET", "/v1/bridge/poll", StatusCode::NOT_FOUND),
+        ("GET", "/v1/ota/latest", StatusCode::NOT_FOUND),
+        ("GET", "/assets/sol-public/file", StatusCode::NOT_FOUND),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{method} {uri}");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
 /// Constructs the full production Axum router (reused directly by integration tests via `oneshot`).
 pub fn build_router(state: AppState) -> Router {
     let cors = build_cors_layer(&state.config.cors_allowed_origins);
@@ -467,6 +554,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health_handler))
         .route("/v1/health", get(health_handler))
         .route("/v1/world/status", get(health_handler))
+        .nest("/v1/models-service", model_service::routes())
         // Auth routes
         .route("/v1/auth/providers", get(auth::providers))
         .route("/v1/auth/register", post(auth::register))
@@ -501,7 +589,10 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/plugins/{id}/install",
             post(community::plugin_install_by_path),
         )
-        .route("/v1/plugins/install", post(community::plugin_install_legacy))
+        .route(
+            "/v1/plugins/install",
+            post(community::plugin_install_legacy),
+        )
         // Community: Global Social Square
         .route("/v1/social/feed", get(community::social_feed))
         .route(
@@ -517,13 +608,19 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/social/posts/{id}/repost",
             post(community::social_toggle_repost),
         )
-        .route("/v1/social/like", post(community::social_toggle_like_legacy))
+        .route(
+            "/v1/social/like",
+            post(community::social_toggle_like_legacy),
+        )
         .route(
             "/v1/social/repost",
             post(community::social_toggle_repost_legacy),
         )
         .route("/v1/social/follow", post(community::social_follow))
-        .route("/v1/social/bump-friend", post(community::social_bump_friend))
+        .route(
+            "/v1/social/bump-friend",
+            post(community::social_bump_friend),
+        )
         .route("/v1/social/report", post(community::social_report))
         // E2EE Desktop Bridge Relay
         .route("/v1/bridge/bind", post(relay::bridge_bind))
@@ -545,18 +642,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Direct `/assets/*` aliases so both rewritten (`/v1/ota/assets/*`) and direct
         // Nginx pass-through (`/assets/sol-public/*`, `/assets/sol-updates/*`) work identically.
-        .route(
-            "/assets/sol-public/{*path}",
-            get(ota::ota_asset_public),
-        )
+        .route("/assets/sol-public/{*path}", get(ota::ota_asset_public))
         .route(
             "/assets/sol-updates/models/sensevoice-small-int8/{fname}",
             get(ota::ota_sensevoice_model),
         )
-        .route(
-            "/assets/sol-updates/{*path}",
-            get(ota::ota_updates_compat),
-        )
+        .route("/assets/sol-updates/{*path}", get(ota::ota_updates_compat))
         .route("/v1/ota/download/{*path}", get(ota::ota_download))
         // Global Security & Privacy-Safe Telemetry Layers
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! FSD-Inspired End-to-End Unified Sensorimotor Nerve ("Photons-In -> Controls-Out", Rust v4.00).
 //!

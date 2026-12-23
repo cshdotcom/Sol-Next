@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 // Default empty vault stub used when building without sealed build-time credentials
 // (e.g. open-source contributors compiling from GitHub without private vault inputs).

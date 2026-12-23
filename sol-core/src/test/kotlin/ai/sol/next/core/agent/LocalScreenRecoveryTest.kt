@@ -24,6 +24,7 @@ class LocalScreenRecoveryTest {
         val firstFailure:GroundedActionResult?=null,
     ):OsDriverPort {
         var reads=0
+        var visualReads=0
         val attemptedIds=mutableListOf<Int?>()
         val coordinateAttempts=mutableListOf<Pair<Int?,Int?>>()
         var appliedClicks=0
@@ -41,6 +42,7 @@ class LocalScreenRecoveryTest {
         override suspend fun awaitForegroundChange(timeoutMs:Long) {}
         override suspend fun captureGroundedSnapshot(includeAnnotatedImage:Boolean,encodeImage:Boolean):UiSnapshot {
             val snapshot=if(appliedClicks>0)after else frames[reads.coerceAtMost(frames.lastIndex)]
+            if(includeAnnotatedImage)visualReads++
             reads++
             lastSnapshot=snapshot
             return snapshot
@@ -64,6 +66,114 @@ class LocalScreenRecoveryTest {
                 SolSensitiveGuard.SensitivePolicy(),"test.calendar",pinnedDisplay=7))
         }
 
+    @Test fun exactNativeReadbackOnSecondProbeSkipsOcr() = runBlocking {
+        val before = frame(1,1)
+        val port = Port(listOf(before, before, arrived), arrived)
+        val out = execute(port, "确认显示已安排")
+        assertTrue(out.reply, out.verified)
+        assertEquals(3,port.reads)
+        assertEquals(0,port.visualReads)
+        assertEquals(0,port.appliedClicks)
+    }
+
+    @Test fun aSingleMatchingNativeNodeSkipsVisualCapture() = runBlocking {
+        val nativeOnly = UiSnapshot(
+            snapshotId = 1,
+            displayId = 7,
+            pkg = "test.calendar",
+            activity = "Detail",
+            elements = listOf(element(70,"已安排")),
+        )
+        val port = Port(listOf(nativeOnly), nativeOnly)
+        val out = execute(port, "确认显示已安排")
+        assertTrue(out.reply, out.verified)
+        assertEquals(0, port.visualReads)
+        assertEquals(0, port.appliedClicks)
+    }
+
+    @Test fun visualReadbackStillWorksWhenTheTreeNeverShowsTheExpectedText() = runBlocking {
+        val before = frame(1,1)
+        val port = Port(listOf(before, before, before, arrived), arrived)
+        val out = execute(port, "确认显示已安排")
+        assertTrue(out.reply, out.verified)
+        assertEquals(1,port.visualReads)
+        assertEquals(0,port.appliedClicks)
+    }
+
+    @Test fun findChecksSparseCanvasTextBeforeScrollingPastIt() = runBlocking {
+        val before = frame(1,1)
+        val visual = before.copy(elements=before.elements + element(88,"已安排").copy(fromOcr=true))
+        val port = Port(listOf(before,visual), visual)
+        val out = execute(port, "找到已安排")
+        assertTrue(out.reply, out.verified)
+        assertEquals(2,port.reads)
+        assertEquals(1,port.visualReads)
+        assertEquals(0,port.appliedClicks)
+    }
+
+    @Test fun animationAloneDoesNotVerifyATapOrCauseItToRepeat() = runBlocking {
+        val before=frame(1,1).copy(frameDHash="pixels1",structuralHash="layout1")
+        val port=Port(listOf(before),before.copy(snapshotId=2,frameDHash="pixels2",structuralHash="layout2"))
+        val out=execute(port,"点击日程，读取页面")
+        assertFalse(out.verified)
+        assertEquals(0,out.completed)
+        assertEquals(1,port.appliedClicks)
+        assertFalse(out.canContinue)
+    }
+
+    @Test fun openingTheRightAppDoesNotVerifyTheRequestedMissingEntry() = runBlocking {
+        val goal="打开日历确认显示不存在的条目98736"
+        val plan=checkNotNull(LocalScreenAgent.parse(goal))
+        assertEquals(listOf(LocalScreenAgent.Step(LocalScreenAgent.Verb.OPEN,"日历"),
+            LocalScreenAgent.Step(LocalScreenAgent.Verb.CHECK,"不存在的条目98736")),plan.steps)
+        val before=frame(1,1)
+        val port=Port(listOf(before),before)
+        val out=execute(port,goal)
+        assertFalse(out.verified)
+        assertEquals(1,out.completed)
+        assertEquals(0,port.appliedClicks)
+    }
+
+    @Test fun allAppsAreCheckedBeforeLaunchAndCancellationStopsTheNextLeg() = runBlocking {
+        val parts=checkNotNull(LocalScreenAgent.sequence("打开日历，读取页面，再打开时钟，读取页面"))
+        var calls=0
+        suspend fun run(resolve:(String)->String?)=LocalScreenAgent.runSequence(parts,resolve,
+            SolSensitiveGuard.SensitivePolicy(),gate={calls==0},progress={}) { part,_,_,_ ->
+            calls++
+            LocalScreenAgent.Outcome(true,"已读取",part.steps.size,7)
+        }
+        assertNull(run { if(it=="日历") "demo.calendar" else null })
+        assertEquals(0,calls)
+        val stopped=checkNotNull(run { if(it=="日历") "demo.calendar" else "demo.clock" })
+        assertFalse(stopped.verified)
+        assertEquals(1,calls)
+    }
+
+    @Test fun aMissingLaterControlOnlyPassesTheRemainingUserSteps() = runBlocking {
+        val goal="点击日程，确认显示已安排，点击筛选，读取页面"
+        val port=Port(listOf(frame(1,targetId=1)),arrived)
+        val out=execute(port,goal)
+        assertFalse(out.verified)
+        assertEquals(1,port.appliedClicks)
+        val next=checkNotNull(LocalScreenAgent.continuation(LocalScreenAgent.parse(goal)!!.steps,out))
+        assertEquals("点击筛选，读取页面",next.remaining)
+        assertEquals(2,next.completed)
+        assertTrue(next.matches(arrived))
+        assertFalse(next.matches(arrived.copy(displayId=8)))
+        assertFalse(next.matches(arrived.copy(pkg="other")))
+        assertTrue(next.report("已筛选").contains("已安排"))
+        assertFalse(next.report("已筛选").contains("无法唯一定位"))
+    }
+
+    @Test fun uncertainTapCannotBecomeASecondExecution() = runBlocking {
+        val port=Port(listOf(frame(1,targetId=1)),arrived,GroundedActionResult(false,"timeout",method="gesture"))
+        val goal="点击日程，读取页面"
+        val out=execute(port,goal)
+        assertEquals(1,port.attemptedIds.size)
+        assertFalse(out.canContinue)
+        assertNull(LocalScreenAgent.continuation(LocalScreenAgent.parse(goal)!!.steps,out))
+    }
+
     @Test fun aTargetAppearingOnRefreshIsClickedExactlyOnceAndReadBack() = runBlocking {
         val port=Port(listOf(frame(1),frame(2,targetId=42)),arrived)
         val result=execute(port)
@@ -85,6 +195,19 @@ class LocalScreenRecoveryTest {
         assertEquals(1,port.appliedClicks)
         assertTrue(port.coordinateAttempts.isEmpty())
         assertTrue("下一页内容" in result.reply)
+    }
+
+    @Test fun expiredSnapshotCanRebindTheSameIdOnAFreshFrameOnly() = runBlocking {
+        val blocked=GroundedActionResult(false,"blocked before dispatch",method="stale_handle_blocked")
+        val port=Port(listOf(frame(1,1),frame(2,1)),arrived,blocked)
+        assertTrue(execute(port).verified)
+        assertEquals(1,port.appliedClicks)
+        val stale=Port(listOf(frame(1,1)),arrived,blocked)
+        assertFalse(execute(stale).verified)
+        assertEquals(1,stale.attemptedIds.size)
+        val switched=Port(listOf(frame(1,1),frame(2,1,display=8)),arrived,blocked)
+        assertFalse(execute(switched).verified)
+        assertEquals(1,switched.attemptedIds.size)
     }
 
     @Test fun uncertainDeliveryDoesNotInjectAnotherTap() = runBlocking {

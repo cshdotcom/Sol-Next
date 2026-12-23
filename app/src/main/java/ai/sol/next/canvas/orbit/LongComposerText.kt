@@ -2,7 +2,7 @@ package ai.sol.next.canvas.orbit
 
 import android.content.Context
 import android.os.Parcelable
-import android.text.Layout
+import android.graphics.text.LineBreaker
 import android.util.SparseArray
 import android.widget.EditText
 import androidx.compose.foundation.layout.*
@@ -24,11 +24,13 @@ internal open class LongComposerEditText(context:Context):EditText(context) {
         // A free-form prompt is not a login or address field. Android's AutofillManager
         // otherwise parcels the *whole* draft over Binder on every large paste.
         importantForAutofill=IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-        importantForContentCapture=IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
         isSaveEnabled=false
         isSaveFromParentEnabled=false
-        breakStrategy=Layout.BREAK_STRATEGY_SIMPLE
-        hyphenationFrequency=Layout.HYPHENATION_FREQUENCY_NONE
+        breakStrategy=LineBreaker.BREAK_STRATEGY_SIMPLE
+        hyphenationFrequency=android.text.Layout.HYPHENATION_FREQUENCY_NONE
     }
     override fun getAutofillType()=AUTOFILL_TYPE_NONE
     override fun getAutofillValue():android.view.autofill.AutofillValue?=null

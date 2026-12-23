@@ -20,6 +20,12 @@ import ai.sol.next.core.agent.LocalScreenAgent
 
 /** Local test apps and a WebView fixture. The two variants run the identical measurement path. */
 class KernelProbe : Instrumentation() {
+    private var serial=false
+    private var timedFeed=false
+    private var nativeBridge=false
+    private var nativeScreen=false
+    private var nativeTimedFeed=false
+    private var nativeSerial=false
     private var displayProbe=false
     private var screens = false
     private var local=false
@@ -32,6 +38,8 @@ class KernelProbe : Instrumentation() {
     private var centerRussian=false
     private var codexProbe=false
     private var extensionsProbe=false
+    private var integrityProbe=false
+    private var termuxProbe=false
     private var sceneProbe=false
     private var workflowProbe=false
     private var touches=false
@@ -39,6 +47,8 @@ class KernelProbe : Instrumentation() {
     private var queuePackages:String?=null
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        serial=arguments?.getString("serial")=="true"
+        timedFeed=arguments?.getString("timedFeed")=="true"
         local = arguments?.getString("local")=="true"
         navigation=arguments?.getString("navigation")
         displayProbe=arguments?.getString("displayProbe")=="true"
@@ -49,7 +59,13 @@ class KernelProbe : Instrumentation() {
         consentProbe=arguments?.getString("consent")=="true"
         workflowProbe=arguments?.getString("workflow")=="true"
         sceneProbe=arguments?.getString("scene")=="true"
+        nativeTimedFeed=arguments?.getString("nativeTimedFeed")=="true"
+        nativeSerial=arguments?.getString("nativeSerial")=="true"
+        nativeScreen=nativeTimedFeed || nativeSerial || arguments?.getString("nativeScreen")=="true"
+        nativeBridge=nativeScreen || arguments?.getString("nativeBridge")=="true"
         extensionsProbe=arguments?.getString("extensions")=="true"
+        integrityProbe=arguments?.getString("integrity")=="true"
+        termuxProbe=arguments?.getString("termux")=="true"
         codexProbe=arguments?.getString("codex")=="true"
         centerRussian=arguments?.getString("centerRussian")=="true"
         centerProbe=centerRussian || arguments?.getString("center")=="true"
@@ -64,6 +80,86 @@ class KernelProbe : Instrumentation() {
         val test = runCatching { runBlocking {
             check(targetContext.packageName in setOf("ai.sol.next.coretest","ai.sol.next.corebase"))
             val app = targetContext.applicationContext as SolNextApp
+            if(serial) {
+                check(targetContext.packageName=="ai.sol.next.coretest" && !app.hasConfiguredModelApi() && app.auth.account.value==null)
+                startActivitySync(android.content.Intent(app,ai.sol.next.canvas.SolCanvasActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                withTimeout(40000) { while (!app.bgHelper.connected.value) delay(100) }
+                val saved=app.settings.backgroundVirtualDisplay.value
+                app.settings.setBackgroundVirtualDisplay(true)
+                try {
+                    suspend fun measure(label:String,goal:String):Boolean {
+                        val waiter=async(start=CoroutineStart.UNDISPATCHED) {
+                            withTimeout(30000) { app.session.turnOutcomes.first { it.intent==goal } }
+                        }
+                        val start=SystemClock.elapsedRealtime()
+                        app.session.submitIntent(goal,speakReply=false)
+                        val out=waiter.await()
+                        result.putLong(label+"Ms",SystemClock.elapsedRealtime()-start)
+                        result.putString(label+"Reply",out.reply.takeLast(760))
+                        result.putBoolean(label+"Verified",out.verified)
+                        result.putString(label+"Foreground",app.dualDriver.currentForegroundPackage())
+                        return out.verified
+                    }
+                    val read=measure("read","打开设置，读取页面")
+                    val before=measure("alarm","打开时钟，点击Alarm，确认显示Alarm，读取页面")
+                    val timer=measure("timer","打开设置，读取页面，然后打开时钟，点击Timer，确认显示00，读取页面")
+                    val roundTrip=measure("roundTrip","打开行程样例，确认显示行程样例，然后打开晴朗样例，确认显示晴朗样例，再打开行程样例，确认显示行程样例")
+                    val missing=measure("missing","打开行程样例，确认显示不存在的条目98736，然后打开晴朗样例，读取页面")
+                    result.putBoolean("virtual",app.dualDriver.isBackgroundDisplayActive())
+                    result.putBoolean("treeReady",app.bgHelper.currentShell()?.isUiAutomationReady()==true)
+                    check(read && before && timer && roundTrip && !missing && app.dualDriver.isBackgroundDisplayActive())
+                    check(result.getBoolean("treeReady"))
+                    check("已点击 Timer" in result.getString("timerReply").orEmpty())
+                    check(result.getString("roundTripReply").orEmpty().contains("@晴朗样例"))
+                    check(result.getString("timerForeground")=="com.google.android.deskclock" &&
+                        result.getString("timerReply").orEmpty().contains("00"))
+                    check(result.getString("roundTripForeground")=="dev.solqa.tripfixture" &&
+                        result.getString("missingForeground")=="dev.solqa.tripfixture")
+                } finally { app.settings.setBackgroundVirtualDisplay(saved) }
+                return@runBlocking
+            }
+            if(timedFeed) {
+                check(targetContext.packageName=="ai.sol.next.coretest" && !app.hasConfiguredModelApi() && app.auth.account.value==null)
+                startActivitySync(android.content.Intent(app,ai.sol.next.canvas.SolCanvasActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                withTimeout(40000) { while (!app.bgHelper.connected.value) delay(100) }
+                val saved=app.settings.backgroundVirtualDisplay.value
+                app.settings.setBackgroundVirtualDisplay(true)
+                try {
+                    val previous="打开行程样例刷六个短视频，每条四秒"
+                    val goal="打开晴朗样例刷三个短视频，每个视频刷三秒钟"
+                    check(ai.sol.next.core.graph.UnifiedInput.standaloneFeed(goal))
+                    val old=async(start=CoroutineStart.UNDISPATCHED) {
+                        withTimeout(16000L){app.session.turnOutcomes.first { it.intent==previous }}
+                    }
+                    app.session.submitIntent(previous,speakReply=false)
+                    withTimeout(12000L) {
+                        app.session.liveTurn.first { it!=null && it.active && it.streamedReply.contains("1/6") }
+                    }
+                    check(app.session.replacesCurrentWithFeed(goal))
+                    result.putString("priorApp",app.dualDriver.currentForegroundPackage())
+                    val done=async(start=CoroutineStart.UNDISPATCHED) {
+                        withTimeout(30000L) { app.session.turnOutcomes.first { it.intent==goal } }
+                    }
+                    val start=SystemClock.elapsedRealtime()
+                    app.session.steerCurrent(goal)
+                    result.putBoolean("priorVerified",old.await().verified)
+                    val outcome=done.await()
+                    result.putLong("duration",SystemClock.elapsedRealtime()-start)
+                    result.putString("foreground",app.dualDriver.currentForegroundPackage())
+                    result.putString("summary",outcome.reply.take(240))
+                    result.putBoolean("verified",outcome.verified)
+                    result.putBoolean("virtual",app.dualDriver.isBackgroundDisplayActive())
+                    if (!outcome.verified) {
+                        val frame=app.dualDriver.captureControlPage()
+                        result.putString("diagnostic",frame?.let { s-> "${s.pkg} ${s.displayId} ${s.elements.take(9).map{it.label to it.bounds}}" })
+                    }
+                    check(!old.await().verified && outcome.verified && app.dualDriver.isBackgroundDisplayActive())
+                    check(app.dualDriver.currentForegroundPackage()=="dev.solqa.cardfixture")
+                } finally { app.settings.setBackgroundVirtualDisplay(saved) }
+                return@runBlocking
+            }
             if(displayProbe) {
                 result.putAll(DisplayProbe.run(this@KernelProbe,app))
                 return@runBlocking
@@ -113,9 +209,29 @@ class KernelProbe : Instrumentation() {
                 } finally {bitmap.recycle()}
                 return@runBlocking
             }
+            if(nativeBridge) {
+                check(targetContext.packageName=="ai.sol.next.coretest" && !app.hasConfiguredModelApi())
+                if (nativeScreen) {
+                    check(app.auth.account.value == null)
+                    startActivitySync(android.content.Intent(app,ai.sol.next.canvas.SolCanvasActivity::class.java)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    withTimeout(40000) { while (!app.bgHelper.connected.value) delay(100) }
+                }
+                result.putAll(ai.sol.next.bridge.SolNativeBridgeProbe.run(app, nativeScreen, nativeTimedFeed, nativeSerial))
+                return@runBlocking
+            }
             if(extensionsProbe) {
                 check(targetContext.packageName=="ai.sol.next.coretest" && !app.hasConfiguredModelApi())
                 result.putAll(ai.sol.next.bridge.SolCodexExtensionsProbe.run(app))
+                return@runBlocking
+            }
+            if(integrityProbe) {
+                ExecutionIntegrityProbe.run(app, result)
+                return@runBlocking
+            }
+            if(termuxProbe) {
+                check(targetContext.packageName=="ai.sol.next.coretest")
+                result.putAll(ai.sol.next.bridge.SolTermuxOnDeviceProbe.run(app))
                 return@runBlocking
             }
             if(codexProbe) {

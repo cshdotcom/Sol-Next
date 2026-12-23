@@ -1,4 +1,4 @@
-// Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project (Apache-2.0)
+// Copyright (c) 2026 codex go — Sol Next Project (Apache-2.0)
 
 //! Sol-Next 7.0 · Rust Kernel v5.00 — Tesla FSD v13/v14 End-to-End Neural Control Framework.
 //!

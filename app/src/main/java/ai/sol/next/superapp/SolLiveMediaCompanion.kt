@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -577,7 +577,7 @@ class SolLiveMediaCompanion(private val app: SolNextApp) {
 
         val apiKey = ai.sol.next.voice.SolCloudAsrClient.sanitizeHeaderToken(cc.apiKey)
         val baseUrl = cc.baseUrl.trim()
-        val model = cc.voiceModel.ifBlank { cc.chatModel }.ifBlank { "deepseek-chat" }
+        val model = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(cc.voiceModel.ifBlank { cc.chatModel }.ifBlank { "deepseek-flash" }, cc.baseUrl)
         val url = "${SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).trimEnd('/')}/chat/completions"
         val parsedUrl = url.toHttpUrlOrNull() ?: return null
         val body = buildJsonObject {
@@ -740,7 +740,7 @@ class SolLiveMediaCompanion(private val app: SolNextApp) {
             if (cc != null && app.ccSwitch.isProfileConfigured(cc)) {
                 val apiKey = ai.sol.next.voice.SolCloudAsrClient.sanitizeHeaderToken(cc.apiKey)
                 val baseUrl = cc.baseUrl.trim()
-                val model = cc.voiceModel.ifBlank { cc.chatModel }.ifBlank { "deepseek-chat" }
+                val model = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(cc.voiceModel.ifBlank { cc.chatModel }.ifBlank { "deepseek-flash" }, cc.baseUrl)
                 val url = "${SolProviderGateway.normalizeGatewayBaseUrl(baseUrl).trimEnd('/')}/chat/completions"
                 val parsedUrl = url.toHttpUrlOrNull()
                 if (parsedUrl != null) {

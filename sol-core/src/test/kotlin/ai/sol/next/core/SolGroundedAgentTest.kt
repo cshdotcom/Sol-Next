@@ -328,7 +328,12 @@ class SolGroundedAgentTest {
     }
 
     @Test
-    fun douDizhuMultiCardTapSequenceRunsInOneRoundAndNeverBlacklistsRepeatedPlayButton() = runBlocking {
+    fun douDizhuAllowsRepeatedPlayButtonsOnChangedHands() = exerciseCardTurns(changing = true)
+
+    @Test
+    fun douDizhuRejectsRepeatAndFalseCompletionOnFrozenTable() = exerciseCardTurns(changing = false)
+
+    private fun exerciseCardTurns(changing: Boolean) = runBlocking {
         val server = MockWebServer()
         // Round 1: Select 5-card straight (3-4-5-6-7) + 出牌 in ONE single ui_tap_sequence round!
         server.enqueue(
@@ -393,7 +398,8 @@ class SolGroundedAgentTest {
                         elements = emptyList(),
                         imageBase64 = "GAME_HD_FRAME_$captureCount",
                         imageMime = "image/webp",
-                        frameDHash = "deadbeef00000001", // Intentionally static hash to verify anti-blacklist guard!
+                        frameDHash = "deadbeef00000001",
+                        ocrSummary = if (changing) "手牌 ${20 - captureCount}" else "手牌 20",
                     )
                 }
                 override suspend fun groundedTapSequence(points: List<TapPoint>): GroundedActionResult {
@@ -426,9 +432,14 @@ class SolGroundedAgentTest {
             val agent = SolGroundedAgent(mesh, rsi, fakeOs)
             val events = agent.execute("帮我玩这局斗地主").toList()
             val done = events.filterIsInstance<CognitiveEvent.Completed>().single()
-            assertTrue(done.verified)
+            assertEquals(changing, done.verified)
             assertEquals("All 6 taps (5 cards + 出牌) must run in 1 batch call", 1, seqExecuted.size)
             assertEquals(6, seqExecuted[0].size)
+            if (!changing) {
+                assertTrue(singleTaps.isEmpty())
+                assertTrue(done.finalText.contains("核验"))
+                return@runBlocking
+            }
             assertEquals("Repeated 出牌 clicks must BOTH execute without blacklisting", listOf(680 to 620, 680 to 620), singleTaps)
             assertEquals("Game canvas must NEVER record dead taps", 0, deadTapCount)
             assertEquals("No double-capture: 1 initial + 3 post-action = 4 captures total", 4, captureCount)

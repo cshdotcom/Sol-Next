@@ -617,10 +617,11 @@ class SolCeilingContractAndJitTest {
     }
 
     @Test
-    fun instantT0LauncherExecutesSearchInZeroLlmAndPrelaunchesWeChatBeforeRound0() = runTest {
+    fun instantSearchStaysLocalButWeChatWaitsForExplicitToolCall() = runTest {
         val tmp = Files.createTempDirectory("sol-instant-t0").toFile()
         val srv = MockWebServer()
         val llmCalls = AtomicInteger(0)
+        val callsWhenOpened = AtomicInteger(-1)
         var capturedUserMsg = ""
         var capturedEffort = ""
         srv.dispatcher = object : Dispatcher() {
@@ -630,6 +631,16 @@ class SolCeilingContractAndJitTest {
                 if (n == 1) {
                     capturedUserMsg = body
                     capturedEffort = Regex("\"reasoning_effort\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
+                    return MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                        """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"open","type":"function","function":{"name":"os_open_app","arguments":"{\"query\":\"微信\"}"}}]}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+""")
+                }
+                if (n == 2) {
                     return MockResponse()
                         .setResponseCode(200)
                         .setHeader("Content-Type", "text/event-stream")
@@ -657,6 +668,7 @@ class SolCeilingContractAndJitTest {
                 override fun readUiGraphSummary(): String = visible
                 override suspend fun awaitSettledAndReadScreen(previousSignature: String, maxWaitMs: Long) = visible
                 override suspend fun openApp(query: String): String {
+                    callsWhenOpened.set(llmCalls.get())
                     openedApps += query
                     foreground = "com.tencent.mm"
                     visible = "[1]C\"搜索\"@850,90\n[2]C\"张三\"@320,260"
@@ -674,6 +686,7 @@ class SolCeilingContractAndJitTest {
                 }
                 override suspend fun clickAndType(query: String, text: String, submit: Boolean, clearFirst: Boolean): String {
                     clicked += "$query=>$text"
+                    if (submit) visible = "[1]T\"张三\"@440,90\n[2]T\"$text\"@630,900\n[3]E\"输入框\"@320,1200"
                     return "已输入并发送「$text」"
                 }
                 override suspend fun tap(xNorm: Int, yNorm: Int): String = "ok"
@@ -707,14 +720,19 @@ class SolCeilingContractAndJitTest {
             // 2. Notification reply without '打开' must NOT hijack into opening WeChat!
             assertEquals(null, ai.sol.next.core.graph.SolInstantIntentLauncher.plan("回复微信张三的消息说马上到"))
 
-            // 3. Multi-step WeChat task -> pre-launches WeChat at t=0ms, feeds live [2]C"张三" into Round-0 with effort=low!
+            // The mock planner must request app_open before interacting with WeChat.
             val ev2 = orch.execute("打开微信给张三发消息说晚上吃饭").toList()
             assertEquals(listOf("微信"), openedApps)
-            assertTrue("Round-0 must already see live WeChat UI tree from t=0ms pre-launch", capturedUserMsg.contains("张三") && capturedUserMsg.contains("已先打开"))
+            assertTrue(capturedUserMsg.contains("张三"))
+            assertFalse(capturedUserMsg.contains("已先打开"))
             assertEquals("Complex 3rd-party WeChat Round-0 must use reasoning_effort=low for high accuracy", "low", capturedEffort)
-            assertEquals("After execution, the model must review the outcome of sending", 2, llmCalls.get())
+            assertEquals(1, callsWhenOpened.get())
             assertEquals(listOf("张三", "输入框=>晚上吃饭"), clicked)
-            assertTrue(ev2.any { it is CognitiveEvent.Completed })
+            assertEquals(3, llmCalls.get())
+            // The mock shows the draft text, but supplies no receipt from the recipient.
+            val terminal = ev2.filterIsInstance<CognitiveEvent.Completed>().single()
+            assertFalse(terminal.verified)
+            assertFalse(terminal.finalText.startsWith("已发送"))
         } finally {
             srv.shutdown()
             tmp.deleteRecursively()

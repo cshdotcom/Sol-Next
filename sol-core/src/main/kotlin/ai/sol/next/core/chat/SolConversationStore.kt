@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -60,6 +60,7 @@ class SolConversationStore(private val storeFile: File) {
         /** Blank means pre-migration. Missing evidence is not a verified outcome. */
         val taskState:String="",
         val ownerKey:String="",
+        val exitCode: Int? = null,
     )
 
     @Serializable

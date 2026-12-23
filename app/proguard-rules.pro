@@ -18,6 +18,11 @@
 -keep class ai.sol.next.bg.SolBgShellService { *; }
 -keep class ai.sol.next.bg.SolHelperProvider { *; }
 -keep class ai.sol.next.bg.SolBgHandoff { *; }
+-keep class ai.sol.next.bg.SolShizukuBootstrapService { *; }
+-keep class ai.sol.next.bg.ISolShizukuBootstrap { *; }
+-keep class ai.sol.next.bg.ISolShizukuBootstrap$** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
 
 # 3. Android Manifest Components
 -keep public class * extends android.app.Application
@@ -91,3 +96,6 @@
 -keep class ai.sol.next.interaction.** { *; }
 -keep class ai.sol.next.superapp.** { *; }
 -keep class ai.sol.next.bg.SolMultiVirtualScreenPool$** { *; }
+-keep class ai.sol.next.os.SolDeviceAdminReceiver { *; }
+-keep class ai.sol.next.os.SolHyperExecBridge$** { *; }
+-keep class ai.sol.next.bridge.SolSkillJitCompiler$** { *; }

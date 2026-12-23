@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -83,7 +83,7 @@ class SolQuicHttpEngine(context: Context) : SolQuicTransportPort {
         }
 
     override suspend fun warmEndpoint(url: String, headers: Map<String, String>): Pair<String, Long>? {
-        if (!isAvailable) return null
+        if (Build.VERSION.SDK_INT < 34 || !isAvailable) return null
         val delegate = engineImpl ?: return null
         return delegate.warmEndpoint(url, headers)
     }
@@ -96,6 +96,7 @@ class SolQuicHttpEngine(context: Context) : SolQuicTransportPort {
         onHeaders: ((statusCode: Int, protocol: String, headers: Map<String, String>) -> Unit)?,
         onLine: (String) -> Unit,
     ): SolQuicTransportPort.StreamResponse {
+        if (Build.VERSION.SDK_INT < 34) throw IllegalStateException("HTTP/3 requires API 34")
         val delegate = engineImpl ?: throw IllegalStateException("HTTP/3 HttpEngine unavailable on SDK ${Build.VERSION.SDK_INT}")
         return try {
             delegate.streamPostLines(url, headers, bodyUtf8, readTimeoutMs, onHeaders, onLine).also {

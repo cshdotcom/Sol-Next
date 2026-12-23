@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -201,7 +201,7 @@ class SolAntigravityAgentKernel(private val app: SolNextApp) {
                 baseUrl = primary.baseUrl,
                 apiKey = primary.apiKey,
                 protocol = primary.protocol,
-                model = primary.model.ifBlank { "deepseek-chat" },
+                model = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(primary.model.ifBlank { "deepseek-flash" }, primary.baseUrl),
                 useMesh = true,
             )
         }
@@ -231,7 +231,7 @@ class SolAntigravityAgentKernel(private val app: SolNextApp) {
                 baseUrl = cc.baseUrl,
                 apiKey = cc.apiKey,
                 protocol = cc.protocol,
-                model = cc.chatModel.ifBlank { "deepseek-chat" },
+                model = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(cc.chatModel.ifBlank { "deepseek-flash" }, cc.baseUrl),
                 useMesh = false,
             )
         }

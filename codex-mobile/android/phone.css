@@ -1,0 +1,248 @@
+/* All additions live in the app shell or inside the real Codex composer. */
+html[data-phone-client] {
+  --phone-bg:var(--color-background-surface, #fff);
+  --phone-fg:var(--color-text-default, #171717);
+  --phone-secondary:var(--color-text-secondary, #6d6d6d);
+  --phone-soft:rgba(0,0,0,.055);
+  --phone-line:rgba(0,0,0,.1);
+  --phone-blue:#0869d8;
+  --phone-tint:#e5f2ff;
+}
+html[data-phone-client][data-theme="dark"] {
+  --phone-bg:#232323;
+  --phone-fg:#f6f6f6;
+  --phone-secondary:#aaa;
+  --phone-soft:rgba(255,255,255,.08);
+  --phone-line:rgba(255,255,255,.12);
+  --phone-blue:#83baff;
+  --phone-tint:#1c3653;
+}
+[data-phone-client] [class~="group/settings"] [data-phone-settings] {
+  display:flex;
+  flex:0 0 auto;
+  flex-wrap:wrap;
+  align-self:stretch;
+  gap:8px;
+  min-width:0;
+  max-width:100%;
+  margin-block:8px 14px;
+  padding-inline:clamp(8px,4vw,22px);
+  box-sizing:border-box;
+}
+[data-phone-settings] > button {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex:1 1 108px;
+  min-width:0;
+  min-height:44px;
+  padding:6px 8px;
+  gap:6px;
+  color:var(--phone-fg);
+  background:var(--phone-soft);
+  border-radius:12px;
+  font-size:13px;
+  font-weight:500;
+  line-height:1.35;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  touch-action:manipulation;
+  -webkit-app-region:no-drag;
+}
+[data-phone-settings] > button:active {background:var(--phone-tint)}
+[data-phone-settings] > button svg {flex:none;width:16px;height:16px}
+[data-phone-settings] small {display:block;font-size:11px;font-weight:400;color:var(--phone-secondary)}
+#codex-phone-toggle, #codex-phone-send, #codex-phone-voice {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex-shrink:0;
+  touch-action:manipulation;
+  user-select:none;
+  -webkit-tap-highlight-color:transparent;
+  -webkit-app-region:no-drag;
+  pointer-events:auto;
+  cursor:pointer;
+  color:var(--phone-fg);
+  border:0;
+  padding:0;
+  margin:0;
+  background:none;
+}
+#codex-phone-voice {
+  width:36px;
+  height:36px;
+  border-radius:50%;
+  margin-inline-end:4px;
+  color:var(--phone-fg);
+  background:transparent;
+  opacity:.86;
+  transition:background .15s ease, color .15s ease, opacity .15s ease, transform .12s ease;
+}
+#codex-phone-voice:active {
+  background:var(--phone-soft);
+  transform:scale(.94);
+}
+#codex-phone-voice[data-voice-active] {
+  background:#1673e6;
+  color:#fff;
+  opacity:1;
+  box-shadow:0 0 0 3px rgba(22,115,230,.22);
+}
+#codex-phone-voice[data-voice-active] rect {
+  transform-box:fill-box;
+  transform-origin:center;
+  animation:codexVoiceWave .85s ease-in-out infinite alternate;
+}
+#codex-phone-voice[data-voice-active] .vb2 {animation-delay:.14s}
+#codex-phone-voice[data-voice-active] .vb3 {animation-delay:.28s}
+#codex-phone-voice[data-voice-active] .vb4 {animation-delay:.42s}
+@keyframes codexVoiceWave {
+  0% {transform:scaleY(.45)}
+  100% {transform:scaleY(1.18)}
+}
+#codex-phone-mode {touch-action:manipulation;-webkit-app-region:no-drag}
+#codex-phone-mode svg {width:16px;height:16px}
+#codex-phone-mode:active {background:var(--phone-soft)}
+[data-phone-running]:not([data-codex-task]) [data-composer-navigation-target=add-context]::after {
+  content:"";position:absolute;right:5px;top:5px;width:6px;height:6px;background:var(--phone-blue);border-radius:50%;
+}
+[data-phone-running]:not([data-codex-task]) [data-composer-navigation-target=add-context] {position:relative}
+[data-codex-task] [data-codex-composer-root] {margin-top:68px}
+#codex-phone-toggle {
+  gap:4px;
+  height:35px;
+  padding:0 10px 0 7px;
+  white-space:nowrap;
+  font:500 13px/1 system-ui,sans-serif;
+  border-radius:18px;
+  background:var(--phone-soft);
+  position:relative;
+}
+#codex-phone-toggle::before {content:"";position:absolute;inset:-4px 0}
+#codex-phone-toggle svg {width:17px;height:17px}
+#codex-phone-toggle[aria-pressed=true] {color:var(--phone-blue);background:var(--phone-tint)}
+#codex-phone-toggle[data-running] i {
+  position:absolute;
+  top:0;
+  right:1px;
+  width:7px;
+  height:7px;
+  background:var(--phone-blue);
+  border-radius:50%;
+  box-shadow:0 0 0 1px var(--phone-bg);
+}
+[data-phone-client] [data-codex-phone-primary] {display:none !important}
+#codex-phone-send {width:42px;height:42px;border-radius:50%;background:#1673e6;color:#fff}
+#codex-phone-send svg {width:23px;height:23px;stroke-width:2.4}
+#codex-phone-send:active {opacity:.8}
+#codex-phone-send[data-pending] svg {display:none}
+#codex-phone-send[data-pending]::before {content:"";width:18px;height:18px;border:2px solid #fff;border-right-color:transparent;border-radius:50%;animation:codexPhoneSpin .8s linear infinite}
+@keyframes codexPhoneSpin {to {transform:rotate(360deg)}}
+@media(max-width:768px) {
+  /* Protect trailing voice + send buttons in BOTH normal chat mode and task mode,
+     including narrow OPPO ColorOS floating windows (小窗) and split-screen panes. */
+  [data-phone-client] [data-composer-leading-controls] {
+    min-width:0!important;
+    flex:1 1 auto!important;
+    overflow:hidden!important;
+  }
+  [data-phone-client] [data-composer-leading-controls]>div {
+    min-width:0!important;
+    max-width:100%!important;
+    flex-wrap:nowrap!important;
+    align-items:center;
+  }
+  [data-phone-client] [data-composer-navigation-target="reasoning"] {
+    min-width:0!important;
+    max-width:clamp(44px, calc(100vw - 216px), 210px);
+    overflow:hidden;
+  }
+  [data-phone-client] [data-composer-navigation-target="reasoning"] span {
+    min-width:0;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  [data-phone-client] [data-composer-trailing-controls] {
+    flex:0 0 auto!important;
+    flex-shrink:0!important;
+    display:inline-flex!important;
+    align-items:center!important;
+    margin-inline-start:4px;
+  }
+  [data-phone-client][data-codex-task] [data-composer-leading-controls]>div {gap:1px!important;align-items:center}
+  [data-phone-client][data-codex-task] [data-composer-navigation-target="add-context"] {
+    width:38px!important;min-width:38px!important;padding-inline:0!important;
+  }
+  /* The renderer switches this control between a hand icon and a full label.
+     Keep the icon's touch target and let the label use its intrinsic width. */
+  [data-phone-client][data-codex-task] [data-composer-navigation-target="permissions"] {
+    width:max-content!important;min-width:38px!important;padding-inline:0!important;
+  }
+  [data-phone-client][data-codex-task] [data-composer-navigation-target="reasoning"] {
+    max-width:clamp(44px, calc(100vw - 280px), 190px);
+    overflow:hidden;
+    padding-inline:4px!important;
+  }
+}
+@media(max-width:365px) {
+  #codex-phone-voice {width:32px;height:32px;margin-inline-end:2px}
+  #codex-phone-toggle {padding-inline:9px}
+  #codex-phone-toggle svg {display:none}
+  [data-phone-client] [data-composer-navigation-target="reasoning"] {max-width:clamp(36px, calc(100vw - 196px), 150px)}
+  [data-phone-client][data-codex-task] [data-composer-navigation-target="reasoning"] {max-width:calc(100vw - 252px)}
+}
+[data-phone-client] #app-shell-sidebar button[data-sidebar-destination] {min-height:42px}
+[data-phone-shortcuts] {
+  display:flex;
+  flex-direction:column;
+  flex-shrink:0;
+  padding-block:5px 0;
+  margin-top:4px;
+  border-top:1px solid var(--phone-line);
+  color:inherit;
+}
+[data-app-action-sidebar-scroll] > [data-phone-shortcuts] {padding-inline:var(--padding-row-x,8px)}
+[data-phone-shortcuts] > button {
+  display:flex;
+  align-items:center;
+  gap:var(--spacing-nav-row-content,9px);
+  min-height:42px;
+  padding:4px 8px;
+  font-size:var(--text-base,14px);
+  font-weight:400;
+  text-align:start;
+  color:inherit;
+  border:0;
+  background:transparent;
+  border-radius:10px;
+  touch-action:manipulation;
+  -webkit-app-region:no-drag;
+  -webkit-tap-highlight-color:transparent;
+}
+[data-phone-shortcuts] > button svg {flex:none;width:18px;height:18px}
+[data-phone-shortcuts] > button:active {background:var(--phone-soft)}
+[data-phone-shortcuts] > button:focus-visible {outline:2px solid var(--phone-blue);outline-offset:-2px}
+[data-phone-shortcuts] > button span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#codex-phone-notice {
+  position:fixed;left:50%;top:64px;transform:translateX(-50%);
+  width:max-content;max-width:90vw;box-sizing:border-box;
+  border-radius:14px;background:var(--phone-fg);color:var(--phone-bg);padding:11px 16px;
+  font:500 14px/1.4 system-ui,sans-serif;z-index:2147483646;pointer-events:none;
+}
+
+/* Touch screens cannot hover to reveal the renderer's remove button. */
+[data-phone-client] [data-composer-attachments] [class~="group/composer-attachment"] > button:is([aria-label^="移除"],[aria-label^="Remove"]) {
+  pointer-events:auto!important;
+  opacity:1!important;
+  min-width:24px;
+  min-height:24px;
+  top:3px!important;
+  right:3px!important;
+  z-index:1;
+  touch-action:manipulation;
+}
+[data-phone-client] [data-composer-attachments] [class~="group/composer-attachment"] > button:is([aria-label^="移除"],[aria-label^="Remove"])::before {
+  content:"";position:absolute;inset:-7px;
+}

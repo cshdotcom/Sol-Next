@@ -1,4 +1,4 @@
-// Copyright 2026 重阳. SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 codex go. SPDX-License-Identifier: Apache-2.0
 // Incremental SHA-256 (FIPS 180-4). One block and one message schedule per file.
 const K = new Uint32Array([
   0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -126,6 +126,10 @@ class SolV031MasteryAndMultilingualTest {
         assertTrue(explicit != null && !explicit.autoStrongestFallback)
         assertTrue(explicit!!.candidate.profileId == "p_flash")
         assertTrue(explicit.effort == "high")
+
+        val blocked = candidates.first().copy(profileId = "blocked", modelId = "deepseek-pro")
+        assertTrue(ai.sol.next.core.hyper.SolBuilderModelSelector.selectForSoftwareBuilder(
+            "blocked", "high", candidates + blocked) == null)
 
         // Generated runtime TOML has full permissions + max reasoning + wired media bridges
         val toml = ai.sol.next.core.hyper.SolBuilderModelSelector.buildRuntimeConfigToml(

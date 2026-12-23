@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.superapp
 
 import ai.sol.next.SolNextApp
+import ai.sol.next.freefall.*
 import ai.sol.next.core.agent.UiSnapshot
 import ai.sol.next.core.net.SolProviderGateway
 import ai.sol.next.core.net.SolSharedHttp
@@ -63,6 +64,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
+/** A found editor can still reject ACTION_SET_TEXT. Do not echo its value or retry blindly. */
+internal fun exclusiveInputReceipt(found: Boolean, verified: Boolean): Pair<Boolean, String> = when {
+    !found -> false to "未找到可编辑的输入框，请检查当前页面。"
+    !verified -> false to "未能核验输入内容，已停止后续操作。请检查输入框。"
+    else -> true to "已填写输入框并核验内容。"
+}
+
 /**
  * **Sol Next Real-Time Current-Screen Takeover Engine (`Display 0` Grounded Closed-Loop)**
  *
@@ -97,12 +105,21 @@ class SolScreenTakeoverEngine(private val app: SolNextApp) {
     private val takeoverRunSeq = AtomicLong(0L)
     private val activeTakeoverRunId = AtomicLong(0L)
     private val activeTakeoverJob = AtomicReference<Job?>(null)
+    private val ownershipLock = Any()
+    @Volatile private var exclusiveRunId = 0L
+
+    /** A mobile overlay may neither preempt another task nor be replaced without handback. */
+    internal interface ExclusiveController : SolLocalFrontendPort.RunController {
+        val freefallTarget: String? get() = null
+        fun claimed(runId: Long): Boolean
+    }
 
     /** Returns the currently active takeover run ID (`0L` when idle). */
     fun currentTakeoverRunId(): Long = activeTakeoverRunId.get()
 
     private fun isTakeoverOwned(runId: Long): Boolean =
-        runId > 0L && !handbackRequested.get() && activeTakeoverRunId.get() == runId
+        runId > 0L && !handbackRequested.get() && activeTakeoverRunId.get() == runId &&
+            activeTakeoverJob.get()?.isActive == true
 
     /**
      * Cancels ONLY the owned takeover coroutine (never an unrelated global session!) and returns
@@ -110,23 +127,21 @@ class SolScreenTakeoverEngine(private val app: SolNextApp) {
      * specific run still owns the takeover.
      */
     fun handbackToUser(onlyRunId: Long? = null) {
-        if (onlyRunId != null) {
-            if (onlyRunId <= 0L || !activeTakeoverRunId.compareAndSet(onlyRunId, 0L)) return
-        } else {
-            val prev = activeTakeoverRunId.getAndSet(0L)
-            if (prev == 0L && !_takeoverState.value.active && activeTakeoverJob.get() == null) {
-                return
+        val ownedJob = synchronized(ownershipLock) {
+            if (onlyRunId != null) {
+                if (onlyRunId <= 0L || !activeTakeoverRunId.compareAndSet(onlyRunId, 0L)) return
+            } else {
+                val prev = activeTakeoverRunId.getAndSet(0L)
+                if (prev == 0L && !_takeoverState.value.active && activeTakeoverJob.get() == null) return
             }
+            handbackRequested.set(true)
+            val job = activeTakeoverJob.getAndSet(null)
+            _takeoverState.value = TakeoverLiveState(
+                handbackNotice = "已立即把屏幕控制权交还给你",
+                handbackSeq = handbackCounter.incrementAndGet(),
+            )
+            job
         }
-        handbackRequested.set(true)
-        val ownedJob = activeTakeoverJob.getAndSet(null)
-        _takeoverState.value = TakeoverLiveState(
-            active = false,
-            appLabel = "",
-            stepLabel = "",
-            handbackNotice = "已立即把屏幕控制权交还给你",
-            handbackSeq = handbackCounter.incrementAndGet(),
-        )
         ownedJob?.cancel()
     }
 
@@ -135,7 +150,7 @@ class SolScreenTakeoverEngine(private val app: SolNextApp) {
         handbackToUser(onlyRunId = null)
     }
 
-    private fun updateTakeoverProgress(appLabel: String, stepLabel: String, runId: Long = activeTakeoverRunId.get()) {
+    private fun updateTakeoverProgress(appLabel: String, stepLabel: String, runId: Long = activeTakeoverRunId.get()): Unit = synchronized(ownershipLock) {
         if (isTakeoverOwned(runId) && _takeoverState.value.active) {
             _takeoverState.value = _takeoverState.value.copy(
                 appLabel = appLabel.ifBlank { _takeoverState.value.appLabel },
@@ -662,22 +677,34 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             app.flagshipBridge.port.state.value.runsActive.firstOrNull()?.id?.takeIf { it.isNotBlank() }
                 ?: "takeover_$myRunId"
         }
-        val myJob = coroutineContext[Job]
-        val prevJob = activeTakeoverJob.getAndSet(myJob)
-        if (prevJob != null && prevJob !== myJob) {
-            prevJob.cancel()
-        }
-        activeTakeoverRunId.set(myRunId)
-        handbackRequested.set(false)
+        val myJob = checkNotNull(coroutineContext[Job])
+        val exclusive = controller as? ExclusiveController
         val initialPkg = targetAppHint.ifBlank { svc.foregroundPackageOnDefaultDisplay().orEmpty() }
         val initialLabel = shortPkg(initialPkg).ifBlank { "当前屏幕" }
-        _takeoverState.value = TakeoverLiveState(
-            active = true,
-            appLabel = initialLabel,
-            stepLabel = "AI 正在接管「$initialLabel」…",
-            handbackNotice = "",
-            handbackSeq = _takeoverState.value.handbackSeq,
-        )
+        var prevJob: Job? = null
+        val claimed = synchronized(ownershipLock) {
+            if (!myJob.isActive || exclusiveRunId != 0L || (exclusive != null &&
+                    (activeTakeoverRunId.get() != 0L || activeTakeoverJob.get() != null))) {
+                false
+            } else {
+                prevJob = activeTakeoverJob.getAndSet(myJob)
+                activeTakeoverRunId.set(myRunId)
+                if (exclusive != null) exclusiveRunId = myRunId
+                handbackRequested.set(false)
+                _takeoverState.value = TakeoverLiveState(
+                    active = true,
+                    appLabel = initialLabel,
+                    stepLabel = "AI 正在接管「$initialLabel」…",
+                    handbackSeq = _takeoverState.value.handbackSeq,
+                )
+                true
+            }
+        }
+        if (!claimed) {
+            controller.finish("need_user", LocalizedText.literal("当前屏幕已有任务或请求已取消，未接管。"))
+            return@withContext true
+        }
+        prevJob?.takeUnless { it === myJob }?.cancel()
 
         var handbackMsg = autoHandbackLabel.ifBlank { "✓ 已处理完成，屏幕控制权已自动交还给你" }
         var zeroAnimLease = false
@@ -693,6 +720,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             }
         }
         try {
+            if (exclusive != null && (!isTakeoverOwned(myRunId) || !exclusive.claimed(myRunId))) {
+                controller.finish("cancelled", LocalizedText.literal("接管条件已变化，未操作屏幕。"))
+                return@withContext true
+            }
             zeroAnimLease = app.dualDriver.acquireTaskZeroAnimationLease()
 
             // Brief settle so any dismissing floating card finishes clearing Display 0
@@ -704,8 +735,20 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 return@withContext true
             }
 
-            // 1) Tier-0: Instant Zero-Key Direct Current-Screen Actions (<120ms!)
-            val directResult = tryTier0DirectScreenAction(
+            if (exclusive != null && (SolOsAccessibilityService.instance !== svc ||
+                    svc.foregroundPackageOnDefaultDisplay() != initialPkg)) {
+                controller.finish("need_user", LocalizedText.literal("前台应用已变化，未执行原来的操作。"))
+                return@withContext true
+            }
+            // Freefall owns only the app the user selected. Never route its failure to
+            // a fast path, another planner, a different display or a second model.
+            if (exclusive?.freefallTarget != null) {
+                val result=runFreefall(myRunId, svc, initialPkg, task, consumeSteering, exclusive)
+                controller.finish(result.state, LocalizedText.literal(result.label))
+                return@withContext true
+            }
+            // A correction during the initial overlay dismissal supersedes the instant action.
+            val directResult = if (exclusive != null && consumeSteering().isNotEmpty()) null else tryTier0DirectScreenAction(
                 svc = svc,
                 task = task,
                 controller = controller,
@@ -1039,6 +1082,8 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     return@withContext true
                 }
 
+                // A response for a superseded plan cannot complete the new request.
+                if (exclusive != null && consumeSteering().size > lastPlannedSteerCount) continue
                 if (plan == null) {
                     consecutivePlanFailures++
                     if (consecutivePlanFailures >= 4) {
@@ -1054,6 +1099,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                 consecutivePlanFailures = 0
 
                 if (plan.done || plan.actions.isEmpty()) {
+                    if (exclusive != null && !plan.done) {
+                        controller.finish("incomplete", LocalizedText.literal(plan.summary.ifBlank { "未获得下一步操作或完成确认。" }))
+                        return@withContext true
+                    }
                     val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     controller.updateStep(
                         RunStepView(index = stepIdx, state = "ok", op = "done", target = "✓ 接管完成并交还控制权（${totalMs}ms）", durationMs = totalMs),
@@ -1114,14 +1163,16 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     } else {
                         ""
                     }
-                    val targetLabel = listOf(liveHitLabel, handleLabel, act.text, act.reason)
+                    val isTextOp = op == "type_id" || op == "type_current"
+                    val rawLabel = listOf(liveHitLabel, handleLabel, act.text, act.reason)
                         .firstOrNull { it.isNotBlank() }
                         .orEmpty()
+                    val targetLabel = if (exclusive != null && isTextOp) "填写当前输入框" else rawLabel
                     val safetyLabel = listOf(liveHitLabel, handleLabel, act.text)
                         .filter { it.isNotBlank() }
                         .distinct()
                         .joinToString(" ")
-                        .ifBlank { targetLabel }
+                        .ifBlank { rawLabel }
                     val violatedBoundary = checkUserProhibitionBoundary(task, liveSteersNow, op, safetyLabel, act.reason)
                     if (violatedBoundary != null) {
                         handbackMsg = "已停在红线边界并交还控制权"
@@ -1172,7 +1223,9 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                         return@withContext true
                     }
 
-                    updateTakeoverProgress(curLabel, plan.focus.ifBlank { "正在执行：${targetLabel.ifBlank { op }.take(22)}" }, myRunId)
+                    val progress = if (exclusive != null && isTextOp) "正在填写输入框…"
+                        else plan.focus.ifBlank { "正在执行：${targetLabel.ifBlank { op }.take(22)}" }
+                    updateTakeoverProgress(curLabel, progress, myRunId)
                     val stepT0 = System.nanoTime()
                     val exec = executeSingleAction(
                         svc = svc,
@@ -1186,6 +1239,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                         paymentApproved = paymentApprovedThisStep,
                     )
                     val stepMs = ((System.nanoTime() - stepT0) / 1_000_000L).coerceAtLeast(1L)
+                    if (exclusive != null && isTextOp && !exec.ok) {
+                        controller.finish("incomplete", LocalizedText.literal(exec.summary))
+                        return@withContext true
+                    }
                     if (exec.ok) {
                         history += exec.summary
                         takeoverLedger.recordStep(op, exec.summary, livePkg)
@@ -1203,7 +1260,6 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                         totalEstimate = stepIdx + 2,
                     )
                     // High-speed humanized anti-risk cadence: faster on safe screens, natural log-normal rhythm on risk-sensitive apps!
-                    val isTextOp = op == "type_id" || op == "type_current"
                     val cadenceMs = ai.sol.next.core.hyper.SolHumanAntiRiskEngine.sampleInterActionDelayMs(
                         pkg = livePkg,
                         isGameMode = surfaceKind != GameSurfaceKind.STANDARD_UI,
@@ -1242,16 +1298,15 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     runCatching { app.dualDriver.releaseTaskZeroAnimationLease(zeroAnimLease) }
                 }
             }
-            activeTakeoverJob.compareAndSet(myJob, null)
-            // HARD GUARANTEE: Always release the Display-0 takeover aura if THIS run still owns it!
-            if (activeTakeoverRunId.compareAndSet(myRunId, 0L) && _takeoverState.value.active) {
-                _takeoverState.value = TakeoverLiveState(
-                    active = false,
-                    appLabel = "",
-                    stepLabel = "",
-                    handbackNotice = handbackMsg,
-                    handbackSeq = handbackCounter.incrementAndGet(),
-                )
+            synchronized(ownershipLock) {
+                if (exclusiveRunId == myRunId) exclusiveRunId = 0L
+                activeTakeoverJob.compareAndSet(myJob, null)
+                if (activeTakeoverRunId.compareAndSet(myRunId, 0L) && _takeoverState.value.active) {
+                    _takeoverState.value = TakeoverLiveState(
+                        handbackNotice = handbackMsg,
+                        handbackSeq = handbackCounter.incrementAndGet(),
+                    )
+                }
             }
         }
     }
@@ -1332,7 +1387,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         val tapMatch = Regex("""^(?:帮我)?(?:点一下|点击|按下|点开|tap|click)\s*[「『"“']?([^「『"“'」』]{1,24})[」』"”']?$""", RegexOption.IGNORE_CASE).find(clean)
         if (tapMatch != null) {
             val target = tapMatch.groupValues[1].trim()
-            if (isSensitivePaymentOrDestructive(target, clean)) {
+            if (isSensitivePaymentOrDestructive(target, clean, onPaymentScreen = exclusiveRunId == runId)) {
                 val approved = requestSlideConfirmation(
                     controller = controller,
                     approvalRunId = approvalRunId,
@@ -1363,6 +1418,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             if (!isTakeoverOwned(runId)) return null
             val content = typeMatch.groupValues[1].trim()
             val out = svc.tryDirectSetTextOnDisplay(Display.DEFAULT_DISPLAY, content, clearFirst = false)
+            if (exclusiveRunId == runId) {
+                val (ok, receipt) = exclusiveInputReceipt(out.targetFoundEditable, out.verified)
+                return (if (ok) "done" else "incomplete") to receipt
+            }
             if (out.targetFoundEditable) {
                 val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 controller.updateStep(RunStepView(index = 0, state = "ok", op = "type", target = "⚡ 已输入「${content.take(20)}」", durationMs = ms), totalEstimate = 1)
@@ -1398,6 +1457,88 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         return null
     }
 
+    private suspend fun runFreefall(
+        runId: Long, svc: SolOsAccessibilityService, pkg: String, goal: String,
+        steering: () -> List<String>, controller: ExclusiveController,
+    ): FreefallResult {
+        fun blocked(label: String) = FreefallResult("need_user",label)
+        if (controller.freefallTarget != pkg || !FreefallBoundary.validTarget(pkg, app.packageName))
+            return blocked("目标应用不符，未发送画面。")
+        val model = FreefallVision(app)
+        if (model.open()==null) return blocked("请先在聊天中选择支持图片的模型。")
+        val frames = FreefallFrames()
+        val lock=app.getSystemService(android.app.KeyguardManager::class.java)
+        val power=app.getSystemService(android.os.PowerManager::class.java)
+        fun active() = isTakeoverOwned(runId) && power?.isInteractive==true &&
+            lock?.isKeyguardLocked==false && SolOsAccessibilityService.instance === svc &&
+            svc.foregroundPackageOnDefaultDisplay()==pkg && model.current()
+        fun live(): UiSnapshot? {
+            if (!active()) return null
+            val tree=svc.captureGroundedUiSnapshot(Display.DEFAULT_DISPLAY,"main_display") ?: return null
+            return tree.takeIf { it.pkg==pkg && it.displayId==Display.DEFAULT_DISPLAY &&
+                it.structuralHash.isNotBlank() && !isScreenSensitivePaymentOrDestructive(it,emptyList()) &&
+                it.elements.none { el -> !FreefallBoundary.pageSafe(el.displayName+" "+el.hint+" "+el.resourceId) } }
+        }
+        var lastBoxes = emptyList<ai.sol.next.vision.OcrBox>()
+        var index = 0
+        fun revision(tree: UiSnapshot) = tree.structuralHash + "/" +
+            tree.elements.firstOrNull { it.focused }?.id
+        suspend fun read(): FreefallFrame? {
+            val tree=live() ?: return null
+            val shot=captureTakeoverSnapshot(svc) ?: return null
+            try {
+                if (shot.isRecycled || shot.width<48 || shot.height<48 || !active()) return null
+                val change = frames.check(shot, android.os.SystemClock.elapsedRealtime())
+                val boxes=withContext(ai.sol.next.os.SolAdpfEngine.visionOcrDispatcher) {
+                    ai.sol.next.vision.SolVisionEngine.analyzeOcrBoxes(shot, maxSide=1024, highRecall=false).first
+                }
+                if (!active() || isScreenSensitivePaymentOrDestructive(tree,boxes) ||
+                    boxes.any { !FreefallBoundary.pageSafe(it.text) }) return null
+                lastBoxes=boxes
+                val jpeg=encodeRawJpegBase64(shot) ?: return null
+                if (revision(live() ?: return null) != revision(tree)) return null
+                return FreefallFrame(jpeg,revision(tree),change.changed)
+            } finally {
+                if (!shot.isRecycled) shot.recycle()
+            }
+        }
+        suspend fun apply(step:FreefallStep, expected:String, directions:List<String>):Boolean {
+            val tree=live() ?: return false
+            if (revision(tree)!=expected || steering()!=directions) return false
+            val op=step.op
+            if (op == "type_current" && tree.elements.none { it.focused && it.editable && it.enabled }) return false
+            val coordinates = when (op) {
+                "tap_xy" -> listOf(step.x to step.y)
+                "drag_xy" -> listOf(step.x to step.y, step.x2 to step.y2)
+                else -> emptyList()
+            }
+            val surface=detectGameSurface(pkg,SolOsAccessibilityService.foregroundActivity.value,tree,goal)
+            val labels=mutableListOf<String>()
+            for ((x,y) in coordinates) {
+                if (x !in 10..990 || y !in 10..990 || isCoordinateBlockedByChromeGuard(x,y,pkg,surface,false)) return false
+                val label=resolveLiveHitNodeLabel(svc,tree,lastBoxes,x,y)
+                if (!FreefallBoundary.targetSafe(label) || isSensitivePaymentOrDestructive(label,"")) return false
+                labels.add(label)
+            }
+            val target=labels.joinToString(" ")
+            if (checkUserProhibitionBoundary(goal,directions,op,target,"")!=null) return false
+            // Use the existing protected Android dispatcher. No raw shell, accessibility
+            // outside display 0, implicit approval or remote RPC from a model response.
+            val act=TakeoverAction(op=op,x=step.x,y=step.y,x2=step.x2,y2=step.y2,
+                durationMs=step.durationMs,text=step.text)
+            if (!active() || steering()!=directions || revision(live() ?: return false)!=expected) return false
+            val result=executeSingleAction(svc,tree,lastBoxes,act,pkg,surface,false,runId)
+            return result.ok && active()
+        }
+        return FreefallCommands(app).use { commands ->
+            if (!commands.open()) return blocked("应用接管尚未就绪，未发送画面。")
+            FreefallDriver(::active,steering,::read,{ system, user, image ->
+                updateTakeoverProgress(shortPkg(pkg),"正在核对第 "+(++index)+" 步",runId)
+                model.decide(system,user,image)
+            },commands::parse,::apply).run(goal)
+        }
+    }
+
     private data class ActionExecResult(
         val ok: Boolean,
         val summary: String,
@@ -1416,6 +1557,10 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
     ): ActionExecResult {
         if (!isTakeoverOwned(runId)) {
             return ActionExecResult(false, "接管已交还用户，取消执行")
+        }
+        fun checkedInput(out: SolOsAccessibilityService.DirectSetTextOutcome): ActionExecResult {
+            val (ok, receipt) = exclusiveInputReceipt(out.targetFoundEditable, out.verified)
+            return ActionExecResult(ok, receipt)
         }
         fun verifyLiveCoordNotUnapprovedPayment(nx: Int, ny: Int): String? {
             if (paymentApproved) return null
@@ -1639,7 +1784,9 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
                     clearFirst = act.clearFirst,
                     preferredHandleId = act.id.takeIf { it > 0 },
                 )
-                if (out.targetFoundEditable) {
+                if (exclusiveRunId == runId) {
+                    checkedInput(out)
+                } else if (out.targetFoundEditable) {
                     ActionExecResult(true, "在 ${out.label.ifBlank { "#${act.id}" }} 输入「${act.text.take(24)}」")
                 } else {
                     withTouchPassThrough {
@@ -1662,7 +1809,9 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             }
             "type_current" -> {
                 val out = svc.tryDirectSetTextOnDisplay(Display.DEFAULT_DISPLAY, act.text, clearFirst = act.clearFirst)
-                if (out.targetFoundEditable) {
+                if (exclusiveRunId == runId) {
+                    checkedInput(out)
+                } else if (out.targetFoundEditable) {
                     ActionExecResult(true, "当前输入框填入「${act.text.take(24)}」")
                 } else {
                     ActionExecResult(false, "未找到可编辑输入框")
@@ -1958,7 +2107,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         reason: String,
         onPaymentScreen: Boolean = false,
     ): Boolean {
-        if (app.settings.allowSensitivePayment.value) return false
+        if (exclusiveRunId == 0L && app.settings.allowSensitivePayment.value) return false
         val cleanLabel = label.trim()
         // ONLY allow exact full-label safe-exit buttons (NEVER bypass on substring "取消" inside payment labels!)
         if (cleanLabel.isNotEmpty() && EXACT_SAFE_EXIT_LABEL_REGEX.matches(cleanLabel)) {
@@ -2041,7 +2190,7 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
             return ActiveTakeoverLlm(
                 baseUrl = primary.baseUrl,
                 apiKey = primary.apiKey,
-                model = primary.model.ifBlank { "deepseek-chat" },
+                model = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(primary.model.ifBlank { "deepseek-flash" }, primary.baseUrl),
                 protocol = primary.protocol,
                 isBuiltInCharity = primary.isBuiltInCharity,
             )
@@ -2056,12 +2205,12 @@ x1<x2 and y1<y2, tightly framing the full subject (head to torso/object)."""
         }
         val visionCc = app.ccSwitch.activeVisionProfile()
         if (visionCc != null && app.ccSwitch.isProfileConfigured(visionCc)) {
-            val mdl = visionCc.visionModel.ifBlank { visionCc.chatModel }.ifBlank { "deepseek-chat" }
+            val mdl = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(visionCc.visionModel.ifBlank { visionCc.chatModel }.ifBlank { "deepseek-flash" }, visionCc.baseUrl)
             return ActiveTakeoverLlm(visionCc.baseUrl, visionCc.apiKey, mdl, visionCc.protocol)
         }
         val chatCc = app.ccSwitch.activeChatProfile()
         if (chatCc != null && app.ccSwitch.isProfileConfigured(chatCc)) {
-            val mdl = chatCc.visionModel.ifBlank { chatCc.chatModel }.ifBlank { "deepseek-chat" }
+            val mdl = ai.sol.next.core.net.SolProviderGateway.enforceDeepSeekV41Flash(chatCc.visionModel.ifBlank { chatCc.chatModel }.ifBlank { "deepseek-flash" }, chatCc.baseUrl)
             return ActiveTakeoverLlm(chatCc.baseUrl, chatCc.apiKey, mdl, chatCc.protocol)
         }
         return null

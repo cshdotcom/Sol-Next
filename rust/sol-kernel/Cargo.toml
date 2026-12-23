@@ -7,6 +7,10 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "sol_t_exec"
+path = "src/bin/sol_t_exec.rs"
+
 [dependencies]
 sol-proto = { path = "../sol-proto" }
 sol-safety = { path = "../sol-safety" }

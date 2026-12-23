@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -7,6 +7,7 @@ package ai.sol.next.canvas.orbit
 
 import ai.sol.next.SolNextApp
 import ai.sol.next.auth.SolTrialGatewayClient
+import ai.sol.next.i18n.solTr
 import ai.sol.next.ui.graphics.Sol3DSpatialCard
 import ai.sol.next.ui.theme.SolShapes
 import ai.sol.next.ui.theme.SolType
@@ -32,7 +33,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,7 +51,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -65,11 +64,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * VisionOS Liquid-Glass Sheet for Sol Next's **¥5.00 公益体验额度（官方 DeepSeek 试用）**.
+ * Trial credit status for the legacy DeepSeek gateway.
  *
  * Supports BOTH:
  *  1. **1-Tap Hardware-Attested Charity Claim**: instantly binds Android Keystore TEE/StrongBox
- *     device proof and unlocks the ¥5.00 official trial quota with live balance tracking.
+ *     device proof and unlocks trial access with live status tracking.
  *  2. **Dedicated Anti-Abuse `sol-trial-gateway` Sign-In / Registration**: connects to the default
  *     or any self-hosted `sol-trial-gateway` (`/v2/trial/challenge` -> `/v2/trial/register` ->
  *     per-request ECDSA PoP `/v2/trial/v1/chat/completions`, zero raw API key on device).
@@ -153,26 +152,13 @@ internal fun OrbitTrialCreditSheet(
         }
     }
 
-    val localCharitySpent = charitySpentYuan
-    val displayGrantYuan = if (hasRealGatewayToken) trial.grantYuan else "5.00"
-    val displaySpentYuan = if (hasRealGatewayToken) {
-        trial.spentYuan
-    } else {
-        String.format(java.util.Locale.US, "%.2f", localCharitySpent.coerceIn(0.0, 5.0))
-    }
-    val displayRemainingYuan = if (hasRealGatewayToken) {
-        trial.remainingYuan
-    } else if (hasBuiltInCharityKey) {
-        String.format(java.util.Locale.US, "%.2f", (5.0 - localCharitySpent).coerceIn(0.0, 5.0))
-    } else if (trial.signedIn) {
-        trial.remainingYuan
-    } else {
-        "5.00"
-    }
-
-    val grantVal = displayGrantYuan.toFloatOrNull()?.coerceAtLeast(0.01f) ?: 5.0f
-    val remVal = displayRemainingYuan.toFloatOrNull() ?: 5.0f
-    val progress = (remVal / grantVal).coerceIn(0f, 1f)
+    val switching = solTr("正在启用体验额度…", "Activating trial credit…")
+    val switched = solTr("已启用体验额度", "Trial credit activated")
+    val noTrial = solTr("体验额度已用完，已保留当前模型配置。", "Trial credit used up. Your current model is unchanged.")
+    val requestTrial = solTr("请填写手机号或邮箱和密码，完成设备校验后申请体验额度。",
+        "Enter your phone number or email and password, then verify your device to request trial credit.")
+    val synced = solTr("已同步体验额度状态", "Trial status updated")
+    val syncFailed = solTr("未能同步体验额度，请稍后重试。", "Could not sync trial credit. Please try again.")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -199,12 +185,12 @@ internal fun OrbitTrialCreditSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = ai.sol.next.i18n.SolLabels.show("¥5.00 公益体验额度"),
+                        text = solTr("公益体验额度", "Trial credit"),
                         style = SolType.Title.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
                         color = palette.ink,
                     )
                     Text(
-                        text = ai.sol.next.i18n.SolLabels.show("显式按需启用 ¥5.00 公益体验额度，也可随时自由切换自有 API Key / 本地模型"),
+                        text = solTr("可随时切换至自有 API Key 或本地模型。", "You can switch to your own API key or a local model at any time."),
                         style = SolType.Micro.copy(fontSize = 12.5.sp),
                         color = palette.ink3,
                     )
@@ -219,11 +205,11 @@ internal fun OrbitTrialCreditSheet(
                 ) {
                     Text(
                         text = when {
-                            charityActiveNow -> "使用中 · 剩 ¥$displayRemainingYuan"
-                            trial.shadowReviewPending -> "风控复核中"
-                            trial.signedIn && !hasUsableTrialBalance -> "额度已用完"
-                            canDirectActivate -> "剩 ¥$displayRemainingYuan"
-                            else -> "网关领取 ¥5.00"
+                            charityActiveNow -> solTr("使用中", "In use")
+                            trial.shadowReviewPending -> solTr("审核中", "In review")
+                            trial.signedIn && !hasUsableTrialBalance -> solTr("已用完", "Used up")
+                            canDirectActivate -> solTr("可用", "Available")
+                            else -> solTr("申请体验", "Get started")
                         },
                         style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = when {
@@ -248,60 +234,15 @@ internal fun OrbitTrialCreditSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = when {
-                                    trial.shadowReviewPending -> "体验额度正在风控复核中"
-                                    (trial.signedIn || hasBuiltInCharityKey) && !hasUsableTrialBalance -> "当前公益体验额度已用完"
-                                    canDirectActivate -> "当前可用公益体验余额"
-                                    else -> "可通过体验网关领取公益试用金"
-                                },
-                                style = SolType.Micro.copy(fontSize = 12.sp),
-                                color = palette.ink3,
-                            )
-                            Text(
-                                text = "¥$displayRemainingYuan",
-                                style = SolType.Title.copy(fontSize = 30.sp, fontWeight = FontWeight.Bold),
-                                color = if (isPositiveQuotaReady) palette.green else palette.blue,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "总额 ¥$displayGrantYuan · 已用 ¥$displaySpentYuan",
-                                style = SolType.Micro.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = palette.ink2,
-                            )
-                            Text(
-                                text = if (trial.signedIn) {
-                                    "真机防刷校验：${trial.attestationLevel.uppercase()}"
-                                } else {
-                                    "Keystore 硬件防刷 · 零密钥泄露"
-                                },
-                                style = SolType.Micro.copy(fontSize = 11.sp),
-                                color = palette.ink3,
-                            )
-                        }
-                    }
-
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(SolShapes.Pill),
-                        color = if (isPositiveQuotaReady) palette.green else palette.blue,
-                        trackColor = palette.surfaceHigh,
-                    )
-
                     Text(
-                        text = trial.dripStageLabel,
-                        style = SolType.Micro.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                        color = palette.ink2,
+                        text = when {
+                            trial.shadowReviewPending -> solTr("体验额度审核中", "Trial credit under review")
+                            canDirectActivate -> solTr("体验额度可用", "Trial credit available")
+                            trial.signedIn || hasBuiltInCharityKey -> solTr("体验额度已用完", "Trial credit used up")
+                            else -> solTr("登录体验网关以查看额度状态。", "Sign in to see your trial status.")
+                        },
+                        style = SolType.Title.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                        color = palette.ink,
                     )
 
                     when {
@@ -315,7 +256,7 @@ internal fun OrbitTrialCreditSheet(
                                     .testTag("orbit-trial-active-banner"),
                             ) {
                                 Text(
-                                    text = "✓ 当前正在使用 ¥5.00 公益体验额度（剩 ¥$displayRemainingYuan / ¥$displayGrantYuan）",
+                                    text = solTr("正在使用体验额度", "Using trial credit"),
                                     style = SolType.BodyStrong.copy(fontSize = 13.5.sp),
                                     color = palette.green,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
@@ -343,7 +284,7 @@ internal fun OrbitTrialCreditSheet(
                                 onClick = {
                                     if (busy) return@Button
                                     busy = true
-                                    statusMessage = "正在启用并切换至 ¥5.00 公益体验额度…"
+                                    statusMessage = switching
                                     statusOk = true
                                     scope.launch {
                                         try {
@@ -361,12 +302,12 @@ internal fun OrbitTrialCreditSheet(
                                                 if (ok && gatewayStillUsable) {
                                                     app.settings.selectBuiltInCharityQuota()
                                                     statusOk = true
-                                                    statusMessage = "✓ 已启用并切换至 ¥5.00 公益体验额度（当前剩余 ¥${String.format(java.util.Locale.US, "%.2f", latestRem)}）"
+                                                    statusMessage = switched
                                                 } else {
                                                     statusOk = false
                                                     statusMessage = when {
                                                         latest.shadowReviewPending -> "当前体验额度正在风控复核中，已保留原有模型配置"
-                                                        ok && latestRem <= 0.005 -> "当前公益体验额度已用完（¥0.00），已保留原有模型配置，可申请助学额度或切换自有模型"
+                                                        ok && latestRem <= 0.005 -> noTrial
                                                         else -> msg.ifBlank { "公益体验额度暂不可用，已保留原有模型配置" }
                                                     }
                                                 }
@@ -381,7 +322,7 @@ internal fun OrbitTrialCreditSheet(
                                                 if (ok && usableAfter) {
                                                     app.settings.selectBuiltInCharityQuota()
                                                     statusOk = true
-                                                    statusMessage = msg
+                                                    statusMessage = switched
                                                 } else {
                                                     statusOk = false
                                                     statusMessage = msg.ifBlank { "当前无可用公益体验额度，已保留原有模型配置" }
@@ -404,7 +345,7 @@ internal fun OrbitTrialCreditSheet(
                                     .testTag("orbit-trial-claim-btn"),
                             ) {
                                 Text(
-                                    text = if (busy) "正在启用 ¥5.00 公益体验额度…" else "选择并使用 ¥5.00 公益体验额度",
+                                    text = if (busy) switching else solTr("启用体验额度", "Use trial credit"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                 )
                             }
@@ -418,9 +359,9 @@ internal fun OrbitTrialCreditSheet(
                             ) {
                                 Text(
                                     text = if (trial.shadowReviewPending) {
-                                        "当前公益体验额度正在风控复核中，请稍后刷新余额或切换自有模型。"
+                                        solTr("体验额度审核中，请稍后刷新或切换至自有模型。", "Your trial is under review. Refresh later or switch to your own model.")
                                     } else {
-                                        "¥5.00 公益体验额度已用完（剩余 ¥0.00），可邮件申请公益助学额度或切换到自有模型。"
+                                        solTr("体验额度已用完，可申请助学额度或切换至自有模型。", "Trial credit used up. Request student credit or switch to your own model.")
                                     },
                                     style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                                     color = palette.amber,
@@ -457,7 +398,7 @@ internal fun OrbitTrialCreditSheet(
                                     authTab = 0
                                     focusGatewayRequested = true
                                     statusOk = true
-                                    statusMessage = "请在下方填写手机号/邮箱与密码，完成真机校验即可从体验网关领取 ¥5.00 公益额度"
+                                    statusMessage = requestTrial
                                 },
                                 enabled = !busy,
                                 shape = RoundedCornerShape(16.dp),
@@ -471,7 +412,7 @@ internal fun OrbitTrialCreditSheet(
                                     .testTag("orbit-trial-claim-btn"),
                             ) {
                                 Text(
-                                    text = ai.sol.next.i18n.SolLabels.show("通过公益网关领取 ¥5.00 公益体验额度"),
+                                    text = solTr("通过公益网关申请体验额度", "Request trial credit"),
                                     style = SolType.BodyStrong.copy(fontSize = 14.5.sp),
                                 )
                             }
@@ -491,7 +432,7 @@ internal fun OrbitTrialCreditSheet(
                                         try {
                                             val (ok, msg) = app.trialGateway.refreshQuotaSmart(app)
                                             statusOk = ok
-                                            statusMessage = msg
+                                            statusMessage = if (ok) synced else msg
                                         } finally {
                                             busy = false
                                         }
@@ -501,7 +442,7 @@ internal fun OrbitTrialCreditSheet(
                                 border = BorderStroke(0.8.dp, palette.border),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(ai.sol.next.i18n.SolLabels.show("刷新余额"), fontSize = 13.sp, color = palette.ink)
+                                Text(solTr("刷新状态", "Refresh status"), fontSize = 13.sp, color = palette.ink)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -527,7 +468,9 @@ internal fun OrbitTrialCreditSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = statusMessage,
+                        text = if (trialAmount.containsMatchIn(statusMessage)) {
+                            if (statusOk) synced else syncFailed
+                        } else statusMessage,
                         style = SolType.Micro.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                         color = if (statusOk) palette.green else Color(0xFFDC2626),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -755,7 +698,7 @@ internal fun OrbitTrialCreditSheet(
                                             )
                                         }
                                         statusOk = ok
-                                        statusMessage = msg
+                                        statusMessage = if (ok) synced else msg
                                     } finally {
                                         busy = false
                                     }
@@ -766,7 +709,7 @@ internal fun OrbitTrialCreditSheet(
                             colors = ButtonDefaults.buttonColors(containerColor = palette.blue, contentColor = palette.onBlue),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (authTab == 0) "注册并同步 ¥5.00 体验网关" else "登录并同步余额", fontSize = 13.5.sp)
+                            Text(if (authTab == 0) solTr("注册并同步额度", "Register and sync credit") else solTr("登录并同步额度", "Sign in and sync credit"), fontSize = 13.5.sp)
                         }
                     }
                 }
@@ -795,3 +738,6 @@ internal fun OrbitTrialCreditSheet(
         }
     }
 }
+
+// A legacy gateway can include the trial amount in an error message.
+private val trialAmount = Regex("""(?i)(?:[¥￥$€£]\s*\d|(?:RMB|USD|CNY)\s*\d|\d\s*(?:元|美金|美元|RMB|USD|CNY|yuan|dollars?))""")

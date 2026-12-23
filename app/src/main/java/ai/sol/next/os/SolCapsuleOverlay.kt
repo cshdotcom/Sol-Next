@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
 package ai.sol.next.os
 
+import ai.sol.next.BuildConfig
 import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SlotPreviewPolicy
 import ai.sol.next.canvas.SolCanvasActivity
@@ -115,7 +116,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                 if(detached || hiddenForCapture || overlayTouching || app.session.appInForeground.value || cardInput?.hasFocus()==true)continue
                 val root=if(expanded)cardRoot else orbRoot
                 val params=if(expanded)cardParams else orbParams
-                if(root==null || params==null || !root.isAttachedToWindow || root.display?.displayId!=0)continue
+                if(root==null || params==null || !root.isShown || !root.isAttachedToWindow || root.display?.displayId!=0)continue
                 val owner=scopeOwner();val fg=SolOsAccessibilityService.foregroundPkg.value
                 val bounds=safeDisplayBounds();val wasExpanded=expanded
                 val observations=withContext(Dispatchers.IO) {
@@ -295,6 +296,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
     private var currentReportVerified: Boolean = true
     private var lastShownReportTurnId: String = ""
     private var pendingReport: PendingFloatingReport? = null
+    private var reportAccount: String? = null
     private var reportVisible = false
     private var outcomeJob: Job? = null
 
@@ -359,6 +361,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         if (isDark) DARK_PALETTE else LIGHT_PALETTE
 
     fun attach() {
+        if (BuildConfig.SOL_CODEX_MOBILE) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { attach() }
             return
@@ -378,6 +381,8 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
         applyOverlayTheme(force = true)
         outcomeJob = scope.launch {
             app.session.turnOutcomes.collect { outcome ->
+                if (!isModelOrAccountReady()) return@collect
+                if (usageOwner?.first == outcome.turnId && usageOwner?.second != app.auth.account.value?.uid.orEmpty()) return@collect
                 if (!outcome.conversational && outcome.reply.isNotBlank() && app.session.liveTurn.value?.let {
                     it.id==outcome.turnId && it.threadId==app.conversations.activeThread().id
                 }==true) {
@@ -414,7 +419,8 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
                 app.trialGateway.state,
                 app.settings.primaryRouteConfig,
                 app.ccSwitch.state,
-            ) { _, _, _, _ ->
+                combine(app.settings.onboardingCompletedOnce, app.settings.modelReviewOwner) { done, owner -> done to owner },
+            ) { _, _, _, _, _ ->
                 isModelOrAccountReady()
             }
             val bgFlow = combine(
@@ -659,6 +665,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
     }
 
     fun detach() {
+        if (BuildConfig.SOL_CODEX_MOBILE) return
         detached = true
         placementJob?.cancel();placementJob=null
         dropEpoch++
@@ -990,6 +997,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
      * the screen, serialized via [visibilityTransitionMutex] and separated from [gesturePassThroughDepth].
      */
     suspend fun <T> hideTemporarilyForCapture(block: suspend () -> T): T {
+        if (BuildConfig.SOL_CODEX_MOBILE) return block()
         var entered = false
         try {
             visibilityTransitionMutex.withLock {
@@ -1174,9 +1182,20 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
 
     private fun render(rawState: UiBundle) {
         // The overlay can outlive an account. Never relabel a lingering turn after a sign-in change.
+        val uid = app.auth.account.value?.uid.orEmpty()
+        if (reportAccount != uid) {
+            reportAccount = uid
+            pendingReport = null
+            currentReportText = ""
+            reportTitleView?.text = ""
+            reportBodyView?.text = ""
+            dismissFloatingReport()
+        }
         val latest=app.session.liveTurn.value
-        if(latest!=null && latest.id!=usageOwner?.first)usageOwner=latest.id to app.auth.account.value?.uid.orEmpty()
-        val state=rawState.copy(live=rawState.live?.takeIf { it.threadId==app.conversations.activeThread().id },
+        if(latest!=null && latest.id!=usageOwner?.first)usageOwner=latest.id to uid
+        val state=rawState.copy(live=rawState.live?.takeIf {
+            it.threadId==app.conversations.activeThread().id && usageOwner?.first==it.id && usageOwner?.second==uid
+        },
             snap=droppedSnapshot?.takeIf { droppedTarget?.owner==scopeOwner() } ?: rawState.snap)
         // Always push skin/mood/floatingPetEnabled updates straight into the floating 3D pet view
         // so switching pets updates immediately even before returning to background apps!
@@ -2625,6 +2644,7 @@ class SolCapsuleOverlay(private val service: SolOsAccessibilityService) {
     }
 
     private fun showFloatingReport(title: String, report: String, verified: Boolean) {
+        if (!isModelOrAccountReady()) return
         val clean = report
             .replace("\r\n", "\n")
             .replace(Regex("""^#{1,3}\s*(.+)$""", RegexOption.MULTILINE), "【$1】")

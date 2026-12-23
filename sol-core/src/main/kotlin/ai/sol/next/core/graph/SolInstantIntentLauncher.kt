@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -414,6 +414,31 @@ object SolInstantIntentLauncher {
             .flatMap { app -> app.aliases.asSequence().map { app to it } }
             .filter { (_, alias) -> isSafePrefixAliasMatch(text, alias, hasExplicitVerb = hasVerb) }
             .maxByOrNull { (_, alias) -> alias.length }?.first
+    }
+
+    /** A routing hint is never permission to execute a prefix of a compound request. */
+    fun directAction(userIntent: String, currentForegroundPkg: String = ""): InstantPlan? =
+        plan(userIntent, currentForegroundPkg)?.takeUnless { it is InstantPlan.PrelaunchForLlm }
+
+    // A user-specified first action may be executed independently. Never submit a guessed search,
+    // open a second app, or treat the app launch as evidence that the rest of the task succeeded.
+    private val explicitOpen = Regex("""^$MODIFIERS(?:打开|启动|进入|切到|切换到|开一下|(?:open|start|launch)\s+)\s*""",RegexOption.IGNORE_CASE)
+    private val nextInstruction = Regex("""^(?:[,，。:：]\s*)?(?:然后|接着|再|并且|帮我|查看|搜索|查找|查询|搜一下|玩|打一|去查|查一下|找一下|进入|核对|看看|and\s+|then\s+)""",RegexOption.IGNORE_CASE)
+    fun explicitFirstOpen(userIntent: String, foreground: String): String? {
+        val text = userIntent.trim()
+        if (text.length !in 4..180 || !permitsLocalExecution(text) || HIGH_RISK_GUARD_REGEX.containsMatchIn(text) ||
+            ZERO_GUI_BYPASS_GUARD.containsMatchIn(text) || MULTI_APP_OR_NUMBERED.containsMatchIn(text) ||
+            text.contains('?') || text.contains('？') || isGameExplanation(text)) return null
+        val game = gameRequest(text)
+        val app = if (game != null) exactApp(game.appQuery) else {
+            val prefix = explicitOpen.find(text) ?: return null
+            val tail = text.drop(prefix.value.length)
+            val match = APPS.asSequence().flatMap { entry -> entry.aliases.asSequence().map { entry to it } }
+                .filter { tail.startsWith(it.second,true) }.maxByOrNull { it.second.length } ?: return null
+            if (!nextInstruction.containsMatchIn(tail.drop(match.second.length).trimStart())) return null
+            match.first
+        } ?: return null
+        return app.canonical.takeUnless { app.pkg.equals(foreground,true) }
     }
 
     fun plan(userIntent: String, currentForegroundPkg: String = ""): InstantPlan? {

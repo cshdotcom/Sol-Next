@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -9,7 +9,9 @@ import ai.sol.next.SolNextApp
 import ai.sol.next.bg.SolBgShellService
 import ai.sol.next.ui.theme.SolTheme
 import ai.sol.next.ui.theme.keepsKeyboard
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.SystemClock
@@ -44,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,25 +67,106 @@ import java.util.WeakHashMap
  */
 internal object SolImeFocusHelper {
     private val lastFocusSnapMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastUserInputTapMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val lock = Any()
-    private val lastEnsureMsByView = WeakHashMap<EditText, Long>()
-    private val pendingFallbackByView = WeakHashMap<EditText, Runnable>()
-    private val detachListenerAttached = WeakHashMap<EditText, Boolean>()
+    private val lastEnsureMsByView = WeakHashMap<View, Long>()
+    private val pendingFallbacksByView = WeakHashMap<View, List<Runnable>>()
+    private val detachListenerAttached = WeakHashMap<View, Boolean>()
+    @Volatile private var lastComposerViewRef: java.lang.ref.WeakReference<View>? = null
+
+    /**
+     * Immediately snaps WindowManager's `mTopFocusedDisplayId` back to Display 0 asynchronously
+     * (off Main thread) and activates `SolBgShellService`'s user-input grace window so
+     * concurrent VirtualDisplay operations never silently drop `showSoftInput` on Display 0.
+     */
+    fun snapDisplay0TopFocusAsync(
+        app: SolNextApp?,
+        throttleMs: Long = 80L,
+        onCompleteOnMain: (() -> Unit)? = null,
+    ) {
+        if (app == null || !app.bgHelper.connected.value) return
+        val nowMs = SystemClock.uptimeMillis()
+        val prev = lastFocusSnapMs.get()
+        if (nowMs - prev >= throttleMs && lastFocusSnapMs.compareAndSet(prev, nowMs)) {
+            app.appScope.launch(Dispatchers.IO) {
+                runCatching { app.bgHelper.runShellCommand(SolBgShellService.INTERNAL_FOCUS_DISPLAY0_CMD) }
+                if (onCompleteOnMain != null) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        onCompleteOnMain()
+                    }
+                }
+            }
+        } else if (onCompleteOnMain != null) {
+            onCompleteOnMain()
+        }
+    }
+
+    /** Called by `SolCanvasActivity.onWindowFocusChanged(true)` to recover WebView IME after a VD focus bounce. */
+    fun recoverPendingWebImeOnWindowFocus(app: SolNextApp?) {
+        val elapsed = SystemClock.uptimeMillis() - lastUserInputTapMs.get()
+        if (elapsed !in 0L..2_500L) return
+        val view = lastComposerViewRef?.get()?.takeIf { it.isAttachedToWindow } ?: return
+        val imeVisible = isImeVisible(view)
+        if (imeVisible) return
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        if (!view.hasFocus()) view.requestFocus()
+        requestImeShowCompat(view, imm, restartFirst = true)
+    }
+
+    private fun isImeVisible(view: View): Boolean = runCatching {
+        ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    }.getOrDefault(false)
+
+    private fun findHostActivity(context: Context?): Activity? {
+        var cur = context
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+        }
+        return null
+    }
+
+    private fun requestImeShowCompat(view: View, imm: InputMethodManager, restartFirst: Boolean) {
+        if (restartFirst) {
+            runCatching { imm.restartInput(view) }
+        }
+        val shown = runCatching { imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT) }.getOrDefault(false)
+        if (!shown) {
+            runCatching { imm.showSoftInput(view, 0) }
+            runCatching {
+                findHostActivity(view.context)?.window?.let { win ->
+                    WindowCompat.getInsetsController(win, view).show(WindowInsetsCompat.Type.ime())
+                }
+            }
+        }
+    }
 
     fun ensureDisplay0ImeReady(
         app: SolNextApp?,
         editText: EditText,
         forceShowIme: Boolean = true,
+    ) = ensureDisplay0ImeReadyForView(app, editText, forceShowIme)
+
+    /**
+     * Universal Display-0 IME focus + recovery helper for ANY input-capable view (`EditText`,
+     * `WebView` composer, etc.) while 1–4 background VirtualDisplays are actively executing tasks.
+     */
+    fun ensureDisplay0ImeReadyForView(
+        app: SolNextApp?,
+        targetView: View,
+        forceShowIme: Boolean = true,
     ) {
-        if (!editText.isAttachedToWindow) return
+        if (!targetView.isAttachedToWindow) return
 
         val nowMs = SystemClock.uptimeMillis()
+        lastUserInputTapMs.set(nowMs)
+        lastComposerViewRef = java.lang.ref.WeakReference(targetView)
         synchronized(lock) {
-            val prevTrigger = lastEnsureMsByView[editText] ?: 0L
-            if (forceShowIme && nowMs - prevTrigger < 180L) {
+            val prevTrigger = lastEnsureMsByView[targetView] ?: 0L
+            if (forceShowIme && nowMs - prevTrigger < 120L) {
                 return
             }
-            lastEnsureMsByView[editText] = nowMs
+            lastEnsureMsByView[targetView] = nowMs
         }
 
         // 1. Yield Sol's own mic listener when the user taps a text field so Doubao / iFlytek voice typing never conflicts.
@@ -92,54 +176,75 @@ internal object SolImeFocusHelper {
             }
         }
 
-        // 2. Restore Display 0 top focus asynchronously off Main if shell virtual screens are connected.
-        if (app != null && app.bgHelper.connected.value) {
-            val prev = lastFocusSnapMs.get()
-            if (nowMs - prev >= 150L && lastFocusSnapMs.compareAndSet(prev, nowMs)) {
-                app.appScope.launch(Dispatchers.IO) {
-                    runCatching { app.bgHelper.runShellCommand(SolBgShellService.INTERNAL_FOCUS_DISPLAY0_CMD) }
+        val imm = targetView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+
+        // 2. Restore Display 0 top focus asynchronously off Main & arm the user-input grace window.
+        //    Once the shell focus snap completes (~2-5ms), immediately re-attempt showSoftInput if
+        //    the IME hasn't surfaced yet (crucial when a VirtualDisplay held mTopFocusedDisplayId).
+        snapDisplay0TopFocusAsync(
+            app = app,
+            throttleMs = 50L,
+            onCompleteOnMain = if (forceShowIme && imm != null) {
+                {
+                    if (targetView.isAttachedToWindow && !isImeVisible(targetView)) {
+                        if (!targetView.hasFocus()) targetView.requestFocus()
+                        requestImeShowCompat(targetView, imm, restartFirst = false)
+                    }
+                }
+            } else null,
+        )
+
+        if (!forceShowIme || imm == null) return
+
+        val isWebView = targetView is android.webkit.WebView
+        if (!targetView.isFocusable) targetView.isFocusable = true
+        if (!targetView.isFocusableInTouchMode) targetView.isFocusableInTouchMode = true
+        if (!targetView.hasFocus()) {
+            targetView.requestFocus()
+        }
+        requestImeShowCompat(targetView, imm, restartFirst = false)
+
+        // 3. Bounded verification retry: if the initial showSoftInput was dropped by Android 16's
+        //    HIDE_DISPLAY_IME_POLICY_HIDE (leaving serverVisible=false while clientVisible=true!),
+        //    only THEN run `imm.restartInput(targetView)` + `showSoftInput` to re-bind a fresh
+        //    InputConnection on Display 0. When the keyboard opened cleanly, `isImeVisible` is true
+        //    and this never triggers (zero Doubao / Gboard flicker).
+        val retryDelays = if (isWebView) longArrayOf(160L, 380L) else longArrayOf(160L, 340L)
+        fun makeFallback(isLast: Boolean): Runnable = Runnable {
+            if (!targetView.isAttachedToWindow) return@Runnable
+            if (isImeVisible(targetView)) return@Runnable
+            if (!targetView.hasFocus()) {
+                targetView.requestFocus()
+            }
+            if (!targetView.hasFocus()) return@Runnable
+            snapDisplay0TopFocusAsync(app, throttleMs = 40L) {
+                if (targetView.isAttachedToWindow && !isImeVisible(targetView)) {
+                    requestImeShowCompat(targetView, imm, restartFirst = true)
                 }
             }
-        }
-
-        if (!forceShowIme) return
-
-        val imm = editText.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-        if (!editText.hasFocus()) {
-            editText.requestFocus()
-        }
-        imm.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
-
-        // 3. Single bounded 220ms fallback (cancelling any prior pending runnable & detaching cleanly on view detach).
-        val fallback = Runnable {
-            synchronized(lock) { pendingFallbackByView.remove(editText) }
-            if (!editText.isAttachedToWindow || !editText.hasFocus()) return@Runnable
-            val imeVisible = runCatching {
-                ViewCompat.getRootWindowInsets(editText)?.isVisible(WindowInsetsCompat.Type.ime()) == true
-            }.getOrDefault(false)
-            if (!imeVisible) {
-                runCatching {
-                    imm.restartInput(editText)
-                    imm.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
-                }
+            if (isLast) {
+                synchronized(lock) { pendingFallbacksByView.remove(targetView) }
             }
+        }
+        val passes = retryDelays.mapIndexed { idx, delayMs ->
+            delayMs to makeFallback(isLast = idx == retryDelays.lastIndex)
         }
         synchronized(lock) {
-            pendingFallbackByView.remove(editText)?.let { editText.removeCallbacks(it) }
-            pendingFallbackByView[editText] = fallback
-            if (detachListenerAttached[editText] != true) {
-                detachListenerAttached[editText] = true
-                editText.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            pendingFallbacksByView.remove(targetView)?.forEach { targetView.removeCallbacks(it) }
+            pendingFallbacksByView[targetView] = passes.map { it.second }
+            if (detachListenerAttached[targetView] != true) {
+                detachListenerAttached[targetView] = true
+                targetView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) = Unit
                     override fun onViewDetachedFromWindow(v: View) {
                         synchronized(lock) {
-                            pendingFallbackByView.remove(editText)?.let { editText.removeCallbacks(it) }
+                            pendingFallbacksByView.remove(targetView)?.forEach { targetView.removeCallbacks(it) }
                         }
                     }
                 })
             }
         }
-        editText.postDelayed(fallback, 220L)
+        passes.forEach { (delayMs, runnable) -> targetView.postDelayed(runnable, delayMs) }
     }
 
     /** Applies a crisp theme-accent cursor drawable & selection highlight visible in both light & dark modes. */

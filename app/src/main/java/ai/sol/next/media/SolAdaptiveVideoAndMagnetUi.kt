@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 重阳 (Chongyang) — Sol Next Project (v0.3.1 Hardware TextureView Adaptive Video & Magnet Hub UI)
+ * Copyright (c) 2026 codex go — Sol Next Project (v0.3.1 Hardware TextureView Adaptive Video & Magnet Hub UI)
  * Licensed under the Apache License, Version 2.0.
  */
 

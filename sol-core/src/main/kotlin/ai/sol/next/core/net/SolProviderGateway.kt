@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 张重阳 (Chongyang Zhang) — Sol Next Project
+ * Copyright (c) 2026 codex go — Sol Next Project
  * Licensed under the Apache License, Version 2.0.
  */
 
@@ -31,6 +31,53 @@ import java.util.concurrent.TimeUnit
 object SolProviderGateway {
 
     const val PROTO_AUTO = "auto"
+    const val DEEPSEEK_V41_FLASH_MODEL = "deepseek-flash"
+
+    /** Returns true when [modelId] or [baseUrl] targets the DeepSeek model family. */
+    fun isDeepSeekFamilyTarget(modelId: String, baseUrl: String = ""): Boolean {
+        val lowModel = modelId.trim().lowercase(Locale.ROOT)
+        val lowUrl = baseUrl.trim().lowercase(Locale.ROOT)
+        if (lowUrl.toHttpUrlOrNull()?.host == "api.deepseek.com") return true
+        return lowModel.isNotEmpty() && lowModel.contains("deepseek")
+    }
+
+    /**
+     * DeepSeek V4.1 Flash Exclusive Policy:
+     * Only DeepSeek V4.1 Flash (`deepseek-flash` / `deepseek-v4.1-flash` / `deepseek-v41-flash`)
+     * is permitted among DeepSeek models. All non-DeepSeek models pass through untouched.
+     */
+    fun isAllowedDeepSeekModel(modelId: String, baseUrl: String = ""): Boolean {
+        if (!isDeepSeekFamilyTarget(modelId, baseUrl)) return true
+        val bare = modelId.trim().lowercase(Locale.ROOT).substringAfterLast('/')
+        return bare == "deepseek-flash" ||
+            bare == "deepseek-v4.1-flash-1214" ||
+            bare == "deepseek-v4.1-flash" ||
+            bare == "deepseek-v41-flash" ||
+            bare == "deepseek-v4.1flash" ||
+            bare == "deepseek-v4-1-flash"
+    }
+
+    /**
+     * Enforces DeepSeek V4.1 Flash exclusively across all DeepSeek routes and model IDs.
+     * Non-DeepSeek models (`gpt-*`, `claude-*`, `gemini-*`, `qwen-*`, `glm-*`, etc.) are unchanged.
+     */
+    fun enforceDeepSeekV41Flash(modelId: String, baseUrl: String = ""): String {
+        val clean = modelId.trim()
+        if (!isDeepSeekFamilyTarget(clean, baseUrl)) return clean
+        return if (isAllowedDeepSeekModel(clean, baseUrl)) {
+            clean.ifBlank { DEEPSEEK_V41_FLASH_MODEL }
+        } else {
+            DEEPSEEK_V41_FLASH_MODEL
+        }
+    }
+
+    /** Filters discovered model lists to exclude non-V4.1-Flash DeepSeek models. */
+    fun filterAllowedModels(models: List<String>, baseUrl: String = ""): List<String> {
+        return models
+            .map(String::trim)
+            .filter { it.isNotEmpty() && isAllowedDeepSeekModel(it, baseUrl) }
+            .distinct()
+    }
     const val PROTO_OPENAI = "openai"
     const val PROTO_OPENAI_RESPONSES = "openai_responses"
     const val PROTO_ANTHROPIC = "anthropic"
@@ -74,6 +121,14 @@ object SolProviderGateway {
         val message: String = "",
     )
 
+    // Null means discovery has not been requested. An empty result must never
+    // resurrect a cached Flash entry after the server reports only Pro.
+    fun selectableModel(model: String, baseUrl: String, catalog: List<String>?): Boolean {
+        val id = model.trim()
+        return id.isNotEmpty() && isAllowedDeepSeekModel(id, baseUrl) &&
+            (!isDeepSeekFamilyTarget(id, baseUrl) || catalog == null || id in catalog)
+    }
+
     data class BalanceProbeResult(
         val available: Boolean,
         val summary: String = "",
@@ -93,7 +148,7 @@ object SolProviderGateway {
                 "gpt-5.4",
                 "gpt-5.3-codex",
                 "gemini-2.5-pro",
-                "deepseek-chat",
+                DEEPSEEK_V41_FLASH_MODEL,
             ),
             hint = "支持 Sub2API 聚合订阅（Chat / Responses / Claude Messages 与 /v1/models 自动发现）",
         ),
@@ -102,11 +157,10 @@ object SolProviderGateway {
             label = "New API",
             badge = "聚合中转",
             defaultBaseUrl = "https://your-newapi.example.com/v1",
-            defaultModel = "deepseek-chat",
+            defaultModel = DEEPSEEK_V41_FLASH_MODEL,
             protocol = PROTO_NEWAPI,
             quickModels = listOf(
-                "deepseek-chat",
-                "deepseek-reasoner",
+                DEEPSEEK_V41_FLASH_MODEL,
                 "claude-sonnet-4-6",
                 "gpt-4o",
                 "gpt-5.4",
@@ -116,13 +170,13 @@ object SolProviderGateway {
         ),
         ProviderPreset(
             id = "deepseek",
-            label = "DeepSeek",
+            label = "DeepSeek V4.1 Flash",
             badge = "官方直连",
             defaultBaseUrl = "https://api.deepseek.com/v1",
-            defaultModel = "deepseek-chat",
+            defaultModel = DEEPSEEK_V41_FLASH_MODEL,
             protocol = PROTO_OPENAI,
-            quickModels = listOf("deepseek-chat", "deepseek-reasoner"),
-            hint = "DeepSeek 官方高速直连，低延迟高性价比",
+            quickModels = listOf(DEEPSEEK_V41_FLASH_MODEL),
+            hint = "DeepSeek V4.1 Flash 专属极速直连（仅允许使用 V4.1 Flash）",
         ),
         ProviderPreset(
             id = "openai",
@@ -159,9 +213,9 @@ object SolProviderGateway {
             label = "OpenRouter",
             badge = "全球聚合",
             defaultBaseUrl = "https://openrouter.ai/api/v1",
-            defaultModel = "deepseek/deepseek-chat",
+            defaultModel = DEEPSEEK_V41_FLASH_MODEL,
             protocol = PROTO_OPENAI,
-            quickModels = listOf("deepseek/deepseek-chat", "anthropic/claude-sonnet-4", "openai/gpt-4o-mini", "google/gemini-2.5-flash"),
+            quickModels = listOf(DEEPSEEK_V41_FLASH_MODEL, "anthropic/claude-sonnet-4", "openai/gpt-4o-mini", "google/gemini-2.5-flash"),
             hint = "支持 PKCE 一键网页授权与数百款全球旗舰模型",
         ),
         ProviderPreset(
@@ -169,10 +223,10 @@ object SolProviderGateway {
             label = "硅基流动",
             badge = "国内高速",
             defaultBaseUrl = "https://api.siliconflow.cn/v1",
-            defaultModel = "deepseek-ai/DeepSeek-V3",
+            defaultModel = "Qwen/Qwen2.5-72B-Instruct",
             protocol = PROTO_OPENAI,
-            quickModels = listOf("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct"),
-            hint = "国内高速直连节点，支持 DeepSeek 与 Qwen 系列",
+            quickModels = listOf("Qwen/Qwen2.5-72B-Instruct", DEEPSEEK_V41_FLASH_MODEL),
+            hint = "国内高速直连节点，支持 Qwen 与 DeepSeek V4.1 Flash",
         ),
         ProviderPreset(
             id = "volc_coding_plan",
@@ -185,7 +239,6 @@ object SolProviderGateway {
                 "ark-code-latest",
                 "doubao-seed-2.0-code",
                 "doubao-seed-2.0-pro",
-                "deepseek-v3.2",
                 "kimi-k2.5",
                 "glm-4.7",
                 "minimax-m2.5",
@@ -207,7 +260,6 @@ object SolProviderGateway {
                 "doubao-seed-2.0-lite",
                 "kimi-k2.5",
                 "glm-4.7",
-                "deepseek-v3.2",
             ),
             hint = "火山方舟 Agent Plan 专属通道（请填写 Agent Plan 订阅页生成的专属 API Key）",
         ),
@@ -221,7 +273,6 @@ object SolProviderGateway {
             quickModels = listOf(
                 "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
                 "@cf/qwen/qwq-32b",
-                "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
                 "@cf/meta/llama-4-scout-17b-16e-instruct",
                 "@cf/mistralai/mistral-small-3.1-24b-instruct",
             ),
@@ -234,7 +285,7 @@ object SolProviderGateway {
             defaultBaseUrl = "https://api.groq.com/openai/v1",
             defaultModel = "llama-3.3-70b-versatile",
             protocol = PROTO_OPENAI,
-            quickModels = listOf("llama-3.3-70b-versatile", "qwen/qwen3-32b", "deepseek-r1-distill-llama-70b"),
+            quickModels = listOf("llama-3.3-70b-versatile", "qwen/qwen3-32b"),
             hint = "Groq LPU 毫秒级推理，同时兼容 Whisper v3 Turbo 极速云端语音识别",
         ),
         ProviderPreset(
@@ -274,7 +325,7 @@ object SolProviderGateway {
             defaultBaseUrl = "https://api.together.xyz/v1",
             defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo",
             protocol = PROTO_OPENAI,
-            quickModels = listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct-Turbo"),
+            quickModels = listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"),
             hint = "Together AI 高速开源旗舰模型托管集群",
         ),
         ProviderPreset(
@@ -294,7 +345,7 @@ object SolProviderGateway {
             defaultBaseUrl = "http://192.168.1.100:11434/v1",
             defaultModel = "qwen3:8b",
             protocol = PROTO_OPENAI,
-            quickModels = listOf("qwen3:8b", "deepseek-r1:8b", "llama3.3:8b"),
+            quickModels = listOf("qwen3:8b", "llama3.3:8b"),
             hint = "连接局域网 Mac/PC/Linux Ollama 或 vLLM 服务",
         ),
     )
@@ -302,14 +353,14 @@ object SolProviderGateway {
     private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun normalizeProtocol(raw: String?): String {
-        val clean = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val clean = raw?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_').orEmpty()
         return when (clean) {
-            PROTO_OPENAI, "openai_chat", "chat", "chat_completions" -> PROTO_OPENAI
+            PROTO_OPENAI, "openai_chat", "openai_chat_completions", "chat", "chat_completions" -> PROTO_OPENAI
             PROTO_OPENAI_RESPONSES, "responses", "codex" -> PROTO_OPENAI_RESPONSES
             PROTO_ANTHROPIC, "claude", "messages" -> PROTO_ANTHROPIC
             PROTO_GEMINI, "google", "google_gemini", "gemini_native" -> PROTO_GEMINI
-            PROTO_NEWAPI, "new-api", "oneapi", "one-api" -> PROTO_NEWAPI
-            PROTO_SUB2API, "sub2" -> PROTO_SUB2API
+            PROTO_NEWAPI, "new_api", "oneapi", "one_api" -> PROTO_NEWAPI
+            PROTO_SUB2API, "sub2_api", "sub2" -> PROTO_SUB2API
             else -> PROTO_AUTO
         }
     }
@@ -320,7 +371,7 @@ object SolProviderGateway {
         PROTO_ANTHROPIC -> "Claude 原生"
         PROTO_GEMINI -> "Gemini 原生"
         PROTO_OPENAI_RESPONSES -> "Responses API"
-        PROTO_OPENAI -> "OpenAI 兼容"
+        PROTO_OPENAI -> "Chat Completions"
         else -> "自动识别"
     }
 
@@ -395,6 +446,56 @@ object SolProviderGateway {
         return u
     }
 
+    private val astraId = Regex("""(?:gpt[- ]?)?(6(?:\.[0-9]+)?)[- ]astra""")
+
+    /** Match the model field only. Never change the name that the gateway expects on the wire. */
+    fun canonicalAstraModelId(modelId: String): String? {
+        val bare = modelId.trim().substringAfterLast('/').substringBefore(':').lowercase(Locale.ROOT)
+        val version = astraId.matchEntire(bare)?.groupValues?.get(1) ?: return null
+        return "gpt-$version-astra"
+    }
+
+    fun isAstraReasoningModel(modelId: String): Boolean = canonicalAstraModelId(modelId) != null
+
+    private val CHAT_ONLY_CODEX_HOSTS = setOf(
+        "api.deepseek.com",
+        "api.siliconflow.cn",
+        "api.moonshot.cn",
+        "api.moonshot.ai",
+        "open.bigmodel.cn",
+        "api.together.xyz",
+        "api.perplexity.ai",
+        "api.mistral.ai",
+        "api.fireworks.ai",
+        "api.cerebras.ai",
+        "dashscope.aliyuncs.com",
+        "dashscope-intl.aliyuncs.com",
+    )
+
+    /**
+     * Only the CLI has a native Responses stream and a checked Chat adapter. Other clients
+     * must keep resolving their own wire format through [resolveWireProtocol].
+     */
+    fun resolveCodexWireProtocol(
+        baseUrl: String,
+        explicitProtocol: String = PROTO_AUTO,
+        modelId: String = "",
+    ): String {
+        val mode = normalizeProtocol(explicitProtocol)
+        if (mode != PROTO_AUTO && mode != PROTO_SUB2API && mode != PROTO_NEWAPI) return mode
+        // Sub2 and New API describe gateways, not a request format. Honor native paths
+        // before attempting a Responses POST with the OpenAI authentication scheme.
+        val native = resolveWireProtocol(baseUrl, PROTO_AUTO, modelId)
+        if (native == PROTO_ANTHROPIC || native == PROTO_GEMINI) return native
+        val target = normalizeGatewayBaseUrl(baseUrl).toHttpUrlOrNull() ?: return PROTO_OPENAI
+        val host = target.host.lowercase(Locale.ROOT)
+        if (host in CHAT_ONLY_CODEX_HOSTS) return PROTO_OPENAI
+        if (host == "generativelanguage.googleapis.com" && target.encodedPath.contains("/openai", ignoreCase = true)) {
+            return PROTO_OPENAI
+        }
+        return PROTO_OPENAI_RESPONSES
+    }
+
     /**
      * Resolves the effective wire transport (`"anthropic"`, `"gemini"`, `"openai_responses"`, or `"openai"`)
      * from explicit user protocol selection, gateway URL hints, and model name.
@@ -422,14 +523,18 @@ object SolProviderGateway {
         ) {
             return PROTO_ANTHROPIC
         }
-        if (host == "generativelanguage.googleapis.com" &&
+        if ((host == "generativelanguage.googleapis.com" ||
+                ((path == "/v1beta" || path.endsWith("/v1beta")) &&
+                    modelId.trim().lowercase(Locale.ROOT).contains("gemini"))) &&
             !path.endsWith("/openai") && !path.contains("/openai/")
         ) {
             return PROTO_GEMINI
         }
         if (norm == PROTO_SUB2API) {
             val m = modelId.trim().lowercase(Locale.ROOT)
-            if (m.contains("codex")) return PROTO_OPENAI_RESPONSES
+            // Preserve the Codex request, tool schemas and per-turn effort on Sub2.
+            // Explicit Chat and New API routes were already resolved above.
+            if (m.contains("codex") || isAstraReasoningModel(m)) return PROTO_OPENAI_RESPONSES
             return PROTO_OPENAI
         }
         return PROTO_OPENAI
@@ -456,6 +561,7 @@ object SolProviderGateway {
         // Format 2: Deep link `ccswitch://v1/import?...` or `solnext://v1/import?...`
         val lower = raw.lowercase(Locale.ROOT)
         if (!lower.startsWith("ccswitch://") && !lower.startsWith("solnext://")) return null
+        if (lower.startsWith("ccswitch://") && lower.substringBefore('?').trimEnd('/') != "ccswitch://v1/import") return null
         val query = raw.substringAfter('?', "")
         if (query.isBlank()) return null
 
@@ -470,6 +576,7 @@ object SolProviderGateway {
             }
         }
 
+        if (params["resource"]?.lowercase(Locale.ROOT)?.let { it != "provider" } == true) return null
         // Some New API / Sub2API ccswitch links pack JSON inside a `config` / `data` base64 parameter
         val packed = params["config"] ?: params["data"] ?: params["payload"]
         if (!packed.isNullOrBlank()) {
@@ -483,8 +590,9 @@ object SolProviderGateway {
                     return inner.copy(
                         displayName = params["name"]?.takeIf { it.isNotBlank() } ?: inner.displayName,
                         apiKey = params["apikey"] ?: params["api_key"] ?: params["key"] ?: params["token"] ?: inner.apiKey,
-                        baseUrl = (params["endpoint"] ?: params["baseurl"] ?: params["base_url"] ?: params["url"])
+                        baseUrl = (params["endpoint"] ?: params["baseurl"] ?: params["base_url"] ?: params["url"])?.substringBefore(',')
                             ?.takeIf { it.isNotBlank() }?.let(::normalizeGatewayBaseUrl) ?: inner.baseUrl,
+                        protocol = explicitImportProtocol(params) ?: inner.protocol,
                     )
                 }
             }
@@ -493,8 +601,21 @@ object SolProviderGateway {
         return parseFromMap(params)
     }
 
+    // A recognized outer override wins over a packed profile. An unknown spelling
+    // must not turn an explicit inner choice into an inferred gateway protocol.
+    private fun explicitImportProtocol(params: Map<String, String>): String? {
+        for (field in listOf("apiformat", "api_format", "protocol")) {
+            val value = params[field]?.trim() ?: continue
+            val normalized = normalizeProtocol(value)
+            if (normalized != PROTO_AUTO || value.equals(PROTO_AUTO, ignoreCase = true)) return normalized
+        }
+        return null
+    }
+
     private fun parseFromMap(params: Map<String, String>): ImportedProvider? {
-        val rawUrl = params["endpoint"]
+        // The mobile route has one origin. Never fan a provider key out to all
+        // endpoints from a CC Switch link. Show the first URL for confirmation.
+        val rawUrl = params["endpoint"]?.substringBefore(',')?.trim()
             ?: params["baseurl"]
             ?: params["base_url"]
             ?: params["apiurl"]
@@ -518,9 +639,12 @@ object SolProviderGateway {
             ?: params["model_id"]
             ?: params["defaultmodel"]
             ?: params["default_model"]
+            ?: params["sonnetmodel"]
+            ?: params["opusmodel"]
+            ?: params["haikumodel"]
             ?: ""
-        val rawType = params["protocol"] ?: params["type"] ?: params["app"] ?: params["provider"] ?: ""
-        val protocol = when {
+        val rawType = params["type"] ?: params["app"] ?: params["provider"] ?: params["protocol"] ?: ""
+        val protocol = explicitImportProtocol(params) ?: when {
             rawType.contains("sub2", ignoreCase = true) || cleanUrl.contains("sub2", ignoreCase = true) -> PROTO_SUB2API
             rawType.contains("newapi", ignoreCase = true) || rawType.contains("new-api", ignoreCase = true) ||
                 rawType.contains("oneapi", ignoreCase = true) -> PROTO_NEWAPI
@@ -552,7 +676,7 @@ object SolProviderGateway {
     private fun decodeUrlParam(raw: String): String =
         runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
 
-    internal fun sanitizeHeaderValue(raw: String): String =
+    fun sanitizeHeaderValue(raw: String): String =
         raw.filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }.trim()
 
     /**
@@ -607,7 +731,7 @@ object SolProviderGateway {
                         message = "拉取模型列表失败 (HTTP ${resp.code} · ${ms} ms)",
                     )
                 }
-                val models = parseModelsResponse(body)
+                val models = filterAllowedModels(parseModelsResponse(body), cleanBase)
                 if (models.isEmpty()) {
                     ModelsFetchResult(false, latencyMs = ms, message = "接口已连通 (${ms} ms)，但未返回可用模型列表")
                 } else {
@@ -653,7 +777,7 @@ object SolProviderGateway {
                     val m = it.lowercase(Locale.ROOT)
                     when {
                         m.contains("claude-sonnet-4") || m.contains("claude-opus-4") -> 5
-                        m.contains("gpt-5") || m.contains("deepseek-v") || m == "deepseek-chat" -> 4
+                        m.contains("gpt-5") || m == DEEPSEEK_V41_FLASH_MODEL || m.contains("deepseek-v4.1-flash") -> 4
                         m.contains("gemini-2.5") || m.contains("gpt-4o") -> 3
                         m.contains("deepseek") || m.contains("claude") || m.contains("qwen") -> 2
                         else -> 1
